@@ -8002,7 +8002,14 @@ console.log('Test 52: Refined Falling Suspended Machinery — Mounting, Decoys, 
     clearSmRes &&
       clearSmRes.handled === true &&
       clearSmRes.action === 'clear_machinery' &&
-      liveSm.isAftermathCleared === true &&
+      clearSmRes.isClearing === true,
+    'Move Fallen Machinery initiates physical suspended machinery clearing animation'
+  )
+  for (let s = 0; s < 65; s += 1) {
+    smEngine.stepFrame(0.05, { render: false })
+  }
+  assert(
+    liveSm.isAftermathCleared === true &&
       getDynamicCollider(smEngine._propCollisionIndex, machColId)?.enabled === false &&
       smEngine.getNearbyInteractable() === null,
     'Move Fallen Machinery disables aftermath-machinery collider and clears prompt'

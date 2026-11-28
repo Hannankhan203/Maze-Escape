@@ -27,6 +27,8 @@ import {
   updateHazardVisualState,
   updateWallCollapseClearVisuals,
   updateWaterTankClearVisuals,
+  computeSuspendedMachineryClearSlideU,
+  updateSuspendedMachineryClearVisuals,
   disposeHazardMesh,
   computeRottenFurniturePose,
   ROTTEN_FURNITURE_HANDLING_LIMITS,
@@ -738,6 +740,7 @@ export class HazardAgent {
       this.aftermathYawOffset = Number.isFinite(spec.aftermathYawOffset)
         ? spec.aftermathYawOffset
         : this.sideSign * SUSPENDED_MACHINERY_CONSTANTS.fallenRy
+      this.machineryClearProgress = 0
     } else if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
       const resolved = resolveVentilationDuctMount(
         this.maze?.grid,
@@ -1602,6 +1605,91 @@ export class HazardAgent {
     )
   }
 
+  getSuspendedMachineryPoseAtProgress(clearProgress = this.machineryClearProgress) {
+    const sSign =
+      Number.isFinite(this.sideSign) && this.sideSign !== 0 ? Math.sign(this.sideSign) : 1
+    const slideU = computeSuspendedMachineryClearSlideU(clearProgress)
+    const fallenLx = sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX
+    const fallenLz = SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ
+    const fallenRy = Number.isFinite(this.aftermathYawOffset)
+      ? this.aftermathYawOffset
+      : sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenRy
+    const clearedLx = Number.isFinite(this.clearedLocalX)
+      ? this.clearedLocalX
+      : sSign *
+        (this.hasSideWall
+          ? SUSPENDED_MACHINERY_CONSTANTS.clearedLocalX
+          : SUSPENDED_MACHINERY_CONSTANTS.clearedOpenLocalX)
+    const clearedLz = Number.isFinite(this.clearedLocalZ)
+      ? this.clearedLocalZ
+      : this.hasSideWall
+        ? SUSPENDED_MACHINERY_CONSTANTS.clearedLocalZ
+        : SUSPENDED_MACHINERY_CONSTANTS.clearedOpenLocalZ
+    const clearedRy = sSign * SUSPENDED_MACHINERY_CONSTANTS.clearedRy
+
+    const lx = fallenLx + (clearedLx - fallenLx) * slideU
+    const lz = fallenLz + (clearedLz - fallenLz) * slideU
+    const ry = fallenRy + (clearedRy - fallenRy) * slideU
+
+    const baseX = this.cellWorldPos ? this.cellWorldPos.x : this.worldPos?.x || 0
+    const baseZ = this.cellWorldPos ? this.cellWorldPos.z : this.worldPos?.z || 0
+    const baseYaw = Number.isFinite(this.machineryYaw) ? this.machineryYaw : 0
+    const cosYaw = Math.cos(baseYaw)
+    const sinYaw = Math.sin(baseYaw)
+
+    return {
+      lx,
+      lz,
+      ry,
+      slideU,
+      cx: baseX + lx * cosYaw + lz * sinYaw,
+      cz: baseZ - lx * sinYaw + lz * cosYaw,
+      yaw: baseYaw + ry,
+      halfW: this.aftermathHalfW ?? SUSPENDED_MACHINERY_CONSTANTS.aftermathHalfW,
+      halfD: this.aftermathHalfD ?? SUSPENDED_MACHINERY_CONSTANTS.aftermathHalfD,
+    }
+  }
+
+  setMachineryClearProgress(progress, approachLocalDir = null) {
+    if (this.type !== HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY || this.isDisposed) {
+      return false
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0))
+    this.machineryClearProgress = p
+
+    let colliderUpdated = false
+    const entry = this._colliderEntries?.[0]
+    if (entry && entry.id === `${this.id}:aftermath-machinery`) {
+      const pose = this.getSuspendedMachineryPoseAtProgress(
+        this.isAftermathCleared ? 1 : p
+      )
+      if (
+        Math.hypot(entry.cx - pose.cx, entry.cz - pose.cz) > 1e-4 ||
+        Math.abs(entry.yaw - pose.yaw) > 1e-4
+      ) {
+        entry.cx = pose.cx
+        entry.cz = pose.cz
+        entry.yaw = pose.yaw
+        this._colliderVersion += 1
+        colliderUpdated = true
+      }
+    }
+
+    if (this.mesh?.userData) {
+      this.mesh.userData.machineryClearProgress = p
+      if (approachLocalDir) {
+        this.mesh.userData.machineryApproachDir = approachLocalDir
+      }
+      updateSuspendedMachineryClearVisuals(
+        this.mesh,
+        this.mesh.userData.isAftermathCleared ? 1 : p,
+        approachLocalDir
+      )
+    }
+
+    return colliderUpdated
+  }
+
   setPlacedPipesPose(worldPos, yaw = 0) {
     if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || !worldPos) {
       return
@@ -2288,20 +2376,47 @@ export class HazardAgent {
     if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
       return {
         range: 2.25,
-        canInteract: (agent) =>
-          (agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed) &&
-          !agent.isAftermathCleared,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed
+          if (!collapsed || agent.isAftermathCleared) {
+            return false
+          }
+          const engine = ctx?.engine || agent.engine || null
+          if (engine?.suspendedMachineryController) {
+            return engine.suspendedMachineryController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            })
+          }
+          return true
+        },
         getPrompt: () => ({
           action: 'clear_machinery',
           label: 'Move Fallen Machinery',
           shortLabel: 'Move',
         }),
-        onInteract: () => ({
-          handled: true,
-          action: 'clear_machinery',
-          clearAftermath: true,
-          emitSoundRange: 4.5,
-        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null
+          if (!ctx?.instant && engine?.suspendedMachineryController) {
+            const startRes = engine.suspendedMachineryController.tryStartClear(agent)
+            if (startRes?.handled) {
+              return startRes
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            }
+          }
+          return {
+            handled: true,
+            action: 'clear_machinery',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          }
+        },
       }
     }
     if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
@@ -2924,6 +3039,8 @@ export class HazardAgent {
       this.wallClearProgress = 1
     } else if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
       this.waterTankClearProgress = 1
+    } else if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+      this.machineryClearProgress = 1
     }
     if (this.mesh?.userData) {
       this.mesh.userData.isAftermathCleared = true
@@ -2931,6 +3048,8 @@ export class HazardAgent {
         this.mesh.userData.wallClearProgress = 1
       } else if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
         this.mesh.userData.waterTankClearProgress = 1
+      } else if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+        this.mesh.userData.machineryClearProgress = 1
       }
       updateHazardVisualState(this.mesh, this.state, 1)
     }
@@ -3821,6 +3940,14 @@ export class HazardAgent {
       if (this.mesh?.userData) {
         this.mesh.userData.waterTankClearProgress = 0
       }
+    }
+    if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+      this.machineryClearProgress = 0
+      if (this.mesh?.userData) {
+        this.mesh.userData.machineryClearProgress = 0
+        this.mesh.userData.machineryApproachDir = null
+      }
+      this._rebuildColliderEntries()
     }
     if (this._interactionHandler && typeof this._interactionHandler.onReset === 'function') {
       this._interactionHandler.onReset(this)

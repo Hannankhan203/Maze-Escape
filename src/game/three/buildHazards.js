@@ -10814,6 +10814,18 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
 
       if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
         const isCleared = Boolean(data.isAftermathCleared)
+        if (
+          !isCleared &&
+          Number.isFinite(data.machineryClearProgress) &&
+          data.machineryClearProgress > 1e-4
+        ) {
+          updateSuspendedMachineryClearVisuals(
+            hazardRoot,
+            data.machineryClearProgress,
+            data.machineryApproachDir || null
+          )
+          break
+        }
         machinePivotGroup.position.set(0, pivotY, 0)
         machinePivotGroup.rotation.set(0, 0, 0)
         machineBodyGroup.position.set(
@@ -11064,8 +11076,27 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         if (frontCableStub) frontCableStub.visible = false
 
         if (impactDebrisGroup) impactDebrisGroup.visible = false
-        if (impactDustGroup) impactDustGroup.visible = false
-        if (dustMat) dustMat.opacity = 0
+        if (impactDustGroup && impactDustMeshes && impactDustConfigs && dustMat) {
+          const showWarnDust = clamped > 0.04 && clamped < 0.96
+          impactDustGroup.visible = showWarnDust
+          dustMat.opacity = showWarnDust ? 0.24 * env : 0
+          if (showWarnDust) {
+            for (let i = 0; i < impactDustMeshes.length; i += 1) {
+              const dc = impactDustConfigs[i]
+              const puff = impactDustMeshes[i]
+              const t = (clamped * (1.25 + (i % 3) * 0.28) + i * 0.17) % 1
+              puff.position.set(
+                (dc.dx - fallenLocalX) * 0.45 + Math.sin(t * Math.PI * 2 + i) * 0.06,
+                Math.max(0.22, pivotY - 0.14 - t * 2.15),
+                (dc.dz - impactLocalZ) * 0.45 + t * 0.14
+              )
+              puff.scale.setScalar(dc.baseScale * (0.42 + t * 0.52))
+            }
+          }
+        } else {
+          if (impactDustGroup) impactDustGroup.visible = false
+          if (dustMat) dustMat.opacity = 0
+        }
 
         if (warnBoltGroup && warnBoltMeshes && warnBoltConfigs) {
           warnBoltGroup.visible = clamped > 0.02
@@ -11761,6 +11792,223 @@ export function updateWaterTankClearVisuals(root, clearProgress = 0, approachLoc
 }
 
 /**
+ * Shared two-stage skid-drag progression curve for `FALLING_SUSPENDED_MACHINERY`:
+ *  - [0.00 .. 0.44]: heavy break-free lateral skid/pivot drive (~52% travel)
+ *  - [0.44 .. 0.58]: grounded grip reposition pause before second shove
+ *  - [0.58 .. 0.84]: secondary wall-flush drive & final corner tuck (100% travel)
+ */
+export function computeSuspendedMachineryClearSlideU(clearProgress = 0) {
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
+  if (p <= 0) return 0
+  if (p < 0.44) {
+    const u1 = p / 0.44
+    return u1 * u1 * (3 - 2 * u1) * 0.52
+  }
+  if (p < 0.58) {
+    return 0.52
+  }
+  if (p < 0.84) {
+    const u2 = (p - 0.58) / 0.26
+    return 0.52 + 0.48 * (u2 * u2 * (3 - 2 * u2))
+  }
+  return 1
+}
+
+/**
+ * Staged physical movement of the fallen industrial motor/pump chassis and sheared
+ * bracket debris from their resting corridor footprint into flush wall/corner
+ * clearance (`clearedLocalX`, `clearedLocalZ`), keeping the skid grounded on the
+ * floor with subtle heavy-skid rocking and strictly inside corridor walls.
+ */
+export function updateSuspendedMachineryClearVisuals(
+  root,
+  clearProgress = 0,
+  approachLocalDir = null
+) {
+  const data = root?.userData
+  if (!data || data.hazardType !== HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) return
+
+  const {
+    pivotY = SUSPENDED_MACHINERY_CONSTANTS.pivotY,
+    fallenY = SUSPENDED_MACHINERY_CONSTANTS.fallenY,
+    sideSign = 1,
+    hasSideWall = false,
+    fallenLocalX: rawFallenX,
+    fallenLocalZ = SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ,
+    fallenRy: rawFallenRy,
+    clearedLocalX: rawClearedX,
+    clearedLocalZ: rawClearedZ,
+    clearedRy: rawClearedRy,
+    trolleyGroup,
+    rearCable,
+    frontCable,
+    rearCableStub,
+    frontCableStub,
+    machinePivotGroup,
+    machineBodyGroup,
+    warnBoltGroup,
+    impactDebrisGroup,
+    impactDebrisMeshes,
+    impactDebrisConfigs,
+    impactDustGroup,
+    impactDustMeshes,
+    impactDustConfigs,
+    dustMat,
+  } = data
+
+  if (!machinePivotGroup || !machineBodyGroup) return
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
+  data.machineryClearProgress = p
+  if (approachLocalDir) {
+    data.machineryApproachDir = approachLocalDir
+  }
+
+  const sSign = sideSign >= 0 ? 1 : -1
+  const fallenLocalY = fallenY - pivotY
+  const fallenX = Number.isFinite(rawFallenX)
+    ? rawFallenX
+    : sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX
+  const fallenZ = fallenLocalZ
+  const fallenRy = Number.isFinite(rawFallenRy)
+    ? rawFallenRy
+    : sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenRy
+  const clearedX = Number.isFinite(rawClearedX)
+    ? rawClearedX
+    : sSign *
+      (hasSideWall
+        ? SUSPENDED_MACHINERY_CONSTANTS.clearedLocalX
+        : SUSPENDED_MACHINERY_CONSTANTS.clearedOpenLocalX)
+  const clearedZ = Number.isFinite(rawClearedZ)
+    ? rawClearedZ
+    : hasSideWall
+      ? SUSPENDED_MACHINERY_CONSTANTS.clearedLocalZ
+      : SUSPENDED_MACHINERY_CONSTANTS.clearedOpenLocalZ
+  const clearedRy = Number.isFinite(rawClearedRy)
+    ? rawClearedRy
+    : sSign * SUSPENDED_MACHINERY_CONSTANTS.clearedRy
+
+  const slideU = computeSuspendedMachineryClearSlideU(p)
+  let skidRockRz = 0
+  let skidPitchRx = 0
+  if (p > 0 && p < 0.44) {
+    const u1 = p / 0.44
+    const bell1 = Math.sin(u1 * Math.PI)
+    skidRockRz = -sSign * bell1 * 0.085
+    skidPitchRx = bell1 * 0.042
+  } else if (p >= 0.58 && p < 0.84) {
+    const u2 = (p - 0.58) / 0.26
+    const bell2 = Math.sin(u2 * Math.PI)
+    skidRockRz = -sSign * bell2 * 0.062
+    skidPitchRx = bell2 * 0.03
+  }
+
+  const curRx = Math.PI * 0.5 + skidPitchRx
+  const curRy = fallenRy + (clearedRy - fallenRy) * slideU
+  const curRz = skidRockRz
+
+  // Compute exact floor-preserving vertical offset when skid tilts slightly on push
+  _slabEuler.set(curRx, curRy, curRz, 'YXZ')
+  _slabRotMat.makeRotationFromEuler(_slabEuler)
+  const m = _slabRotMat.elements
+  const minCenterY =
+    Math.abs(m[1]) * 0.46 +
+    Math.abs(m[5]) * 0.3 +
+    Math.abs(m[9]) * 0.33 -
+    m[5] * 0.035 +
+    0.008
+  const curY = Math.max(minCenterY - pivotY, fallenLocalY)
+
+  machinePivotGroup.position.set(0, pivotY, 0)
+  machinePivotGroup.rotation.set(0, 0, 0)
+  machineBodyGroup.position.set(
+    fallenX + (clearedX - fallenX) * slideU,
+    curY,
+    fallenZ + (clearedZ - fallenZ) * slideU
+  )
+  machineBodyGroup.rotation.set(curRx, curRy, curRz)
+
+  const settledTrolleyZ = 0.06
+  if (trolleyGroup) {
+    trolleyGroup.position.set(0, pivotY, settledTrolleyZ)
+    trolleyGroup.rotation.set(0.08, 0, -sSign * 0.06)
+  }
+  if (rearCable) {
+    rearCable.position.set(0, pivotY - 0.12, settledTrolleyZ - 0.22)
+    rearCable.rotation.set(-0.22, 0, 0.14)
+    rearCable.scale.set(1, 0.22, 1)
+  }
+  if (frontCable) {
+    frontCable.position.set(0, pivotY - 0.12, settledTrolleyZ + 0.22)
+    frontCable.rotation.set(0.18, 0, -0.1)
+    frontCable.scale.set(1, 0.2, 1)
+  }
+  if (rearCableStub) {
+    rearCableStub.visible = true
+    rearCableStub.rotation.set(0.55, 0, -sSign * 0.25)
+    rearCableStub.scale.set(1, 0.11, 1)
+  }
+  if (frontCableStub) {
+    frontCableStub.visible = true
+    frontCableStub.rotation.set(-0.48, 0, sSign * 0.22)
+    frontCableStub.scale.set(1, 0.12, 1)
+  }
+  if (warnBoltGroup) warnBoltGroup.visible = false
+
+  // Subtle floor-drag dust puff while heavy industrial skid slides toward wall
+  if (impactDustGroup && impactDustMeshes && impactDustConfigs && dustMat) {
+    const showDragDust = p > 0.04 && p < 0.84
+    impactDustGroup.visible = showDragDust
+    if (showDragDust) {
+      const dragEnv = Math.sin(((p - 0.04) / 0.8) * Math.PI)
+      dustMat.opacity = 0.18 * Math.max(0, dragEnv)
+      const curMachX = machineBodyGroup.position.x
+      const curMachZ = machineBodyGroup.position.z
+      for (let i = 0; i < impactDustMeshes.length; i += 1) {
+        const dc = impactDustConfigs[i]
+        const puff = impactDustMeshes[i]
+        const spread = 0.35 + dragEnv * 0.45
+        puff.position.set(
+          curMachX + ((dc.dx - fallenX) * 0.42) * spread,
+          0.08 + dc.riseY * 0.32 * dragEnv,
+          curMachZ + ((dc.dz - fallenZ) * 0.42) * spread
+        )
+        puff.scale.setScalar(dc.baseScale * (0.38 + dragEnv * 0.55))
+      }
+    } else {
+      dustMat.opacity = 0
+    }
+  }
+
+  // Staggered sheared-bracket & casting debris sweep into cleared wall pocket
+  if (impactDebrisGroup && impactDebrisMeshes && impactDebrisConfigs) {
+    impactDebrisGroup.visible = true
+    for (let i = 0; i < impactDebrisMeshes.length; i += 1) {
+      const dc = impactDebrisConfigs[i]
+      const frag = impactDebrisMeshes[i]
+      const winStart = 0.72 + (i / Math.max(1, impactDebrisMeshes.length)) * 0.12
+      const winEnd = Math.min(1, winStart + 0.16)
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart)
+      const s = rawU * rawU * (3 - 2 * rawU)
+      const arcY = Math.sin(rawU * Math.PI) * 0.05
+      frag.position.set(
+        dc.endX + (dc.clearX - dc.endX) * s,
+        0.028 + arcY,
+        dc.endZ + (dc.clearZ - dc.endZ) * s
+      )
+      frag.rotation.set(0.18 + Math.sin(rawU * Math.PI) * 0.22, dc.rotY + s * 0.35, 0.12)
+    }
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'disabled:cleared' : 'clearing'
+}
+
+/**
  * Safely disposes instance-owned hazard geometries and materials without destroying shared pools.
  */
 export function disposeHazardMesh(root) {
@@ -11925,6 +12173,8 @@ export function disposeHazardMesh(root) {
     root.userData.leakMat = null
     root.userData.surgeMat = null
     root.userData.puddleMat = null
+    root.userData.machineryClearProgress = null
+    root.userData.machineryApproachDir = null
     root.userData.machineryMountGroup = null
     root.userData.gantryGroup = null
     root.userData.ceilingHangerGroup = null

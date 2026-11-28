@@ -376,6 +376,17 @@ export function createViewportPointerController({
         dispatchPrimaryAction(clickNdc)
         return
       }
+      const suspendedMachineryCtrl = engine?.getSuspendedMachineryController?.()
+      if (
+        suspendedMachineryCtrl &&
+        !suspendedMachineryCtrl.isActive?.() &&
+        suspendedMachineryCtrl.canQuickStart?.(clickNdc)
+      ) {
+        clearDragState({ releaseCapture: true })
+        handledPrimaryOnDown = true
+        dispatchPrimaryAction(clickNdc)
+        return
+      }
     }
 
     handledPrimaryOnDown = false
