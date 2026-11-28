@@ -1539,14 +1539,14 @@ console.log('Test 23: Wall Collapse Deterministic Placement, Wall Attachment & B
       assert(data.slabMeshes.length === 4, `Wall collapse builds 4 fractured masonry slabs (got ${data.slabMeshes.length})`)
       assert(data.crackGroup && data.crackGroup.children.length >= 4, 'Wall collapse includes visible structural crack network')
       assert(data.warningChunks.length <= 6 && data.warningChunks.length >= 4, `Bounded warning chips (got ${data.warningChunks.length})`)
-      assert(data.wallRubbleMeshes.length <= 8 && data.wallRubbleMeshes.length >= 4, `Bounded rubble chunks (got ${data.wallRubbleMeshes.length})`)
-      assert(data.wallDustMeshes.length <= 6 && data.wallDustMeshes.length >= 4, `Bounded dust puffs (got ${data.wallDustMeshes.length})`)
-      // Check rubble apron remains controlled within ~1.06m of the wall face (leaving ~2.9m corridor open)
+      assert(data.wallRubbleMeshes.length <= 24 && data.wallRubbleMeshes.length >= 16, `Bounded expanded rubble chunks (got ${data.wallRubbleMeshes.length})`)
+      assert(data.wallDustMeshes.length <= 8 && data.wallDustMeshes.length >= 4, `Bounded dust puffs (got ${data.wallDustMeshes.length})`)
+      // Check rubble expands substantially forward into corridor (<= 2.2m from wall face, leaving >= 1.8m lane open)
       for (const rc of data.wallRubbleConfigs) {
         const distFromWallFace = rc.endZ - (-CELL_SIZE / 2)
         assert(
-          distFromWallFace >= 0.2 && distFromWallFace <= 1.2,
-          `Rubble settles in controlled apron near wall face (got ${distFromWallFace.toFixed(2)}m)`
+          distFromWallFace >= 0.2 && distFromWallFace <= 2.2,
+          `Rubble settles within expanded wall-collapse footprint (got ${distFromWallFace.toFixed(2)}m)`
         )
       }
       agent.dispose()
@@ -6860,9 +6860,9 @@ console.log('Test 50: Refined Wall Collapse Concealment, Safe Decoys, C0 Physics
       assert(
         partBox.min.y >= -0.005 &&
           partBox.min.z >= wallZ - 0.005 &&
-          partBox.max.z <= wallZ + 1.25 &&
-          partBox.min.x >= -1.25 &&
-          partBox.max.x <= 1.25,
+          partBox.max.z <= wallZ + 2.22 &&
+          partBox.min.x >= -1.65 &&
+          partBox.max.x <= 1.65,
         `ACTIVE slab ${i} at p=${p.toFixed(2)} stays grounded/in-bounds (y>=${partBox.min.y.toFixed(3)}, z=${partBox.min.z.toFixed(3)}..${partBox.max.z.toFixed(3)})`
       )
     }
@@ -6871,9 +6871,9 @@ console.log('Test 50: Refined Wall Collapse Concealment, Safe Decoys, C0 Physics
       assert(
         partBox.min.y >= -0.005 &&
           partBox.min.z >= wallZ - 0.005 &&
-          partBox.max.z <= wallZ + 1.2 &&
-          partBox.min.x >= -1.25 &&
-          partBox.max.x <= 1.25,
+          partBox.max.z <= wallZ + 2.22 &&
+          partBox.min.x >= -1.65 &&
+          partBox.max.x <= 1.65,
         `ACTIVE rubble ${r} at p=${p.toFixed(2)} never penetrates floor or wall (minY=${partBox.min.y.toFixed(3)}, minZ=${partBox.min.z.toFixed(3)})`
       )
     }
@@ -6924,7 +6924,7 @@ console.log('Test 50: Refined Wall Collapse Concealment, Safe Decoys, C0 Physics
       z: oCell.z - lx * Math.sin(yaw) + lz * Math.cos(yaw),
     })
     const inPos = toWorld(0, -1.4)
-    const latSafePos = toWorld(1.5, -1.4) // lateral > dangerHalfW (1.14m)
+    const latSafePos = toWorld(1.82, -1.4) // lateral > dangerHalfW (1.66m)
     const oppSafePos = toWorld(0, 0.8) // opposite side of same corridor cell
 
     assert(oAgent._isPointInWallCollapseArea(inPos.x, inPos.z), `${wallSide} in-zone check positive`)
@@ -9226,8 +9226,8 @@ console.log('Test 56: Side-Wall Camouflage Parity, Side-Wall Preference, Left/Ri
   const nsToNorth = gridToWorld(2, 3, nsMaze56)
 
   for (const [sideLabel, wallSide, wallCol, rubbleSideSign, safeLaneOffsetX, blockedLaneOffsetX] of [
-    ['left-side', 'west', 2, -1, +0.95, -1.6],
-    ['right-side', 'east', 4, +1, -0.95, +1.6],
+    ['left-side', 'west', 2, -1, +1.10, -1.6],
+    ['right-side', 'east', 4, +1, -1.10, +1.6],
   ]) {
     const sideEng = createHeadlessEngine({ enemies: { autoSpawn: false } })
     sideEng.setMaze(nsMaze56)
@@ -9265,40 +9265,52 @@ console.log('Test 56: Side-Wall Camouflage Parity, Side-Wall Preference, Left/Ri
 
     const sideColId = `${sideHaz.id}:aftermath-rubble`
     const sideCol = getDynamicCollider(sideEng._propCollisionIndex, sideColId)
-    assert(sideCol?.enabled === true, `${sideLabel} aftermath-rubble OBB is enabled`)
+    const sideCols = sideHaz
+      .getColliderSpecs()
+      .map((s) => getDynamicCollider(sideEng._propCollisionIndex, s.id))
+    assert(sideCols.length === 3 && sideCols.every((c) => c?.enabled === true), `${sideLabel} all 3 aftermath OBBs enabled`)
 
-    // Verify all fallen slabs & rubble chunks spread strictly from hazard wall toward center & stay inside OBB
+    // Verify all fallen slabs & rubble chunks spread convincingly past corridor centerline & stay inside 3-OBB union
     const sideMesh = sideHaz.getMesh()
     sideMesh.updateMatrixWorld(true)
     const worldBox56 = new THREE.Box3()
-    const obbMinX = sideCol.minX - 0.08
-    const obbMaxX = sideCol.maxX + 0.08
-    const obbMinZ = sideCol.minZ - 0.08
-    const obbMaxZ = sideCol.maxZ + 0.08
+    const obbMinX = Math.min(...sideCols.map((c) => c.minX)) - 0.08
+    const obbMaxX = Math.max(...sideCols.map((c) => c.maxX)) + 0.08
+    const obbMinZ = Math.min(...sideCols.map((c) => c.minZ)) - 0.08
+    const obbMaxZ = Math.max(...sideCols.map((c) => c.maxZ)) + 0.08
+    let reachMaxX = -Infinity
+    let reachMinX = Infinity
 
     for (const partList of [sideMesh.userData.slabMeshes, sideMesh.userData.wallRubbleMeshes]) {
       for (let i = 0; i < partList.length; i += 1) {
         worldBox56.setFromObject(partList[i])
+        if (worldBox56.max.x > reachMaxX) reachMaxX = worldBox56.max.x
+        if (worldBox56.min.x < reachMinX) reachMinX = worldBox56.min.x
         assert(worldBox56.min.y >= -0.005, `${sideLabel} debris piece ${i} rests on floor without clipping`)
         assert(
           worldBox56.min.x >= obbMinX &&
             worldBox56.max.x <= obbMaxX &&
             worldBox56.min.z >= obbMinZ &&
             worldBox56.max.z <= obbMaxZ,
-          `${sideLabel} debris piece ${i} aligns cleanly inside aftermath-rubble OBB`
+          `${sideLabel} debris piece ${i} aligns cleanly inside aftermath-rubble OBB cluster`
         )
         if (rubbleSideSign < 0) {
           assert(
-            worldBox56.max.x <= nsCenter56.x - 0.72,
-            `${sideLabel} rubble stays on left side leaving right lane clear (maxX=${worldBox56.max.x.toFixed(3)})`
+            worldBox56.max.x <= nsCenter56.x + 0.24,
+            `${sideLabel} rubble keeps opposite right lane navigable (maxX=${worldBox56.max.x.toFixed(3)})`
           )
         } else {
           assert(
-            worldBox56.min.x >= nsCenter56.x + 0.72,
-            `${sideLabel} rubble stays on right side leaving left lane clear (minX=${worldBox56.min.x.toFixed(3)})`
+            worldBox56.min.x >= nsCenter56.x - 0.24,
+            `${sideLabel} rubble keeps opposite left lane navigable (minX=${worldBox56.min.x.toFixed(3)})`
           )
         }
       }
+    }
+    if (rubbleSideSign < 0) {
+      assert(reachMaxX >= nsCenter56.x + 0.1, `${sideLabel} expanded debris projects past corridor centerline (maxX=${reachMaxX.toFixed(3)})`)
+    } else {
+      assert(reachMinX <= nsCenter56.x - 0.1, `${sideLabel} expanded debris projects past corridor centerline (minX=${reachMinX.toFixed(3)})`)
     }
 
     // Opposite lane outside damage zone & physically passable BEFORE clearing; hazard-side lane blocked

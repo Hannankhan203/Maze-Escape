@@ -821,11 +821,23 @@ export function validateHazardColliderPlacement(maze, colliderSpec, options = {}
 
   // Determine required navigable clearance based on corridor topology
   let effectiveClearance = Math.max(clearanceX, clearanceZ)
-  if ((openN || openS) && !openE && !openW) {
-    // Pure N-S corridor or N/S dead-end: player must pass along X
+  if (openCount === 1) {
+    // Dead-end: player enters/exits through the single open edge, so either sufficient
+    // open-exit margin (e.g. obstacle against the dead-end cap) or lateral clearance suffices.
+    const openExitGap = openN
+      ? gapNorth
+      : openS
+        ? gapSouth
+        : openW
+          ? gapWest
+          : gapEast
+    const sideAxisClearance = openN || openS ? clearanceX : clearanceZ
+    effectiveClearance = Math.max(openExitGap, sideAxisClearance)
+  } else if ((openN || openS) && !openE && !openW) {
+    // Pure N-S corridor: player must pass along X
     effectiveClearance = clearanceX
   } else if ((openE || openW) && !openN && !openS) {
-    // Pure E-W corridor or E/W dead-end: player must pass along Z
+    // Pure E-W corridor: player must pass along Z
     effectiveClearance = clearanceZ
   } else if (openCount === 2) {
     // L-corner (one N/S exit + one E/W exit): player can turn cleanly via the open-side

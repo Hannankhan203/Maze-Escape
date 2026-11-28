@@ -25,3 +25,47 @@ export const STANDARD_HAZARD_TYPES = Object.freeze([
 ])
 
 export const STANDARD_HAZARD_COUNT = STANDARD_HAZARD_TYPES.length
+
+export const WALL_COLLAPSE_CONSTANTS = Object.freeze({
+  sectionHalfWidth: 1.02,
+  sectionHeight: 2.38,
+  slabWidth: 0.94,
+  slabHeight: 1.04,
+  slabThickness: 0.044,
+  impactLocalZ: -0.92,
+  impactLocalY: 0.95,
+  dangerHalfW: 1.66,
+  dangerMinLocalZ: -2.04,
+  dangerMaxLocalZ: 0.24,
+  aftermathLocalZ: -1.24,
+  aftermathHalfW: 1.64,
+  aftermathHalfD: 0.76,
+  aftermathClusters: Object.freeze([
+    Object.freeze({
+      idSuffix: 'aftermath-rubble',
+      localX: 0,
+      localZ: -1.24,
+      halfW: 1.64,
+      halfD: 0.76,
+      yawOffset: 0,
+    }),
+    Object.freeze({
+      idSuffix: 'aftermath-rubble-front-left',
+      localX: -0.58,
+      localZ: -0.22,
+      halfW: 0.9,
+      halfD: 0.44,
+      yawOffset: 0,
+    }),
+    Object.freeze({
+      idSuffix: 'aftermath-rubble-front-right',
+      localX: 0.58,
+      localZ: -0.22,
+      halfW: 0.92,
+      halfD: 0.44,
+      yawOffset: 0,
+    }),
+  ]),
+  decoyLayerName: 'maze-wall-collapse-decoys',
+})
+

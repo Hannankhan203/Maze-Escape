@@ -2590,20 +2590,25 @@ export class HazardAgent {
       ]
     }
     if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
-      return [
-        {
-          id: `${this.id}:aftermath-rubble`,
-          phase: 'aftermath',
-          activateProgress: 0.48,
-          kind: 'obb',
-          localX: 0,
-          localZ: WALL_COLLAPSE_CONSTANTS.aftermathLocalZ,
-          halfW: this.aftermathHalfW ?? WALL_COLLAPSE_CONSTANTS.aftermathHalfW,
-          halfD: this.aftermathHalfD ?? WALL_COLLAPSE_CONSTANTS.aftermathHalfD,
-          baseYaw: this.wallYaw,
-          yawOffset: 0,
-        },
-      ]
+      const clusters = WALL_COLLAPSE_CONSTANTS.aftermathClusters
+      return clusters.map((cluster, idx) => ({
+        id: `${this.id}:${cluster.idSuffix}`,
+        phase: 'aftermath',
+        activateProgress: 0.48,
+        kind: 'obb',
+        localX: cluster.localX,
+        localZ: cluster.localZ,
+        halfW:
+          idx === 0 && Number.isFinite(this.aftermathHalfW)
+            ? this.aftermathHalfW
+            : cluster.halfW,
+        halfD:
+          idx === 0 && Number.isFinite(this.aftermathHalfD)
+            ? this.aftermathHalfD
+            : cluster.halfD,
+        baseYaw: this.wallYaw,
+        yawOffset: cluster.yawOffset || 0,
+      }))
     }
     if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
       return [
@@ -3043,6 +3048,56 @@ export class HazardAgent {
       const maxZ = fz + fhd - 0.25
       const clampedX = minX <= maxX ? Math.max(minX, Math.min(maxX, localX)) : this.lateralOffset || 0
       const clampedZ = minZ <= maxZ ? Math.max(minZ, Math.min(maxZ, localZ)) : fz
+      const ptX = base.x + clampedX * cosY + clampedZ * sinY
+      const ptZ = base.z - clampedX * sinY + clampedZ * cosY
+      const edgeDist = Math.hypot(playerWorldPos.x - ptX, playerWorldPos.z - ptZ)
+      if (
+        edgeDist <= range &&
+        this._hasInteractionLineOfSight(playerWorldPos, ptX, ptZ, propColliders)
+      ) {
+        target.x = ptX
+        target.y = this.dangerWorldPos.y || 0
+        target.z = ptZ
+        target.dist = edgeDist
+        return target
+      }
+      return null
+    }
+
+    // Expanded Wall Collapse aftermath spans wide & deep into corridor: prefer center anchor when
+    // already inside range, and fall back to a central interior core band so players standing
+    // beside the leading edges or flanks can trigger Clear Fallen Masonry while preserving wall LOS
+    // and out-of-range cutoffs.
+    if (this.type === HAZARD_TYPES.WALL_COLLAPSE && this.dangerWorldPos) {
+      const dxC = playerWorldPos.x - this.dangerWorldPos.x
+      const dzC = playerWorldPos.z - this.dangerWorldPos.z
+      const centerDist = Math.hypot(dxC, dzC)
+      if (
+        centerDist <= range &&
+        this._hasInteractionLineOfSight(
+          playerWorldPos,
+          this.dangerWorldPos.x,
+          this.dangerWorldPos.z,
+          propColliders
+        )
+      ) {
+        target.x = this.dangerWorldPos.x
+        target.y = this.dangerWorldPos.y || 0
+        target.z = this.dangerWorldPos.z
+        target.dist = centerDist
+        return target
+      }
+      const base = this.cellWorldPos || this.dangerWorldPos
+      const yaw = Number.isFinite(this.wallYaw) ? this.wallYaw : 0
+      const cosY = Math.cos(yaw)
+      const sinY = Math.sin(yaw)
+      const dx = playerWorldPos.x - base.x
+      const dz = playerWorldPos.z - base.z
+      const localX = dx * cosY - dz * sinY
+      const localZ = dx * sinY + dz * cosY
+      void localX
+      const clampedX = 0
+      const clampedZ = Math.max(-1.24, Math.min(-0.2, localZ))
       const ptX = base.x + clampedX * cosY + clampedZ * sinY
       const ptZ = base.z - clampedX * sinY + clampedZ * cosY
       const edgeDist = Math.hypot(playerWorldPos.x - ptX, playerWorldPos.z - ptZ)

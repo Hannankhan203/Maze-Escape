@@ -6,6 +6,7 @@ import {
   HAZARD_TYPES,
   STANDARD_HAZARD_COUNT,
   STANDARD_HAZARD_TYPES,
+  WALL_COLLAPSE_CONSTANTS,
 } from './hazardTypes.js'
 import {
   normalizeLevel,
@@ -14,7 +15,12 @@ import {
 import { findHidingSpotConflictForHazard } from './placementCoexistence.js'
 import { sortCandidatesByPreference } from './placementPreferences.js'
 
-export { HAZARD_TYPES, STANDARD_HAZARD_COUNT, STANDARD_HAZARD_TYPES }
+export {
+  HAZARD_TYPES,
+  STANDARD_HAZARD_COUNT,
+  STANDARD_HAZARD_TYPES,
+  WALL_COLLAPSE_CONSTANTS,
+}
 
 const WALL_MOUNT_DIRECTIONS = [
   { side: 'north', dr: -1, dc: 0, yaw: 0 },
@@ -574,23 +580,6 @@ export function resolveFloorGrateCutouts(maze, options = {}) {
     }
   }
   return cutouts
-}
-
-export const WALL_COLLAPSE_CONSTANTS = {
-  sectionHalfWidth: 1.02,
-  sectionHeight: 2.38,
-  slabWidth: 0.94,
-  slabHeight: 1.04,
-  slabThickness: 0.044,
-  impactLocalZ: -1.32,
-  impactLocalY: 0.95,
-  dangerHalfW: 1.14,
-  dangerMinLocalZ: -2.04,
-  dangerMaxLocalZ: -0.76,
-  aftermathLocalZ: -1.42,
-  aftermathHalfW: 1.08,
-  aftermathHalfD: 0.58,
-  decoyLayerName: 'maze-wall-collapse-decoys',
 }
 
 /**

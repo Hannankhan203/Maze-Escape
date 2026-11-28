@@ -960,6 +960,33 @@ function getWallCollapseSharedAssets(qualityPreset = 'high') {
   const rubbleBlockGeo = getPooledGeometry('wall_collapse:rubbleBlock', () =>
     createFracturedConcreteGeometry(709, 0.65)
   )
+  const brokenMasonryGeo = getPooledGeometry('wall_collapse:brokenMasonry', () =>
+    createFracturedConcreteGeometry(719, 0.78)
+  )
+  const rebarShardGeo = getPooledGeometry('wall_collapse:rebarShard', () => {
+    const geo = mergeGrateBoxSpecs([
+      { x: -0.18, y: 0.0, z: 0.0, sx: 0.64, sy: 0.04, sz: 0.04 },
+      { x: 0.26, y: 0.015, z: 0.12, sx: 0.44, sy: 0.036, sz: 0.036 },
+      { x: 0.02, y: -0.01, z: -0.12, sx: 0.036, sy: 0.036, sz: 0.28 },
+    ])
+    geo.computeBoundingBox()
+    const bb = geo.boundingBox
+    if (bb) {
+      const cx = (bb.min.x + bb.max.x) * 0.5
+      const cy = (bb.min.y + bb.max.y) * 0.5
+      const cz = (bb.min.z + bb.max.z) * 0.5
+      geo.translate(-cx, -cy, -cz)
+      geo.scale(
+        1 / Math.max(1e-4, bb.max.x - bb.min.x),
+        1 / Math.max(1e-4, bb.max.y - bb.min.y),
+        1 / Math.max(1e-4, bb.max.z - bb.min.z)
+      )
+    }
+    geo.computeVertexNormals()
+    geo.computeBoundingBox()
+    geo.computeBoundingSphere()
+    return geo
+  })
   const dustGeo = getPooledGeometry(
     'wall_collapse:dust',
     () => new THREE.SphereGeometry(0.32, 7, 7)
@@ -982,6 +1009,8 @@ function getWallCollapseSharedAssets(qualityPreset = 'high') {
     crackGeo,
     warnChipGeo,
     rubbleBlockGeo,
+    brokenMasonryGeo,
+    rebarShardGeo,
     dustGeo,
   }
 }
@@ -6734,15 +6763,15 @@ export function buildHazardMesh(hazardData = {}) {
           detachDelay: 0.0,
           tImpact: 0.58,
           tSettle: 0.86,
-          bounceH: 0.032,
-          impactX: -0.52,
-          impactZ: wallZ + 0.6,
-          endX: -0.54,
-          baseStackY: 0.058,
-          endZ: wallZ + 0.64,
-          endRx: 1.46,
-          endRy: 0.18,
-          endRz: -0.15,
+          bounceH: 0.036,
+          impactX: -0.84,
+          impactZ: wallZ + 1.18,
+          endX: -0.9,
+          baseStackY: 0.092,
+          endZ: wallZ + 1.28,
+          endRx: 1.42,
+          endRy: 0.24,
+          endRz: -0.18,
           clearedX: -0.58,
           clearedZ: wallZ + 0.21,
           clearedRx: 0.08,
@@ -6756,15 +6785,15 @@ export function buildHazardMesh(hazardData = {}) {
           detachDelay: 0.04,
           tImpact: 0.6,
           tSettle: 0.88,
-          bounceH: 0.03,
-          impactX: 0.54,
-          impactZ: wallZ + 0.59,
-          endX: 0.56,
-          baseStackY: 0.048,
-          endZ: wallZ + 0.62,
-          endRx: 1.49,
-          endRy: -0.22,
-          endRz: 0.16,
+          bounceH: 0.034,
+          impactX: 0.36,
+          impactZ: wallZ + 1.54,
+          endX: 0.42,
+          baseStackY: 0.062,
+          endZ: wallZ + 1.62,
+          endRx: 1.5,
+          endRy: -0.16,
+          endRz: 0.14,
           clearedX: 0.58,
           clearedZ: wallZ + 0.21,
           clearedRx: 0.08,
@@ -6778,15 +6807,15 @@ export function buildHazardMesh(hazardData = {}) {
           detachDelay: 0.07,
           tImpact: 0.52,
           tSettle: 0.8,
-          bounceH: 0.02,
-          impactX: -0.42,
-          impactZ: wallZ + 0.53,
-          endX: -0.44,
-          baseStackY: 0.005,
-          endZ: wallZ + 0.56,
+          bounceH: 0.022,
+          impactX: -0.34,
+          impactZ: wallZ + 1.48,
+          endX: -0.38,
+          baseStackY: 0.012,
+          endZ: wallZ + 1.56,
           endRx: 1.54,
           endRy: -0.12,
-          endRz: 0.1,
+          endRz: 0.09,
           clearedX: -0.52,
           clearedZ: wallZ + 0.07,
           clearedRx: 0.05,
@@ -6800,15 +6829,15 @@ export function buildHazardMesh(hazardData = {}) {
           detachDelay: 0.06,
           tImpact: 0.54,
           tSettle: 0.82,
-          bounceH: 0.022,
-          impactX: 0.44,
-          impactZ: wallZ + 0.55,
-          endX: 0.46,
-          baseStackY: 0.005,
-          endZ: wallZ + 0.58,
-          endRx: 1.52,
-          endRy: 0.14,
-          endRz: -0.12,
+          bounceH: 0.024,
+          impactX: 0.94,
+          impactZ: wallZ + 0.82,
+          endX: 1.0,
+          baseStackY: 0.016,
+          endZ: wallZ + 0.88,
+          endRx: 1.48,
+          endRy: 0.26,
+          endRz: -0.14,
           clearedX: 0.52,
           clearedZ: wallZ + 0.07,
           clearedRx: 0.05,
@@ -6927,94 +6956,123 @@ export function buildHazardMesh(hazardData = {}) {
       }
       wallMountGroup.add(warningGroup)
 
-      // 6. Bounded fractured concrete rubble chunks (8 blocks settling cleanly inside corridor apron)
+      // 6. Bounded multi-tier fractured masonry wall sections, concrete rubble & torn rebar (22 pieces across expanded corridor footprint)
       const wallRubbleGroup = new THREE.Group()
       wallRubbleGroup.name = 'hazard-wall-rubble'
       wallRubbleGroup.visible = false
       const wallRubbleMeshes = []
       const wallRubbleConfigs = []
-      const MAX_WALL_RUBBLE = 8
-      for (let i = 0; i < MAX_WALL_RUBBLE; i += 1) {
-        const lane = -0.94 + (i / (MAX_WALL_RUBBLE - 1)) * 1.88
-        const reach = 0.28 + (i % 4) * 0.22 // Settled within 0.28..0.94m of wall face
-        const scaleX = 0.24 + (i % 3) * 0.04
-        const scaleY = 0.13 + (i % 2) * 0.03
-        const scaleZ = 0.17 + (i % 3) * 0.022
-        const endRx = 0.14 + (i % 3) * 0.06
-        const endRy = 0.4 + i * 0.75
-        const endRz = (i % 2 === 0 ? 1 : -1) * 0.12
+      const wallRubbleSpecs = [
+        // Tier A: 6 heavy fractured wall-section & lintel blocks spanning full wall bay and mid-tile
+        { kind: 'masonry', endX: -1.26, endZ: wallZ + 0.52, scaleX: 0.62, scaleY: 0.22, scaleZ: 0.50, endRx: 0.14, endRy: 0.34, endRz: -0.15, clearedX: -1.24, arcH: 0.24 },
+        { kind: 'masonry', endX: -0.66, endZ: wallZ + 0.58, scaleX: 0.70, scaleY: 0.22, scaleZ: 0.54, endRx: 0.16, endRy: -0.28, endRz: 0.12, clearedX: -0.56, arcH: 0.28 },
+        { kind: 'masonry', endX: 0.04, endZ: wallZ + 0.48, scaleX: 0.74, scaleY: 0.22, scaleZ: 0.52, endRx: 0.12, endRy: 0.22, endRz: 0.08, clearedX: 0.02, arcH: 0.26 },
+        { kind: 'masonry', endX: 0.72, endZ: wallZ + 0.56, scaleX: 0.68, scaleY: 0.22, scaleZ: 0.52, endRx: 0.16, endRy: 0.42, endRz: -0.12, clearedX: 0.62, arcH: 0.28 },
+        { kind: 'masonry', endX: 1.26, endZ: wallZ + 0.50, scaleX: 0.58, scaleY: 0.21, scaleZ: 0.48, endRx: 0.15, endRy: -0.36, endRz: 0.14, clearedX: 1.24, arcH: 0.24 },
+        { kind: 'masonry', endX: -0.54, endZ: wallZ + 1.64, scaleX: 0.64, scaleY: 0.20, scaleZ: 0.44, endRx: 0.09, endRy: -0.18, endRz: 0.07, clearedX: -0.92, arcH: 0.34 },
+        // Tier B: 12 medium angular concrete blocks & forward leading-edge chunks reaching past centerline
+        { kind: 'rubble', endX: -1.34, endZ: wallZ + 1.08, scaleX: 0.42, scaleY: 0.18, scaleZ: 0.36, endRx: 0.16, endRy: 0.65, endRz: -0.14, clearedX: -1.34, arcH: 0.3 },
+        { kind: 'rubble', endX: -1.00, endZ: wallZ + 1.76, scaleX: 0.40, scaleY: 0.17, scaleZ: 0.34, endRx: 0.12, endRy: 0.38, endRz: 0.10, clearedX: -1.06, arcH: 0.38 },
+        { kind: 'rubble', endX: -0.52, endZ: wallZ + 2.01, scaleX: 0.36, scaleY: 0.16, scaleZ: 0.28, endRx: 0.10, endRy: -0.42, endRz: -0.08, clearedX: -0.78, arcH: 0.42 },
+        { kind: 'rubble', endX: 0.02, endZ: wallZ + 1.98, scaleX: 0.40, scaleY: 0.17, scaleZ: 0.30, endRx: 0.14, endRy: 0.52, endRz: 0.09, clearedX: -0.32, arcH: 0.44 },
+        { kind: 'rubble', endX: 0.58, endZ: wallZ + 2.00, scaleX: 0.38, scaleY: 0.16, scaleZ: 0.28, endRx: 0.12, endRy: 0.28, endRz: -0.10, clearedX: 0.32, arcH: 0.42 },
+        { kind: 'rubble', endX: 1.02, endZ: wallZ + 1.72, scaleX: 0.40, scaleY: 0.17, scaleZ: 0.34, endRx: 0.15, endRy: -0.50, endRz: 0.12, clearedX: 0.88, arcH: 0.38 },
+        { kind: 'rubble', endX: 1.36, endZ: wallZ + 1.16, scaleX: 0.42, scaleY: 0.18, scaleZ: 0.36, endRx: 0.18, endRy: -0.60, endRz: 0.11, clearedX: 1.36, arcH: 0.3 },
+        { kind: 'rubble', endX: -0.92, endZ: wallZ + 1.38, scaleX: 0.44, scaleY: 0.19, scaleZ: 0.36, endRx: 0.18, endRy: 1.10, endRz: -0.12, clearedX: -0.68, arcH: 0.34 },
+        { kind: 'rubble', endX: -0.06, endZ: wallZ + 1.12, scaleX: 0.46, scaleY: 0.20, scaleZ: 0.38, endRx: 0.14, endRy: -0.75, endRz: 0.10, clearedX: 0.06, arcH: 0.32 },
+        { kind: 'rubble', endX: 0.84, endZ: wallZ + 1.34, scaleX: 0.44, scaleY: 0.19, scaleZ: 0.36, endRx: 0.16, endRy: 0.88, endRz: -0.14, clearedX: 0.72, arcH: 0.34 },
+        { kind: 'rubble', endX: -1.22, endZ: wallZ + 1.54, scaleX: 0.28, scaleY: 0.14, scaleZ: 0.24, endRx: 0.18, endRy: 0.86, endRz: 0.14, clearedX: -1.16, arcH: 0.36 },
+        { kind: 'rubble', endX: 1.22, endZ: wallZ + 1.52, scaleX: 0.28, scaleY: 0.14, scaleZ: 0.24, endRx: 0.16, endRy: -0.90, endRz: -0.14, clearedX: 1.16, arcH: 0.36 },
+        // Tier C: 4 torn structural steel rebar fragments strewn across rubble mound
+        { kind: 'rebar', endX: -0.76, endZ: wallZ + 1.06, scaleX: 0.84, scaleY: 0.05, scaleZ: 0.12, endRx: 0.04, endRy: 0.32, endRz: 0.05, clearedX: -0.82, arcH: 0.3 },
+        { kind: 'rebar', endX: 0.14, endZ: wallZ + 1.38, scaleX: 0.90, scaleY: 0.05, scaleZ: 0.13, endRx: 0.05, endRy: -0.26, endRz: -0.04, clearedX: 0.14, arcH: 0.34 },
+        { kind: 'rebar', endX: 0.82, endZ: wallZ + 0.98, scaleX: 0.80, scaleY: 0.05, scaleZ: 0.12, endRx: 0.05, endRy: -0.38, endRz: 0.06, clearedX: 0.84, arcH: 0.28 },
+        { kind: 'rebar', endX: -0.20, endZ: wallZ + 1.82, scaleX: 0.74, scaleY: 0.045, scaleZ: 0.11, endRx: 0.03, endRy: 0.18, endRz: -0.04, clearedX: -0.24, arcH: 0.38 },
+      ]
+
+      for (let i = 0; i < wallRubbleSpecs.length; i += 1) {
+        const rs = wallRubbleSpecs[i]
         const rubExt = computeBoxOrientedExtents(
-          scaleX * 0.5,
-          scaleY * 0.5,
-          scaleZ * 0.5,
-          endRx,
-          endRy,
-          endRz
+          rs.scaleX * 0.5,
+          rs.scaleY * 0.5,
+          rs.scaleZ * 0.5,
+          rs.endRx,
+          rs.endRy,
+          rs.endRz
         )
-        const clearedRx = 0.08
-        const clearedRy = (i % 2 === 0 ? 1 : -1) * 0.06
-        const clearedRz = (i % 2 === 0 ? 1 : -1) * 0.08
+        const isRebar = rs.kind === 'rebar'
+        const clearedRx = isRebar ? 0.05 : Math.PI * 0.5
+        const clearedRy = (i % 2 === 0 ? 1 : -1) * 0.04
+        const clearedRz = isRebar ? (i % 2 === 0 ? 0.04 : -0.04) : (i % 2 === 0 ? 0.05 : -0.05)
         const rubClearedExt = computeBoxOrientedExtents(
-          scaleX * 0.5,
-          scaleY * 0.5,
-          scaleZ * 0.5,
+          rs.scaleX * 0.5,
+          rs.scaleY * 0.5,
+          rs.scaleZ * 0.5,
           clearedRx,
           clearedRy,
           clearedRz
         )
-        const clearedSide = i < MAX_WALL_RUBBLE * 0.5 ? -1 : 1
-        const clearedX = clearedSide * (0.62 + (i % 4) * 0.11)
-        const clearedZ = Math.max(wallZ + rubClearedExt.extentZ + 0.006, wallZ + 0.12 + (i % 2) * 0.025)
+        const clearedZ = Math.max(
+          wallZ + rubClearedExt.extentZ + 0.006,
+          wallZ + 0.12 + (i % 2) * 0.02
+        )
         wallRubbleConfigs.push({
-          startX: lane * 0.68,
-          startY: 0.72 + (i % 3) * 0.52,
-          startZ: wallZ + 0.08,
-          endX: lane,
+          startX: Math.max(-0.98, Math.min(0.98, rs.endX * 0.64)),
+          startY: 0.62 + (i % 4) * 0.42,
+          startZ: wallZ + 0.14,
+          endX: rs.endX,
           endY: rubExt.extentY + 0.004,
-          endZ: Math.max(wallZ + rubExt.extentZ + 0.006, wallZ + reach),
-          arcH: 0.24 + (i % 3) * 0.12,
-          scaleX,
-          scaleY,
-          scaleZ,
-          endRx,
-          endRy,
-          endRz,
-          clearedX,
+          endZ: Math.max(wallZ + rubExt.extentZ + 0.006, rs.endZ),
+          arcH: rs.arcH,
+          scaleX: rs.scaleX,
+          scaleY: rs.scaleY,
+          scaleZ: rs.scaleZ,
+          endRx: rs.endRx,
+          endRy: rs.endRy,
+          endRz: rs.endRz,
+          clearedX: rs.clearedX,
           clearedY: rubClearedExt.extentY + 0.004,
           clearedZ,
           clearedRx,
           clearedRy,
           clearedRz,
         })
-        const block = new THREE.Mesh(
-          assets.rubbleBlockGeo,
-          i % 2 === 0 ? assets.rubbleMat : assets.concreteMat
-        )
+        const geo = isRebar
+          ? assets.rebarShardGeo
+          : rs.kind === 'masonry'
+            ? assets.brokenMasonryGeo
+            : assets.rubbleBlockGeo
+        const mat = isRebar
+          ? assets.rebarMat
+          : i % 2 === 0
+            ? assets.rubbleMat
+            : assets.concreteMat
+        const block = new THREE.Mesh(geo, mat)
         block.castShadow = false
         block.receiveShadow = true
-        block.scale.set(scaleX, scaleY, scaleZ)
+        block.scale.set(rs.scaleX, rs.scaleY, rs.scaleZ)
         wallRubbleGroup.add(block)
         wallRubbleMeshes.push(block)
       }
       wallMountGroup.add(wallRubbleGroup)
 
-      // 7. Bounded mortar dust cloud puffs (6 spheres with C0 continuity across warning -> active -> disabled)
+      // 7. Bounded mortar dust cloud puffs (8 spheres spanning expanded width & forward reach with C0 continuity)
       const wallDustGroup = new THREE.Group()
       wallDustGroup.name = 'hazard-wall-dust'
       wallDustGroup.visible = false
       const wallDustMeshes = []
       const wallDustConfigs = []
-      const MAX_WALL_DUST = 6
+      const MAX_WALL_DUST = 8
       for (let i = 0; i < MAX_WALL_DUST; i += 1) {
-        const startY = 0.48 + (i % 3) * 0.4
-        const warnEndY = Math.max(0.22, startY - 0.22)
+        const startY = 0.44 + (i % 3) * 0.42
+        const warnEndY = Math.max(0.22, startY - 0.2)
         wallDustConfigs.push({
-          x: -0.74 + i * 0.296,
+          x: -1.16 + (i / (MAX_WALL_DUST - 1)) * 2.32,
           startY,
           warnEndY,
-          riseY: 0.46 + (i % 2) * 0.24,
-          reachZ: 0.42 + (i % 3) * 0.28,
-          baseScale: 0.68 + (i % 3) * 0.2,
+          riseY: 0.52 + (i % 3) * 0.22,
+          reachZ: 0.72 + (i % 4) * 0.34,
+          baseScale: 0.82 + (i % 3) * 0.24,
         })
         const puff = new THREE.Mesh(assets.dustGeo, dustMat)
         wallDustGroup.add(puff)
