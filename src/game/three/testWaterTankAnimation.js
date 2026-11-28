@@ -846,4 +846,41 @@ console.log('Group 9: Cardinal orientations (N/S/E/W), multi-instance clearing &
   engine.dispose()
 }
 
+// ============================================================================
+// Group 10: Zero-Step Approach Fallback Safety & Single Audio/Sound Emission Timing
+// ============================================================================
+console.log('Group 10: Zero-step approach fallback safety & single completion sound emission...')
+{
+  const maze = createStraightCorridorMaze()
+  const engine = createHeadlessEngine(maze)
+  const audioCalls = []
+  const origOnHazardInteraction = engine.audioEngine?.onHazardInteraction?.bind(engine.audioEngine)
+  if (engine.audioEngine) {
+    engine.audioEngine.onHazardInteraction = (action, type, anchor) => {
+      audioCalls.push({ action, type, anchor })
+      return origOnHazardInteraction?.(action, type, anchor)
+    }
+  }
+
+  const haz = spawnWaterTank(engine, 3, 1, 'south', { sideSign: 1 })
+  forceWaterTankCollapsed(engine, haz)
+  const safeStand = computeSafeStandBesideTank(haz, engine)
+  positionPlayer(engine, safeStand.x, safeStand.z, 0)
+
+  // Test approach start when player is positioned at safe stand
+  const ctrl = engine.getWaterTankController()
+  assert.equal(ctrl.canStartClear(haz), true, 'Allows starting clear from safe stand')
+  assert.equal(engine.handlePrimaryAction().handled, true)
+  assert.equal(ctrl._needsApproach, true, 'Smoothly steps into optimal approach stance')
+
+  // Advance until completion (0.86) and verify single audio call & single 4.5m sound event
+  stepFrames(engine, 2.5, 1 / 60)
+  assert.equal(haz.isAftermathCleared, true)
+  assert.equal(audioCalls.length, 1, 'Exactly one audio interaction callback fired')
+  assert.equal(audioCalls[0].action, 'clear_tank')
+  assert(engine._soundEvent && engine._soundEvent.range === 4.5)
+
+  engine.dispose()
+}
+
 console.log('✓ ALL testWaterTankAnimation.js VERIFICATION GROUPS PASSED')
