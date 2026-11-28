@@ -249,7 +249,8 @@ export class SteamRepairController {
       this.engine.floorGrateController?.isActive?.() ||
       this.engine.wallCollapseController?.isActive?.() ||
       this.engine.waterTankController?.isActive?.() ||
-      this.engine.suspendedMachineryController?.isActive?.()
+      this.engine.suspendedMachineryController?.isActive?.() ||
+      this.engine.ventilationDuctController?.isActive?.()
     ) {
       return { handled: false, reason: 'busy_other_controller' }
     }

@@ -92,6 +92,7 @@ import { FloorGrateController } from './FloorGrateController.js'
 import { WallCollapseController } from './WallCollapseController.js'
 import { FallingWaterTankController } from './FallingWaterTankController.js'
 import { FallingSuspendedMachineryController } from './FallingSuspendedMachineryController.js'
+import { FallingVentilationDuctController } from './FallingVentilationDuctController.js'
 import {
   acquireSharedPools,
   getActiveSharedPoolOwnerCount,
@@ -467,6 +468,7 @@ export class MazeSceneEngine {
       wallCollapse: null,
       waterTank: null,
       suspendedMachinery: null,
+      ventilationDuct: null,
       isFirstPerson: false,
     }
     this._playerAnimator = new PlayerAnimator(null, this.config.animation)
@@ -479,6 +481,7 @@ export class MazeSceneEngine {
     this.wallCollapseController = new WallCollapseController(this)
     this.waterTankController = new FallingWaterTankController(this)
     this.suspendedMachineryController = new FallingSuspendedMachineryController(this)
+    this.ventilationDuctController = new FallingVentilationDuctController(this)
     this._elevatorExitSequence = new ElevatorExitSequence(this.config.spawnSequence)
     this._elevatorExtractionSequence = new ElevatorExtractionSequence(
       this.config.extractionSequence
@@ -657,12 +660,16 @@ export class MazeSceneEngine {
       suspendedMachineryState: 'idle',
       suspendedMachineryActive: false,
       suspendedMachineryProgress: 0,
+      ventilationDuctState: 'idle',
+      ventilationDuctActive: false,
+      ventilationDuctProgress: 0,
     }
     this._wasFurnitureActiveForEye = false
     this._wasFloorGrateActiveForEye = false
     this._wasWallCollapseActiveForEye = false
     this._wasWaterTankActiveForEye = false
     this._wasSuspendedMachineryActiveForEye = false
+    this._wasVentilationDuctActiveForEye = false
     this._onStealthChange =
       typeof this.config.onStealthChange === 'function'
         ? this.config.onStealthChange
@@ -2160,6 +2167,16 @@ export class MazeSceneEngine {
         }
         this._playerAnimator?.clearSuspendedMachineryState?.()
       }
+      if (this.ventilationDuctController?.isActive?.()) {
+        this.ventilationDuctController.interruptClear({
+          immediate: true,
+          reason: 'paused',
+        })
+        if (this._motionSample) {
+          this._motionSample.ventilationDuct = null
+        }
+        this._playerAnimator?.clearVentilationDuctState?.()
+      }
     } else if (wasPaused) {
       this._lastTimestamp =
         typeof performance !== 'undefined' ? performance.now() : Date.now()
@@ -2395,6 +2412,14 @@ export class MazeSceneEngine {
     const suspendedMachineryActive = Boolean(smSnap && smSnap.isClearing)
     const suspendedMachineryProgress = smSnap ? smSnap.progress : 0
 
+    const ductSnap =
+      !blocked && this.ventilationDuctController
+        ? this.ventilationDuctController.getInteractionSnapshot()
+        : null
+    const ventilationDuctState = ductSnap ? ductSnap.state : 'idle'
+    const ventilationDuctActive = Boolean(ductSnap && ductSnap.isClearing)
+    const ventilationDuctProgress = ductSnap ? ductSnap.progress : 0
+
     const snap = this._stealthSnapshot
     const changed =
       force ||
@@ -2451,7 +2476,10 @@ export class MazeSceneEngine {
       waterTankProgress !== snap.waterTankProgress ||
       suspendedMachineryState !== snap.suspendedMachineryState ||
       suspendedMachineryActive !== snap.suspendedMachineryActive ||
-      suspendedMachineryProgress !== snap.suspendedMachineryProgress
+      suspendedMachineryProgress !== snap.suspendedMachineryProgress ||
+      ventilationDuctState !== snap.ventilationDuctState ||
+      ventilationDuctActive !== snap.ventilationDuctActive ||
+      ventilationDuctProgress !== snap.ventilationDuctProgress
 
     if (!changed) return
 
@@ -2509,6 +2537,9 @@ export class MazeSceneEngine {
     snap.suspendedMachineryState = suspendedMachineryState
     snap.suspendedMachineryActive = suspendedMachineryActive
     snap.suspendedMachineryProgress = suspendedMachineryProgress
+    snap.ventilationDuctState = ventilationDuctState
+    snap.ventilationDuctActive = ventilationDuctActive
+    snap.ventilationDuctProgress = ventilationDuctProgress
 
     this._onStealthChange?.({ ...snap })
   }
@@ -3126,6 +3157,16 @@ export class MazeSceneEngine {
         }
         this._playerAnimator?.clearSuspendedMachineryState?.()
       }
+      if (this.ventilationDuctController?.isActive?.()) {
+        this.ventilationDuctController.interruptClear({
+          immediate: true,
+          reason: 'level_transition',
+        })
+        if (this._motionSample) {
+          this._motionSample.ventilationDuct = null
+        }
+        this._playerAnimator?.clearVentilationDuctState?.()
+      }
       if (this.hidingSpotManager?.isPlayerHiding?.()) {
         this.hidingSpotManager.exitActiveSpot({ forced: true })
       }
@@ -3267,6 +3308,14 @@ export class MazeSceneEngine {
     return Boolean(this.suspendedMachineryController?.isClearing?.())
   }
 
+  getVentilationDuctController() {
+    return this.ventilationDuctController || null
+  }
+
+  isClearingVentilationDuct() {
+    return Boolean(this.ventilationDuctController?.isClearing?.())
+  }
+
   handlePrimaryAction(options = null) {
     if (
       this.isDisposed ||
@@ -3288,7 +3337,8 @@ export class MazeSceneEngine {
       this.floorGrateController?.isActive?.() ||
       this.wallCollapseController?.isActive?.() ||
       this.waterTankController?.isActive?.() ||
-      this.suspendedMachineryController?.isActive?.()
+      this.suspendedMachineryController?.isActive?.() ||
+      this.ventilationDuctController?.isActive?.()
     ) {
       return { handled: false, action: null, reason: 'already_handling' }
     }
@@ -3580,7 +3630,8 @@ export class MazeSceneEngine {
           this.floorGrateController?.isActive?.() ||
           this.wallCollapseController?.isActive?.() ||
           this.waterTankController?.isActive?.() ||
-          this.suspendedMachineryController?.isActive?.()
+          this.suspendedMachineryController?.isActive?.() ||
+          this.ventilationDuctController?.isActive?.()
       )
 
     if (showFirstPersonInteractionArms) {
@@ -3636,12 +3687,14 @@ export class MazeSceneEngine {
       this.wallCollapseController?.reset?.()
       this.waterTankController?.reset?.()
       this.suspendedMachineryController?.reset?.()
+      this.ventilationDuctController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
         this._motionSample.wallCollapse = null
         this._motionSample.waterTank = null
         this._motionSample.suspendedMachinery = null
+        this._motionSample.ventilationDuct = null
       }
       this._playerAnimator?.reset?.()
       this._activeHorrorEventType = null
@@ -3716,18 +3769,21 @@ export class MazeSceneEngine {
     this.wallCollapseController?.reset?.()
     this.waterTankController?.reset?.()
     this.suspendedMachineryController?.reset?.()
+    this.ventilationDuctController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
       this._motionSample.wallCollapse = null
       this._motionSample.waterTank = null
       this._motionSample.suspendedMachinery = null
+      this._motionSample.ventilationDuct = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
     this._playerAnimator?.clearWallCollapseState?.()
     this._playerAnimator?.clearWaterTankState?.()
     this._playerAnimator?.clearSuspendedMachineryState?.()
+    this._playerAnimator?.clearVentilationDuctState?.()
     this.enemyManager?.resetEnemyStates()
     this.hazardManager?.resetHazardStates()
     this.hidingSpotManager?.resetStates()
@@ -4164,6 +4220,9 @@ export class MazeSceneEngine {
     if (this.suspendedMachineryController?.isActive?.()) {
       this.suspendedMachineryController.interruptClear({ immediate: true, reason: 'damage' })
     }
+    if (this.ventilationDuctController?.isActive?.()) {
+      this.ventilationDuctController.interruptClear({ immediate: true, reason: 'damage' })
+    }
 
     const isGameOver = this.health <= 0
     if (isGameOver) {
@@ -4176,12 +4235,15 @@ export class MazeSceneEngine {
       this.wallCollapseController?.reset?.()
       this.waterTankController?.reset?.()
       this.suspendedMachineryController?.reset?.()
+      this.ventilationDuctController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
         this._motionSample.wallCollapse = null
         this._motionSample.waterTank = null
         this._motionSample.suspendedMachinery = null
+        this._motionSample.ventilationDuct = null
+      }
       }
       this._playerAnimator?.reset?.()
       this._activeEffects = null
@@ -4320,7 +4382,8 @@ export class MazeSceneEngine {
       (this.floorGrateController?.isActive?.() ||
         this.wallCollapseController?.isActive?.() ||
         this.waterTankController?.isActive?.() ||
-        this.suspendedMachineryController?.isActive?.())
+        this.suspendedMachineryController?.isActive?.() ||
+        this.ventilationDuctController?.isActive?.())
     ) {
       const targetMode =
         mode === CAMERA_MODES.FIRST_PERSON || mode === CAMERA_MODES.THIRD_PERSON
@@ -4331,7 +4394,8 @@ export class MazeSceneEngine {
           ? (this.floorGrateController?.getFirstPersonEyeOffsetY?.() || 0) +
             (this.wallCollapseController?.getFirstPersonEyeOffsetY?.() || 0) +
             (this.waterTankController?.getFirstPersonEyeOffsetY?.() || 0) +
-            (this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0)
+            (this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0) +
+            (this.ventilationDuctController?.getFirstPersonEyeOffsetY?.() || 0)
           : 0
       this.cameraRig.setPlayerPosition(
         this._playerWorldPos.x,
@@ -4734,7 +4798,8 @@ export class MazeSceneEngine {
               (this.floorGrateController?.getFirstPersonEyeOffsetY?.() || 0) +
               (this.wallCollapseController?.getFirstPersonEyeOffsetY?.() || 0) +
               (this.waterTankController?.getFirstPersonEyeOffsetY?.() || 0) +
-              (this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0)
+              (this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0) +
+              (this.ventilationDuctController?.getFirstPersonEyeOffsetY?.() || 0)
             : 0
         this.cameraRig.setPlayerPosition(x, nextY + fpEyeOffset, z)
       }
@@ -4796,6 +4861,7 @@ export class MazeSceneEngine {
         this.wallCollapseController?.onMovementInput?.(true)
         this.waterTankController?.onMovementInput?.(true)
         this.suspendedMachineryController?.onMovementInput?.(true)
+        this.ventilationDuctController?.onMovementInput?.(true)
       }
       if (this.furnitureController?.isHandling?.()) {
         this.furnitureController.stepCoupledMovement(0, 0, delta)
@@ -4822,6 +4888,8 @@ export class MazeSceneEngine {
         this.waterTankController?.getAnimatorPayload?.() || null
       this._motionSample.suspendedMachinery =
         this.suspendedMachineryController?.getAnimatorPayload?.() || null
+      this._motionSample.ventilationDuct =
+        this.ventilationDuctController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (options?.updateAnimation !== false) {
@@ -4853,6 +4921,7 @@ export class MazeSceneEngine {
     this.wallCollapseController?.onMovementInput?.(true)
     this.waterTankController?.onMovementInput?.(true)
     this.suspendedMachineryController?.onMovementInput?.(true)
+    this.ventilationDuctController?.onMovementInput?.(true)
 
     const isFreeLook = Boolean(this.cameraRig?.isFreeLookActive?.())
     if (this.cameraRig) {
@@ -5195,6 +5264,8 @@ export class MazeSceneEngine {
       this.waterTankController?.getAnimatorPayload?.() || null
     this._motionSample.suspendedMachinery =
       this.suspendedMachineryController?.getAnimatorPayload?.() || null
+    this._motionSample.ventilationDuct =
+      this.ventilationDuctController?.getAnimatorPayload?.() || null
     this._motionSample.isFirstPerson =
       this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
     if (options?.updateAnimation !== false) {
@@ -5424,12 +5495,14 @@ export class MazeSceneEngine {
     this.wallCollapseController?.reset?.()
     this.waterTankController?.reset?.()
     this.suspendedMachineryController?.reset?.()
+    this.ventilationDuctController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
       this._motionSample.wallCollapse = null
       this._motionSample.waterTank = null
       this._motionSample.suspendedMachinery = null
+      this._motionSample.ventilationDuct = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
@@ -6441,6 +6514,33 @@ export class MazeSceneEngine {
         }
         this._wasSuspendedMachineryActiveForEye = smActiveNow
       }
+      if (
+        this.ventilationDuctController &&
+        !this.isGameOver &&
+        !this.hasWon &&
+        !levelTransitionActive
+      ) {
+        this.ventilationDuctController.update(safeDelta)
+        const ductActiveNow = this.ventilationDuctController.isActive()
+        if (this.cameraRig) {
+          const fpEyeOffset =
+            this.cameraRig.getMode?.() === CAMERA_MODES.FIRST_PERSON
+              ? this.ventilationDuctController.getFirstPersonEyeOffsetY()
+              : 0
+          if (
+            Math.abs(fpEyeOffset) > 1e-5 ||
+            ductActiveNow ||
+            this._wasVentilationDuctActiveForEye
+          ) {
+            this.cameraRig.setPlayerPosition(
+              this._playerWorldPos.x,
+              this._playerWorldPos.y + fpEyeOffset,
+              this._playerWorldPos.z
+            )
+          }
+        }
+        this._wasVentilationDuctActiveForEye = ductActiveNow
+      }
 
       this._motionSample.rubble =
         this.rubbleController?.getAnimatorPayload?.() || null
@@ -6460,6 +6560,8 @@ export class MazeSceneEngine {
         this.waterTankController?.getAnimatorPayload?.() || null
       this._motionSample.suspendedMachinery =
         this.suspendedMachineryController?.getAnimatorPayload?.() || null
+      this._motionSample.ventilationDuct =
+        this.ventilationDuctController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (this._playerAnimator) {
@@ -7035,6 +7137,11 @@ export class MazeSceneEngine {
     if (this.suspendedMachineryController) {
       this.suspendedMachineryController.dispose()
       this.suspendedMachineryController = null
+    }
+
+    if (this.ventilationDuctController) {
+      this.ventilationDuctController.dispose()
+      this.ventilationDuctController = null
     }
 
     if (this._playerAnimator) {

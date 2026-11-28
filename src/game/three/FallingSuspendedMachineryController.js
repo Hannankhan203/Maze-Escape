@@ -577,7 +577,8 @@ export class FallingSuspendedMachineryController {
       this.engine.electricalWiringController?.isActive?.() ||
       this.engine.floorGrateController?.isActive?.() ||
       this.engine.wallCollapseController?.isActive?.() ||
-      this.engine.waterTankController?.isActive?.()
+      this.engine.waterTankController?.isActive?.() ||
+      this.engine.ventilationDuctController?.isActive?.()
     ) {
       return { ok: false, reason: 'busy_other_controller' }
     }

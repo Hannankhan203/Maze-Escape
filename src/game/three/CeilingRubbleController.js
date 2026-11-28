@@ -409,7 +409,8 @@ export class CeilingRubbleController {
       engine.floorGrateController?.isActive?.() ||
       engine.wallCollapseController?.isActive?.() ||
       engine.waterTankController?.isActive?.() ||
-      engine.suspendedMachineryController?.isActive?.()
+      engine.suspendedMachineryController?.isActive?.() ||
+      engine.ventilationDuctController?.isActive?.()
     ) {
       return true
     }

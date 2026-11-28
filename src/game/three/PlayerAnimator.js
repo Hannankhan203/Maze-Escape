@@ -58,6 +58,11 @@ export const SUSPENDED_MACHINERY_ANIM_MODES = {
   CLEAR: 'clear',
 }
 
+export const VENTILATION_DUCT_ANIM_MODES = {
+  NONE: 'none',
+  CLEAR: 'clear',
+}
+
 export const DEFAULT_PLAYER_ANIM_CONFIG = {
   idleFrequency: 2.1,
   idleBobAmplitude: 0.008,
@@ -306,6 +311,20 @@ export class PlayerAnimator {
     this._smEffort = 0
     this._smGazeDown = 0
     this._smRelease = 0
+
+    // Procedural Fallen Ventilation Duct trunk bracing, heavy shoving & rib sweep channels
+    this._ductMode = VENTILATION_DUCT_ANIM_MODES.NONE
+    this._ductProgress = 0
+    this._ductBlend = 0
+    this._ductCrouch = 0
+    this._ductReach = 0
+    this._ductGrip = 0
+    this._ductHeave = 0
+    this._ductShiftTurn = 0
+    this._ductSweepWave = 0
+    this._ductEffort = 0
+    this._ductGazeDown = 0
+    this._ductRelease = 0
 
     if (playerGroup) {
       this.setPlayerGroup(playerGroup)
@@ -556,6 +575,38 @@ export class PlayerAnimator {
     this._smEffort = 0
     this._smGazeDown = 0
     this._smRelease = 0
+  }
+
+  getVentilationDuctState() {
+    return {
+      ventilationDuctMode: this._ductMode,
+      ventilationDuctProgress: this._ductProgress,
+      ventilationDuctBlend: this._ductBlend,
+      ventilationDuctCrouch: this._ductCrouch,
+      ventilationDuctReach: this._ductReach,
+      ventilationDuctGrip: this._ductGrip,
+      ventilationDuctHeave: this._ductHeave,
+      ventilationDuctShiftTurn: this._ductShiftTurn,
+      ventilationDuctSweepWave: this._ductSweepWave,
+      ventilationDuctEffort: this._ductEffort,
+      ventilationDuctGazeDown: this._ductGazeDown,
+      ventilationDuctRelease: this._ductRelease,
+    }
+  }
+
+  clearVentilationDuctState() {
+    this._ductMode = VENTILATION_DUCT_ANIM_MODES.NONE
+    this._ductProgress = 0
+    this._ductBlend = 0
+    this._ductCrouch = 0
+    this._ductReach = 0
+    this._ductGrip = 0
+    this._ductHeave = 0
+    this._ductShiftTurn = 0
+    this._ductSweepWave = 0
+    this._ductEffort = 0
+    this._ductGazeDown = 0
+    this._ductRelease = 0
   }
 
   _applyNeutralPose() {

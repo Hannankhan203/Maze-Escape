@@ -263,7 +263,8 @@ export class RottenFurnitureController {
       this.engine.floorGrateController?.isActive?.() ||
       this.engine.wallCollapseController?.isActive?.() ||
       this.engine.waterTankController?.isActive?.() ||
-      this.engine.suspendedMachineryController?.isActive?.()
+      this.engine.suspendedMachineryController?.isActive?.() ||
+      this.engine.ventilationDuctController?.isActive?.()
     ) {
       this._targetedHazard = null
       this._targetedHitPoint = null
@@ -536,7 +537,8 @@ export class RottenFurnitureController {
       this.engine.floorGrateController?.isActive?.() ||
       this.engine.wallCollapseController?.isActive?.() ||
       this.engine.waterTankController?.isActive?.() ||
-      this.engine.suspendedMachineryController?.isActive?.()
+      this.engine.suspendedMachineryController?.isActive?.() ||
+      this.engine.ventilationDuctController?.isActive?.()
     ) {
       return { handled: false, reason: 'other_interaction_active' }
     }

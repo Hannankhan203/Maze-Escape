@@ -494,7 +494,8 @@
         this.engine.electricalWiringController?.isActive?.() ||
         this.engine.floorGrateController?.isActive?.() ||
         this.engine.waterTankController?.isActive?.() ||
-        this.engine.suspendedMachineryController?.isActive?.()
+        this.engine.suspendedMachineryController?.isActive?.() ||
+        this.engine.ventilationDuctController?.isActive?.()
       ) {
         return { ok: false, reason: 'busy_other_controller' }
       }
