@@ -865,9 +865,13 @@ export class FloorGrateController {
             this.engine._playerGroup.position.z = res.z
           }
           if (this.engine.cameraRig) {
+            const fpEyeOffset =
+              this.engine.cameraRig.getMode?.() === CAMERA_MODES.FIRST_PERSON
+                ? this.getFirstPersonEyeOffsetY()
+                : 0
             this.engine.cameraRig.setPlayerPosition(
               playerPos.x,
-              playerPos.y,
+              playerPos.y + fpEyeOffset,
               playerPos.z
             )
           }
@@ -890,13 +894,7 @@ export class FloorGrateController {
         const turnAlpha = dt > 0 ? 1 - Math.exp(-12 * dt) : 1
         const nextYaw = Math.abs(diff) < 1e-3 ? this._targetYaw : curYaw + diff * turnAlpha
         this.engine._playerGroup.rotation.y = nextYaw
-        if (this.engine.cameraRig) {
-          if (this.engine.cameraRig.isFreeLookActive?.()) {
-            this.engine.cameraRig.setCharacterYaw?.(nextYaw)
-          } else {
-            this.engine.cameraRig.setCharacterYaw?.(nextYaw)
-          }
-        }
+        this.engine.cameraRig?.setCharacterYaw?.(nextYaw)
       }
       this.engine._syncFlashlightRig?.()
     }

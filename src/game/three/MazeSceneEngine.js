@@ -4150,6 +4150,21 @@ export class MazeSceneEngine {
 
   setCameraMode(mode, options = {}) {
     if (this.isDisposed || !this.cameraRig) return null
+    if (this._playerWorldPos && this.floorGrateController?.isActive?.()) {
+      const targetMode =
+        mode === CAMERA_MODES.FIRST_PERSON || mode === CAMERA_MODES.THIRD_PERSON
+          ? mode
+          : this.cameraRig.getMode()
+      const fpEyeOffset =
+        targetMode === CAMERA_MODES.FIRST_PERSON
+          ? this.floorGrateController.getFirstPersonEyeOffsetY()
+          : 0
+      this.cameraRig.setPlayerPosition(
+        this._playerWorldPos.x,
+        this._playerWorldPos.y + fpEyeOffset,
+        this._playerWorldPos.z
+      )
+    }
     const nextMode = this.cameraRig.setMode(mode, options)
     this.syncPlayerVisibility()
     this._syncFlashlightRig()

@@ -1108,7 +1108,134 @@ function runAllTests() {
     }
   })
 
-  console.log(`\nAll ${passed} MAZE-HAZARD-GRATE-ANIM-001/002 test groups passed!`)
+  // 26. Final Acceptance: Mid-phase camera mode eye-height continuity, Free Look orbit independence, rotated grate direction & walkable aftermath
+  test('26. Mid-phase camera switch eye continuity, rotated grate cover direction & walkable aftermath', () => {
+    const engine = createHeadlessEngine(createWideCorridorMaze())
+    const grate = spawnFloorGrate(engine, 4, 4, {
+      id: 'grate-acceptance-rot',
+      corridorAxis: 'ew',
+      grateYaw: Math.PI / 2,
+      localPitOffset: { x: 0.72, z: 0.72 },
+    })
+    collapseGrateNaturally(engine, grate)
+
+    const pitCol = engine._propCollisionIndex.colliders.find(
+      (col) => col.ownerId === grate.id
+    )
+    assert.equal(
+      Boolean(pitCol && pitCol.enabled),
+      true,
+      'Aftermath pit collider must be enabled in _propCollisionIndex before securing'
+    )
+
+    const c = grate.dangerWorldPos
+    // Approach from East (+X) side of an East-West rotated grate
+    const startX = c.x + 1.55
+    const startZ = c.z
+    const faceYaw = Math.atan2(-(c.x - startX), -(c.z - startZ))
+    engine.setCameraMode(CAMERA_MODES.FIRST_PERSON, { immediate: true })
+    positionPlayer(engine, startX, startZ, faceYaw, -0.35)
+
+    // Before securing: attempting to walk straight forward across open pit must be physically blocked
+    for (let i = 0; i < 20; i += 1) {
+      engine.stepMovement({ forwardAxis: 1, strafeAxis: 0 }, 0.04)
+    }
+    const distWhileOpen = Math.hypot(
+      engine._playerWorldPos.x - c.x,
+      engine._playerWorldPos.z - c.z
+    )
+    assert.ok(
+      distWhileOpen > 0.98 && distWhileOpen <= 1.7,
+      `Open pit collider must block walking across collapsed opening while keeping player in reach (dist=${distWhileOpen.toFixed(2)})`
+    )
+
+    // Start securing via left-click and switch camera modes across every animation phase
+    assert.equal(engine.handlePrimaryAction().handled, true)
+    const switches = [
+      { p: 0.12, mode: CAMERA_MODES.THIRD_PERSON, tp: THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW },
+      { p: 0.28, mode: CAMERA_MODES.THIRD_PERSON, tp: THIRD_PERSON_CAMERA_MODES.FREE_LOOK },
+      { p: 0.48, mode: CAMERA_MODES.FIRST_PERSON, tp: THIRD_PERSON_CAMERA_MODES.FREE_LOOK },
+      { p: 0.66, mode: CAMERA_MODES.THIRD_PERSON, tp: THIRD_PERSON_CAMERA_MODES.FREE_LOOK },
+      { p: 0.84, mode: CAMERA_MODES.FIRST_PERSON, tp: THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW },
+      { p: 0.94, mode: CAMERA_MODES.THIRD_PERSON, tp: THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW },
+    ]
+    let sIdx = 0
+    let verifiedRotatedCoverSide = false
+    let verifiedFreeLookOrbitIndependence = false
+    for (let step = 0; step < 170; step += 1) {
+      engine.stepFrame(1 / 60)
+      const p = engine.floorGrateController.getProgress()
+      if (!verifiedRotatedCoverSide && p >= 0.43 && p <= 0.5) {
+        grate.mesh.updateMatrixWorld(true)
+        const covW = grate.mesh.userData.securedCoverGroup.getWorldPosition(new THREE.Vector3())
+        const toPlayer = new THREE.Vector2(
+          engine._playerWorldPos.x - c.x,
+          engine._playerWorldPos.z - c.z
+        ).normalize()
+        const toCover = new THREE.Vector2(covW.x - c.x, covW.z - c.z).normalize()
+        assert.ok(
+          toPlayer.dot(toCover) > 0.85,
+          `Rotated grate cover must glide from player side (dot=${toPlayer.dot(toCover).toFixed(3)})`
+        )
+        verifiedRotatedCoverSide = true
+      }
+      if (sIdx < switches.length && p >= switches[sIdx].p) {
+        const sw = switches[sIdx]
+        const beforeP = p
+        engine.setThirdPersonCameraMode(sw.tp)
+        engine.setCameraMode(sw.mode, { immediate: true })
+        if (
+          sw.mode === CAMERA_MODES.THIRD_PERSON &&
+          sw.tp === THIRD_PERSON_CAMERA_MODES.FREE_LOOK &&
+          !verifiedFreeLookOrbitIndependence
+        ) {
+          engine.cameraRig.applyLookDelta(220, 0)
+          const orbitAfterDelta = engine.cameraRig.getLookDirection().yaw
+          const bodyYawBefore = engine._playerGroup.rotation.y
+          engine.stepFrame(1 / 60)
+          assert.ok(
+            Math.abs(engine.cameraRig.getLookDirection().yaw - orbitAfterDelta) < 0.03,
+            'Free Look orbit yaw must remain independent from securing body rotation'
+          )
+          assert.ok(
+            Math.abs(engine._playerGroup.rotation.y - bodyYawBefore) < 0.08,
+            'Free Look orbit delta must not forcibly spin crouching body away from grate'
+          )
+          verifiedFreeLookOrbitIndependence = true
+        }
+        if (sw.mode === CAMERA_MODES.FIRST_PERSON && beforeP < 0.86) {
+          assert.ok(
+            engine.camera.position.y < 1.5,
+            `Switching to 1P mid-crouch must immediately apply crouch eye height (p=${beforeP.toFixed(2)}, eyeY=${engine.camera.position.y.toFixed(2)})`
+          )
+        }
+        assert.equal(engine.floorGrateController.isActive(), true)
+        assert.ok(engine.floorGrateController.getProgress() >= beforeP)
+        sIdx += 1
+      }
+    }
+    assert.equal(verifiedRotatedCoverSide, true)
+    assert.equal(verifiedFreeLookOrbitIndependence, true)
+    assert.equal(grate.isAftermathCleared, true)
+    assert.equal(pitCol.enabled, false, 'Aftermath pit collider clears upon commit')
+
+    // After securing: player walks freely straight across the secured steel cover
+    positionPlayer(engine, startX, startZ, faceYaw, 0)
+    let minDistAcross = Infinity
+    for (let i = 0; i < 35; i += 1) {
+      engine.stepMovement({ forwardAxis: 1, strafeAxis: 0 }, 0.04)
+      const d = Math.hypot(engine._playerWorldPos.x - c.x, engine._playerWorldPos.z - c.z)
+      if (d < minDistAcross) minDistAcross = d
+    }
+    assert.ok(
+      minDistAcross < 0.25,
+      `Player must walk freely across secured steel cover (minDist=${minDistAcross.toFixed(2)})`
+    )
+
+    engine.dispose()
+  })
+
+  console.log(`\nAll ${passed} MAZE-HAZARD-GRATE-ANIM-001/002/003 test groups passed!`)
 }
 
 runAllTests()
