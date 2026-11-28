@@ -365,6 +365,17 @@ export function createViewportPointerController({
         dispatchPrimaryAction(clickNdc)
         return
       }
+      const waterTankCtrl = engine?.getWaterTankController?.()
+      if (
+        waterTankCtrl &&
+        !waterTankCtrl.isActive?.() &&
+        waterTankCtrl.canQuickStart?.(clickNdc)
+      ) {
+        clearDragState({ releaseCapture: true })
+        handledPrimaryOnDown = true
+        dispatchPrimaryAction(clickNdc)
+        return
+      }
     }
 
     handledPrimaryOnDown = false

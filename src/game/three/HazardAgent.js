@@ -26,6 +26,7 @@ import {
   buildHazardMesh,
   updateHazardVisualState,
   updateWallCollapseClearVisuals,
+  updateWaterTankClearVisuals,
   disposeHazardMesh,
   computeRottenFurniturePose,
   ROTTEN_FURNITURE_HANDLING_LIMITS,
@@ -683,6 +684,7 @@ export class HazardAgent {
       this.aftermathHalfD = Number.isFinite(spec.aftermathHalfD)
         ? spec.aftermathHalfD
         : resolved.aftermathHalfD
+      this.waterTankClearProgress = 0
     } else if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
       const resolved = resolveSuspendedMachineryMount(
         this.maze?.grid,
@@ -1580,6 +1582,26 @@ export class HazardAgent {
     )
   }
 
+  setWaterTankClearProgress(progress, approachLocalDir = null) {
+    if (this.type !== HAZARD_TYPES.FALLING_WATER_TANK || this.isDisposed) {
+      return
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0))
+    this.waterTankClearProgress = p
+    if (!this.mesh?.userData) {
+      return
+    }
+    this.mesh.userData.waterTankClearProgress = p
+    if (approachLocalDir) {
+      this.mesh.userData.waterTankApproachDir = approachLocalDir
+    }
+    updateWaterTankClearVisuals(
+      this.mesh,
+      this.mesh.userData.isAftermathCleared ? 1 : p,
+      approachLocalDir
+    )
+  }
+
   setPlacedPipesPose(worldPos, yaw = 0) {
     if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || !worldPos) {
       return
@@ -2220,20 +2242,47 @@ export class HazardAgent {
     if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
       return {
         range: 2.25,
-        canInteract: (agent) =>
-          (agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed) &&
-          !agent.isAftermathCleared,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed
+          if (!collapsed || agent.isAftermathCleared) {
+            return false
+          }
+          const engine = ctx?.engine || agent.engine || null
+          if (engine?.waterTankController) {
+            return engine.waterTankController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            })
+          }
+          return true
+        },
         getPrompt: () => ({
           action: 'clear_tank',
           label: 'Move Fallen Tank',
           shortLabel: 'Move',
         }),
-        onInteract: () => ({
-          handled: true,
-          action: 'clear_tank',
-          clearAftermath: true,
-          emitSoundRange: 4.5,
-        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null
+          if (!ctx?.instant && engine?.waterTankController) {
+            const startRes = engine.waterTankController.tryStartClear(agent)
+            if (startRes?.handled) {
+              return startRes
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            }
+          }
+          return {
+            handled: true,
+            action: 'clear_tank',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          }
+        },
       }
     }
     if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
@@ -2873,11 +2922,15 @@ export class HazardAgent {
     this._syncColliderStates(1)
     if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
       this.wallClearProgress = 1
+    } else if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
+      this.waterTankClearProgress = 1
     }
     if (this.mesh?.userData) {
       this.mesh.userData.isAftermathCleared = true
       if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
         this.mesh.userData.wallClearProgress = 1
+      } else if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
+        this.mesh.userData.waterTankClearProgress = 1
       }
       updateHazardVisualState(this.mesh, this.state, 1)
     }
@@ -3761,6 +3814,12 @@ export class HazardAgent {
       this.wallClearProgress = 0
       if (this.mesh?.userData) {
         this.mesh.userData.wallClearProgress = 0
+      }
+    }
+    if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
+      this.waterTankClearProgress = 0
+      if (this.mesh?.userData) {
+        this.mesh.userData.waterTankClearProgress = 0
       }
     }
     if (this._interactionHandler && typeof this._interactionHandler.onReset === 'function') {

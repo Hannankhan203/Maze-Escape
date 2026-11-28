@@ -1352,6 +1352,14 @@ function getWaterTankSharedAssets(qualityPreset = 'high') {
     'water_tank:puddleDisc',
     () => new THREE.CircleGeometry(1, 14)
   )
+  const dustFlakeGeo = getPooledGeometry(
+    'water_tank:dustFlake',
+    () => new THREE.BoxGeometry(0.08, 0.045, 0.07)
+  )
+  const pipeUnionDropGeo = getPooledGeometry(
+    'water_tank:pipeUnionDrop',
+    () => new THREE.CylinderGeometry(0.042, 0.046, 0.14, 8)
+  )
 
   return {
     ceilingAnchorY,
@@ -1378,6 +1386,8 @@ function getWaterTankSharedAssets(qualityPreset = 'high') {
     crestGeo,
     sprayGeo,
     puddleGeo,
+    dustFlakeGeo,
+    pipeUnionDropGeo,
   }
 }
 
@@ -7153,6 +7163,8 @@ export function buildHazardMesh(hazardData = {}) {
         crestGeo,
         sprayGeo,
         puddleGeo,
+        dustFlakeGeo,
+        pipeUnionDropGeo,
       } = assets
 
       const tankMountGroup = new THREE.Group()
@@ -7373,6 +7385,49 @@ export function buildHazardMesh(hazardData = {}) {
       puddleMesh.visible = false
       tankMountGroup.add(puddleMesh)
 
+      // 7. Articulated inlet pipe-union drop stub (shears & recoils on structural failure)
+      const pipeStubMesh = new THREE.Mesh(pipeUnionDropGeo, rustMat)
+      pipeStubMesh.name = 'water-tank-pipe-union-stub'
+      pipeStubMesh.position.set(0.34, 2.88, -0.06)
+      tankMountGroup.add(pipeStubMesh)
+
+      // 8. Bounded rust/dust shedding & impact cloud particles (6 pooled meshes)
+      const tankDustMat = new THREE.MeshStandardMaterial({
+        color: HAZARD_PALETTE.ceilingDust,
+        roughness: 0.96,
+        metalness: 0.04,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      })
+      const tankDustGroup = new THREE.Group()
+      tankDustGroup.name = 'hazard-water-tank-dust'
+      tankDustGroup.visible = false
+      const tankDustMeshes = []
+      const tankDustConfigs = []
+      for (let i = 0; i < 6; i += 1) {
+        const isRight = i % 2 === 1
+        const bracketX = isRight ? 0.44 : -0.44
+        const impactAngle = (i / 6) * Math.PI * 2 + 0.35
+        tankDustConfigs.push({
+          warnStartX: bracketX + ((i % 3) - 1) * 0.08,
+          warnStartY: 2.98 - (i % 2) * 0.08,
+          warnStartZ: ((i % 3) - 1) * 0.05,
+          warnDriftX: ((i % 3) - 1) * 0.14,
+          warnDriftZ: 0.08 + (i % 2) * 0.1,
+          phase: (i * 0.37) % 1,
+          impactDirX: Math.cos(impactAngle),
+          impactDirZ: Math.sin(impactAngle),
+          impactRadius: 0.48 + (i % 3) * 0.24,
+          impactLift: 0.26 + (i % 2) * 0.18,
+          baseScale: 0.8 + (i % 3) * 0.28,
+        })
+        const flake = new THREE.Mesh(dustFlakeGeo, tankDustMat)
+        tankDustGroup.add(flake)
+        tankDustMeshes.push(flake)
+      }
+      tankMountGroup.add(tankDustGroup)
+
       root.userData = {
         hazardType: type,
         mountType,
@@ -7386,10 +7441,13 @@ export function buildHazardMesh(hazardData = {}) {
         ceilingAnchorY,
         strapRestY,
         isAftermathCleared: false,
+        waterTankClearProgress: 0,
+        waterTankApproachDir: null,
         tankMountGroup,
         supportGroup,
         wallBraceGroup,
         brokenStraps,
+        pipeStubMesh,
         tankGroup,
         seamMesh,
         leakGroup,
@@ -7399,6 +7457,10 @@ export function buildHazardMesh(hazardData = {}) {
         tankDebrisGroup,
         tankDebrisMeshes,
         tankDebrisConfigs,
+        tankDustGroup,
+        tankDustMeshes,
+        tankDustConfigs,
+        tankDustMat,
         surgeGroup,
         surgeSheetMesh,
         crestMesh,
@@ -10219,6 +10281,7 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         surgeLength = 2.55,
         surgeHalfWidth = 1.05,
         brokenStraps,
+        pipeStubMesh,
         tankGroup,
         seamMesh,
         leakGroup,
@@ -10228,6 +10291,10 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         tankDebrisGroup,
         tankDebrisMeshes,
         tankDebrisConfigs,
+        tankDustGroup,
+        tankDustMeshes,
+        tankDustConfigs,
+        tankDustMat,
         surgeGroup,
         surgeSheetMesh,
         crestMesh,
@@ -10249,9 +10316,6 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
       const fallenX = sSign * WATER_TANK_CONSTANTS.fallenLocalX
       const fallenZ = WATER_TANK_CONSTANTS.fallenLocalZ
       const fallenRy = sSign * 1.48
-      const clearedX = sSign * WATER_TANK_CONSTANTS.clearedLocalX
-      const clearedZ = WATER_TANK_CONSTANTS.clearedLocalZ
-      const clearedRy = sSign * 1.54
 
       const warnEndY = tankRestY - 0.055
       const warnEndZ = 0.02
@@ -10266,67 +10330,23 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
 
       if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
         const isCleared = Boolean(data.isAftermathCleared)
-        tankGroup.position.set(
-          isCleared ? clearedX : fallenX,
-          tankFallenY,
-          isCleared ? clearedZ : fallenZ
-        )
-        tankGroup.rotation.set(0, isCleared ? clearedRy : fallenRy, 0)
-        if (seamMesh) seamMesh.scale.set(1.24, 2.0, 1.24)
-
-        if (brokenStraps) {
-          for (let i = 0; i < brokenStraps.length; i += 1) {
-            const strap = brokenStraps[i]
-            strap.position.y = strapRestY + 0.14
-            strap.rotation.z = i === 0 ? -0.58 : 0.64
-            strap.rotation.x = 0.3
-          }
-        }
-
-        if (leakGroup) leakGroup.visible = false
-        if (leakStreams) {
-          for (let i = 0; i < leakStreams.length; i += 1) leakStreams[i].visible = false
-        }
-        if (leakMat) leakMat.opacity = 0
-
-        if (surgeGroup) surgeGroup.visible = false
-        if (surgeMat) surgeMat.opacity = 0
-
-        if (tankDebrisGroup && tankDebrisMeshes && tankDebrisConfigs) {
-          tankDebrisGroup.visible = true
-          for (let i = 0; i < tankDebrisMeshes.length; i += 1) {
-            const dc = tankDebrisConfigs[i]
-            const frag = tankDebrisMeshes[i]
-            frag.position.set(
-              isCleared ? dc.clearX : dc.endX,
-              0.025,
-              isCleared ? dc.clearZ : dc.endZ
-            )
-            frag.rotation.set(0.14, dc.rotY, 0.08)
-          }
-        }
-
-        if (puddleMesh && puddleMat) {
-          puddleMesh.visible = true
-          puddleMesh.position.set(puddleCenterX, 0.012, puddleCenterZ)
-          puddleMesh.scale.set(puddleScaleX, puddleScaleY, 1)
-          puddleMat.opacity = isCleared ? 0.42 : 0.56
-        }
-
-        data._visualStateKey = isCleared ? 'disabled:cleared' : 'disabled'
+        const clearP = isCleared
+          ? 1
+          : Math.max(0, Math.min(1, Number(data.waterTankClearProgress) || 0))
+        updateWaterTankClearVisuals(hazardRoot, clearP, data.waterTankApproachDir)
         break
       }
 
       if (state === 'active') {
         const clamped = Math.max(0, Math.min(1, progress))
 
-        // Phase 1 [0..0.28]: asymmetric strap failure & gravity-driven drop onto impact pose
-        // Phase 2 (0.28..0.48]: damped roll & settle onto grounded floor pose
+        // Phase 1 [0..0.28]: asymmetric strap & pipe-union failure + gravity-driven drop onto impact pose
+        // Phase 2 (0.28..0.48]: heavy damped bounce, roll & settle onto grounded floor pose
         if (clamped <= impactProg) {
           const dropT = clamped / impactProg
           const grav = dropT * dropT
           const smooth = dropT * dropT * (3 - 2 * dropT)
-          const wobble = Math.sin(dropT * Math.PI)
+          const wobble = Math.sin(dropT * Math.PI) * (1 - 0.35 * dropT)
           tankGroup.position.set(
             impactX * smooth,
             warnEndY + (tankFallenY - warnEndY) * grav,
@@ -10340,7 +10360,7 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         } else if (clamped <= settleEndProg) {
           const settleT = (clamped - impactProg) / (settleEndProg - impactProg)
           const settleEase = settleT * settleT * (3 - 2 * settleT)
-          const bounce = Math.sin(settleT * Math.PI) * (1 - settleT) * 0.045
+          const bounce = Math.sin(settleT * Math.PI) * (1 - settleT) * 0.048
           tankGroup.position.set(
             impactX + (fallenX - impactX) * settleEase,
             tankFallenY + bounce,
@@ -10359,6 +10379,14 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         const crackT = Math.min(1, clamped / impactProg)
         if (seamMesh) {
           seamMesh.scale.set(1 + 0.24 * crackT, 1 + 1.0 * crackT, 1 + 0.24 * crackT)
+        }
+
+        // Ruptured pipe-union stub tears free smoothly during early drop
+        if (pipeStubMesh) {
+          const pipeT = Math.min(1, clamped / 0.22)
+          const pipeEase = pipeT * pipeT * (3 - 2 * pipeT)
+          pipeStubMesh.position.set(0.34, 2.88 - 0.075 * pipeEase, -0.06)
+          pipeStubMesh.rotation.set(0.24 * pipeEase, 0, -sSign * 0.32 * pipeEase)
         }
 
         // Asymmetric strap shear starting smoothly from warning(1) pose
@@ -10391,6 +10419,34 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
               dc.startZ + (dc.endZ - dc.startZ) * debEase
             )
             frag.rotation.set(debT * 2.8, dc.rotY, debT * 2.1)
+          }
+        }
+
+        // Ground impact rust/concrete dust cloud [0.26..0.68] with zero jump at 0 or 1
+        if (tankDustGroup && tankDustMeshes && tankDustConfigs && tankDustMat) {
+          const dustWinStart = 0.26
+          const dustWinEnd = 0.68
+          if (clamped > dustWinStart && clamped < dustWinEnd) {
+            const dustT = (clamped - dustWinStart) / (dustWinEnd - dustWinStart)
+            const dustEase = 1 - Math.pow(1 - dustT, 2)
+            tankDustGroup.visible = true
+            tankDustMat.opacity = Math.sin(dustT * Math.PI) * 0.55
+            for (let i = 0; i < tankDustMeshes.length; i += 1) {
+              const dc = tankDustConfigs[i]
+              const flake = tankDustMeshes[i]
+              const rad = dc.impactRadius * dustEase
+              flake.position.set(
+                Math.max(-1.65, Math.min(1.65, impactX + dc.impactDirX * rad)),
+                0.05 + Math.sin(dustT * Math.PI) * dc.impactLift,
+                Math.max(-1.75, Math.min(1.75, impactZ + dc.impactDirZ * rad))
+              )
+              flake.rotation.set(dustT * 1.6, i * 0.7 + dustT, dustT * 1.2)
+              const sc = dc.baseScale * (1.2 + dustEase * 1.5)
+              flake.scale.set(sc, sc * 0.72, sc)
+            }
+          } else {
+            tankDustGroup.visible = false
+            tankDustMat.opacity = 0
           }
         }
 
@@ -10490,13 +10546,23 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
           0,
           warnEndRotZ * sagT + swayZ
         )
-        if (seamMesh) seamMesh.scale.set(1, 1, 1)
+        if (seamMesh) {
+          const strainPulse = 1 + 0.08 * env
+          seamMesh.scale.set(strainPulse, strainPulse, 1)
+        }
+
+        if (pipeStubMesh) {
+          pipeStubMesh.position.set(0.34 + Math.sin(clamped * Math.PI * 24) * 0.004 * env, 2.88, -0.06)
+          pipeStubMesh.rotation.set(0, 0, swayZ * 0.25)
+        }
 
         if (brokenStraps) {
+          const rightSideIndex = sSign > 0 ? 1 : 0
           for (let i = 0; i < brokenStraps.length; i += 1) {
             const strap = brokenStraps[i]
+            const extraJitter = i === rightSideIndex ? Math.sin(clamped * Math.PI * 28) * 0.04 * env : 0
             strap.position.y = strapRestY + (warnEndStrapY - strapRestY) * sagT
-            strap.rotation.z = -sSign * 0.045 * sagT + swayZ * 0.35
+            strap.rotation.z = -sSign * 0.045 * sagT + swayZ * 0.35 + extraJitter
             strap.rotation.x = 0
           }
         }
@@ -10504,6 +10570,29 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         if (tankDebrisGroup) tankDebrisGroup.visible = false
         if (surgeGroup) surgeGroup.visible = false
         if (surgeMat) surgeMat.opacity = 0
+
+        // Shedding rust/mortar dust flakes from strained ceiling brackets during warning (C0 at w=0 & w=1)
+        if (tankDustGroup && tankDustMeshes && tankDustConfigs && tankDustMat) {
+          const showWarnDust = env > 0.04
+          tankDustGroup.visible = showWarnDust
+          tankDustMat.opacity = showWarnDust ? env * 0.58 : 0
+          if (showWarnDust) {
+            for (let i = 0; i < tankDustMeshes.length; i += 1) {
+              const dc = tankDustConfigs[i]
+              const flake = tankDustMeshes[i]
+              const t = (clamped * 2.1 + dc.phase) % 1
+              const fallY = Math.max(0.03, dc.warnStartY * (1 - t * t))
+              flake.position.set(
+                dc.warnStartX + dc.warnDriftX * t,
+                fallY,
+                dc.warnStartZ + dc.warnDriftZ * t
+              )
+              flake.rotation.set(t * 4.2, i * 0.8 + t * 2.4, t * 3.1)
+              const sc = dc.baseScale * (0.45 + 0.55 * env)
+              flake.scale.set(sc, sc * 0.65, sc)
+            }
+          }
+        }
 
         // Accelerating gravity-driven dripping water & streams during warning
         const baseDripOp = WATER_TANK_CONSTANTS.dormantDripOpacity
@@ -10548,6 +10637,10 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
       tankGroup.position.set(0, tankRestY, 0)
       tankGroup.rotation.set(0, 0, 0)
       if (seamMesh) seamMesh.scale.set(1, 1, 1)
+      if (pipeStubMesh) {
+        pipeStubMesh.position.set(0.34, 2.88, -0.06)
+        pipeStubMesh.rotation.set(0, 0, 0)
+      }
 
       if (brokenStraps) {
         for (let i = 0; i < brokenStraps.length; i += 1) {
@@ -10558,6 +10651,8 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
       }
 
       if (tankDebrisGroup) tankDebrisGroup.visible = false
+      if (tankDustGroup) tankDustGroup.visible = false
+      if (tankDustMat) tankDustMat.opacity = 0
       if (surgeGroup) surgeGroup.visible = false
       if (surgeMat) surgeMat.opacity = 0
       if (puddleMesh) puddleMesh.visible = false
@@ -11524,6 +11619,148 @@ export function updateWallCollapseClearVisuals(root, clearProgress = 0) {
 }
 
 /**
+ * Staged physical movement of the fallen cylindrical water tank hull and sheared
+ * mounting bracket debris from their resting corridor footprint into flush
+ * side-wall clearance (`clearedLocalX`, `clearedLocalZ`), keeping the tank
+ * grounded (`y === tankFallenY`) and strictly inside corridor walls.
+ */
+export function updateWaterTankClearVisuals(root, clearProgress = 0, approachLocalDir = null) {
+  const data = root?.userData
+  if (!data || data.hazardType !== HAZARD_TYPES.FALLING_WATER_TANK) return
+
+  const {
+    tankFallenY = WATER_TANK_CONSTANTS.tankFallenY,
+    strapRestY = 2.74,
+    sideSign = 1,
+    surgeLength = 2.55,
+    surgeHalfWidth = 1.05,
+    brokenStraps,
+    pipeStubMesh,
+    tankGroup,
+    seamMesh,
+    leakGroup,
+    leakStreams,
+    tankDebrisGroup,
+    tankDebrisMeshes,
+    tankDebrisConfigs,
+    tankDustGroup,
+    tankDustMat,
+    surgeGroup,
+    puddleMesh,
+    leakMat,
+    surgeMat,
+    puddleMat,
+  } = data
+
+  if (!tankGroup) return
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
+  data.waterTankClearProgress = p
+  if (approachLocalDir) {
+    data.waterTankApproachDir = approachLocalDir
+  }
+
+  const sSign = sideSign >= 0 ? 1 : -1
+  const fallenX = sSign * WATER_TANK_CONSTANTS.fallenLocalX
+  const fallenZ = WATER_TANK_CONSTANTS.fallenLocalZ
+  const fallenRy = sSign * 1.48
+  const clearedX = sSign * WATER_TANK_CONSTANTS.clearedLocalX
+  const clearedZ = WATER_TANK_CONSTANTS.clearedLocalZ
+  const clearedRy = sSign * 1.54
+
+  // Two-stage heavy industrial shove/roll: break-free primary heave [0..0.42],
+  // brief grip shift [0.42..0.56], and secondary wall-flush drive [0.56..0.84].
+  let slideU = 0
+  let rollRockX = 0
+  if (p > 0) {
+    if (p < 0.42) {
+      const u1 = p / 0.42
+      const s1 = u1 * u1 * (3 - 2 * u1)
+      slideU = s1 * 0.56
+      rollRockX = -sSign * Math.sin(u1 * Math.PI) * 0.14
+    } else if (p < 0.56) {
+      slideU = 0.56
+    } else if (p < 0.84) {
+      const u2 = (p - 0.56) / 0.28
+      const s2 = u2 * u2 * (3 - 2 * u2)
+      slideU = 0.56 + 0.44 * s2
+      rollRockX = -sSign * Math.sin(u2 * Math.PI) * 0.11
+    } else {
+      slideU = 1
+    }
+  }
+
+  tankGroup.position.set(
+    fallenX + (clearedX - fallenX) * slideU,
+    tankFallenY,
+    fallenZ + (clearedZ - fallenZ) * slideU
+  )
+  tankGroup.rotation.set(rollRockX, fallenRy + (clearedRy - fallenRy) * slideU, 0)
+  if (seamMesh) seamMesh.scale.set(1.24, 2.0, 1.24)
+
+  if (pipeStubMesh) {
+    pipeStubMesh.position.set(0.34, 2.805, -0.06)
+    pipeStubMesh.rotation.set(0.24, 0, -sSign * 0.32)
+  }
+
+  if (brokenStraps) {
+    for (let i = 0; i < brokenStraps.length; i += 1) {
+      const strap = brokenStraps[i]
+      strap.position.y = strapRestY + 0.14
+      strap.rotation.z = i === 0 ? -0.58 : 0.64
+      strap.rotation.x = 0.3
+    }
+  }
+
+  if (leakGroup) leakGroup.visible = false
+  if (leakStreams) {
+    for (let i = 0; i < leakStreams.length; i += 1) leakStreams[i].visible = false
+  }
+  if (leakMat) leakMat.opacity = 0
+  if (surgeGroup) surgeGroup.visible = false
+  if (surgeMat) surgeMat.opacity = 0
+  if (tankDustGroup) tankDustGroup.visible = false
+  if (tankDustMat) tankDustMat.opacity = 0
+
+  if (tankDebrisGroup && tankDebrisMeshes && tankDebrisConfigs) {
+    tankDebrisGroup.visible = true
+    for (let i = 0; i < tankDebrisMeshes.length; i += 1) {
+      const dc = tankDebrisConfigs[i]
+      const frag = tankDebrisMeshes[i]
+      const winStart = 0.72 + (i / Math.max(1, tankDebrisMeshes.length)) * 0.12
+      const winEnd = Math.min(1, winStart + 0.16)
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart)
+      const s = rawU * rawU * (3 - 2 * rawU)
+      const arcY = Math.sin(rawU * Math.PI) * 0.055
+      frag.position.set(
+        dc.endX + (dc.clearX - dc.endX) * s,
+        0.025 + arcY,
+        dc.endZ + (dc.clearZ - dc.endZ) * s
+      )
+      frag.rotation.set(0.14 + Math.sin(rawU * Math.PI) * 0.2, dc.rotY + s * 0.35, 0.08)
+    }
+  }
+
+  if (puddleMesh && puddleMat) {
+    const puddleCenterZ = Math.min(0.95, (surgeLength - 0.65) * 0.5)
+    const puddleScaleX = Math.min(0.96, surgeHalfWidth * 0.9)
+    const puddleScaleY = (surgeLength + 0.62) * 0.48
+    const puddleCenterX = Math.max(-0.55, Math.min(0.55, fallenX * 0.26))
+    puddleMesh.visible = true
+    puddleMesh.position.set(puddleCenterX, 0.012, puddleCenterZ)
+    puddleMesh.scale.set(puddleScaleX, puddleScaleY, 1)
+    puddleMat.opacity = 0.56 + (0.42 - 0.56) * p
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'disabled:cleared' : 'clearing'
+}
+
+/**
  * Safely disposes instance-owned hazard geometries and materials without destroying shared pools.
  */
 export function disposeHazardMesh(root) {
@@ -11658,10 +11895,14 @@ export function disposeHazardMesh(root) {
     root.userData.wallDustGroup = null
     root.userData.wallDustMeshes = null
     root.userData.wallDustConfigs = null
+    root.userData.isAftermathCleared = null
+    root.userData.waterTankClearProgress = null
+    root.userData.waterTankApproachDir = null
     root.userData.tankMountGroup = null
     root.userData.supportGroup = null
     root.userData.wallBraceGroup = null
     root.userData.brokenStraps = null
+    root.userData.pipeStubMesh = null
     root.userData.tankGroup = null
     root.userData.seamMesh = null
     root.userData.leakGroup = null
@@ -11671,6 +11912,10 @@ export function disposeHazardMesh(root) {
     root.userData.tankDebrisGroup = null
     root.userData.tankDebrisMeshes = null
     root.userData.tankDebrisConfigs = null
+    root.userData.tankDustGroup = null
+    root.userData.tankDustMeshes = null
+    root.userData.tankDustConfigs = null
+    root.userData.tankDustMat = null
     root.userData.surgeGroup = null
     root.userData.surgeSheetMesh = null
     root.userData.crestMesh = null

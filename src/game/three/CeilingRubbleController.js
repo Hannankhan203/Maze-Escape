@@ -407,7 +407,8 @@ export class CeilingRubbleController {
       engine.hidingSpotManager?.isPlayerHiding?.() ||
       engine.electricalWiringController?.isActive?.() ||
       engine.floorGrateController?.isActive?.() ||
-      engine.wallCollapseController?.isActive?.()
+      engine.wallCollapseController?.isActive?.() ||
+      engine.waterTankController?.isActive?.()
     ) {
       return true
     }

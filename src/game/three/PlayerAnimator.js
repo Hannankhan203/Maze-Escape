@@ -48,6 +48,11 @@ export const WALL_COLLAPSE_ANIM_MODES = {
   CLEAR: 'clear',
 }
 
+export const WATER_TANK_ANIM_MODES = {
+  NONE: 'none',
+  CLEAR: 'clear',
+}
+
 export const DEFAULT_PLAYER_ANIM_CONFIG = {
   idleFrequency: 2.1,
   idleBobAmplitude: 0.008,
@@ -269,6 +274,20 @@ export class PlayerAnimator {
     this._wcGazeDown = 0
     this._wcRelease = 0
 
+    // Procedural Fallen Water Tank bracing, heavy heave, reposition & debris sweep channels (zero per-frame allocations)
+    this._wtMode = WATER_TANK_ANIM_MODES.NONE
+    this._wtProgress = 0
+    this._wtBlend = 0
+    this._wtCrouch = 0
+    this._wtReach = 0
+    this._wtGrip = 0
+    this._wtHeave = 0
+    this._wtShiftTurn = 0
+    this._wtSweepWave = 0
+    this._wtEffort = 0
+    this._wtGazeDown = 0
+    this._wtRelease = 0
+
     if (playerGroup) {
       this.setPlayerGroup(playerGroup)
     }
@@ -454,6 +473,38 @@ export class PlayerAnimator {
     this._wcEffort = 0
     this._wcGazeDown = 0
     this._wcRelease = 0
+  }
+
+  getWaterTankState() {
+    return {
+      waterTankMode: this._wtMode,
+      waterTankProgress: this._wtProgress,
+      waterTankBlend: this._wtBlend,
+      waterTankCrouch: this._wtCrouch,
+      waterTankReach: this._wtReach,
+      waterTankGrip: this._wtGrip,
+      waterTankHeave: this._wtHeave,
+      waterTankShiftTurn: this._wtShiftTurn,
+      waterTankSweepWave: this._wtSweepWave,
+      waterTankEffort: this._wtEffort,
+      waterTankGazeDown: this._wtGazeDown,
+      waterTankRelease: this._wtRelease,
+    }
+  }
+
+  clearWaterTankState() {
+    this._wtMode = WATER_TANK_ANIM_MODES.NONE
+    this._wtProgress = 0
+    this._wtBlend = 0
+    this._wtCrouch = 0
+    this._wtReach = 0
+    this._wtGrip = 0
+    this._wtHeave = 0
+    this._wtShiftTurn = 0
+    this._wtSweepWave = 0
+    this._wtEffort = 0
+    this._wtGazeDown = 0
+    this._wtRelease = 0
   }
 
   _applyNeutralPose() {
@@ -651,6 +702,18 @@ export class PlayerAnimator {
     this._wcEffort = 0
     this._wcGazeDown = 0
     this._wcRelease = 0
+    this._wtMode = WATER_TANK_ANIM_MODES.NONE
+    this._wtProgress = 0
+    this._wtBlend = 0
+    this._wtCrouch = 0
+    this._wtReach = 0
+    this._wtGrip = 0
+    this._wtHeave = 0
+    this._wtShiftTurn = 0
+    this._wtSweepWave = 0
+    this._wtEffort = 0
+    this._wtGazeDown = 0
+    this._wtRelease = 0
     this._applyNeutralPose()
   }
 
@@ -1711,6 +1774,151 @@ export class PlayerAnimator {
     const wcRelease = this._wcRelease
     const wcArmWeight = clamp(Math.max(wcReach, wcBlend * 0.92), 0, 1)
 
+    // --- Fallen Water Tank Bracing, Heavy Lateral Heave, Reposition & Debris Sweep Kinematics ---
+    const wtInput = motion?.waterTank || null
+    const nextWTMode =
+      wtInput && typeof wtInput.mode === 'string'
+        ? wtInput.mode
+        : WATER_TANK_ANIM_MODES.NONE
+    const nextWTProgress = Number.isFinite(wtInput?.progress)
+      ? clamp(wtInput.progress, 0, 1)
+      : 0
+    const wtTurnSign = Number.isFinite(wtInput?.turnSign) && wtInput.turnSign !== 0
+      ? Math.sign(wtInput.turnSign)
+      : 1
+
+    let targetWTBlend = 0
+    let targetWTCrouch = 0
+    let targetWTReach = 0
+    let targetWTGrip = 0
+    let targetWTHeave = 0
+    let targetWTShiftTurn = 0
+    let targetWTSweepWave = 0
+    let targetWTEffort = 0
+    let targetWTGazeDown = 0
+    let targetWTRelease = 0
+
+    if (nextWTMode === WATER_TANK_ANIM_MODES.CLEAR) {
+      targetWTBlend = 1
+      const p = nextWTProgress
+      if (p < 0.14) {
+        // Stage 1: Approach safe stance beside grounded water tank cylinder
+        const u = smoothstep01(p / 0.14)
+        targetWTCrouch = 0.24 * u
+        targetWTReach = 0.34 * u
+        targetWTGazeDown = 0.42 * u
+        targetWTEffort = 0.16 * u
+      } else if (p < 0.26) {
+        // Stage 2: Plant wide athletic stance and press both palms against curved tank belly
+        const u = smoothstep01((p - 0.14) / 0.12)
+        targetWTCrouch = lerp(0.24, 0.72, u)
+        targetWTReach = lerp(0.34, 0.96, u)
+        targetWTGrip = smoothstep01((u - 0.25) / 0.75)
+        targetWTGazeDown = lerp(0.42, 0.68, u)
+        targetWTEffort = lerp(0.16, 0.64, u)
+      } else if (p < 0.52) {
+        // Stage 3: Primary heavy shoulder & leg heave breaking tank loose laterally toward wall
+        const u = clamp((p - 0.26) / 0.26, 0, 1)
+        const s = smoothstep01(u)
+        const pushBell = Math.sin(u * Math.PI)
+        targetWTCrouch = lerp(0.72, 0.52, pushBell)
+        targetWTReach = lerp(0.96, 1.0, pushBell)
+        targetWTGrip = 1
+        targetWTHeave = s * 0.92 + pushBell * 0.14
+        targetWTShiftTurn = 0.18 * wtTurnSign * pushBell
+        targetWTGazeDown = lerp(0.68, 0.54, pushBell)
+        targetWTEffort = lerp(0.72, 1.0, pushBell)
+      } else if (p < 0.64) {
+        // Stage 4: Step in & reset two-handed brace on tank rim before final wall-flush push
+        const u = smoothstep01((p - 0.52) / 0.12)
+        targetWTCrouch = lerp(0.72, 0.8, Math.sin(u * Math.PI))
+        targetWTReach = lerp(0.92, 0.76, Math.sin(u * Math.PI))
+        targetWTGrip = lerp(1, 0.65, Math.sin(u * Math.PI))
+        targetWTHeave = lerp(0.35, 0.15, u)
+        targetWTShiftTurn = lerp(0.08, -0.14, u) * wtTurnSign
+        targetWTGazeDown = 0.72
+        targetWTEffort = lerp(0.55, 0.42, u)
+      } else if (p < 0.86) {
+        // Stage 5: Secondary heave flush to wall (0.64..0.76) + brisk low debris sweep (0.76..0.86)
+        const u = clamp((p - 0.64) / 0.22, 0, 1)
+        if (u < 0.55) {
+          const t = smoothstep01(u / 0.55)
+          const pushBell = Math.sin(t * Math.PI)
+          targetWTCrouch = lerp(0.72, 0.54, pushBell)
+          targetWTReach = lerp(0.92, 1.0, pushBell)
+          targetWTGrip = 0.95
+          targetWTHeave = pushBell
+          targetWTShiftTurn = lerp(-0.14, 0.34, t) * wtTurnSign
+          targetWTGazeDown = 0.64
+          targetWTEffort = 0.96
+        } else {
+          const t = clamp((u - 0.55) / 0.45, 0, 1)
+          targetWTCrouch = lerp(0.74, 0.86, Math.sin(t * Math.PI * 0.75))
+          targetWTReach = lerp(0.9, 0.96, Math.sin(t * Math.PI * 0.85))
+          targetWTGrip = 0.3 * (1 - t)
+          targetWTHeave = 0.2 * (1 - t)
+          targetWTSweepWave = Math.sin(t * Math.PI * 2)
+          targetWTShiftTurn = (0.24 * targetWTSweepWave + 0.12 * (1 - t)) * wtTurnSign
+          targetWTGazeDown = 0.86
+          targetWTEffort = 0.76 * (1 - 0.3 * t)
+        }
+      } else {
+        // Stage 6: Release hands cleanly off wall-stowed tank and smoothly rise back to neutral standing
+        const u = smoothstep01((p - 0.86) / 0.14)
+        targetWTBlend = lerp(1, 0.04, u)
+        targetWTCrouch = lerp(0.76, 0, u)
+        targetWTReach = lerp(0.78, 0, u)
+        targetWTGrip = 0
+        targetWTHeave = 0
+        targetWTShiftTurn = lerp(0.1 * wtTurnSign, 0, u)
+        targetWTSweepWave = 0
+        targetWTRelease = Math.sin(clamp(u * 1.4, 0, 1) * Math.PI)
+        targetWTGazeDown = lerp(0.84, 0, u)
+        targetWTEffort = lerp(0.45, 0, u)
+      }
+    }
+
+    const wtRate = nextWTMode === WATER_TANK_ANIM_MODES.NONE ? 13 : 16
+    const wtAlpha = dt > 0 ? 1 - Math.exp(-wtRate * dt) : 1
+    const wtWaveAlpha = dt > 0 ? 1 - Math.exp(-24 * dt) : 1
+    this._wtMode = nextWTMode
+    this._wtProgress = nextWTProgress
+    this._wtBlend += (targetWTBlend - this._wtBlend) * wtAlpha
+    this._wtCrouch += (targetWTCrouch - this._wtCrouch) * wtAlpha
+    this._wtReach += (targetWTReach - this._wtReach) * wtAlpha
+    this._wtGrip += (targetWTGrip - this._wtGrip) * wtAlpha
+    this._wtHeave += (targetWTHeave - this._wtHeave) * wtAlpha
+    this._wtShiftTurn += (targetWTShiftTurn - this._wtShiftTurn) * wtWaveAlpha
+    this._wtSweepWave += (targetWTSweepWave - this._wtSweepWave) * wtWaveAlpha
+    this._wtEffort += (targetWTEffort - this._wtEffort) * wtAlpha
+    this._wtGazeDown += (targetWTGazeDown - this._wtGazeDown) * wtAlpha
+    this._wtRelease += (targetWTRelease - this._wtRelease) * wtAlpha
+
+    if (nextWTMode === WATER_TANK_ANIM_MODES.NONE && this._wtBlend < 0.002) {
+      this._wtBlend = 0
+      this._wtCrouch = 0
+      this._wtReach = 0
+      this._wtGrip = 0
+      this._wtHeave = 0
+      this._wtShiftTurn = 0
+      this._wtSweepWave = 0
+      this._wtEffort = 0
+      this._wtGazeDown = 0
+      this._wtRelease = 0
+    }
+
+    const wtBlend = this._wtBlend
+    const wtCrouch = this._wtCrouch
+    const wtReach = this._wtReach
+    const wtGrip = this._wtGrip
+    const wtHeave = this._wtHeave
+    const wtShiftTurn = this._wtShiftTurn
+    const wtSweepWave = this._wtSweepWave
+    const wtEffort = this._wtEffort
+    const wtGazeDown = this._wtGazeDown
+    const wtRelease = this._wtRelease
+    const wtArmWeight = clamp(Math.max(wtReach, wtBlend * 0.92), 0, 1)
+
     const loco = clamp(this.walkWeight + this.sprintWeight, 0, 1)
     const sprintRatio = loco > 1e-5 ? this.sprintWeight / loco : 0
     const idleWeight = 1 - loco
@@ -2180,6 +2388,34 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, wcAnkleR, stanceW)
     }
 
+    // --- Fallen Water Tank Bracing Athletic Stance & Lateral Weight Drive ---
+    if (wtBlend > 1e-4) {
+      const stanceW = clamp(Math.max(wtCrouch * 1.15, wtBlend * 0.88), 0, 1)
+      const wtHipL = 0.98 * wtCrouch + 0.14 * wtHeave + 0.08 * wtShiftTurn
+      const wtHipR = 0.78 * wtCrouch - 0.1 * wtHeave - 0.08 * wtShiftTurn
+      const wtKneeL = -1.48 * wtCrouch - 0.12 * wtHeave
+      const wtKneeR = -1.28 * wtCrouch + 0.06 * wtHeave
+      const wtPelvisPitch = -0.22 * wtCrouch - 0.1 * wtHeave - 0.04 * wtEffort
+      const wtWeightShiftX = 0.055 * wtShiftTurn + 0.024 * wtSweepWave
+
+      effPelvisX = lerp(effPelvisX, wtPelvisPitch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.22 * wtShiftTurn, stanceW)
+      effPelvisZ = lerp(effPelvisZ, -0.025 * wtCrouch + 0.05 * wtShiftTurn, stanceW)
+      effPelvisShiftX = lerp(effPelvisShiftX, wtWeightShiftX, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.06 * wtCrouch + 0.06 * wtHeave, stanceW)
+
+      effLeftHipX = lerp(effLeftHipX, wtHipL, stanceW)
+      effRightHipX = lerp(effRightHipX, wtHipR, stanceW)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, wtKneeL, stanceW), -1.72, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, wtKneeR, stanceW), -1.72, 0)
+
+      // Analytical flat-sole ankle dorsiflexion keeps both boots firmly planted on floor
+      const wtAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.55, 0.78)
+      const wtAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.55, 0.78)
+      effLeftAnkleX = lerp(effLeftAnkleX, wtAnkleL, stanceW)
+      effRightAnkleX = lerp(effRightAnkleX, wtAnkleR, stanceW)
+    }
+
     // --- Grounding & Pelvis Height ---
     const leftBootMinY = computeBootMinRelY(
       effPelvisX,
@@ -2203,7 +2439,7 @@ export class PlayerAnimator {
       cfg.sprintFlightLift *
       doubleBounce *
       this.sprintWeight *
-      (1 - Math.max(rBlend, fBlend, pBlend, srBlend, ewBlend, fgBlend, wcBlend))
+      (1 - Math.max(rBlend, fBlend, pBlend, srBlend, ewBlend, fgBlend, wcBlend, wtBlend))
 
     if (pelvis) {
       if (pelvis.position) {
@@ -2223,7 +2459,8 @@ export class PlayerAnimator {
       srCrouch,
       ewCrouch,
       fgCrouch,
-      wcCrouch
+      wcCrouch,
+      wtCrouch
     )
     const hipTurnout = lerp(0.036, 0.02, sprintRatio) + 0.055 * activeCrouch
     const ankleTurnout = lerp(0.038, 0.022, sprintRatio) + 0.04 * activeCrouch
@@ -2555,6 +2792,52 @@ export class PlayerAnimator {
       lerp(0, -0.24, wcReach) + 0.34 * wcLift - 0.12 * wcGrip + 0.14 * wcRelease
     const wcRightWristZ = -0.24 - 0.08 * wcGrip
 
+    // --- Fallen Water Tank Two-Handed Bracing, Heave & Bracket Sweep Arm Targets ---
+    const wtFpLiftPitch = isFirstPersonView ? 0.14 * wtBlend : 0
+    const wtLeftShoulderX =
+      lerp(0.36, 1.18, wtReach) +
+      0.16 * wtHeave +
+      0.06 * wtEffort +
+      0.16 * Math.max(0, wtSweepWave) -
+      0.16 * wtRelease +
+      wtFpLiftPitch
+    const wtLeftShoulderYaw =
+      lerp(0.05, 0.18, wtReach) + 0.16 * wtShiftTurn + 0.2 * wtSweepWave
+    const wtLeftShoulderAbduct =
+      lerp(0.1, 0.28, wtReach) - 0.06 * wtGrip + 0.06 * wtRelease
+    const wtLeftElbowX =
+      lerp(0.28, 0.72, wtReach) -
+      0.42 * wtHeave +
+      0.14 * wtGrip -
+      0.16 * wtRelease +
+      (isFirstPersonView ? 0.24 * wtBlend : 0)
+    const wtLeftElbowYaw = 0.22 + 0.08 * wtGrip
+    const wtLeftWristX =
+      lerp(0, -0.36, wtReach) - 0.18 * wtHeave - 0.1 * wtGrip + 0.16 * wtRelease
+    const wtLeftWristZ = 0.28 + 0.08 * wtGrip
+
+    const wtRightShoulderX =
+      lerp(0.36, 1.18, wtReach) +
+      0.16 * wtHeave +
+      0.06 * wtEffort +
+      0.16 * Math.max(0, -wtSweepWave) -
+      0.16 * wtRelease +
+      wtFpLiftPitch
+    const wtRightShoulderYaw =
+      lerp(0.05, 0.18, wtReach) - 0.16 * wtShiftTurn - 0.2 * wtSweepWave
+    const wtRightShoulderAbduct =
+      lerp(0.1, 0.28, wtReach) - 0.06 * wtGrip + 0.06 * wtRelease
+    const wtRightElbowX =
+      lerp(0.28, 0.72, wtReach) -
+      0.42 * wtHeave +
+      0.14 * wtGrip -
+      0.16 * wtRelease +
+      (isFirstPersonView ? 0.24 * wtBlend : 0)
+    const wtRightElbowYaw = 0.22 + 0.08 * wtGrip
+    const wtRightWristX =
+      lerp(0, -0.36, wtReach) - 0.18 * wtHeave - 0.1 * wtGrip + 0.16 * wtRelease
+    const wtRightWristZ = -0.28 - 0.08 * wtGrip
+
     const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
       ? restPose.leftShoulderY
       : 0.36
@@ -2567,7 +2850,8 @@ export class PlayerAnimator {
         0.08 * srBlend +
         0.07 * ewBlend +
         0.06 * fgBlend +
-        0.06 * wcBlend
+        0.06 * wcBlend +
+        0.07 * wtBlend
       : 0
     const fpArmForwardZ = isFirstPersonView
       ? -0.1 * fBlend -
@@ -2575,7 +2859,8 @@ export class PlayerAnimator {
         0.14 * srBlend -
         0.14 * ewBlend -
         0.16 * fgBlend -
-        0.15 * wcBlend
+        0.15 * wcBlend -
+        0.14 * wtBlend
       : 0
 
     if (leftShoulder) {
@@ -2630,9 +2915,13 @@ export class PlayerAnimator {
       const fgLY = lerp(ewLY, -fgLeftShoulderYaw, fgArmWeight) || 0
       const fgLZ = lerp(ewLZ, -fgLeftShoulderAbduct, fgArmWeight) || 0
 
-      leftShoulder.rotation.x = lerp(fgLX, wcLeftShoulderX, wcArmWeight) || 0
-      leftShoulder.rotation.y = lerp(fgLY, -wcLeftShoulderYaw, wcArmWeight) || 0
-      leftShoulder.rotation.z = lerp(fgLZ, -wcLeftShoulderAbduct, wcArmWeight) || 0
+      const wcLX = lerp(fgLX, wcLeftShoulderX, wcArmWeight) || 0
+      const wcLY = lerp(fgLY, -wcLeftShoulderYaw, wcArmWeight) || 0
+      const wcLZ = lerp(fgLZ, -wcLeftShoulderAbduct, wcArmWeight) || 0
+
+      leftShoulder.rotation.x = lerp(wcLX, wtLeftShoulderX, wtArmWeight) || 0
+      leftShoulder.rotation.y = lerp(wcLY, -wtLeftShoulderYaw, wtArmWeight) || 0
+      leftShoulder.rotation.z = lerp(wcLZ, -wtLeftShoulderAbduct, wtArmWeight) || 0
     }
     if (leftElbow) {
       const leftIdleElbow = cfg.idleElbowBend + 0.024 + idleBreathChest * 0.017
@@ -2654,8 +2943,10 @@ export class PlayerAnimator {
       const ewLElbowY = lerp(srLElbowY, -ewLeftElbowYaw, ewArmWeight) || 0
       const fgLElbowX = lerp(ewLElbowX, fgLeftElbowX, fgArmWeight) || 0
       const fgLElbowY = lerp(ewLElbowY, -fgLeftElbowYaw, fgArmWeight) || 0
-      leftElbow.rotation.x = lerp(fgLElbowX, wcLeftElbowX, wcArmWeight) || 0
-      leftElbow.rotation.y = lerp(fgLElbowY, -wcLeftElbowYaw, wcArmWeight) || 0
+      const wcLElbowX = lerp(fgLElbowX, wcLeftElbowX, wcArmWeight) || 0
+      const wcLElbowY = lerp(fgLElbowY, -wcLeftElbowYaw, wcArmWeight) || 0
+      leftElbow.rotation.x = lerp(wcLElbowX, wtLeftElbowX, wtArmWeight) || 0
+      leftElbow.rotation.y = lerp(wcLElbowY, -wtLeftElbowYaw, wtArmWeight) || 0
     }
     if (leftWrist) {
       const leftIdleWrist = -0.044 + idleBreathChest * 0.015
@@ -2686,9 +2977,12 @@ export class PlayerAnimator {
       const fgLWristY =
         lerp(ewLWristY, -0.06 * fgSeat - 0.05 * fgLeftBoltPress, fgArmWeight) || 0
       const fgLWristZ = lerp(ewLWristZ, fgLeftWristZ, fgArmWeight) || 0
-      leftWrist.rotation.x = lerp(fgLWristX, wcLeftWristX, wcArmWeight) || 0
-      leftWrist.rotation.y = lerp(fgLWristY, -0.08 * wcGrip, wcArmWeight) || 0
-      leftWrist.rotation.z = lerp(fgLWristZ, wcLeftWristZ, wcArmWeight) || 0
+      const wcLWristX = lerp(fgLWristX, wcLeftWristX, wcArmWeight) || 0
+      const wcLWristY = lerp(fgLWristY, -0.08 * wcGrip, wcArmWeight) || 0
+      const wcLWristZ = lerp(fgLWristZ, wcLeftWristZ, wcArmWeight) || 0
+      leftWrist.rotation.x = lerp(wcLWristX, wtLeftWristX, wtArmWeight) || 0
+      leftWrist.rotation.y = lerp(wcLWristY, -0.08 * wtGrip, wtArmWeight) || 0
+      leftWrist.rotation.z = lerp(wcLWristZ, wtLeftWristZ, wtArmWeight) || 0
     }
 
     if (rightShoulder) {
@@ -2743,9 +3037,13 @@ export class PlayerAnimator {
       const fgRY = lerp(ewRY, fgRightShoulderYaw, fgArmWeight) || 0
       const fgRZ = lerp(ewRZ, fgRightShoulderAbduct, fgArmWeight) || 0
 
-      rightShoulder.rotation.x = lerp(fgRX, wcRightShoulderX, wcArmWeight) || 0
-      rightShoulder.rotation.y = lerp(fgRY, wcRightShoulderYaw, wcArmWeight) || 0
-      rightShoulder.rotation.z = lerp(fgRZ, wcRightShoulderAbduct, wcArmWeight) || 0
+      const wcRX = lerp(fgRX, wcRightShoulderX, wcArmWeight) || 0
+      const wcRY = lerp(fgRY, wcRightShoulderYaw, wcArmWeight) || 0
+      const wcRZ = lerp(fgRZ, wcRightShoulderAbduct, wcArmWeight) || 0
+
+      rightShoulder.rotation.x = lerp(wcRX, wtRightShoulderX, wtArmWeight) || 0
+      rightShoulder.rotation.y = lerp(wcRY, wtRightShoulderYaw, wtArmWeight) || 0
+      rightShoulder.rotation.z = lerp(wcRZ, wtRightShoulderAbduct, wtArmWeight) || 0
     }
     if (rightElbow) {
       const rightIdleElbow = cfg.idleElbowBend - 0.016 - idleBreathChest * 0.013
@@ -2767,8 +3065,10 @@ export class PlayerAnimator {
       const ewRElbowY = lerp(srRElbowY, ewRightElbowYaw, ewArmWeight) || 0
       const fgRElbowX = lerp(ewRElbowX, fgRightElbowX, fgArmWeight) || 0
       const fgRElbowY = lerp(ewRElbowY, fgRightElbowYaw, fgArmWeight) || 0
-      rightElbow.rotation.x = lerp(fgRElbowX, wcRightElbowX, wcArmWeight) || 0
-      rightElbow.rotation.y = lerp(fgRElbowY, wcRightElbowYaw, wcArmWeight) || 0
+      const wcRElbowX = lerp(fgRElbowX, wcRightElbowX, wcArmWeight) || 0
+      const wcRElbowY = lerp(fgRElbowY, wcRightElbowYaw, wcArmWeight) || 0
+      rightElbow.rotation.x = lerp(wcRElbowX, wtRightElbowX, wtArmWeight) || 0
+      rightElbow.rotation.y = lerp(wcRElbowY, wtRightElbowYaw, wtArmWeight) || 0
     }
     if (rightWrist) {
       const rightIdleWrist = -0.036 - idleBreathChest * 0.013
@@ -2799,9 +3099,12 @@ export class PlayerAnimator {
       const fgRWristY =
         lerp(ewRWristY, 0.06 * fgSeat + 0.05 * fgRightBoltPress, fgArmWeight) || 0
       const fgRWristZ = lerp(ewRWristZ, fgRightWristZ, fgArmWeight) || 0
-      rightWrist.rotation.x = lerp(fgRWristX, wcRightWristX, wcArmWeight) || 0
-      rightWrist.rotation.y = lerp(fgRWristY, 0.08 * wcGrip, wcArmWeight) || 0
-      rightWrist.rotation.z = lerp(fgRWristZ, wcRightWristZ, wcArmWeight) || 0
+      const wcRWristX = lerp(fgRWristX, wcRightWristX, wcArmWeight) || 0
+      const wcRWristY = lerp(fgRWristY, 0.08 * wcGrip, wcArmWeight) || 0
+      const wcRWristZ = lerp(fgRWristZ, wcRightWristZ, wcArmWeight) || 0
+      rightWrist.rotation.x = lerp(wcRWristX, wtRightWristX, wtArmWeight) || 0
+      rightWrist.rotation.y = lerp(wcRWristY, 0.08 * wtGrip, wtArmWeight) || 0
+      rightWrist.rotation.z = lerp(wcRWristZ, wtRightWristZ, wtArmWeight) || 0
     }
 
     // --- Spine / Upper Body & Head Stabilization (with Heavy-Load Counterbalance & Target Gaze) ---
@@ -2889,6 +3192,21 @@ export class PlayerAnimator {
         wcBlend
       )
     }
+    if (wtBlend > 1e-4) {
+      // Heavy industrial shoulder brace & forward torso drive against fallen cylinder + sweep follow-through
+      const wtSpineLean = -0.46 * wtCrouch - 0.14 * wtHeave - 0.05 * wtEffort
+      effSpineLean = lerp(effSpineLean, wtSpineLean, wtBlend)
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.48 * wtShiftTurn + 0.14 * wtSweepWave,
+        wtBlend
+      )
+      effSpineRoll = lerp(
+        effSpineRoll,
+        0.055 * wtShiftTurn + 0.03 * wtSweepWave,
+        wtBlend
+      )
+    }
 
     if (spine) {
       if (spine.position) {
@@ -2920,7 +3238,8 @@ export class PlayerAnimator {
       srGazeDown,
       ewGazeDown,
       fgGazeDown,
-      wcGazeDown
+      wcGazeDown,
+      wtGazeDown
     )
     const activeBlend = Math.max(
       rBlend,
@@ -2929,7 +3248,8 @@ export class PlayerAnimator {
       srBlend,
       ewBlend,
       fgBlend,
-      wcBlend
+      wcBlend,
+      wtBlend
     )
     const gazeDownNeck = -0.18 * activeGazeDown
     const gazeDownHead = -0.26 * activeGazeDown

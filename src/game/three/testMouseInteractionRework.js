@@ -763,6 +763,7 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
     engine.electricalWiringController?.reset?.()
     engine.floorGrateController?.reset?.()
     engine.wallCollapseController?.reset?.()
+    engine.waterTankController?.reset?.()
     engine.hazardManager.clear()
     engine.syncHazardColliders({ allowPushOut: false })
     const haz = engine.hazardManager.addHazard({ id: `rework-${type}`, type, row: 1, col: 4, wallSide: 'north' })
@@ -786,6 +787,7 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
   engine.electricalWiringController?.reset?.()
   engine.floorGrateController?.reset?.()
   engine.wallCollapseController?.reset?.()
+  engine.waterTankController?.reset?.()
 
   // D. Ceiling Rubble, Rotten Furniture & Fallen Pipes -> Left-Click grab/pickup & Right-Click release/place
   engine.hazardManager.clear()

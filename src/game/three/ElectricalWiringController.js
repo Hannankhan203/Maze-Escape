@@ -614,7 +614,8 @@ export class ElectricalWiringController {
       this.engine.pipesController?.isActive?.() ||
       this.engine.steamRepairController?.isActive?.() ||
       this.engine.floorGrateController?.isActive?.() ||
-      this.engine.wallCollapseController?.isActive?.()
+      this.engine.wallCollapseController?.isActive?.() ||
+      this.engine.waterTankController?.isActive?.()
     ) {
       return { ok: false, reason: 'busy_other_controller' }
     }

@@ -7462,7 +7462,14 @@ console.log('Test 51: Refined Falling Water Tank — Anchoring, Decoys, C0 Physi
     clearRes &&
       clearRes.handled === true &&
       clearRes.action === 'clear_tank' &&
-      liveWt.isAftermathCleared === true &&
+      clearRes.isClearing === true,
+    'Move Fallen Tank initiates physical water tank clearing animation'
+  )
+  for (let s = 0; s < 65; s += 1) {
+    wtEngine.stepFrame(0.05, { render: false })
+  }
+  assert(
+    liveWt.isAftermathCleared === true &&
       getDynamicCollider(wtEngine._propCollisionIndex, tankColId)?.enabled === false &&
       wtEngine.getNearbyInteractable() === null,
     'Move Fallen Tank disables aftermath-tank collider and clears prompt'
