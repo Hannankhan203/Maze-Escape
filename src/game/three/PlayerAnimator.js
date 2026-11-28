@@ -2026,57 +2026,60 @@ export class PlayerAnimator {
         targetSMGazeDown = lerp(0.48, 0.78, u)
         targetSMEffort = lerp(0.18, 0.68, u)
       } else if (p < 0.52) {
-        // Stage 3: Primary diagonal shoulder & leg drive breaking heavy cast-iron skid loose
+        // Stage 3: Static-friction breakaway lag (u < 0.16) followed by heavy diagonal shoulder & leg drive
         const u = clamp((p - 0.26) / 0.26, 0, 1)
-        const s = smoothstep01(u)
         const pushBell = Math.sin(u * Math.PI)
-        targetSMCrouch = lerp(0.86, 0.6, pushBell)
+        const postBreak = clamp((u - 0.14) / 0.86, 0, 1)
+        const driveSmooth = smoothstep01(postBreak)
+        const earlyStrain = smoothstep01(Math.min(1, u / 0.18))
+        targetSMCrouch = lerp(0.88, 0.74, pushBell * postBreak)
         targetSMReach = lerp(0.98, 1.0, pushBell)
         targetSMGrip = 1
-        targetSMHeave = s * 0.94 + pushBell * 0.16
-        targetSMShiftTurn = 0.24 * smTurnSign * pushBell
-        targetSMGazeDown = lerp(0.78, 0.62, pushBell)
-        targetSMEffort = lerp(0.74, 1.0, pushBell)
+        targetSMHeave = driveSmooth * 0.94 + pushBell * 0.12 + 0.08 * earlyStrain * (1 - postBreak)
+        targetSMShiftTurn = 0.26 * smTurnSign * pushBell
+        targetSMGazeDown = lerp(0.78, 0.64, pushBell)
+        targetSMEffort = lerp(0.84, 1.0, Math.max(earlyStrain, pushBell))
       } else if (p < 0.64) {
-        // Stage 4: Meaningful weight-transfer step & lower skid re-grip before final wall shove
+        // Stage 4: Grounded weight-transfer step & lower skid re-grip before final wall shove
         const u = smoothstep01((p - 0.52) / 0.12)
-        targetSMCrouch = lerp(0.84, 0.94, Math.sin(u * Math.PI))
-        targetSMReach = lerp(0.95, 0.72, Math.sin(u * Math.PI))
-        targetSMGrip = lerp(1, 0.48, Math.sin(u * Math.PI))
-        targetSMHeave = lerp(0.32, 0.12, u)
-        targetSMShiftTurn = lerp(0.1, -0.18, u) * smTurnSign
+        targetSMCrouch = lerp(0.86, 0.95, Math.sin(u * Math.PI))
+        targetSMReach = lerp(0.95, 0.78, Math.sin(u * Math.PI))
+        targetSMGrip = lerp(1, 0.52, Math.sin(u * Math.PI))
+        targetSMHeave = lerp(0.28, 0.1, u)
+        targetSMShiftTurn = lerp(0.12, -0.22, u) * smTurnSign
         targetSMGazeDown = 0.82
-        targetSMEffort = lerp(0.58, 0.44, u)
+        targetSMEffort = lerp(0.58, 0.46, u)
       } else if (p < 0.86) {
         // Stage 5: Secondary wall-flush skid drive (0.64..0.76) + low debris corner sweep (0.76..0.86)
         const u = clamp((p - 0.64) / 0.22, 0, 1)
-        if (u < 0.55) {
-          const t = smoothstep01(u / 0.55)
+        const sweepSplit = 0.12 / 0.22
+        if (u < sweepSplit) {
+          const t = smoothstep01(u / sweepSplit)
           const pushBell = Math.sin(t * Math.PI)
-          targetSMCrouch = lerp(0.84, 0.62, pushBell)
-          targetSMReach = lerp(0.94, 1.0, pushBell)
-          targetSMGrip = 0.96
+          targetSMCrouch = lerp(0.86, 0.72, pushBell)
+          targetSMReach = lerp(0.96, 1.0, pushBell)
+          targetSMGrip = 0.98
           targetSMHeave = pushBell
-          targetSMShiftTurn = lerp(-0.18, 0.36, t) * smTurnSign
-          targetSMGazeDown = 0.72
+          targetSMShiftTurn = lerp(-0.2, 0.36, t) * smTurnSign
+          targetSMGazeDown = 0.74
           targetSMEffort = 0.98
         } else {
-          const t = clamp((u - 0.55) / 0.45, 0, 1)
-          targetSMCrouch = lerp(0.82, 0.92, Math.sin(t * Math.PI * 0.75))
-          targetSMReach = lerp(0.9, 0.98, Math.sin(t * Math.PI * 0.85))
+          const t = clamp((u - sweepSplit) / (1 - sweepSplit), 0, 1)
+          targetSMCrouch = lerp(0.86, 0.94, Math.sin(t * Math.PI * 0.75))
+          targetSMReach = lerp(0.92, 0.98, Math.sin(t * Math.PI * 0.85))
           targetSMGrip = 0.28 * (1 - t)
-          targetSMHeave = 0.18 * (1 - t)
+          targetSMHeave = 0.16 * (1 - t)
           targetSMSweepWave = Math.sin(t * Math.PI * 2)
-          targetSMShiftTurn = (0.26 * targetSMSweepWave + 0.12 * (1 - t)) * smTurnSign
-          targetSMGazeDown = 0.9
-          targetSMEffort = 0.78 * (1 - 0.3 * t)
+          targetSMShiftTurn = (0.28 * targetSMSweepWave + 0.12 * (1 - t)) * smTurnSign
+          targetSMGazeDown = 0.92
+          targetSMEffort = 0.8 * (1 - 0.28 * t)
         }
       } else {
         // Stage 6: Release hands off stowed machine chassis and rise cleanly back to neutral stand
         const u = smoothstep01((p - 0.86) / 0.14)
         targetSMBlend = lerp(1, 0.04, u)
-        targetSMCrouch = lerp(0.84, 0, u)
-        targetSMReach = lerp(0.8, 0, u)
+        targetSMCrouch = lerp(0.86, 0, u)
+        targetSMReach = lerp(0.82, 0, u)
         targetSMGrip = 0
         targetSMHeave = 0
         targetSMShiftTurn = lerp(0.1 * smTurnSign, 0, u)
@@ -2628,18 +2631,18 @@ export class PlayerAnimator {
     // --- Fallen Suspended Machinery Low Skid-Brace Stance & Weight Transfer ---
     if (smBlend > 1e-4) {
       const stanceW = clamp(Math.max(smCrouch * 1.15, smBlend * 0.88), 0, 1)
-      const smHipL = 1.12 * smCrouch + 0.16 * smHeave + 0.1 * smShiftTurn
-      const smHipR = 0.88 * smCrouch - 0.12 * smHeave - 0.1 * smShiftTurn
-      const smKneeL = -1.64 * smCrouch - 0.1 * smHeave
-      const smKneeR = -1.42 * smCrouch + 0.08 * smHeave
-      const smPelvisPitch = -0.28 * smCrouch - 0.12 * smHeave - 0.04 * smEffort
+      const smHipL = 1.16 * smCrouch + 0.14 * smHeave + 0.1 * smShiftTurn
+      const smHipR = 0.94 * smCrouch - 0.1 * smHeave - 0.1 * smShiftTurn
+      const smKneeL = -1.68 * smCrouch - 0.08 * smHeave
+      const smKneeR = -1.48 * smCrouch + 0.06 * smHeave
+      const smPelvisPitch = -0.3 * smCrouch - 0.1 * smHeave - 0.04 * smEffort
       const smWeightShiftX = 0.068 * smShiftTurn + 0.025 * smSweepWave
 
       effPelvisX = lerp(effPelvisX, smPelvisPitch, stanceW)
-      effPelvisY = lerp(effPelvisY, 0.26 * smShiftTurn, stanceW)
-      effPelvisZ = lerp(effPelvisZ, -0.03 * smCrouch + 0.06 * smShiftTurn, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.24 * smShiftTurn, stanceW)
+      effPelvisZ = lerp(effPelvisZ, -0.028 * smCrouch + 0.055 * smShiftTurn, stanceW)
       effPelvisShiftX = lerp(effPelvisShiftX, smWeightShiftX, stanceW)
-      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.07 * smCrouch + 0.07 * smHeave, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.14 * smCrouch - 0.08 * smHeave, stanceW)
 
       effLeftHipX = lerp(effLeftHipX, smHipL, stanceW)
       effRightHipX = lerp(effRightHipX, smHipR, stanceW)
@@ -3087,50 +3090,50 @@ export class PlayerAnimator {
     const wtRightWristZ = -0.28 - 0.08 * wtGrip
 
     // --- Fallen Suspended Machinery Low Skid-Rail / Cast-Iron Rib Grip Arm Targets ---
-    const smFpLiftPitch = isFirstPersonView ? 0.16 * smBlend : 0
+    const smFpLiftPitch = isFirstPersonView ? 0.22 * smBlend : 0
     const smLeftShoulderX =
-      lerp(0.42, 1.32, smReach) +
-      0.18 * smHeave +
-      0.06 * smEffort +
-      0.16 * Math.max(0, smSweepWave) -
-      0.18 * smRelease +
+      lerp(0.36, 1.12, smReach) +
+      0.08 * smHeave +
+      0.05 * smEffort +
+      0.14 * Math.max(0, smSweepWave) -
+      0.16 * smRelease +
       smFpLiftPitch
     const smLeftShoulderYaw =
-      lerp(0.06, 0.22, smReach) + 0.18 * smShiftTurn + 0.2 * smSweepWave
+      lerp(0.05, 0.14, smReach) + 0.14 * smShiftTurn + 0.18 * smSweepWave
     const smLeftShoulderAbduct =
-      lerp(0.14, 0.34, smReach) - 0.08 * smGrip + 0.06 * smRelease
+      lerp(0.12, 0.24, smReach) - 0.07 * smGrip + 0.06 * smRelease
     const smLeftElbowX =
-      lerp(0.32, 0.78, smReach) -
-      0.44 * smHeave +
-      0.16 * smGrip -
-      0.18 * smRelease +
-      (isFirstPersonView ? 0.26 * smBlend : 0)
-    const smLeftElbowYaw = 0.24 + 0.1 * smGrip
+      lerp(0.28, 0.44, smReach) -
+      0.2 * smHeave +
+      0.08 * smGrip -
+      0.14 * smRelease +
+      (isFirstPersonView ? 0.22 * smBlend : 0)
+    const smLeftElbowYaw = 0.18 + 0.06 * smGrip
     const smLeftWristX =
-      lerp(0, -0.44, smReach) - 0.18 * smHeave - 0.12 * smGrip + 0.18 * smRelease
-    const smLeftWristZ = 0.34 + 0.1 * smGrip
+      lerp(0, -0.26, smReach) - 0.1 * smHeave - 0.08 * smGrip + 0.14 * smRelease
+    const smLeftWristZ = 0.32 + 0.1 * smGrip
 
     const smRightShoulderX =
-      lerp(0.38, 1.24, smReach) +
-      0.18 * smHeave +
-      0.06 * smEffort +
-      0.16 * Math.max(0, -smSweepWave) -
-      0.18 * smRelease +
+      lerp(0.34, 1.06, smReach) +
+      0.08 * smHeave +
+      0.05 * smEffort +
+      0.14 * Math.max(0, -smSweepWave) -
+      0.16 * smRelease +
       smFpLiftPitch
     const smRightShoulderYaw =
-      lerp(0.06, 0.2, smReach) - 0.18 * smShiftTurn - 0.2 * smSweepWave
+      lerp(0.05, 0.13, smReach) - 0.14 * smShiftTurn - 0.18 * smSweepWave
     const smRightShoulderAbduct =
-      lerp(0.14, 0.32, smReach) - 0.08 * smGrip + 0.06 * smRelease
+      lerp(0.12, 0.22, smReach) - 0.07 * smGrip + 0.06 * smRelease
     const smRightElbowX =
-      lerp(0.28, 0.7, smReach) -
-      0.4 * smHeave +
-      0.16 * smGrip -
-      0.18 * smRelease +
-      (isFirstPersonView ? 0.24 * smBlend : 0)
-    const smRightElbowYaw = 0.22 + 0.1 * smGrip
+      lerp(0.26, 0.4, smReach) -
+      0.18 * smHeave +
+      0.08 * smGrip -
+      0.14 * smRelease +
+      (isFirstPersonView ? 0.2 * smBlend : 0)
+    const smRightElbowYaw = 0.16 + 0.06 * smGrip
     const smRightWristX =
-      lerp(0, -0.42, smReach) - 0.18 * smHeave - 0.12 * smGrip + 0.18 * smRelease
-    const smRightWristZ = -0.34 - 0.1 * smGrip
+      lerp(0, -0.24, smReach) - 0.1 * smHeave - 0.08 * smGrip + 0.14 * smRelease
+    const smRightWristZ = -0.32 - 0.1 * smGrip
 
     const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
       ? restPose.leftShoulderY

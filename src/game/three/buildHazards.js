@@ -7679,7 +7679,30 @@ export function buildHazardMesh(hazardData = {}) {
       }
       machineryMountGroup.add(impactDebrisGroup)
 
-      // 5. Bounded Impact Dust Cloud (6 translucent spheres billowing around crash zone)
+      // 5. Bounded Warning Dust (4 ceiling/gantry sifting puffs during strain warning)
+      const machWarnDustGroup = new THREE.Group()
+      machWarnDustGroup.name = 'hazard-machinery-warn-dust'
+      machWarnDustGroup.visible = false
+      const machWarnDustMat = dustMat.clone()
+      machWarnDustMat.opacity = 0
+      const machWarnDustMeshes = []
+      const machWarnDustConfigs = []
+      const MAX_MACH_WARN_DUST = 4
+      for (let i = 0; i < MAX_MACH_WARN_DUST; i += 1) {
+        const angle = (i / MAX_MACH_WARN_DUST) * Math.PI * 2 + 0.4
+        machWarnDustConfigs.push({
+          dx: fallenLocalX * 0.12 + Math.cos(angle) * (0.28 + (i % 2) * 0.16),
+          dz: impactLocalZ * 0.18 + Math.sin(angle) * (0.26 + (i % 2) * 0.14),
+          riseY: 0.32 + (i % 2) * 0.18,
+          baseScale: 0.46 + (i % 2) * 0.14,
+        })
+        const puff = new THREE.Mesh(assets.machDustGeo, machWarnDustMat)
+        machWarnDustGroup.add(puff)
+        machWarnDustMeshes.push(puff)
+      }
+      machineryMountGroup.add(machWarnDustGroup)
+
+      // 6. Bounded Impact Dust Cloud (6 translucent spheres billowing around crash zone)
       const impactDustGroup = new THREE.Group()
       impactDustGroup.name = 'hazard-machinery-dust'
       impactDustGroup.visible = false
@@ -7735,6 +7758,10 @@ export function buildHazardMesh(hazardData = {}) {
         warnBoltGroup,
         warnBoltMeshes,
         warnBoltConfigs,
+        machWarnDustGroup,
+        machWarnDustMeshes,
+        machWarnDustConfigs,
+        machWarnDustMat,
         impactDebrisGroup,
         impactDebrisMeshes,
         impactDebrisConfigs,
@@ -10716,6 +10743,10 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         warnBoltGroup,
         warnBoltMeshes,
         warnBoltConfigs,
+        machWarnDustGroup,
+        machWarnDustMeshes,
+        machWarnDustConfigs,
+        machWarnDustMat,
         impactDebrisGroup,
         impactDebrisMeshes,
         impactDebrisConfigs,
@@ -10865,6 +10896,8 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         }
 
         if (warnBoltGroup) warnBoltGroup.visible = false
+        if (machWarnDustGroup) machWarnDustGroup.visible = false
+        if (machWarnDustMat) machWarnDustMat.opacity = 0
         if (impactDustGroup) impactDustGroup.visible = false
         if (dustMat) dustMat.opacity = 0
 
@@ -10927,11 +10960,12 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         if (clamped <= impactProg) {
           const dropT = clamped / impactProg
           const smooth = dropT * dropT * (3 - 2 * dropT)
+          const torqueEase = smooth * 0.42 + Math.pow(dropT, 1.48) * 0.58
           const grav = dropT * dropT
-          const rx = warnEndRx + (impactRx - warnEndRx) * smooth
+          const rx = warnEndRx + (impactRx - warnEndRx) * torqueEase
           const ry = impactRy * smooth
           const rz = warnEndRz * (1 - smooth)
-          const bx = warnEndX + (impactX - warnEndX) * smooth
+          const bx = warnEndX + (impactX - warnEndX) * torqueEase
           const bz = warnEndZ + (impactZ - warnEndZ) * Math.sin(dropT * Math.PI * 0.5)
           const rawY = warnEndY + (fallenLocalY - warnEndY) * grav
 
@@ -10942,11 +10976,14 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         } else if (clamped <= settleEndProg) {
           const settleT = (clamped - impactProg) / (settleEndProg - impactProg)
           const sEase = settleT * settleT * (3 - 2 * settleT)
-          const bounce = Math.sin(settleT * Math.PI) * (1 - settleT) * 0.055
-          const rx = impactRx
+          const damp = 1 - settleT
+          const bounce = Math.sin(settleT * Math.PI) * damp * 0.055
+          const skidBounceRx = Math.sin(settleT * Math.PI) * damp * 0.042
+          const skidBounceRz = -sSign * Math.sin(settleT * Math.PI * 1.5) * damp * 0.085
+          const rx = impactRx + skidBounceRx
           const ry = impactRy + (fallenRy - impactRy) * sEase
           const by = Math.max(
-            computeBodyMinCenterY(rx, ry, 0) - pivotY,
+            computeBodyMinCenterY(rx, ry, skidBounceRz) - pivotY,
             fallenLocalY + bounce
           )
           machineBodyGroup.position.set(
@@ -10954,7 +10991,7 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
             by,
             impactZ + (fallenLocalZ - impactZ) * sEase
           )
-          machineBodyGroup.rotation.set(rx, ry, 0)
+          machineBodyGroup.rotation.set(rx, ry, skidBounceRz)
         } else {
           machineBodyGroup.position.set(fallenLocalX, fallenLocalY, fallenLocalZ)
           machineBodyGroup.rotation.set(Math.PI * 0.5, fallenRy, 0)
@@ -11005,6 +11042,8 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         }
 
         if (warnBoltGroup) warnBoltGroup.visible = false
+        if (machWarnDustGroup) machWarnDustGroup.visible = false
+        if (machWarnDustMat) machWarnDustMat.opacity = 0
 
         const impactT = clamped <= 0.36 ? 0 : Math.min(1, (clamped - 0.36) / 0.64)
         if (impactDebrisGroup && impactDebrisMeshes && impactDebrisConfigs) {
@@ -11076,26 +11115,28 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
         if (frontCableStub) frontCableStub.visible = false
 
         if (impactDebrisGroup) impactDebrisGroup.visible = false
-        if (impactDustGroup && impactDustMeshes && impactDustConfigs && dustMat) {
+        if (impactDustGroup) impactDustGroup.visible = false
+        if (dustMat) dustMat.opacity = 0
+        if (machWarnDustGroup && machWarnDustMeshes && machWarnDustConfigs && machWarnDustMat) {
           const showWarnDust = clamped > 0.04 && clamped < 0.96
-          impactDustGroup.visible = showWarnDust
-          dustMat.opacity = showWarnDust ? 0.24 * env : 0
+          machWarnDustGroup.visible = showWarnDust
+          machWarnDustMat.opacity = showWarnDust ? 0.24 * env : 0
           if (showWarnDust) {
-            for (let i = 0; i < impactDustMeshes.length; i += 1) {
-              const dc = impactDustConfigs[i]
-              const puff = impactDustMeshes[i]
+            for (let i = 0; i < machWarnDustMeshes.length; i += 1) {
+              const dc = machWarnDustConfigs[i]
+              const puff = machWarnDustMeshes[i]
               const t = (clamped * (1.25 + (i % 3) * 0.28) + i * 0.17) % 1
               puff.position.set(
-                (dc.dx - fallenLocalX) * 0.45 + Math.sin(t * Math.PI * 2 + i) * 0.06,
+                dc.dx + Math.sin(t * Math.PI * 2 + i) * 0.06,
                 Math.max(0.22, pivotY - 0.14 - t * 2.15),
-                (dc.dz - impactLocalZ) * 0.45 + t * 0.14
+                dc.dz + t * 0.14
               )
               puff.scale.setScalar(dc.baseScale * (0.42 + t * 0.52))
             }
           }
         } else {
-          if (impactDustGroup) impactDustGroup.visible = false
-          if (dustMat) dustMat.opacity = 0
+          if (machWarnDustGroup) machWarnDustGroup.visible = false
+          if (machWarnDustMat) machWarnDustMat.opacity = 0
         }
 
         if (warnBoltGroup && warnBoltMeshes && warnBoltConfigs) {
@@ -11133,6 +11174,8 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
       if (frontCableStub) frontCableStub.visible = false
 
       if (warnBoltGroup) warnBoltGroup.visible = false
+      if (machWarnDustGroup) machWarnDustGroup.visible = false
+      if (machWarnDustMat) machWarnDustMat.opacity = 0
       if (impactDebrisGroup) impactDebrisGroup.visible = false
       if (impactDustGroup) impactDustGroup.visible = false
       if (dustMat) dustMat.opacity = 0
@@ -11799,17 +11842,32 @@ export function updateWaterTankClearVisuals(root, clearProgress = 0, approachLoc
  */
 export function computeSuspendedMachineryClearSlideU(clearProgress = 0) {
   const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
+  // Normalized clearVisualProgress maps [braceEnd=0.26 .. completion=0.86] -> [0 .. 1]:
+  //  - heave_primary (0.26..0.52) -> [0.0000 .. 0.4333]: static-friction breakaway lag + heavy surge -> 0.52
+  //  - reposition    (0.52..0.64) -> (0.4333 .. 0.6333]: strictly held at 0.52 while stepping/regripping
+  //  - heave_sweep   (0.64..0.76) -> (0.6333 .. 0.8333]: secondary breakaway + wall-flush shove -> 1.00
+  //  - debris sweep  (0.76..0.86) -> (0.8333 .. 1.0000]: stationary at 1.00 while clearing sheared brackets
+  const h1End = 0.26 / 0.6
+  const repoEnd = 0.38 / 0.6
+  const h2End = 0.5 / 0.6
   if (p <= 0) return 0
-  if (p < 0.44) {
-    const u1 = p / 0.44
-    return u1 * u1 * (3 - 2 * u1) * 0.52
+  if (p < h1End) {
+    const u1 = p / h1End
+    const lag = Math.min(1, u1 / 0.16)
+    const lagSmooth = lag * lag * (3 - 2 * lag)
+    const drive = Math.max(0, Math.min(1, (u1 - 0.12) / 0.88))
+    const driveSmooth = drive * drive * (3 - 2 * drive)
+    return 0.018 * lagSmooth + 0.502 * driveSmooth
   }
-  if (p < 0.58) {
+  if (p < repoEnd) {
     return 0.52
   }
-  if (p < 0.84) {
-    const u2 = (p - 0.58) / 0.26
-    return 0.52 + 0.48 * (u2 * u2 * (3 - 2 * u2))
+  if (p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd)
+    const lag2 = Math.min(1, u2 / 0.12)
+    const drive2 = Math.max(0, Math.min(1, (u2 - 0.08) / 0.92))
+    const drive2Smooth = drive2 * drive2 * (3 - 2 * drive2)
+    return 0.52 + 0.014 * lag2 + 0.466 * drive2Smooth
   }
   return 1
 }
@@ -11847,6 +11905,8 @@ export function updateSuspendedMachineryClearVisuals(
     machinePivotGroup,
     machineBodyGroup,
     warnBoltGroup,
+    machWarnDustGroup,
+    machWarnDustMat,
     impactDebrisGroup,
     impactDebrisMeshes,
     impactDebrisConfigs,
@@ -11888,19 +11948,23 @@ export function updateSuspendedMachineryClearVisuals(
     ? rawClearedRy
     : sSign * SUSPENDED_MACHINERY_CONSTANTS.clearedRy
 
+  const h1End = 0.26 / 0.6
+  const repoEnd = 0.38 / 0.6
+  const h2End = 0.5 / 0.6
   const slideU = computeSuspendedMachineryClearSlideU(p)
   let skidRockRz = 0
   let skidPitchRx = 0
-  if (p > 0 && p < 0.44) {
-    const u1 = p / 0.44
+  if (p > 0 && p < h1End) {
+    const u1 = p / h1End
     const bell1 = Math.sin(u1 * Math.PI)
-    skidRockRz = -sSign * bell1 * 0.085
-    skidPitchRx = bell1 * 0.042
-  } else if (p >= 0.58 && p < 0.84) {
-    const u2 = (p - 0.58) / 0.26
+    const shudder1 = Math.sin(u1 * Math.PI * 3) * (1 - u1) * 0.015
+    skidRockRz = -sSign * (bell1 * 0.088 + shudder1)
+    skidPitchRx = bell1 * 0.044
+  } else if (p >= repoEnd && p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd)
     const bell2 = Math.sin(u2 * Math.PI)
-    skidRockRz = -sSign * bell2 * 0.062
-    skidPitchRx = bell2 * 0.03
+    skidRockRz = -sSign * bell2 * 0.064
+    skidPitchRx = bell2 * 0.032
   }
 
   const curRx = Math.PI * 0.5 + skidPitchRx
@@ -11928,7 +11992,7 @@ export function updateSuspendedMachineryClearVisuals(
   )
   machineBodyGroup.rotation.set(curRx, curRy, curRz)
 
-  const settledTrolleyZ = 0.06
+  const settledTrolleyZ = 0.14
   if (trolleyGroup) {
     trolleyGroup.position.set(0, pivotY, settledTrolleyZ)
     trolleyGroup.rotation.set(0.08, 0, -sSign * 0.06)
@@ -11954,13 +12018,20 @@ export function updateSuspendedMachineryClearVisuals(
     frontCableStub.scale.set(1, 0.12, 1)
   }
   if (warnBoltGroup) warnBoltGroup.visible = false
+  if (machWarnDustGroup) machWarnDustGroup.visible = false
+  if (machWarnDustMat) machWarnDustMat.opacity = 0
 
-  // Subtle floor-drag dust puff while heavy industrial skid slides toward wall
+  // Subtle floor-drag dust puff emitted strictly during the two active skid slides
   if (impactDustGroup && impactDustMeshes && impactDustConfigs && dustMat) {
-    const showDragDust = p > 0.04 && p < 0.84
+    let dragEnv = 0
+    if (p > 0.04 && p < h1End) {
+      dragEnv = Math.sin(((p - 0.04) / (h1End - 0.04)) * Math.PI)
+    } else if (p > repoEnd && p < h2End) {
+      dragEnv = Math.sin(((p - repoEnd) / (h2End - repoEnd)) * Math.PI) * 0.85
+    }
+    const showDragDust = dragEnv > 0.02
     impactDustGroup.visible = showDragDust
     if (showDragDust) {
-      const dragEnv = Math.sin(((p - 0.04) / 0.8) * Math.PI)
       dustMat.opacity = 0.18 * Math.max(0, dragEnv)
       const curMachX = machineBodyGroup.position.x
       const curMachZ = machineBodyGroup.position.z
@@ -11980,14 +12051,14 @@ export function updateSuspendedMachineryClearVisuals(
     }
   }
 
-  // Staggered sheared-bracket & casting debris sweep into cleared wall pocket
+  // Staggered sheared-bracket & casting debris sweep strictly during the Stage 5 corner-sweep sub-phase (0.833..1.0)
   if (impactDebrisGroup && impactDebrisMeshes && impactDebrisConfigs) {
     impactDebrisGroup.visible = true
     for (let i = 0; i < impactDebrisMeshes.length; i += 1) {
       const dc = impactDebrisConfigs[i]
       const frag = impactDebrisMeshes[i]
-      const winStart = 0.72 + (i / Math.max(1, impactDebrisMeshes.length)) * 0.12
-      const winEnd = Math.min(1, winStart + 0.16)
+      const winStart = h2End - 0.015 + (i / Math.max(1, impactDebrisMeshes.length)) * 0.075
+      const winEnd = Math.min(1, winStart + 0.11)
       const rawU =
         p <= winStart
           ? 0
@@ -12189,6 +12260,10 @@ export function disposeHazardMesh(root) {
     root.userData.warnBoltGroup = null
     root.userData.warnBoltMeshes = null
     root.userData.warnBoltConfigs = null
+    root.userData.machWarnDustGroup = null
+    root.userData.machWarnDustMeshes = null
+    root.userData.machWarnDustConfigs = null
+    root.userData.machWarnDustMat = null
     root.userData.impactDebrisGroup = null
     root.userData.impactDebrisMeshes = null
     root.userData.impactDebrisConfigs = null

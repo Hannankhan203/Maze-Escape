@@ -2835,20 +2835,21 @@ export class HazardAgent {
       ]
     }
     if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+      const pose = this.getSuspendedMachineryPoseAtProgress(
+        this.isAftermathCleared ? 1 : this.machineryClearProgress || 0
+      )
       return [
         {
           id: `${this.id}:aftermath-machinery`,
           phase: 'aftermath',
           activateProgress: SUSPENDED_MACHINERY_CONSTANTS.impactProgress,
           kind: 'obb',
-          localX: (this.sideSign || 1) * SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX,
-          localZ: SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ,
-          halfW: this.aftermathHalfW ?? SUSPENDED_MACHINERY_CONSTANTS.aftermathHalfW,
-          halfD: this.aftermathHalfD ?? SUSPENDED_MACHINERY_CONSTANTS.aftermathHalfD,
+          localX: pose.lx,
+          localZ: pose.lz,
+          halfW: pose.halfW,
+          halfD: pose.halfD,
           baseYaw: this.machineryYaw,
-          yawOffset: Number.isFinite(this.aftermathYawOffset)
-            ? this.aftermathYawOffset
-            : (this.sideSign || 1) * SUSPENDED_MACHINERY_CONSTANTS.fallenRy,
+          yawOffset: pose.ry,
         },
       ]
     }
@@ -3076,11 +3077,20 @@ export class HazardAgent {
     if (this.type === HAZARD_TYPES.FALLING_WATER_TANK && this.fallenTankWorldPos) {
       return this.fallenTankWorldPos
     }
-    if (
-      this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY &&
-      this.fallenMachineryWorldPos
-    ) {
-      return this.fallenMachineryWorldPos
+    if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+      if (this.machineryClearProgress > 0 && !this.isAftermathCleared) {
+        const pose = this.getSuspendedMachineryPoseAtProgress(this.machineryClearProgress)
+        if (!this._liveMachineryAnchor) {
+          this._liveMachineryAnchor = { x: pose.cx, y: SUSPENDED_MACHINERY_CONSTANTS.fallenY, z: pose.cz }
+        } else {
+          this._liveMachineryAnchor.x = pose.cx
+          this._liveMachineryAnchor.z = pose.cz
+        }
+        return this._liveMachineryAnchor
+      }
+      if (this.fallenMachineryWorldPos) {
+        return this.fallenMachineryWorldPos
+      }
     }
     if (
       this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE &&

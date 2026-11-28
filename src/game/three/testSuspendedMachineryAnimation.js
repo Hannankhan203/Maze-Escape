@@ -288,6 +288,7 @@ console.log('Group 1: Suspended Machinery multi-stage collapse sequence, C0 cont
   assert.equal(data.rearCableStub.visible, false)
   assert.equal(data.frontCableStub.visible, false)
   assert.equal(data.warnBoltGroup.visible, false)
+  assert.equal(data.machWarnDustGroup.visible, false)
   assert.equal(data.impactDustGroup.visible, false)
   assert.equal(data.impactDebrisGroup.visible, false)
 
@@ -304,17 +305,20 @@ console.log('Group 1: Suspended Machinery multi-stage collapse sequence, C0 cont
   let warnDustObserved = false
   let warnBoltsObserved = false
   let trolleyShifted = false
+  let prematureImpactDust = false
   for (let i = 0; i < 20; i += 1) {
     haz.update(0.05, { playerWorldPos: { x: 0, y: 0, z: -10 }, playerGridCell: { row: 1, col: 1 } })
     const curY = data.machineBodyGroup.position.y
     maxWarnDeltaY = Math.max(maxWarnDeltaY, Math.abs(curY - prevY))
     prevY = curY
-    if (data.impactDustGroup.visible && data.dustMat.opacity > 0.04) warnDustObserved = true
+    if (data.machWarnDustGroup.visible && data.machWarnDustMat.opacity > 0.04) warnDustObserved = true
+    if (data.impactDustGroup.visible) prematureImpactDust = true
     if (data.warnBoltGroup.visible) warnBoltsObserved = true
     if (Math.abs(data.trolleyGroup.position.z) > 0.01) trolleyShifted = true
   }
   assert(maxWarnDeltaY < 0.08, `Warning vibration stayed subtle and C0 continuous (max dY=${maxWarnDeltaY})`)
   assert(warnDustObserved, 'Structural warning sheds visible dust from gantry/ceiling brackets')
+  assert(!prematureImpactDust, 'Impact dust remains hidden during pre-collapse warning')
   assert(warnBoltsObserved, 'Structural warning drops loose bolts/shavings')
   assert(trolleyShifted, 'Hoist trolley shifts under mounting strain during warning')
 
@@ -991,4 +995,244 @@ console.log('Group 10: Zero-step approach fallback safety & single completion so
   engine.dispose()
 }
 
-console.log('\nAll MAZE-HAZARD-MACHINERY-001 test groups PASSED!')
+// ============================================================================
+// Group 11: Resistance Sync, Zero Reposition Drift, Trolley Continuity, 3D Hand Contact (3P/1P) & Post-Commit Safety
+// ============================================================================
+console.log('Group 11: Static-friction breakaway sync, zero reposition drift, 3D hand contact & post-commit safety...')
+{
+  const maze = createStraightCorridorMaze()
+  const engine = createHeadlessEngine(maze, {
+    initialCameraMode: CAMERA_MODES.THIRD_PERSON,
+  })
+  const haz = spawnMachinery(engine, 3, 1, 'south', { sideSign: 1 })
+  forceMachineryCollapsed(engine, haz)
+  const stand = computeSafeStandBesideMachinery(haz, engine)
+  const data = haz.getMesh().userData
+
+  // Check overhead trolley Z continuity between disabled(0) and clearing start
+  const disabledTrolleyZ = data.trolleyGroup.position.z
+  updateHazardVisualState(haz.getMesh(), HAZARD_STATES.DISABLED, 1)
+
+  positionPlayer(engine, stand.x, stand.z, 0)
+  assert.equal(engine.handlePrimaryAction().handled, true)
+  const ctrl = engine.getSuspendedMachineryController()
+
+  const handBoxL = new THREE.Box3()
+  const handBoxR = new THREE.Box3()
+  const bodyBox = new THREE.Box3()
+  const tmpL = new THREE.Vector3()
+  const tmpR = new THREE.Vector3()
+
+  let maxHeave1DistL = Infinity
+  let maxHeave2DistL = Infinity
+  let minHeave1Dist = Infinity
+  let minHeave2Dist = Infinity
+  let repoMachXMin = Infinity
+  let repoMachXMax = -Infinity
+  let earlyBreakawayX = null
+  let midHeaveX = null
+  let dustSuppressedInRepo = false
+  let debrisDelayedUntilSweep = true
+
+  while (ctrl.isActive()) {
+    engine.stepFrame(1 / 60, { render: false })
+    const snap = ctrl.getInteractionSnapshot()
+    const payload = ctrl.getAnimatorPayload()
+    if (!payload) break
+    const p = snap.progress
+
+    assert(
+      Math.abs(data.trolleyGroup.position.z - disabledTrolleyZ) < 1e-4,
+      `Overhead trolley preserves exact Z continuity (got ${data.trolleyGroup.position.z} vs ${disabledTrolleyZ})`
+    )
+
+    if (p >= 0.27 && p <= 0.30 && earlyBreakawayX === null) {
+      earlyBreakawayX = data.machineBodyGroup.position.x
+    }
+    if (p >= 0.42 && p <= 0.45 && midHeaveX === null) {
+      midHeaveX = data.machineBodyGroup.position.x
+    }
+
+    if (p > 0.525 && p < 0.635) {
+      repoMachXMin = Math.min(repoMachXMin, data.machineBodyGroup.position.x)
+      repoMachXMax = Math.max(repoMachXMax, data.machineBodyGroup.position.x)
+      if (data.impactDustGroup.visible === false && data.dustMat.opacity === 0) {
+        dustSuppressedInRepo = true
+      }
+    }
+
+    if (p < 0.72) {
+      for (let i = 0; i < data.impactDebrisMeshes.length; i += 1) {
+        const frag = data.impactDebrisMeshes[i]
+        const dc = data.impactDebrisConfigs[i]
+        if (Math.hypot(frag.position.x - dc.endX, frag.position.z - dc.endZ) > 0.05) {
+          debrisDelayedUntilSweep = false
+        }
+      }
+    }
+
+    if (p >= 0.28 && p <= 0.51) {
+      engine._playerGroup.updateMatrixWorld(true)
+      haz.getMesh().updateMatrixWorld(true)
+      handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
+      handBoxR.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-right'))
+      bodyBox.setFromObject(data.machineBodyGroup)
+      const dL = bodyBox.distanceToPoint(handBoxL.getCenter(tmpL))
+      const dR = bodyBox.distanceToPoint(handBoxR.getCenter(tmpR))
+      minHeave1Dist = Math.min(minHeave1Dist, dL, dR)
+      maxHeave1DistL = Math.min(maxHeave1DistL, dL)
+    } else if (p >= 0.65 && p <= 0.75) {
+      engine._playerGroup.updateMatrixWorld(true)
+      haz.getMesh().updateMatrixWorld(true)
+      handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
+      handBoxR.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-right'))
+      bodyBox.setFromObject(data.machineBodyGroup)
+      const dL = bodyBox.distanceToPoint(handBoxL.getCenter(tmpL))
+      const dR = bodyBox.distanceToPoint(handBoxR.getCenter(tmpR))
+      minHeave2Dist = Math.min(minHeave2Dist, dL, dR)
+      maxHeave2DistL = Math.min(maxHeave2DistL, dL)
+    }
+  }
+
+  assert(
+    earlyBreakawayX !== null &&
+      earlyBreakawayX - SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX < 0.03 &&
+      midHeaveX - earlyBreakawayX > 0.08,
+    `Heavy static-friction breakaway lags early before surging (early=${earlyBreakawayX?.toFixed(3)}, mid=${midHeaveX?.toFixed(3)})`
+  )
+  assert(
+    Math.abs(repoMachXMax - repoMachXMin) < 1e-4,
+    `Machinery remains strictly stationary during reposition regrip (drift=${(repoMachXMax - repoMachXMin).toFixed(5)})`
+  )
+  assert(dustSuppressedInRepo, 'Floor drag dust pauses while machine is stationary in reposition')
+  assert(debrisDelayedUntilSweep, 'Sheared bracket debris waits until Stage 5 corner sweep phase (>=0.72) before sweeping')
+  assert(
+    minHeave1Dist <= 0.19 && minHeave2Dist <= 0.2,
+    `Gloved hands remain tightly aligned to machinery housing across BOTH heaves (3P heave1=${minHeave1Dist.toFixed(3)}m, heave2=${minHeave2Dist.toFixed(3)}m)`
+  )
+
+  // Verify First-Person hand proximity & visibility + post-commit interruption safety
+  engine.resetCombat()
+  forceMachineryCollapsed(engine, haz)
+  engine.setCameraMode(CAMERA_MODES.FIRST_PERSON)
+  positionPlayer(engine, stand.x, stand.z, 0, -0.3)
+  assert.equal(engine.handlePrimaryAction().handled, true)
+
+  let min1pHeave1Dist = Infinity
+  let min1pHeave2Dist = Infinity
+  while (ctrl.isActive()) {
+    engine.stepFrame(1 / 60, { render: false })
+    const p = ctrl.getInteractionSnapshot().progress
+    if (p >= 0.3 && p <= 0.5) {
+      engine._playerGroup.updateMatrixWorld(true)
+      haz.getMesh().updateMatrixWorld(true)
+      handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
+      bodyBox.setFromObject(data.machineBodyGroup)
+      min1pHeave1Dist = Math.min(min1pHeave1Dist, bodyBox.distanceToPoint(handBoxL.getCenter(tmpL)))
+    } else if (p >= 0.66 && p <= 0.74) {
+      engine._playerGroup.updateMatrixWorld(true)
+      haz.getMesh().updateMatrixWorld(true)
+      handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
+      bodyBox.setFromObject(data.machineBodyGroup)
+      min1pHeave2Dist = Math.min(min1pHeave2Dist, bodyBox.distanceToPoint(handBoxL.getCenter(tmpL)))
+    }
+    if (p >= 0.90) {
+      // Interrupt during Stage 6 release (post-commit): must preserve cleared state & disabled collider
+      engine.stepMovement({ forwardAxis: 1, strafeAxis: 0, sprint: false }, 1 / 60)
+      break
+    }
+  }
+  assert(
+    min1pHeave1Dist <= 0.24 && min1pHeave2Dist <= 0.24,
+    `1P crouched arms remain closely aligned to machinery across both heaves (h1=${min1pHeave1Dist.toFixed(3)}m, h2=${min1pHeave2Dist.toFixed(3)}m)`
+  )
+  assert.equal(ctrl.isActive(), false)
+  assert.equal(haz.isAftermathCleared, true, 'Post-commit interruption preserves cleared state')
+  assert.equal(
+    getDynamicCollider(engine._propCollisionIndex, `${haz.id}:aftermath-machinery`)?.enabled,
+    false,
+    'Post-commit interruption keeps aftermath collider disabled'
+  )
+
+  engine.dispose()
+}
+
+// ============================================================================
+// Group 12: Mid-Clear Live OBB Passage Blocking, 4-Orientation World Bounds & Level Transition Interrupt
+// ============================================================================
+console.log('Group 12: Mid-clear OBB passage blocking, 4-orientation Floor/Wall bounds & level transition cleanup...')
+{
+  const maze = createCrossCorridorMaze()
+  const engine = createHeadlessEngine(maze)
+  const origin = gridToWorld(3, 3, maze)
+
+  // All 4 cardinal orientations never clip floor or exterior cell walls across full collapse + clear
+  const worldBox = new THREE.Box3()
+  for (const dir of ['north', 'south', 'east', 'west']) {
+    engine.hazardManager.clear()
+    engine.syncHazardColliders({ allowPushOut: false })
+    const h = spawnMachinery(engine, 3, 3, dir, { id: `sm-bounds-${dir}`, sideSign: 1 })
+    const data = h.getMesh().userData
+    for (let i = 0; i <= 20; i += 1) {
+      updateHazardVisualState(h.getMesh(), HAZARD_STATES.ACTIVE, i / 20)
+      h.getMesh().updateMatrixWorld(true)
+      worldBox.setFromObject(data.machineBodyGroup)
+      assert(worldBox.min.y >= -0.005, `${dir} active(${i / 20}) never clips floor (minY=${worldBox.min.y.toFixed(4)})`)
+    }
+    forceMachineryCollapsed(engine, h)
+    for (let i = 0; i <= 20; i += 1) {
+      h.setMachineryClearProgress(i / 20)
+      h.getMesh().updateMatrixWorld(true)
+      worldBox.setFromObject(data.machineBodyGroup)
+      assert(worldBox.min.y >= -0.005, `${dir} clear(${i / 20}) never clips floor (minY=${worldBox.min.y.toFixed(4)})`)
+    }
+  }
+
+  // Verify mid-clear OBB blocks probe traversal at shifted center & clears after >= 0.86
+  engine.hazardManager.clear()
+  engine.syncHazardColliders({ allowPushOut: false })
+  const liveH = spawnMachinery(engine, 3, 3, 'south', { id: 'sm-obb-live', sideSign: 1, hasSideWall: true })
+  forceMachineryCollapsed(engine, liveH)
+  const stand = computeSafeStandBesideMachinery(liveH, engine)
+  positionPlayer(engine, stand.x, stand.z, 0)
+  assert.equal(engine.handlePrimaryAction().handled, true)
+  stepUntilProgress(engine, 0.45)
+
+  const midPose = liveH.getSuspendedMachineryPoseAtProgress(liveH.machineryClearProgress)
+  const col = getDynamicCollider(engine._propCollisionIndex, `${liveH.id}:aftermath-machinery`)
+  assert.equal(col?.enabled, true)
+  assert(Math.hypot(col.cx - midPose.cx, col.cz - midPose.cz) < 1e-4, 'Live collider matches mid-clear pose')
+  // Trying to step into shifted machinery center from 1.2m away stops cleanly outside OBB
+  const probeMove = moveWithSubsteps(
+    midPose.cx - 1.2,
+    midPose.cz,
+    1.2,
+    0,
+    maze,
+    { radius: PLAYER_RADIUS, propColliders: engine._propCollisionIndex }
+  )
+  assert(
+    Math.hypot(probeMove.x - midPose.cx, probeMove.z - midPose.cz) > 0.65,
+    `Mid-clear shifted OBB physically blocks traversal through new position (dist=${Math.hypot(probeMove.x - midPose.cx, probeMove.z - midPose.cz).toFixed(2)}m)`
+  )
+
+  // Elevator level transition mid-clearing cancels cleanly and reverts pre-commit pose
+  assert.equal(engine.isClearingSuspendedMachinery(), true)
+  engine.setLevelTransitionState({ active: true, phase: 'closing_doors', fromLevel: 1, toLevel: 2 })
+  assert.equal(engine.isClearingSuspendedMachinery(), false, 'Level transition interrupts active machinery clearing')
+  assert.equal(liveH.isAftermathCleared, false)
+  assert.equal(liveH.machineryClearProgress, 0, 'Pre-commit level transition reverts machinery progress')
+  assert.equal(
+    Math.hypot(
+      getDynamicCollider(engine._propCollisionIndex, `${liveH.id}:aftermath-machinery`).cx - (origin.x + SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX),
+      getDynamicCollider(engine._propCollisionIndex, `${liveH.id}:aftermath-machinery`).cz - (origin.z + SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ)
+    ) < 1e-4,
+    true,
+    'Pre-commit level transition reverts OBB collider'
+  )
+
+  engine.dispose()
+}
+
+console.log('\nAll MAZE-HAZARD-MACHINERY-001 & 002 test groups (12/12) PASSED!')
+

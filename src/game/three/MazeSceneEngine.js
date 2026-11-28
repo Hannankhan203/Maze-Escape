@@ -3116,6 +3116,16 @@ export class MazeSceneEngine {
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
       this._isSprintingThisTick = false
+      if (this.suspendedMachineryController?.isActive?.()) {
+        this.suspendedMachineryController.interruptClear({
+          immediate: true,
+          reason: 'level_transition',
+        })
+        if (this._motionSample) {
+          this._motionSample.suspendedMachinery = null
+        }
+        this._playerAnimator?.clearSuspendedMachineryState?.()
+      }
       if (this.hidingSpotManager?.isPlayerHiding?.()) {
         this.hidingSpotManager.exitActiveSpot({ forced: true })
       }

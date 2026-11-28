@@ -29,9 +29,9 @@ export const SUSPENDED_MACHINERY_ANIM_CONFIG = {
   releaseEndProgress: 0.94,
   maxReachDistance: 2.45,
   maxActiveBreakoutDistance: 3.15,
-  safeEdgePad: 0.14,
+  safeEdgePad: 0.03,
   safeClearancePad: 0.01,
-  followStepDistance: 0.14,
+  followStepDistance: 0.65,
   soundEmitRange: 4.5,
 }
 
@@ -99,6 +99,7 @@ export class FallingSuspendedMachineryController {
 
     this._startPos = { x: 0, z: 0 }
     this._approachPos = { x: 0, z: 0 }
+    this._startAnchor = { x: 0, z: 0 }
     this._followStepPos = { x: 0, z: 0 }
     this._hasFollowStep = false
     this._approachLocalDir = { lx: -1, lz: 0 }
@@ -487,12 +488,12 @@ export class FallingSuspendedMachineryController {
       )
       if (!evaluated) continue
 
-      const idealErr = Math.abs(evaluated.distAnchor - 1.24)
+      const idealErr = Math.abs(evaluated.distAnchor - 1.13)
       const isSideLane = (evaluated.lx - fallenLx) * sSign < -extentX * 0.5
       const score =
         100 -
-        idealErr * 16 -
-        evaluated.moveDist * 14 +
+        idealErr * 18 -
+        evaluated.moveDist * 12 +
         (isSideLane ? 6 : 0) -
         (isFallback ? 4 : 0)
       if (score > bestScore) {
@@ -679,8 +680,12 @@ export class FallingSuspendedMachineryController {
     const sin = Math.sin(yaw)
     const sSign =
       Number.isFinite(haz.sideSign) && haz.sideSign !== 0 ? Math.sign(haz.sideSign) : 1
-    const fx = sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX
-    const fz = SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ
+    const livePose =
+      typeof haz.getSuspendedMachineryPoseAtProgress === 'function'
+        ? haz.getSuspendedMachineryPoseAtProgress(haz.machineryClearProgress || 0)
+        : null
+    const fx = livePose ? livePose.lx : sSign * SUSPENDED_MACHINERY_CONSTANTS.fallenLocalX
+    const fz = livePose ? livePose.lz : SUSPENDED_MACHINERY_CONSTANTS.fallenLocalZ
 
     const sampleLocal = [
       { lx: fx, y: 0.34, lz: fz },
@@ -744,51 +749,14 @@ export class FallingSuspendedMachineryController {
     this._startPos.z = playerPos.z
     this._approachPos.x = approach.x
     this._approachPos.z = approach.z
+    this._startAnchor.x = anchor.x
+    this._startAnchor.z = anchor.z
     this._approachLocalDir.lx = approach.approachLocalDir.lx
     this._approachLocalDir.lz = approach.approachLocalDir.lz
     this._needsApproach = approach.moveDist > 0.03
-
-    // Compute optional small forward follow-step toward machine push direction during Stage 4 reposition
-    const pushDirLx = -approach.approachLocalDir.lx
-    const pushDirLz = -approach.approachLocalDir.lz
-    const yaw = Number.isFinite(activeHaz.machineryYaw) ? activeHaz.machineryYaw : 0
-    const cos = Math.cos(yaw)
-    const sin = Math.sin(yaw)
-    const stepWorldDx =
-      (pushDirLx * cos + pushDirLz * sin) *
-      SUSPENDED_MACHINERY_ANIM_CONFIG.followStepDistance
-    const stepWorldDz =
-      (-pushDirLx * sin + pushDirLz * cos) *
-      SUSPENDED_MACHINERY_ANIM_CONFIG.followStepDistance
-    const candidateStepX = approach.x + stepWorldDx
-    const candidateStepZ = approach.z + stepWorldDz
-    const maze = this.engine._currentMaze
-    const propColliders = this.engine._propCollisionIndex || null
-    const moveRadius = this._getMoveRadius()
-    const stepRes = moveWithSubsteps(
-      approach.x,
-      approach.z,
-      candidateStepX - approach.x,
-      candidateStepZ - approach.z,
-      maze,
-      {
-        radius: moveRadius,
-        propColliders,
-        allowStepOver: true,
-      }
-    )
-    if (
-      Math.hypot(stepRes.x - approach.x, stepRes.z - approach.z) > 0.05 &&
-      this._isPositionSafeFromMachinery(activeHaz, stepRes.x, stepRes.z, moveRadius)
-    ) {
-      this._followStepPos.x = stepRes.x
-      this._followStepPos.z = stepRes.z
-      this._hasFollowStep = true
-    } else {
-      this._followStepPos.x = approach.x
-      this._followStepPos.z = approach.z
-      this._hasFollowStep = false
-    }
+    this._followStepPos.x = approach.x
+    this._followStepPos.z = approach.z
+    this._hasFollowStep = true
 
     const sSign =
       Number.isFinite(activeHaz.sideSign) && activeHaz.sideSign !== 0
@@ -956,33 +924,76 @@ export class FallingSuspendedMachineryController {
     this._elapsed += dt
     this._progress = clamp(this._elapsed / Math.max(0.1, this._duration), 0, 1)
 
-    // Stage 1: Smooth collision-safe approach to working stance beside fallen machinery
-    const approachT = smoothstep01(
-      this._progress / Math.max(0.05, SUSPENDED_MACHINERY_ANIM_CONFIG.approachEndProgress)
+    // Visually & physically slide fallen machinery + debris + OBB collider first so live OBB safety checks reflect current pose
+    const clearVisualProgress = computeSuspendedMachineryClearVisualProgress(
+      this._progress
     )
+    if (!this._clearingCommitted) {
+      const colChanged = haz.setMachineryClearProgress?.(
+        clearVisualProgress,
+        this._approachLocalDir
+      )
+      if (colChanged) {
+        this.engine._syncHazardColliders?.({ allowPushOut: false })
+      }
+    }
+
+    // Stage 1: Smooth approach to bracing stance, followed by continuous coupled follow-through across heaves & reposition
+    const approachEnd = SUSPENDED_MACHINERY_ANIM_CONFIG.approachEndProgress
+    const braceEnd = SUSPENDED_MACHINERY_ANIM_CONFIG.braceEndProgress
+    const heave1End = SUSPENDED_MACHINERY_ANIM_CONFIG.heave1EndProgress
+    const reposEnd = SUSPENDED_MACHINERY_ANIM_CONFIG.repositionEndProgress
+    const completeP = SUSPENDED_MACHINERY_ANIM_CONFIG.completionProgress
+    const approachT = smoothstep01(this._progress / Math.max(0.05, approachEnd))
     let desiredX = null
     let desiredZ = null
-    if (
-      this._needsApproach &&
-      this._progress <= SUSPENDED_MACHINERY_ANIM_CONFIG.approachEndProgress + 0.05
-    ) {
+    if (this._needsApproach && this._progress <= braceEnd) {
       desiredX = lerp(this._startPos.x, this._approachPos.x, approachT)
       desiredZ = lerp(this._startPos.z, this._approachPos.z, approachT)
     } else if (
       this._hasFollowStep &&
-      this._progress >= SUSPENDED_MACHINERY_ANIM_CONFIG.heave1EndProgress &&
-      this._progress <= SUSPENDED_MACHINERY_ANIM_CONFIG.repositionEndProgress + 0.04
+      this._progress >= braceEnd &&
+      this._progress <= completeP
     ) {
-      const reposT = smoothstep01(
-        (this._progress - SUSPENDED_MACHINERY_ANIM_CONFIG.heave1EndProgress) /
-          Math.max(
-            0.05,
-            SUSPENDED_MACHINERY_ANIM_CONFIG.repositionEndProgress -
-              SUSPENDED_MACHINERY_ANIM_CONFIG.heave1EndProgress
+      const livePose =
+        typeof haz.getSuspendedMachineryPoseAtProgress === 'function'
+          ? haz.getSuspendedMachineryPoseAtProgress(clearVisualProgress)
+          : null
+      if (livePose) {
+        let deltaX = livePose.cx - this._startAnchor.x
+        let deltaZ = livePose.cz - this._startAnchor.z
+        const maxTravel = SUSPENDED_MACHINERY_ANIM_CONFIG.followStepDistance
+        const deltaLen = Math.hypot(deltaX, deltaZ)
+        if (deltaLen > maxTravel && deltaLen > 1e-4) {
+          const s = maxTravel / deltaLen
+          deltaX *= s
+          deltaZ *= s
+        }
+        let followGain
+        if (this._progress < heave1End) {
+          followGain = lerp(
+            0.54,
+            0.74,
+            smoothstep01((this._progress - braceEnd) / Math.max(0.05, heave1End - braceEnd))
           )
-      )
-      desiredX = lerp(this._approachPos.x, this._followStepPos.x, reposT)
-      desiredZ = lerp(this._approachPos.z, this._followStepPos.z, reposT)
+        } else if (this._progress < reposEnd) {
+          followGain = lerp(
+            0.74,
+            0.9,
+            smoothstep01((this._progress - heave1End) / Math.max(0.04, reposEnd - heave1End))
+          )
+        } else {
+          followGain = lerp(
+            0.9,
+            0.96,
+            smoothstep01((this._progress - reposEnd) / Math.max(0.05, completeP - reposEnd))
+          )
+        }
+        desiredX = this._approachPos.x + deltaX * followGain
+        desiredZ = this._approachPos.z + deltaZ * followGain
+        this._followStepPos.x = desiredX
+        this._followStepPos.z = desiredZ
+      }
     }
 
     if (desiredX !== null && desiredZ !== null) {
@@ -1026,11 +1037,14 @@ export class FallingSuspendedMachineryController {
       }
     }
 
-    // Smoothly turn character body toward fallen machinery without snapping Free Look orbit yaw
-    if (
-      this.engine._playerGroup &&
-      this._progress < SUSPENDED_MACHINERY_ANIM_CONFIG.completionProgress
-    ) {
+    // Track live machinery center yaw without overriding 3P Free Look orbit yaw
+    if (this.engine._playerGroup && this._progress < completeP) {
+      const liveAnchor = this._getMachineryAnchor(haz) || anchor
+      const faceDx = liveAnchor.x - playerPos.x
+      const faceDz = liveAnchor.z - playerPos.z
+      if (Math.hypot(faceDx, faceDz) > 0.15) {
+        this._targetYaw = Math.atan2(-faceDx, -faceDz)
+      }
       const isFirstPerson = this.engine.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (
         isFirstPerson &&
@@ -1050,20 +1064,6 @@ export class FallingSuspendedMachineryController {
         this.engine.cameraRig?.setCharacterYaw?.(nextYaw)
       }
       this.engine._syncFlashlightRig?.()
-    }
-
-    // Visually & physically slide fallen machinery + debris + OBB collider flush toward wall margin
-    const clearVisualProgress = computeSuspendedMachineryClearVisualProgress(
-      this._progress
-    )
-    if (!this._clearingCommitted) {
-      const colChanged = haz.setMachineryClearProgress?.(
-        clearVisualProgress,
-        this._approachLocalDir
-      )
-      if (colChanged) {
-        this.engine._syncHazardColliders?.({ allowPushOut: false })
-      }
     }
 
     // Atomic commit strictly at >= completionProgress (0.86)
