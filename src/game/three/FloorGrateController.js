@@ -500,7 +500,8 @@ export class FloorGrateController {
       this.engine.furnitureController?.isActive?.() ||
       this.engine.pipesController?.isActive?.() ||
       this.engine.steamRepairController?.isActive?.() ||
-      this.engine.electricalWiringController?.isActive?.()
+      this.engine.electricalWiringController?.isActive?.() ||
+      this.engine.wallCollapseController?.isActive?.()
     ) {
       return { ok: false, reason: 'busy_other_controller' }
     }

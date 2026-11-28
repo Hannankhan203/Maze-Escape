@@ -406,7 +406,8 @@ export class FallingPipesController {
       this.engine.rubbleController?.isActive?.() ||
       this.engine.furnitureController?.isActive?.() ||
       this.engine.electricalWiringController?.isActive?.() ||
-      this.engine.floorGrateController?.isActive?.()
+      this.engine.floorGrateController?.isActive?.() ||
+      this.engine.wallCollapseController?.isActive?.()
     ) {
       this._targetedHazard = null
       this._targetedHitPoint = null
@@ -694,7 +695,8 @@ export class FallingPipesController {
       this.engine.rubbleController?.isActive?.() ||
       this.engine.furnitureController?.isActive?.() ||
       this.engine.electricalWiringController?.isActive?.() ||
-      this.engine.floorGrateController?.isActive?.()
+      this.engine.floorGrateController?.isActive?.() ||
+      this.engine.wallCollapseController?.isActive?.()
     ) {
       return { handled: false, reason: 'other_interaction_active' }
     }

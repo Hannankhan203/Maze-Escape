@@ -246,7 +246,8 @@ export class SteamRepairController {
       this.engine.furnitureController?.isActive?.() ||
       this.engine.pipesController?.isActive?.() ||
       this.engine.electricalWiringController?.isActive?.() ||
-      this.engine.floorGrateController?.isActive?.()
+      this.engine.floorGrateController?.isActive?.() ||
+      this.engine.wallCollapseController?.isActive?.()
     ) {
       return { handled: false, reason: 'busy_other_controller' }
     }

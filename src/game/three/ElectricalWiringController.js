@@ -612,7 +612,9 @@ export class ElectricalWiringController {
       this.engine.rubbleController?.isActive?.() ||
       this.engine.furnitureController?.isActive?.() ||
       this.engine.pipesController?.isActive?.() ||
-      this.engine.steamRepairController?.isActive?.()
+      this.engine.steamRepairController?.isActive?.() ||
+      this.engine.floorGrateController?.isActive?.() ||
+      this.engine.wallCollapseController?.isActive?.()
     ) {
       return { ok: false, reason: 'busy_other_controller' }
     }
