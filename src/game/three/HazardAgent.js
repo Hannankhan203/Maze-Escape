@@ -25,6 +25,7 @@ import {
 import {
   buildHazardMesh,
   updateHazardVisualState,
+  updateWallCollapseClearVisuals,
   disposeHazardMesh,
   computeRottenFurniturePose,
   ROTTEN_FURNITURE_HANDLING_LIMITS,
@@ -1563,6 +1564,22 @@ export class HazardAgent {
     }
   }
 
+  setWallClearProgress(progress) {
+    if (this.type !== HAZARD_TYPES.WALL_COLLAPSE || this.isDisposed) {
+      return
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0))
+    this.wallClearProgress = p
+    if (!this.mesh?.userData) {
+      return
+    }
+    this.mesh.userData.wallClearProgress = p
+    updateWallCollapseClearVisuals(
+      this.mesh,
+      this.mesh.userData.isAftermathCleared ? 1 : p
+    )
+  }
+
   setPlacedPipesPose(worldPos, yaw = 0) {
     if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || !worldPos) {
       return
@@ -2157,20 +2174,47 @@ export class HazardAgent {
     if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
       return {
         range: 2.25,
-        canInteract: (agent) =>
-          (agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed) &&
-          !agent.isAftermathCleared,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed
+          if (!collapsed || agent.isAftermathCleared) {
+            return false
+          }
+          const engine = ctx?.engine || agent.engine || null
+          if (engine?.wallCollapseController) {
+            return engine.wallCollapseController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            })
+          }
+          return true
+        },
         getPrompt: () => ({
           action: 'clear_rubble',
           label: 'Clear Fallen Masonry',
           shortLabel: 'Clear',
         }),
-        onInteract: () => ({
-          handled: true,
-          action: 'clear_rubble',
-          clearAftermath: true,
-          emitSoundRange: 4.5,
-        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null
+          if (!ctx?.instant && engine?.wallCollapseController) {
+            const startRes = engine.wallCollapseController.tryStartClear(agent)
+            if (startRes?.handled) {
+              return startRes
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            }
+          }
+          return {
+            handled: true,
+            action: 'clear_rubble',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          }
+        },
       }
     }
     if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
@@ -2827,8 +2871,14 @@ export class HazardAgent {
     }
     this.isAftermathCleared = true
     this._syncColliderStates(1)
+    if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
+      this.wallClearProgress = 1
+    }
     if (this.mesh?.userData) {
       this.mesh.userData.isAftermathCleared = true
+      if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
+        this.mesh.userData.wallClearProgress = 1
+      }
       updateHazardVisualState(this.mesh, this.state, 1)
     }
     return true
@@ -3012,7 +3062,7 @@ export class HazardAgent {
     // Full-width, longitudinally extended Rotten Furniture aftermath: prefer center distance when
     // already in range (preserving multi-hazard nearest selection), and fall back to the closest
     // interior point on the fallen shelving OBB so players approaching from either corridor end
-    // or either lane can always press F to clear the fallen furniture.
+    // or either lane can always left-click to clear the fallen furniture.
     if (this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE && this.dangerWorldPos) {
       const dxC = playerWorldPos.x - this.dangerWorldPos.x
       const dzC = playerWorldPos.z - this.dangerWorldPos.z
@@ -3275,6 +3325,7 @@ export class HazardAgent {
       isRepairing: Boolean(raw?.isRepairing),
       isNeutralizing: Boolean(raw?.isNeutralizing),
       isSecuring: Boolean(raw?.isSecuring),
+      isClearing: Boolean(raw?.isClearing),
       clearAftermath: Boolean(raw?.clearAftermath),
       emitSoundRange: Number.isFinite(raw?.emitSoundRange) ? Math.max(0, raw.emitSoundRange) : 0,
       data: raw?.data ?? null,
@@ -3705,6 +3756,12 @@ export class HazardAgent {
         this.mesh.userData.grateSecureProgress = 0
       }
       this.setGrateSecureProgress(0)
+    }
+    if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
+      this.wallClearProgress = 0
+      if (this.mesh?.userData) {
+        this.mesh.userData.wallClearProgress = 0
+      }
     }
     if (this._interactionHandler && typeof this._interactionHandler.onReset === 'function') {
       this._interactionHandler.onReset(this)

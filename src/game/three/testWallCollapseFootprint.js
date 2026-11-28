@@ -281,6 +281,10 @@ console.log('Test 1: Left/Right Symmetry, Expanded Width/Projection, Visual-Coll
     )
     const clearRes = eng.handlePrimaryAction()
     assert.equal(clearRes?.handled, true)
+    assert.equal(clearRes?.isClearing, true)
+    for (let s = 0; s < 60; s += 1) {
+      eng.stepFrame(0.05, { render: false })
+    }
     assert.ok(activeCols.every((c) => c.enabled === false), `${sideLabel} clearing disables all 3 OBBs`)
 
     const nowClear = moveWithSubsteps(

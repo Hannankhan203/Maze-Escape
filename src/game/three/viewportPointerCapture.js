@@ -354,6 +354,17 @@ export function createViewportPointerController({
         dispatchPrimaryAction(clickNdc)
         return
       }
+      const wallCollapseCtrl = engine?.getWallCollapseController?.()
+      if (
+        wallCollapseCtrl &&
+        !wallCollapseCtrl.isActive?.() &&
+        wallCollapseCtrl.canQuickStart?.(clickNdc)
+      ) {
+        clearDragState({ releaseCapture: true })
+        handledPrimaryOnDown = true
+        dispatchPrimaryAction(clickNdc)
+        return
+      }
     }
 
     handledPrimaryOnDown = false

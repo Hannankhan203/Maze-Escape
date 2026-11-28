@@ -9892,6 +9892,14 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
 
       if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
         const cleared = Boolean(data.isAftermathCleared)
+        const partialClear =
+          !cleared && Number.isFinite(data.wallClearProgress)
+            ? Math.max(0, Math.min(1, data.wallClearProgress))
+            : 0
+        if (partialClear > 1e-4) {
+          updateWallCollapseClearVisuals(hazardRoot, partialClear)
+          break
+        }
         const targetKey = cleared ? 'cleared' : 'disabled'
         if (data._visualStateKey === targetKey) break
 
@@ -11381,6 +11389,140 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
   }
 }
 
+const WALL_CLEAR_SLAB_WINDOWS = [
+  { start: 0.42, end: 0.62, liftH: 0.28 }, // Slab 0 (middle-left) in Cycle 2
+  { start: 0.0, end: 0.24, liftH: 0.34 }, // Slab 1 (forward-right) first in Cycle 1
+  { start: 0.2, end: 0.44, liftH: 0.32 }, // Slab 2 (forward-left) second in Cycle 1
+  { start: 0.56, end: 0.76, liftH: 0.26 }, // Slab 3 (back-right) in Cycle 2
+]
+
+/**
+ * Staged physical movement of fallen wall veneer slabs and multi-tier masonry debris
+ * from their collapsed corridor footprint (`end*`) into flush wall-margin poses (`cleared*`),
+ * keeping every moving piece above floor level and in front of the cavity wall.
+ */
+export function updateWallCollapseClearVisuals(root, clearProgress = 0) {
+  const data = root?.userData
+  if (!data || data.hazardType !== HAZARD_TYPES.WALL_COLLAPSE) return
+
+  const {
+    wallZ = -CELL_SIZE * 0.5,
+    slabHalfX = 0.47,
+    slabHalfY = 0.52,
+    slabHalfZ = 0.022,
+    cavityMesh,
+    rebarGroup,
+    slabMeshes,
+    slabConfigs,
+    crackGroup,
+    warningGroup,
+    wallRubbleGroup,
+    wallRubbleMeshes,
+    wallRubbleConfigs,
+    wallDustGroup,
+    dustMat,
+  } = data
+
+  if (!slabMeshes || !slabConfigs) return
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
+  data.wallClearProgress = p
+
+  if (cavityMesh) cavityMesh.visible = true
+  if (rebarGroup) rebarGroup.visible = true
+  if (crackGroup) crackGroup.visible = false
+  if (warningGroup) warningGroup.visible = false
+  if (wallDustGroup) wallDustGroup.visible = false
+  if (dustMat) dustMat.opacity = 0
+
+  for (let i = 0; i < slabMeshes.length; i += 1) {
+    const sc = slabConfigs[i]
+    const slab = slabMeshes[i]
+    const win = WALL_CLEAR_SLAB_WINDOWS[i] || WALL_CLEAR_SLAB_WINDOWS[0]
+    const rawU =
+      p <= win.start
+        ? 0
+        : p >= win.end
+          ? 1
+          : (p - win.start) / Math.max(1e-4, win.end - win.start)
+    const s = rawU * rawU * (3 - 2 * rawU)
+
+    const rx = sc.endRx + (sc.clearedRx - sc.endRx) * s
+    const ry = sc.endRy + (sc.clearedRy - sc.endRy) * s
+    const rz = sc.endRz + (sc.clearedRz - sc.endRz) * s
+    const liftArc = Math.sin(rawU * Math.PI) * win.liftH
+    const rawX = sc.endX + (sc.clearedX - sc.endX) * s
+    const rawY = sc.endY + (sc.clearedY - sc.endY) * s + liftArc
+    const rawZ = sc.endZ + (sc.clearedZ - sc.endZ) * s
+    const ext = computeBoxOrientedExtents(slabHalfX, slabHalfY, slabHalfZ, rx, ry, rz)
+    slab.position.set(
+      rawX,
+      Math.max(ext.extentY + 0.002, rawY),
+      Math.max(wallZ + ext.extentZ + 0.004, rawZ)
+    )
+    slab.rotation.set(rx, ry, rz)
+  }
+
+  if (wallRubbleGroup && wallRubbleMeshes && wallRubbleConfigs) {
+    wallRubbleGroup.visible = true
+    const count = wallRubbleMeshes.length
+    for (let i = 0; i < count; i += 1) {
+      const rc = wallRubbleConfigs[i]
+      const block = wallRubbleMeshes[i]
+      block.scale.set(rc.scaleX, rc.scaleY, rc.scaleZ)
+
+      let winStart
+      let winEnd
+      let liftH
+      if (i < 6) {
+        // Tier A: heavy wall-section blocks carried to wall margin in Cycle 2
+        winStart = 0.44 + (i / 6) * 0.16
+        winEnd = winStart + 0.2
+        liftH = 0.22
+      } else {
+        // Tier B & C: medium concrete chunks & rebar swept aside in Cycle 3
+        const idx = i - 6
+        const span = Math.max(1, count - 6)
+        winStart = 0.72 + (idx / span) * 0.16
+        winEnd = Math.min(1, winStart + 0.12)
+        liftH = i >= 18 ? 0.12 : 0.09
+      }
+
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart)
+      const s = rawU * rawU * (3 - 2 * rawU)
+
+      const rx = rc.endRx + (rc.clearedRx - rc.endRx) * s
+      const ry = rc.endRy + (rc.clearedRy - rc.endRy) * s
+      const rz = rc.endRz + (rc.clearedRz - rc.endRz) * s
+      const liftArc = Math.sin(rawU * Math.PI) * liftH
+      const rawX = rc.endX + (rc.clearedX - rc.endX) * s
+      const rawY = rc.endY + (rc.clearedY - rc.endY) * s + liftArc
+      const rawZ = rc.endZ + (rc.clearedZ - rc.endZ) * s
+      const ext = computeBoxOrientedExtents(
+        rc.scaleX * 0.5,
+        rc.scaleY * 0.5,
+        rc.scaleZ * 0.5,
+        rx,
+        ry,
+        rz
+      )
+      block.position.set(
+        rawX,
+        Math.max(ext.extentY + 0.002, rawY),
+        Math.max(wallZ + ext.extentZ + 0.004, rawZ)
+      )
+      block.rotation.set(rx, ry, rz)
+    }
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'cleared' : 'clearing'
+}
+
 /**
  * Safely disposes instance-owned hazard geometries and materials without destroying shared pools.
  */
@@ -11390,6 +11532,7 @@ export function disposeHazardMesh(root) {
     root.userData._visualStateKey = null
     root.userData.isAftermathCleared = null
     root.userData.isPermanentlyCollapsed = null
+    root.userData.wallClearProgress = null
     root.userData.ceilingSaddleMesh = null
     root.userData.rubbleGroup = null
     root.userData.furnitureGroup = null

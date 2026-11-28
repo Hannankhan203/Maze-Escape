@@ -173,6 +173,7 @@ function createSpecDomEnv() {
       this.tagName = String(tag).toUpperCase()
       this.attributes = new Map()
       this.style = {}
+      this.dataset = {}
       this._emitter = createEmitterNode()
       this.clientWidth = 960
       this.clientHeight = 540
@@ -222,14 +223,67 @@ function createSpecDomEnv() {
     dispatchEvent(e) {
       const evt = e || {}
       evt.target = evt.target || this
-      evt.currentTarget = this
-      if (typeof evt.preventDefault !== 'function') evt.preventDefault = () => { evt.defaultPrevented = true }
-      if (typeof evt.stopPropagation !== 'function') evt.stopPropagation = () => {}
-      const set = [...(this._emitter.listeners.get(evt.type) || [])]
-      for (const item of set) item.fn(evt)
-      if (evt.type === 'click' && typeof this.onclick === 'function') this.onclick(evt)
-      if (evt.bubbles && this.parentNode && this.parentNode.dispatchEvent) {
-        this.parentNode.dispatchEvent(evt)
+      if (typeof evt.defaultPrevented !== 'boolean') evt.defaultPrevented = false
+      if (typeof evt.preventDefault !== 'function') {
+        evt.preventDefault = () => {
+          evt.defaultPrevented = true
+        }
+      }
+      let stopped = false
+      const prevStop = typeof evt.stopPropagation === 'function' ? evt.stopPropagation : null
+      evt.stopPropagation = () => {
+        stopped = true
+        prevStop?.()
+      }
+
+      const path = []
+      let cur = this
+      while (cur) {
+        path.push(cur)
+        cur = cur.parentNode
+      }
+      if (this.isConnected && docObj && path[path.length - 1] !== docObj) {
+        path.push(docObj)
+        if (winObj) path.push(winObj)
+      }
+
+      const fireOn = (node, capturePhase, targetPhase = false) => {
+        evt.currentTarget = node
+        if (node._emitter) {
+          const set = [...(node._emitter.listeners.get(evt.type) || [])]
+          for (const item of set) {
+            if (stopped) break
+            if (targetPhase || item.capture === capturePhase) item.fn(evt)
+          }
+          if (targetPhase && evt.type === 'click' && typeof node.onclick === 'function' && !stopped) {
+            node.onclick(evt)
+          }
+        } else if (node === docObj) {
+          const set = [...(docListeners.get(evt.type) || [])]
+          for (const item of set) {
+            if (stopped) break
+            if (item.capture === capturePhase) item.fn(evt)
+          }
+        } else if (node === winObj) {
+          const set = [...(winListeners.get(evt.type) || [])]
+          for (const item of set) {
+            if (stopped) break
+            if (item.capture === capturePhase) item.fn(evt)
+          }
+        }
+      }
+
+      // 1. Capture phase (top-down, excluding target)
+      for (let i = path.length - 1; i >= 1 && !stopped; i--) {
+        fireOn(path[i], true, false)
+      }
+      // 2. Target phase
+      if (!stopped) fireOn(this, false, true)
+      // 3. Bubble phase (bottom-up, excluding target)
+      if (evt.bubbles) {
+        for (let i = 1; i < path.length && !stopped; i++) {
+          fireOn(path[i], false, false)
+        }
       }
       return !evt.defaultPrevented
     }
@@ -271,10 +325,23 @@ function createSpecDomEnv() {
         getContextAttributes: () => ({ antialias: true }),
         clearRect() {},
         fillRect() {},
+        strokeRect() {},
         beginPath() {},
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
         arc() {},
         fill() {},
         stroke() {},
+        setTransform() {},
+        save() {},
+        restore() {},
+        translate() {},
+        rotate() {},
+        scale() {},
+        fillText() {},
+        strokeText() {},
+        measureText: () => ({ width: 0 }),
       }
     }
   }
@@ -308,6 +375,7 @@ function createSpecDomEnv() {
     Node: MiniNode,
     Element: MiniElement,
     HTMLElement: MiniElement,
+    HTMLIFrameElement: class MiniIFrameElement extends MiniElement {},
     HTMLCanvasElement: MiniCanvas,
     innerWidth: 1280,
     innerHeight: 720,
@@ -688,11 +756,13 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
       'clear_rubble',
       (h) => {
         const anchor = h.originWorldPos || h.getInteractionAnchor?.() || gridToWorld(1, 4, maze)
-        return { x: anchor.x, z: anchor.z + 1.1 }
+        return { x: anchor.x, z: anchor.z + 2.04 }
       },
     ],
   ]) {
     engine.electricalWiringController?.reset?.()
+    engine.floorGrateController?.reset?.()
+    engine.wallCollapseController?.reset?.()
     engine.hazardManager.clear()
     engine.syncHazardColliders({ allowPushOut: false })
     const haz = engine.hazardManager.addHazard({ id: `rework-${type}`, type, row: 1, col: 4, wallSide: 'north' })
@@ -714,6 +784,8 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
     assert.equal(primaryRes.action, expectedAction)
   }
   engine.electricalWiringController?.reset?.()
+  engine.floorGrateController?.reset?.()
+  engine.wallCollapseController?.reset?.()
 
   // D. Ceiling Rubble, Rotten Furniture & Fallen Pipes -> Left-Click grab/pickup & Right-Click release/place
   engine.hazardManager.clear()
@@ -729,10 +801,10 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
   aimAtPoint(engine, rPos.x, rPos.y + 0.08, rPos.z, rPos.x - 1.25, rPos.z)
   const rubblePick = engine.handlePrimaryAction()
   assert.equal(rubblePick.handled, true, 'Left-Click picks up ceiling rubble')
-  while (engine.rubbleController.getStateName() !== RUBBLE_CONTROLLER_STATES.CARRIED) {
+  while (engine.rubbleController.getStateName() !== RUBBLE_CONTROLLER_STATES.CARRYING) {
     engine.rubbleController.update(0.1)
   }
-  assert.equal(engine.rubbleController.getStateName(), RUBBLE_CONTROLLER_STATES.CARRIED)
+  assert.equal(engine.rubbleController.getStateName(), RUBBLE_CONTROLLER_STATES.CARRYING)
   const rubblePlace = engine.handleSecondaryAction()
   assert.equal(rubblePlace.handled, true, 'Right-Click places carried ceiling rubble')
   engine.rubbleController.reset()
@@ -752,7 +824,7 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
   engine.furnitureController.update(0.5)
   const furnRel = engine.handleSecondaryAction()
   assert.equal(furnRel.handled, true, 'Right-Click releases rotten furniture')
-  engine.furnitureController.update(0.5)
+  for (let i = 0; i < 6; i += 1) engine.furnitureController.update(0.1)
 
   // Fallen pipes
   engine.hazardManager.clear()
@@ -766,15 +838,16 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
   const pipeGrip = engine.handlePrimaryAction()
   assert.equal(pipeGrip.handled, true, 'Left-Click grips fallen pipes')
   assert.equal(engine.pipesController.getStateName(), PIPES_HANDLING_STATES.GRIPPING)
-  engine.pipesController.update(0.5)
+  for (let i = 0; i < 6; i += 1) engine.pipesController.update(0.1)
   const pipeRel = engine.handleSecondaryAction()
   assert.equal(pipeRel.handled, true, 'Right-Click releases fallen pipes')
+  for (let i = 0; i < 6; i += 1) engine.pipesController.update(0.1)
 
   // E. Exit Gate (Left-Click locked/extract, Right-Click ignored)
   engine.hazardManager.clear()
   const exitW = gridToWorld(1, 7, maze)
   const nbW = gridToWorld(1, 6, maze)
-  engine.setPlayerWorldPosition((exitW.x + nbW.x) * 0.5, 0, exitW.z, { yaw: -Math.PI * 0.5, immediate: true })
+  engine.setPlayerWorldPosition(nbW.x + (exitW.x - nbW.x) * 0.45, 0, exitW.z, { yaw: -Math.PI * 0.5, immediate: true })
   engine.setExitLocked(true, { animate: false })
   assert.equal(engine.handleSecondaryAction().handled, false, 'Right-Click does not activate exit')
   assert.equal(engine.handlePrimaryAction().action, 'locked_exit', 'Left-Click triggers locked exit cue')
@@ -871,8 +944,8 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
     assert.ok(touchBtnOut, 'TouchControls3D renders interact button on touch devices')
     assert.equal(touchBtnOut.getAttribute('aria-label').includes('(F)'), false, 'Touch interact aria-label drops (F)')
     await act(async () => {
-      touchBtnOut.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, preventDefault() {} })
-      touchBtnOut.dispatchEvent({ type: 'pointerup', pointerId: 1, button: 0, preventDefault() {} })
+      touchBtnOut.dispatchEvent({ type: 'pointerdown', pointerId: 1, button: 0, bubbles: true, preventDefault() {} })
+      touchBtnOut.dispatchEvent({ type: 'pointerup', pointerId: 1, button: 0, bubbles: true, preventDefault() {} })
     })
     assert.equal(touchClicks, 1)
 
@@ -901,59 +974,56 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
     domEnv.document.body.appendChild(vpHost)
     const vpRoot = createRoot(vpHost)
     let engineRef = null
+    let primaryCalls = 0
+    let secondaryCalls = 0
+    const mockViewportRenderer = {
+      domElement: domEnv.document.createElement('canvas'),
+      outputColorSpace: null,
+      toneMapping: null,
+      toneMappingExposure: 1,
+      setPixelRatio() {},
+      setSize() {},
+      render() {},
+      dispose() {},
+      getContext: () => null,
+    }
+    const vpMaze = {
+      grid: [[W, W, W, W], [W, S, P, W], [W, E, W, W], [W, W, W, W]],
+      rows: 4,
+      cols: 4,
+      start: { row: 1, col: 1 },
+      exit: { row: 2, col: 1 },
+      level: 1,
+      seed: 10,
+    }
     const baseVpProps = {
-      maze: { grid: [[W, W, W], [W, S, W], [W, E, W]], rows: 3, cols: 3, start: { row: 1, col: 1 }, exit: { row: 2, col: 1 }, level: 1, seed: 10 },
+      maze: vpMaze,
       level: 1,
       controlsEnabled: true,
       hasWon: false,
       isGameOver: false,
       isArrivalLocked: false,
       keyBindings: loadAllSettings().controls.keyBindings,
-      engineFactory: (_c, cfg) => {
-        const fake = {
-          config: cfg,
-          isDisposed: false,
-          primaryCalls: 0,
-          secondaryCalls: 0,
-          setMaze() {},
-          setConfig() {},
-          setPaused() {},
-          setHasWon() {},
-          setIsGameOver() {},
-          setLevelTransitionState() {},
-          setExitLocked() {},
-          setStealthState() {},
-          setPlayerWorldPosition() {},
-          setLookDirection() {},
-          setInput() {},
-          stepFrame() {},
-          unlockAudio() {},
-          toggleFlashlight() {},
-          triggerWayfinderBeacon() {},
-          cycleThirdPersonDistance() {},
-          isExtractionSequenceActive: () => false,
-          isSpawnSequenceActive: () => false,
-          isLevelTransitionActive: () => false,
-          getNearbyInteractable: () => ({ id: 'spot-1', kind: 'hiding_spot', label: 'Hide in Metal Locker', shortLabel: 'Hide' }),
-          getStealthState: () => ({ canInteract: true, isHiding: false, noiseLevel: 0, exposureLevel: 0 }),
-          getRubbleInteractionState: () => ({ canPickup: false, isCarrying: false }),
-          getFurnitureInteractionState: () => ({ canGrip: false, isHandling: false }),
-          getPipesInteractionState: () => ({ canGrip: false, isHandling: false }),
-          getSteamRepairInteractionState: () => ({ canRepair: false, isRepairing: false }),
-          handlePrimaryAction: () => {
-            fake.primaryCalls += 1
-            return { handled: true }
-          },
-          handleSecondaryAction: () => {
-            fake.secondaryCalls += 1
-            return { handled: true }
-          },
-          dispose() {
-            fake.isDisposed = true
-          },
+      engineConfig: {
+        createRenderer: () => mockViewportRenderer,
+        skipSpawnSequence: true,
+        enemies: { autoSpawn: false },
+      },
+      onViewportError: (err) => {
+        throw err
+      },
+      onViewportReady: ({ engine }) => {
+        engineRef = engine
+        const origPrimary = engine.handlePrimaryAction.bind(engine)
+        const origSecondary = engine.handleSecondaryAction.bind(engine)
+        engine.handlePrimaryAction = (...args) => {
+          primaryCalls += 1
+          return origPrimary(...args)
         }
-        engineRef = fake
-        return fake
+        engine.handleSecondaryAction = (...args) => {
+          secondaryCalls += 1
+          return origSecondary(...args)
+        }
       },
     }
 
@@ -961,6 +1031,23 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
       vpRoot.render(createElement(MazeViewport3D, baseVpProps))
     })
     assert.ok(engineRef, 'MazeViewport3D initialized engine')
+    await act(async () => {
+      const spotWorld = gridToWorld(1, 2, vpMaze)
+      engineRef.hidingSpotManager.clear()
+      engineRef.hidingSpotManager.addHidingSpot({
+        id: 'spot-1',
+        type: ALL_HIDING_SPOT_TYPES[0],
+        row: 1,
+        col: 2,
+        wallSide: 'north',
+        x: spotWorld.x,
+        z: spotWorld.z,
+      })
+      engineRef.syncHidingSpotColliders?.()
+      const spot = engineRef.hidingSpotManager.getHidingSpots()[0]
+      engineRef.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z, { immediate: true })
+      engineRef._notifyStealthChange?.(true)
+    })
     assert.equal(vpHost.querySelector('.maze-interact-prompt__key')?.textContent?.trim(), 'Left-Click')
 
     // Pressing F / KeyF must NEVER trigger primary or secondary action!
@@ -968,8 +1055,8 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
       domEnv.window.dispatchEvent({ type: 'keydown', key: 'f', code: 'KeyF', target: domEnv.document.body })
       domEnv.window.dispatchEvent({ type: 'keydown', key: 'F', code: 'KeyF', target: domEnv.document.body })
     })
-    assert.equal(engineRef.primaryCalls, 0, 'F key does NOT call handlePrimaryAction in MazeViewport3D')
-    assert.equal(engineRef.secondaryCalls, 0, 'F key does NOT call handleSecondaryAction in MazeViewport3D')
+    assert.equal(primaryCalls, 0, 'F key does NOT call handlePrimaryAction in MazeViewport3D')
+    assert.equal(secondaryCalls, 0, 'F key does NOT call handleSecondaryAction in MazeViewport3D')
 
     await act(async () => vpRoot.unmount())
   } finally {

@@ -7012,9 +7012,9 @@ console.log('Test 50: Refined Wall Collapse Concealment, Safe Decoys, C0 Physics
     'Clear Fallen Masonry is unavailable while wall has not collapsed yet'
   )
 
-  // Dodge cleanly to open side of corridor
-  const oppX = liveArea50.center.x + liveWallHaz.collapseDir.x * 1.45
-  const oppZ = liveArea50.center.z + liveWallHaz.collapseDir.z * 1.45
+  // Dodge cleanly to open side of corridor (localZ = +1.10 in opposite lane, clear of 2.22m aftermath OBBs)
+  const oppX = liveWallHaz.cellWorldPos.x + liveWallHaz.collapseDir.x * 1.1
+  const oppZ = liveWallHaz.cellWorldPos.z + liveWallHaz.collapseDir.z * 1.1
   wEngine.setPlayerWorldPosition(oppX, 0, oppZ, { immediate: true })
   wEngine.stepFrame(liveWallHaz.config.warningDuration + 0.08, { render: false })
   assert(liveWallHaz.getState() === HAZARD_STATES.ACTIVE, 'Wall enters ACTIVE collapse after warning')
@@ -7088,7 +7088,14 @@ console.log('Test 50: Refined Wall Collapse Concealment, Safe Decoys, C0 Physics
     clearRes50 &&
       clearRes50.handled === true &&
       clearRes50.action === 'clear_rubble' &&
-      liveWallHaz.isAftermathCleared === true &&
+      clearRes50.isClearing === true,
+    'Clear Fallen Masonry initiates physical masonry clearing animation'
+  )
+  for (let s = 0; s < 60; s += 1) {
+    wEngine.stepFrame(0.05, { render: false })
+  }
+  assert(
+    liveWallHaz.isAftermathCleared === true &&
       getDynamicCollider(wEngine._propCollisionIndex, rubbleColId)?.enabled === false &&
       wEngine.getNearbyInteractable() === null,
     'Clear Fallen Masonry clears aftermath collider and hides prompt'
@@ -9344,21 +9351,28 @@ console.log('Test 56: Side-Wall Camouflage Parity, Side-Wall Preference, Left/Ri
       `${sideLabel} hazard-side lane is physically blocked by aftermath-rubble OBB before clearing`
     )
 
-    // Press F (Clear Fallen Masonry) -> moves rubble & slabs cleanly near wall without overlapping each other
-    sideEng.setPlayerWorldPosition(nsCenter56.x - rubbleSideSign * 0.15, 0, nsCenter56.z, { immediate: true })
+    // Left-click (Clear Fallen Masonry) -> physically clears rubble & slabs cleanly near wall without overlapping each other
+    sideEng.setPlayerWorldPosition(nsCenter56.x + safeLaneOffsetX, 0, nsCenter56.z, { immediate: true })
     sideEng.stepFrame(0.02, { render: false })
     const prompt56 = sideEng.getNearbyInteractable()
     assert(
       prompt56?.kind === 'hazard' &&
         prompt56.type === HAZARD_TYPES.WALL_COLLAPSE &&
         prompt56.label === 'Clear Fallen Masonry',
-      `${sideLabel} offers Clear Fallen Masonry (F) interaction`
+      `${sideLabel} offers Clear Fallen Masonry interaction`
     )
     const clear56 = sideEng.handlePrimaryAction()
     assert(
       clear56?.handled === true &&
         clear56.action === 'clear_rubble' &&
-        sideCol.enabled === false &&
+        clear56.isClearing === true,
+      `${sideLabel} Clear Fallen Masonry starts clearing animation`
+    )
+    for (let s = 0; s < 60; s += 1) {
+      sideEng.stepFrame(0.05, { render: false })
+    }
+    assert(
+      sideCol.enabled === false &&
         sideEng.getNearbyInteractable() === null,
       `${sideLabel} Clear Fallen Masonry disables collider and removes prompt`
     )
