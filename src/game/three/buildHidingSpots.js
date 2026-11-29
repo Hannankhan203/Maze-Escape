@@ -51,6 +51,9 @@ const NO_SHADOW_PART_PREFIXES = [
   'crawl-flange-',
   'crawl-pressure-gauge',
   'crawl-flap-stripe',
+  'crawl-curtain-bracket-',
+  'crawl-curtain-ring-',
+  'crawl-curtain-weight-',
   'machinery-fin-',
   'machinery-flywheel-spoke-',
   'machinery-panel-latch',
@@ -437,17 +440,33 @@ function buildElevatedPlatform(root, userData) {
 function buildPipeCrawlspace(root, userData) {
   const pipeMat = createMetalMat(PALETTE.rustedIron, 0.74, 0.58)
   const shroudMat = createMetalMat(PALETTE.darkSteel, 0.7, 0.62)
+  const railMat = createMetalMat(PALETTE.midSteel, 0.64, 0.66)
   const brassMat = createMetalMat(PALETTE.copperBrass, 0.48, 0.78)
   const padMat = createMatteMat(PALETTE.rubberPad, 0.95, 0.04)
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.85)
 
-  // Left & right support stanchion frames leaving hollow under-pipe crawl bay
+  // Dedicated per-instance curtain panel materials so third-person interior cutaway
+  // opacity never mutates pooled materials on other hiding spots.
+  const curtainVinylMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.heavyVinyl,
+    roughness: 0.86,
+    metalness: 0.12,
+    envMapIntensity: 0.25,
+  })
+  const curtainCanvasMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.canvasTarp,
+    roughness: 0.9,
+    metalness: 0.08,
+    envMapIntensity: 0.22,
+  })
+
+  // Left & right support stanchion frames leaving hollow under-pipe crawl bay (clear width 1.34m)
   addBoxPart(root, 0.14, 1.48, 0.76, -0.74, 0.74, -0.02, shroudMat, { name: 'crawl-frame-left' })
   addBoxPart(root, 0.14, 1.48, 0.76, 0.74, 0.74, -0.02, shroudMat, { name: 'crawl-frame-right' })
   addBoxPart(root, 1.62, 0.16, 0.82, 0, 1.42, -0.02, shroudMat, { name: 'crawl-hood-header' })
-  addBoxPart(root, 1.28, 0.03, 0.7, 0, 0.015, 0.0, padMat, { name: 'crawl-floor-mat', castShadow: false })
+  addBoxPart(root, 1.28, 0.016, 0.7, 0, 0.008, 0.0, padMat, { name: 'crawl-floor-mat', castShadow: false })
 
-  // Clustered overhead industrial conduits + flanges
+  // Clustered overhead industrial conduits + flanges (lowest pipe underside y = 1.13m, flange y = 1.1014m)
   const pipeOffsets = [
     { y: 1.56, z: -0.2, r: 0.12 },
     { y: 1.58, z: 0.08, r: 0.14 },
@@ -476,23 +495,121 @@ function buildPipeCrawlspace(root, userData) {
     rx: Math.PI / 2,
   })
 
-  // Hinged front perforated flap that lifts on entry
+  // Overhead steel curtain track rail & mounting brackets bolted to front stanchion corners
+  addBoxPart(root, 0.06, 0.05, 0.08, -0.66, 1.335, 0.365, railMat, {
+    name: 'crawl-curtain-bracket-l',
+  })
+  addBoxPart(root, 0.06, 0.05, 0.08, 0.66, 1.335, 0.365, railMat, {
+    name: 'crawl-curtain-bracket-r',
+  })
+  addCylPart(root, 0.018, 0.018, 1.36, 10, 0, 1.335, 0.375, railMat, {
+    name: 'crawl-curtain-rail',
+    rz: Math.PI / 2,
+  })
+
+  // Full-width, full-drop heavy industrial curtain (y = 1.335m down to y = 0.0325m)
+  // Built as 6 overlapping articulated strip panels under `crawl-flap-pivot` so the player's
+  // hand physically sweeps panels aside while crawling underneath, then returns to cover legs.
   const flapPivot = new THREE.Group()
   flapPivot.name = 'crawl-flap-pivot'
-  flapPivot.position.set(0, 1.32, 0.37)
+  flapPivot.position.set(0, 1.335, 0.375)
   root.add(flapPivot)
-  addBoxPart(flapPivot, 1.32, 0.38, 0.035, 0, -0.19, 0, shroudMat, { name: 'crawl-flap-plate' })
-  addBoxPart(flapPivot, 1.26, 0.04, 0.04, 0, -0.36, 0.01, brassMat, { name: 'crawl-flap-stripe' })
 
-  const indicatorMesh = addBoxPart(root, 0.07, 0.05, 0.04, 0.62, 1.22, 0.38, indicatorMat, {
+  const stripCenters = [-0.555, -0.335, -0.112, 0.112, 0.335, 0.555]
+  const stripWidth = 0.232
+  const stripHeight = 1.27
+  const crawlCurtainStrips = []
+  const curtainCutawayMeshes = []
+
+  for (let i = 0; i < stripCenters.length; i += 1) {
+    const sx = stripCenters[i]
+    const zStagger = i % 2 === 0 ? 0.008 : -0.008
+    const sideSign = i < 3 ? -1 : 1
+    // Inner strips deflect strongly on sweep; outer strips follow smoothly in cascade
+    const distFromCenterIndex = sideSign < 0 ? 2 - i : i - 3
+    const sweepWeight =
+      distFromCenterIndex === 0 ? 1.0 : distFromCenterIndex === 1 ? 0.78 : 0.48
+
+    const stripPivot = new THREE.Group()
+    stripPivot.name = `crawl-curtain-strip-${i}`
+    stripPivot.position.set(sx, 0, zStagger)
+    stripPivot.userData = {
+      baseX: sx,
+      index: i,
+      sideSign,
+      sweepWeight,
+    }
+    flapPivot.add(stripPivot)
+
+    addCylPart(stripPivot, 0.028, 0.028, 0.03, 8, 0, 0, 0, brassMat, {
+      name: `crawl-curtain-ring-${i}`,
+      rz: Math.PI / 2,
+    })
+
+    const panelMesh = addBoxPart(
+      stripPivot,
+      stripWidth,
+      stripHeight,
+      0.022,
+      0,
+      -stripHeight * 0.5 - 0.01,
+      0,
+      i % 2 === 0 ? curtainVinylMat : curtainCanvasMat,
+      { name: `crawl-curtain-panel-${i}` }
+    )
+    curtainCutawayMeshes.push(panelMesh)
+
+    const stripeMesh = addBoxPart(
+      stripPivot,
+      stripWidth * 0.94,
+      0.045,
+      0.028,
+      0,
+      -1.225,
+      0,
+      brassMat,
+      { name: i === 2 ? 'crawl-flap-stripe' : `crawl-flap-stripe-${i}` }
+    )
+    curtainCutawayMeshes.push(stripeMesh)
+
+    const weightMesh = addBoxPart(
+      stripPivot,
+      stripWidth * 0.96,
+      0.055,
+      0.03,
+      0,
+      -1.275,
+      0,
+      shroudMat,
+      { name: `crawl-curtain-weight-${i}` }
+    )
+    curtainCutawayMeshes.push(weightMesh)
+
+    crawlCurtainStrips.push(stripPivot)
+  }
+
+  const indicatorMesh = addBoxPart(root, 0.07, 0.05, 0.04, 0.62, 1.38, 0.38, indicatorMat, {
     name: 'hiding-indicator',
     castShadow: false,
   })
 
   userData.doorPivot = flapPivot
+  userData.crawlCurtainStrips = crawlCurtainStrips
+  userData.curtainCutawayMaterials = [curtainVinylMat, curtainCanvasMat]
+  userData.curtainCutawayMeshes = curtainCutawayMeshes
+  userData.curtainCutawayOpacity = 1
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
-  userData.materials = [pipeMat, shroudMat, brassMat, padMat, indicatorMat]
+  userData.materials = [
+    pipeMat,
+    shroudMat,
+    railMat,
+    brassMat,
+    padMat,
+    curtainVinylMat,
+    curtainCanvasMat,
+    indicatorMat,
+  ]
 }
 
 function buildMachineryHiding(root, userData) {
@@ -827,6 +944,11 @@ export function updateHidingSpotVisualState(
     flywheelAngle = 0,
     reducedMotion = false,
     doorCutawayOpacity = 1,
+    curtainSweepRight = null,
+    curtainSweepLeft = null,
+    curtainForwardPush = null,
+    curtainPendulum = 0,
+    curtainCutawayOpacity = 1,
   } = {}
 ) {
   if (!root?.userData) return
@@ -837,11 +959,83 @@ export function updateHidingSpotVisualState(
     if (type === HIDING_SPOT_TYPES.METAL_CUPBOARD) {
       ud.doorPivot.rotation.y = -openProgress * 1.48
     } else if (type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) {
-      ud.doorPivot.rotation.x = -openProgress * 1.05
+      const pendulumAngle = Number.isFinite(curtainPendulum) ? curtainPendulum : 0
+      const forwardPush = Number.isFinite(curtainForwardPush)
+        ? curtainForwardPush
+        : openProgress
+      // Allow subtle outward/inward pendulum swing on the top curtain rail pivot
+      ud.doorPivot.rotation.x =
+        -Math.max(-0.22, Math.min(0.65, forwardPush * 0.42 + pendulumAngle))
     } else if (type === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
       ud.doorPivot.rotation.y = openProgress * 1.38
     } else if (type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
       ud.doorPivot.rotation.x = -openProgress * 0.92
+    }
+  }
+
+  if (
+    type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+    Array.isArray(ud.crawlCurtainStrips)
+  ) {
+    const scale = reducedMotion ? 0.25 : 1.0
+    const rightSweep = Number.isFinite(curtainSweepRight)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepRight))
+      : openProgress
+    const leftSweep = Number.isFinite(curtainSweepLeft)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepLeft))
+      : openProgress * 0.72
+    const forwardPush = Number.isFinite(curtainForwardPush)
+      ? Math.max(-0.25, Math.min(1.2, curtainForwardPush))
+      : openProgress
+    const pendulumAngle = Number.isFinite(curtainPendulum) ? curtainPendulum : 0
+
+    for (let i = 0; i < ud.crawlCurtainStrips.length; i += 1) {
+      const strip = ud.crawlCurtainStrips[i]
+      const sideSign = strip.userData?.sideSign || 1
+      const sweepWeight = strip.userData?.sweepWeight || 0.75
+      const sideSweep = sideSign > 0 ? rightSweep : leftSweep
+      const draft =
+        (swayAmp * 0.22 + (occupied ? 0.012 : 0.008)) *
+        scale *
+        Math.sin(swayPhase + i * 0.9)
+      // Heavy industrial strips flare outward laterally and lift forward when swept aside,
+      // then drop vertically down to the floor with subtle damped pendulum settle.
+      strip.rotation.z =
+        sideSign * sideSweep * sweepWeight * 0.56 + draft * 0.35
+      strip.rotation.x =
+        -forwardPush * sweepWeight * 0.24 -
+        pendulumAngle * (0.45 + 0.35 * sweepWeight) +
+        draft * (i % 2 === 0 ? 0.4 : -0.3)
+    }
+
+    if (Array.isArray(ud.curtainCutawayMaterials)) {
+      const clampedOpacity = Number.isFinite(curtainCutawayOpacity)
+        ? Math.max(0.18, Math.min(1, curtainCutawayOpacity))
+        : 1
+      const nextTransparent = clampedOpacity < 0.995
+      ud.curtainCutawayOpacity = clampedOpacity
+      for (let i = 0; i < ud.curtainCutawayMaterials.length; i += 1) {
+        const mat = ud.curtainCutawayMaterials[i]
+        if (!mat) continue
+        const transparencyChanged = mat.transparent !== nextTransparent
+        mat.transparent = nextTransparent
+        mat.opacity = nextTransparent ? clampedOpacity : 1
+        mat.depthWrite = !nextTransparent
+        if (transparencyChanged) {
+          mat.needsUpdate = true
+        }
+      }
+      if (Array.isArray(ud.curtainCutawayMeshes)) {
+        const qualityAllowCast = ud._qualityAllowCast !== false
+        for (let i = 0; i < ud.curtainCutawayMeshes.length; i += 1) {
+          const mesh = ud.curtainCutawayMeshes[i]
+          if (!mesh) continue
+          mesh.renderOrder = nextTransparent ? 2 : 0
+          if (!mesh.userData?.noShadowCaster) {
+            mesh.castShadow = qualityAllowCast && !nextTransparent
+          }
+        }
+      }
     }
   }
 
@@ -925,15 +1119,21 @@ export function syncHidingSpotQuality(root, qualityPreset = 'high') {
   const allowCast = qualityPreset !== 'performance'
   const ud = root.userData || {}
   ud._qualityAllowCast = allowCast
-  const isCutawayTranslucent =
+  const isDoorCutawayTranslucent =
     Number.isFinite(ud.doorCutawayOpacity) && ud.doorCutawayOpacity < 0.995
+  const isCurtainCutawayTranslucent =
+    Number.isFinite(ud.curtainCutawayOpacity) && ud.curtainCutawayOpacity < 0.995
   const cutawayMeshes = Array.isArray(ud.doorCutawayMeshes)
     ? ud.doorCutawayMeshes
+    : null
+  const curtainMeshes = Array.isArray(ud.curtainCutawayMeshes)
+    ? ud.curtainCutawayMeshes
     : null
   root.traverse?.((node) => {
     if (node.isMesh && node.name !== 'hiding-indicator') {
       const suppressedByCutaway =
-        isCutawayTranslucent && cutawayMeshes && cutawayMeshes.includes(node)
+        (isDoorCutawayTranslucent && cutawayMeshes && cutawayMeshes.includes(node)) ||
+        (isCurtainCutawayTranslucent && curtainMeshes && curtainMeshes.includes(node))
       node.castShadow =
         allowCast &&
         !suppressedByCutaway &&

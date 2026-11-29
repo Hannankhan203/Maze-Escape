@@ -725,6 +725,9 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
     } else if (spotType === 'elevated_platform') {
       assert.equal(engine.elevatedPlatformController?.isEntering(), true)
       for (let i = 0; i < 90; i += 1) engine.stepFrame(1 / 60, { render: false })
+    } else if (spotType === 'pipe_crawlspace') {
+      assert.equal(engine.pipeCrawlspaceController?.isEntering(), true)
+      for (let i = 0; i < 100; i += 1) engine.stepFrame(1 / 60, { render: false })
     }
     assert.equal(engine.hidingSpotManager.isPlayerHiding(), true)
 
@@ -739,6 +742,8 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
       for (let i = 0; i < 90; i += 1) engine.stepFrame(1 / 60, { render: false })
     } else if (spotType === 'elevated_platform') {
       for (let i = 0; i < 90; i += 1) engine.stepFrame(1 / 60, { render: false })
+    } else if (spotType === 'pipe_crawlspace') {
+      for (let i = 0; i < 100; i += 1) engine.stepFrame(1 / 60, { render: false })
     }
     assert.equal(engine.hidingSpotManager.isPlayerHiding(), false)
   }

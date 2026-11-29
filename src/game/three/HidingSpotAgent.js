@@ -91,6 +91,8 @@ export class HidingSpotAgent {
     this._doorPulseTimer = 0
     this._externalDoorOpenOverride = null
     this._doorCutawayOpacity = 1
+    this._externalCurtainState = null
+    this._curtainCutawayOpacity = 1
     this._colliderSuppressed = false
     this._swayPhase = ((this.row * 7 + this.col * 13) % 10) * 0.6
     this._swayAmp = 0
@@ -152,7 +154,8 @@ export class HidingSpotAgent {
   setCollidersSuppressed(suppressed) {
     if (
       this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
-      this.type !== HIDING_SPOT_TYPES.ELEVATED_PLATFORM
+      this.type !== HIDING_SPOT_TYPES.ELEVATED_PLATFORM &&
+      this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
     ) {
       return false
     }
@@ -207,6 +210,73 @@ export class HidingSpotAgent {
       })
     }
     return true
+  }
+
+  setExternalCurtainState(state = null) {
+    if (this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) return false
+    if (!state) {
+      this._externalCurtainState = null
+      return true
+    }
+    this._externalCurtainState = {
+      sweepRight: Number.isFinite(state.sweepRight) ? state.sweepRight : 0,
+      sweepLeft: Number.isFinite(state.sweepLeft) ? state.sweepLeft : 0,
+      forwardPush: Number.isFinite(state.forwardPush) ? state.forwardPush : 0,
+      pendulum: Number.isFinite(state.pendulum) ? state.pendulum : 0,
+    }
+    const maxPush = Math.max(
+      0,
+      this._externalCurtainState.forwardPush,
+      Math.abs(this._externalCurtainState.sweepRight) * 0.7
+    )
+    this._openProgress = Math.max(0, Math.min(1, maxPush))
+    this._doorPulseTimer = 0
+    if (this.mesh) {
+      updateHidingSpotVisualState(this.mesh, {
+        openProgress: this._openProgress,
+        occupied: this.isOccupied,
+        warning: this.warning,
+        compromised: this.compromised,
+        swayPhase: this._swayPhase,
+        swayAmp: this._swayAmp,
+        flywheelAngle: this._flywheelAngle,
+        curtainSweepRight: this._externalCurtainState.sweepRight,
+        curtainSweepLeft: this._externalCurtainState.sweepLeft,
+        curtainForwardPush: this._externalCurtainState.forwardPush,
+        curtainPendulum: this._externalCurtainState.pendulum,
+        curtainCutawayOpacity: this._curtainCutawayOpacity,
+      })
+    }
+    return true
+  }
+
+  setCurtainCutawayOpacity(opacity = 1) {
+    if (this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) return false
+    const clamped = Number.isFinite(opacity)
+      ? Math.max(0.18, Math.min(1, opacity))
+      : 1
+    this._curtainCutawayOpacity = clamped
+    if (this.mesh) {
+      updateHidingSpotVisualState(this.mesh, {
+        openProgress: this._openProgress,
+        occupied: this.isOccupied,
+        warning: this.warning,
+        compromised: this.compromised,
+        swayPhase: this._swayPhase,
+        swayAmp: this._swayAmp,
+        flywheelAngle: this._flywheelAngle,
+        curtainSweepRight: this._externalCurtainState?.sweepRight ?? null,
+        curtainSweepLeft: this._externalCurtainState?.sweepLeft ?? null,
+        curtainForwardPush: this._externalCurtainState?.forwardPush ?? null,
+        curtainPendulum: this._externalCurtainState?.pendulum ?? 0,
+        curtainCutawayOpacity: this._curtainCutawayOpacity,
+      })
+    }
+    return true
+  }
+
+  getCurtainCutawayOpacity() {
+    return this._curtainCutawayOpacity
   }
 
   getDoorOpenProgress() {
@@ -274,7 +344,10 @@ export class HidingSpotAgent {
 
   getCameraPose() {
     const pose = this.config.cameraPose
-    if (this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD) {
+    if (
+      this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
+      this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
+    ) {
       const outwardLookYaw = Math.atan2(
         Math.sin(this.wallYaw + Math.PI),
         Math.cos(this.wallYaw + Math.PI)
@@ -296,7 +369,9 @@ export class HidingSpotAgent {
         yawHalfArc: pose.yawHalfArc,
         minPitch: pose.minPitch,
         maxPitch: pose.maxPitch,
-        tpInteriorFrontView: Boolean(pose.tpInteriorFrontView),
+        tpInteriorFrontView: Boolean(
+          pose.tpInteriorFrontView || pose.tpCrawlspaceFrontView
+        ),
         tpViewDistance: pose.tpViewDistance,
         tpViewHeight: pose.tpViewHeight,
         tpViewSideOffset: pose.tpViewSideOffset,
@@ -392,6 +467,8 @@ export class HidingSpotAgent {
     this._doorPulseTimer = 0
     this._externalDoorOpenOverride = null
     this._doorCutawayOpacity = 1
+    this._externalCurtainState = null
+    this._curtainCutawayOpacity = 1
     this._colliderSuppressed = false
     this._swayAmp = 0
     this._colliderVersion += 1
@@ -401,6 +478,11 @@ export class HidingSpotAgent {
       warning: false,
       compromised: false,
       doorCutawayOpacity: 1,
+      curtainSweepRight: 0,
+      curtainSweepLeft: 0,
+      curtainForwardPush: 0,
+      curtainPendulum: 0,
+      curtainCutawayOpacity: 1,
     })
   }
 
@@ -445,11 +527,26 @@ export class HidingSpotAgent {
     const hasExternalDoorOverride =
       this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD &&
       Number.isFinite(this._externalDoorOpenOverride)
+    const hasExternalCurtainOverride =
+      this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+      Boolean(this._externalCurtainState)
 
     if (hasExternalDoorOverride) {
       this._openProgress = this._externalDoorOpenOverride
+    } else if (hasExternalCurtainOverride) {
+      this._openProgress = Math.max(
+        0,
+        Math.min(
+          1,
+          Math.max(
+            this._externalCurtainState.forwardPush,
+            Math.abs(this._externalCurtainState.sweepRight) * 0.7
+          )
+        )
+      )
     } else {
-      // Hatch stays propped slightly open for peep slit when occupied, door cracks when entering/exiting
+      // Hatch stays propped slightly open for peep slit when occupied; pipe_crawlspace
+      // curtain returns cleanly to vertical closed posture (0) to conceal lower body.
       const targetOpen =
         this.type === HIDING_SPOT_TYPES.FLOOR_HATCH
           ? this.isOccupied
@@ -457,19 +554,22 @@ export class HidingSpotAgent {
             : this._doorPulseTimer > 0
               ? 0.92
               : 0
-          : this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
-              this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
+          : this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
             ? this.isOccupied
               ? 0.22
               : this._doorPulseTimer > 0
                 ? 0.85
                 : 0
-            : this._doorPulseTimer > 0
-              ? 0.92
-              : this.isOccupied &&
-                  this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
-                ? 0.14
+            : this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
+              ? this._doorPulseTimer > 0
+                ? 0.85
                 : 0
+              : this._doorPulseTimer > 0
+                ? 0.92
+                : this.isOccupied &&
+                    this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
+                  ? 0.14
+                  : 0
 
       const alpha = 1 - Math.exp(-speedRate * delta)
       this._openProgress += (targetOpen - this._openProgress) * alpha
@@ -536,6 +636,11 @@ export class HidingSpotAgent {
       flywheelAngle: this._flywheelAngle,
       reducedMotion,
       doorCutawayOpacity: this._doorCutawayOpacity,
+      curtainSweepRight: this._externalCurtainState?.sweepRight ?? null,
+      curtainSweepLeft: this._externalCurtainState?.sweepLeft ?? null,
+      curtainForwardPush: this._externalCurtainState?.forwardPush ?? null,
+      curtainPendulum: this._externalCurtainState?.pendulum ?? 0,
+      curtainCutawayOpacity: this._curtainCutawayOpacity,
     })
 
     return {
