@@ -4429,7 +4429,20 @@ export class HazardAgent {
             ? this._isPointInGrateArea(
                 playerWorldPos.x,
                 playerWorldPos.z,
-                0.14
+                0.72
+              ) && getDischargeLOS()
+            : Boolean(isPlayerOnTile)
+        if (isPlayerApproaching) {
+          this.state = HAZARD_STATES.WARNING
+          this.timer = 0
+        }
+      } else if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
+        const isPlayerApproaching =
+          playerWorldPos && this.dangerWorldPos
+            ? this._isPointInWallCollapseArea(
+                playerWorldPos.x,
+                playerWorldPos.z,
+                0.72
               ) && getDischargeLOS()
             : Boolean(isPlayerOnTile)
         if (isPlayerApproaching) {

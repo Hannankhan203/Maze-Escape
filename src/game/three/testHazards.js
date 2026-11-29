@@ -5152,7 +5152,7 @@ console.log('Test 46: Refined Falling Pipes & Fixtures — Wall/Ceiling Structur
   assert(fallenPipeHitCheck.hitProp === true, 'Player physically collides with fallen pipe assembly')
 
   // Verify contextual interaction prompt "Move Fallen Pipe", visual roll to wall base, and collider disable
-  pipeEngine.setPlayerWorldPosition(cellWorld.x, 0, cellWorld.z, { immediate: true })
+  pipeEngine.setPlayerWorldPosition(ePipeDanger.center.x, 0, ePipeDanger.center.z, { immediate: true })
   pipeEngine.stepFrame(0.016, { render: false })
   const pipePrompt = pipeEngine.getNearbyInteractable()
   assert(
