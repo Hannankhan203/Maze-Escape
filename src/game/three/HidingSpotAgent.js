@@ -127,6 +127,10 @@ export class HidingSpotAgent {
       colSpec.localX || 0,
       colSpec.localZ || 0
     )
+    const enabled =
+      this.type === HIDING_SPOT_TYPES.ELEVATED_PLATFORM
+        ? !this._colliderSuppressed
+        : !this.isOccupied && !this._colliderSuppressed
     return [
       {
         id: `${this.id}:collider`,
@@ -138,8 +142,8 @@ export class HidingSpotAgent {
         halfW: colSpec.halfW,
         halfD: colSpec.halfD,
         yaw: this.wallYaw,
-        // Disable solid collider while player is concealed or animating inside this spot
-        enabled: !this.isOccupied && !this._colliderSuppressed,
+        // Disable solid collider while player is animating climb/descent or occupying a ground-level spot
+        enabled,
         allowCorridorBlock: false,
       },
     ]

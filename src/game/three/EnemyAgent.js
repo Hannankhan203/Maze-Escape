@@ -588,6 +588,7 @@ export class EnemyAgent {
         heardCell: null,
         isHidden: false,
         isHidingSpotConcealed: false,
+        spotCompromised: false,
         dist: Infinity,
       }
     }
@@ -610,9 +611,34 @@ export class EnemyAgent {
     const dz = pz - ez
     const dist = Math.hypot(dx, dz)
     const verticalDelta = py - ey
+    const spotVerticalElevation = Math.max(
+      py,
+      Boolean(hidingSpot?.active) && Number.isFinite(hidingSpot?.verticalElevation)
+        ? hidingSpot.verticalElevation
+        : 0
+    )
+    const effectiveVerticalSeparation = spotVerticalElevation - ey
+    // Vertical concealment from an elevated platform only applies when the player is
+    // actively concealed on the platform and the enemy is positioned significantly below it.
     const isElevatedAboveEnemy =
-      verticalDelta >= 1.45 ||
-      (Boolean(hidingSpot?.active) && (hidingSpot.verticalElevation || 0) >= 1.45)
+      Boolean(hidingSpot?.active) && effectiveVerticalSeparation >= 1.15
+
+    const isInVisionConeAndLOS = () => {
+      if (dist > this.config.visionRange) return false
+      if (dist <= 1e-5) {
+        return checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+      }
+      const forwardX = -Math.sin(this.yaw)
+      const forwardZ = -Math.cos(this.yaw)
+      const toPx = dx / dist
+      const toPz = dz / dist
+      const dot = forwardX * toPx + forwardZ * toPz
+      const minDot = Math.cos(this.config.visionFov / 2)
+      return (
+        dot >= minDot &&
+        checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+      )
+    }
 
     const noiseDamping =
       !isPhantomVeil &&
@@ -679,7 +705,19 @@ export class EnemyAgent {
           dist <= hidingSpot.closeDiscoveryRadius &&
           checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
       )
-      spotCompromised = spottedOrTimedOut || flashlightDetected || closeDiscoveryDetected
+      // If an enemy is elevated to where the open-top platform no longer provides vertical
+      // separation (effectiveVerticalSeparation < 1.15m), a direct vision-cone sightline
+      // detects the player on the platform deck.
+      const elevatedSightlineDetected = Boolean(
+        !isElevatedAboveEnemy &&
+          (hidingSpot.verticalElevation || 0) >= 1.45 &&
+          isInVisionConeAndLOS()
+      )
+      spotCompromised =
+        spottedOrTimedOut ||
+        flashlightDetected ||
+        closeDiscoveryDetected ||
+        elevatedSightlineDetected
     }
 
     const isHidden = Boolean(
@@ -696,24 +734,14 @@ export class EnemyAgent {
     let canSee = false
     if (!isHidden) {
       // Ground-level close-proximity omnidirectional sense does not pierce a 1.88m overhead deck
-      // unless the hiding spot was compromised (e.g. player spotted climbing or flashlight leak).
+      // when the enemy's back is turned unless the hiding spot was compromised or the player is at ground level.
       const canOmniSenseClose =
-        (dist <= this.config.closeProximityRange && !isElevatedAboveEnemy) ||
+        (dist <= this.config.closeProximityRange && verticalDelta < 1.15) ||
         spotCompromised
       if (canOmniSenseClose) {
         canSee = checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
-      } else if (dist <= this.config.visionRange && !isElevatedAboveEnemy) {
-        // Vision cone FOV check
-        const forwardX = -Math.sin(this.yaw)
-        const forwardZ = -Math.cos(this.yaw)
-        const toPx = dx / dist
-        const toPz = dz / dist
-        const dot = forwardX * toPx + forwardZ * toPz
-        const minDot = Math.cos(this.config.visionFov / 2)
-
-        if (dot >= minDot) {
-          canSee = checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
-        }
+      } else if (isInVisionConeAndLOS()) {
+        canSee = true
       }
     }
 
@@ -723,6 +751,7 @@ export class EnemyAgent {
       heardCell,
       isHidden,
       isHidingSpotConcealed,
+      spotCompromised,
       isElevatedAboveEnemy,
       verticalDelta,
       dist,

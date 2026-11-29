@@ -392,6 +392,9 @@ export class PlayerAnimator {
     this._platformGazePitch = 0
     this._platformBreathPhase = 0
     this._platformUrgency = 0
+    this._platformBarLock = 0
+    this._platformBarTargetUp = 1.86
+    this._platformBarTargetFwd = 0.14
 
     this._restLeftShoulderX = -0.205
     this._restRightShoulderX = 0.205
@@ -761,6 +764,9 @@ export class PlayerAnimator {
     this._platformGazePitch = 0
     this._platformBreathPhase = 0
     this._platformUrgency = 0
+    this._platformBarLock = 0
+    this._platformBarTargetUp = 1.86
+    this._platformBarTargetFwd = 0.14
     const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
     const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
     if (ls?.position) {
@@ -2786,6 +2792,9 @@ export class PlayerAnimator {
     let targetEpHeadScan = 0
     let targetEpGazePitch = 0
     let targetEpUrgency = 0
+    let targetEpBarLock = 0
+    let targetEpBarTargetUp = 1.86
+    let targetEpBarTargetFwd = 0.14
 
     if (nextEpMode !== ELEVATED_PLATFORM_ANIM_MODES.NONE) {
       targetEpBlend = 1
@@ -2814,6 +2823,17 @@ export class PlayerAnimator {
         ? epInput.headScan
         : 0
       targetEpUrgency = epInput?.urgency === 'fast' ? 1 : 0.35
+      targetEpBarLock = Number.isFinite(epInput?.barLock)
+        ? clamp(epInput.barLock, 0, 1)
+        : 0
+      if (Number.isFinite(epInput?.barTargetUp)) {
+        targetEpBarTargetUp = epInput.barTargetUp
+      } else if (Number.isFinite(epInput?.playerY)) {
+        targetEpBarTargetUp = 1.86 - epInput.playerY
+      }
+      if (Number.isFinite(epInput?.barTargetFwd)) {
+        targetEpBarTargetFwd = epInput.barTargetFwd
+      }
 
       if (nextEpMode === ELEVATED_PLATFORM_ANIM_MODES.ENTER_APPROACH) {
         targetEpStepWave =
@@ -2863,28 +2883,47 @@ export class PlayerAnimator {
       nextEpMode === ELEVATED_PLATFORM_ANIM_MODES.NONE
         ? 16
         : nextEpMode === ELEVATED_PLATFORM_ANIM_MODES.CONCEALED
-          ? 20
-          : 26
+          ? 24
+          : 46
     const epAlpha = dt > 0 ? 1 - Math.exp(-epRate * dt) : 1
+    const epTrackAlpha =
+      nextEpMode !== ELEVATED_PLATFORM_ANIM_MODES.NONE &&
+      nextEpMode !== ELEVATED_PLATFORM_ANIM_MODES.CONCEALED
+        ? 1
+        : epAlpha
     this._platformMode = nextEpMode
     this._platformProgress = nextEpProgress
     this._platformBreathPhase = epBreathPhase
-    this._platformBlend += (targetEpBlend - this._platformBlend) * epAlpha
-    this._platformCrouch += (targetEpCrouch - this._platformCrouch) * epAlpha
-    this._platformReach += (targetEpReach - this._platformReach) * epAlpha
-    this._platformGrip += (targetEpGrip - this._platformGrip) * epAlpha
-    this._platformPullUp += (targetEpPullUp - this._platformPullUp) * epAlpha
-    this._platformMantle += (targetEpMantle - this._platformMantle) * epAlpha
-    this._platformLegLift += (targetEpLegLift - this._platformLegLift) * epAlpha
+    this._platformBlend += (targetEpBlend - this._platformBlend) * epTrackAlpha
+    this._platformCrouch += (targetEpCrouch - this._platformCrouch) * epTrackAlpha
+    this._platformReach += (targetEpReach - this._platformReach) * epTrackAlpha
+    this._platformGrip += (targetEpGrip - this._platformGrip) * epTrackAlpha
+    this._platformPullUp += (targetEpPullUp - this._platformPullUp) * epTrackAlpha
+    this._platformMantle += (targetEpMantle - this._platformMantle) * epTrackAlpha
+    this._platformLegLift += (targetEpLegLift - this._platformLegLift) * epTrackAlpha
     this._platformLandImpact +=
-      (targetEpLandImpact - this._platformLandImpact) * epAlpha
+      (targetEpLandImpact - this._platformLandImpact) * epTrackAlpha
     this._platformStepWave +=
-      (targetEpStepWave - this._platformStepWave) * epAlpha
+      (targetEpStepWave - this._platformStepWave) * epTrackAlpha
     this._platformHeadScan +=
-      (targetEpHeadScan - this._platformHeadScan) * epAlpha
+      (targetEpHeadScan - this._platformHeadScan) * epTrackAlpha
     this._platformGazePitch +=
-      (targetEpGazePitch - this._platformGazePitch) * epAlpha
-    this._platformUrgency += (targetEpUrgency - this._platformUrgency) * epAlpha
+      (targetEpGazePitch - this._platformGazePitch) * epTrackAlpha
+    this._platformUrgency += (targetEpUrgency - this._platformUrgency) * epTrackAlpha
+    this._platformBarLock =
+      nextEpMode !== ELEVATED_PLATFORM_ANIM_MODES.NONE
+        ? targetEpBarLock
+        : this._platformBarLock + (targetEpBarLock - this._platformBarLock) * epAlpha
+    this._platformBarTargetUp =
+      targetEpBarLock > 0.01
+        ? targetEpBarTargetUp
+        : this._platformBarTargetUp +
+          (targetEpBarTargetUp - this._platformBarTargetUp) * epAlpha
+    this._platformBarTargetFwd =
+      targetEpBarLock > 0.01
+        ? targetEpBarTargetFwd
+        : this._platformBarTargetFwd +
+          (targetEpBarTargetFwd - this._platformBarTargetFwd) * epAlpha
 
     if (
       nextEpMode === ELEVATED_PLATFORM_ANIM_MODES.NONE &&
@@ -2902,6 +2941,7 @@ export class PlayerAnimator {
       this._platformHeadScan = 0
       this._platformGazePitch = 0
       this._platformUrgency = 0
+      this._platformBarLock = 0
     }
 
     const epBlend = this._platformBlend
@@ -2916,6 +2956,9 @@ export class PlayerAnimator {
     const epHeadScan = this._platformHeadScan
     const epGazePitch = this._platformGazePitch
     const epUrgency = this._platformUrgency
+    const epBarLock = this._platformBarLock
+    const epBarTargetUp = this._platformBarTargetUp
+    const epBarTargetFwd = this._platformBarTargetFwd
     const epBreath = Math.sin(this._platformBreathPhase) * (0.011 + 0.009 * epUrgency)
     const epArmWeight = clamp(epBlend, 0, 1)
 
@@ -4148,27 +4191,81 @@ export class PlayerAnimator {
     const cbRightWristZ = -0.22 * cbTuck * (1 - cbRightReach)
 
     // --- Elevated Platform Overhead Grab, Pull-Up Flexion, Mantle Press & Low Concealed Guard Arm Targets ---
-    // When epReach > 0 (climbing up or down at the platform edge):
-    //   - At epPullUp = 0 (standing on floor): arms reach overhead (shoulderX ~ 2.42 rad, elbowX ~ 0.38 rad)
-    //     so both hands align directly with the platform-grab-bar at y = 1.86m, z_local = +0.505m.
-    //   - As epPullUp rises (0 -> 1): shoulders pull up toward the bar so shoulderX sweeps down from
-    //     2.42 rad -> 0.76 rad while elbows flex deeply (+0.94 rad mid-pull arc) to haul the body up.
-    //   - During epMantle: right arm presses down first onto the deck lip while left arm follows.
-    // When epReach == 0 (concealed crouched on top of the 1.88m platform):
-    //   - Arms stay in a compact low balance guard near the knees/coaming.
+    // Uses closed-form 2-link analytical sagittal IK (upper arm L1 = 0.28m, forearm L2 = 0.245m)
+    // when epBarLock > 0 so both 3D hands (maze-player-hand-left/right) remain physically locked
+    // onto the platform-grab-bar at y = 1.86m, z_local = +0.505m throughout grip, pull-up, and descent.
     const epPullArc = Math.sin(clamp(epPullUp, 0, 1) * Math.PI)
-    const epRightMantleBias = epMantle * 0.16
-    const epLeftMantleBias = -epMantle * 0.12
+    const epFreeMantle = epMantle * (1 - epBarLock)
+    const epRightMantleBias = epFreeMantle * 0.16
+    const epLeftMantleBias = -epFreeMantle * 0.12
+
+    const epPlannedSpineLean =
+      -0.82 * epCrouch * (1 - 0.68 * epBarLock) -
+      0.18 * epMantle -
+      0.08 * epLandImpact -
+      0.06 * epGrip * (1 - epPullUp) +
+      epBreath
+    const epTotalTorsoPitch = effPelvisX + epPlannedSpineLean
+    const epSpinePivotLocalY =
+      groundedPelvisY + restSpineY * Math.cos(effPelvisX)
+    const epSpinePivotLocalFwd =
+      -effPelvisShiftZ + restSpineY * Math.sin(-effPelvisX)
+    const epShoulderBaseRelY =
+      (Number.isFinite(restPose?.leftShoulderY)
+        ? restPose.leftShoulderY
+        : 0.36) + (isFirstPersonView ? 0.05 * epBlend * epReach : 0)
+    const epShoulderBaseRelFwd = isFirstPersonView
+      ? 0.14 * epBlend * epReach
+      : 0
+    const epShoulderLocalY =
+      epSpinePivotLocalY +
+      epShoulderBaseRelY * Math.cos(epTotalTorsoPitch) -
+      epShoulderBaseRelFwd * Math.sin(-epTotalTorsoPitch)
+    const epShoulderLocalFwd =
+      epSpinePivotLocalFwd +
+      epShoulderBaseRelY * Math.sin(-epTotalTorsoPitch) +
+      epShoulderBaseRelFwd * Math.cos(epTotalTorsoPitch)
+
+    const epIkTargetUp = epBarTargetUp - epShoulderLocalY
+    const epIkTargetFwd = Math.max(0.025, epBarTargetFwd - epShoulderLocalFwd)
+    const EP_UPPER_ARM_LEN = 0.28
+    const EP_FOREARM_LEN = 0.245
+    const epIkDist = clamp(
+      Math.hypot(epIkTargetFwd, epIkTargetUp),
+      0.08,
+      EP_UPPER_ARM_LEN + EP_FOREARM_LEN - 0.002
+    )
+    const epIkCosElbow = clamp(
+      (epIkDist * epIkDist -
+        EP_UPPER_ARM_LEN * EP_UPPER_ARM_LEN -
+        EP_FOREARM_LEN * EP_FOREARM_LEN) /
+        (2 * EP_UPPER_ARM_LEN * EP_FOREARM_LEN),
+      -1,
+      1
+    )
+    const epIkElbowX = clamp(Math.acos(epIkCosElbow), 0.03, 2.82)
+    const epIkAlphaTarget = Math.atan2(epIkTargetFwd, -epIkTargetUp)
+    const epIkBeta = Math.atan2(
+      EP_FOREARM_LEN * Math.sin(epIkElbowX),
+      EP_UPPER_ARM_LEN + EP_FOREARM_LEN * Math.cos(epIkElbowX)
+    )
+    const epIkShoulderX = epIkAlphaTarget - epIkBeta - epTotalTorsoPitch
+
+    const epHeuristicShoulderX =
+      lerp(2.42, 0.76, epPullUp) - 0.14 * epMantle
+    const epHeuristicElbowX =
+      lerp(0.38, 0.54, epPullUp) + 0.92 * epPullArc - 0.16 * epMantle
 
     const epClimbShoulderBaseX =
-      lerp(2.42, 0.76, epPullUp) - 0.14 * epMantle + (isFirstPersonView ? -0.18 * epReach : 0)
+      lerp(epHeuristicShoulderX, epIkShoulderX, epBarLock) +
+      (isFirstPersonView ? -0.16 * epReach : 0)
     const epClimbElbowBaseX =
-      lerp(0.38, 0.54, epPullUp) +
-      0.92 * epPullArc -
-      0.16 * epMantle +
-      (isFirstPersonView ? 0.16 * epReach : 0)
-    const epClimbAbduct = 0.1 + 0.18 * epPullArc + 0.08 * epMantle
-    const epClimbWristX = -0.26 * epGrip - 0.24 * epMantle
+      lerp(epHeuristicElbowX, epIkElbowX, epBarLock) +
+      (isFirstPersonView ? 0.14 * epReach : 0)
+    const epNonLockWeight = 1 - 0.98 * epBarLock
+    const epClimbAbduct =
+      (0.1 + 0.18 * epPullArc + 0.08 * epMantle) * epNonLockWeight
+    const epClimbWristX = (-0.26 * epGrip - 0.24 * epMantle) * (1 - epBarLock)
 
     const epConcealedShoulderX = 0.54 * epCrouch + epBreath * 0.35
     const epConcealedElbowX = 1.18 * epCrouch
@@ -4179,14 +4276,22 @@ export class PlayerAnimator {
       epClimbShoulderBaseX + epLeftMantleBias,
       epReach
     )
-    const epLeftShoulderYaw = lerp(-0.14 * epCrouch, 0.06 * epGrip - 0.08 * epMantle, epReach)
+    const epLeftShoulderYaw = lerp(
+      -0.14 * epCrouch,
+      (0.06 * epGrip - 0.08 * epMantle) * epNonLockWeight,
+      epReach
+    )
     const epLeftShoulderAbduct = lerp(epConcealedAbduct, epClimbAbduct, epReach)
     const epLeftElbowX = lerp(
       epConcealedElbowX,
       epClimbElbowBaseX - epLeftMantleBias * 0.7,
       epReach
     )
-    const epLeftElbowYaw = lerp(-0.24 * epCrouch, -0.16 * epPullArc, epReach)
+    const epLeftElbowYaw = lerp(
+      -0.24 * epCrouch,
+      -0.16 * epPullArc * epNonLockWeight,
+      epReach
+    )
     const epLeftWristX = lerp(0.08 * epCrouch, epClimbWristX, epReach)
     const epLeftWristZ = lerp(0.14 * epCrouch, 0.08 * epGrip, epReach)
 
@@ -4195,14 +4300,22 @@ export class PlayerAnimator {
       epClimbShoulderBaseX - epRightMantleBias,
       epReach
     )
-    const epRightShoulderYaw = lerp(0.14 * epCrouch, -0.06 * epGrip + 0.1 * epMantle, epReach)
+    const epRightShoulderYaw = lerp(
+      0.14 * epCrouch,
+      (-0.06 * epGrip + 0.1 * epMantle) * epNonLockWeight,
+      epReach
+    )
     const epRightShoulderAbduct = lerp(epConcealedAbduct, epClimbAbduct, epReach)
     const epRightElbowX = lerp(
       epConcealedElbowX,
       epClimbElbowBaseX - epRightMantleBias * 0.5,
       epReach
     )
-    const epRightElbowYaw = lerp(0.24 * epCrouch, 0.16 * epPullArc, epReach)
+    const epRightElbowYaw = lerp(
+      0.24 * epCrouch,
+      0.16 * epPullArc * epNonLockWeight,
+      epReach
+    )
     const epRightWristX = lerp(0.08 * epCrouch, epClimbWristX, epReach)
     const epRightWristZ = lerp(-0.14 * epCrouch, -0.08 * epGrip, epReach)
 
@@ -4708,14 +4821,15 @@ export class PlayerAnimator {
     if (epBlend > 1e-4) {
       // Forward torso lean into mantle & low overhead crouch keeps player crown (~2.76m) safely
       // below the 3.0m facility ceiling while leaning into the pull-up and mantle over the edge.
+      const epNonLockSpine = 1 - 0.96 * epBarLock
       const epSpineLean =
-        -0.82 * epCrouch -
+        -0.82 * epCrouch * (1 - 0.68 * epBarLock) -
         0.18 * epMantle -
         0.08 * epLandImpact -
         0.06 * epGrip * (1 - epPullUp) +
         epBreath
-      const epSpineTwist = epHeadScan * 0.18 + 0.08 * epMantle
-      const epSpineRoll = 0.04 * epMantle
+      const epSpineTwist = (epHeadScan * 0.18 + 0.08 * epMantle) * epNonLockSpine
+      const epSpineRoll = 0.04 * epMantle * epNonLockSpine
       effSpineLean = lerp(effSpineLean, epSpineLean, epBlend)
       effSpineTwist = lerp(effSpineTwist, epSpineTwist, epBlend)
       effSpineRoll = lerp(effSpineRoll, epSpineRoll, epBlend)

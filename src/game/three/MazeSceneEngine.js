@@ -1699,7 +1699,10 @@ export class MazeSceneEngine {
       this._currentMaze &&
       this._playerWorldPos &&
       !this.isGameOver &&
-      !this.hasWon
+      !this.hasWon &&
+      !this.hidingSpotManager?.isPlayerHiding?.() &&
+      !this.metalCupboardController?.isActive?.() &&
+      !this.elevatedPlatformController?.isActive?.()
     ) {
       const pushRes = resolveSafePushOut(
         this._playerWorldPos.x,

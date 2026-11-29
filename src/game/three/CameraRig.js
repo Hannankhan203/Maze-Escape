@@ -590,6 +590,32 @@ export class CameraRig {
     return this.getHidingState()
   }
 
+  /**
+   * Zero-allocation in-place update of active hiding camera heights/distance
+   * during continuous vertical climbing/descending transitions.
+   */
+  updateHidingPoseHeights(
+    eyeHeight,
+    followHeight,
+    followDistance,
+    freeLookTargetHeight
+  ) {
+    if (this.isDisposed || !this._hidingState?.active) return false
+    if (Number.isFinite(eyeHeight)) {
+      this._hidingState.eyeHeight = eyeHeight
+    }
+    if (Number.isFinite(followHeight)) {
+      this._hidingState.followHeight = followHeight
+    }
+    if (Number.isFinite(followDistance)) {
+      this._hidingState.followDistance = followDistance
+    }
+    if (Number.isFinite(freeLookTargetHeight)) {
+      this._hidingState.freeLookTargetHeight = freeLookTargetHeight
+    }
+    return true
+  }
+
   clearHidingState() {
     this._hidingState = null
     this._pitch = clamp(this._pitch, this.config.minPitch, this.config.maxPitch)
@@ -1102,16 +1128,24 @@ export class CameraRig {
       const maxHeight =
         py > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
-          : hidingPose && py > 0.45
-            ? Math.min(2.84, Math.max(this._getMaxThirdPersonHeight(), py + 0.92))
+          : hidingPose && py > 0
+            ? Math.min(
+                2.84,
+                Math.max(
+                  this._getMaxThirdPersonHeight(),
+                  this._getMaxThirdPersonHeight() + py * 0.43,
+                  py + 0.92
+                )
+              )
             : this._getMaxThirdPersonHeight() + Math.max(0, shaftElevOffset)
       const minFloorY =
         py < -0.15
           ? py + 0.16
           : py > 2.15
             ? this._getFreeLookMinY() + Math.max(0, py - 0.06)
-            : hidingPose && py > 0.25
-              ? this._getFreeLookMinY() + Math.min(1.05, Math.max(0, py * 0.48))
+            : hidingPose && py > 0.15
+              ? this._getFreeLookMinY() +
+                Math.min(1.05, Math.max(0, (py - 0.15) * 0.52))
               : this._getFreeLookMinY() + (py > 0.25 ? Math.max(0, py - 0.06) : 0)
 
       let safeDist = idealDist
@@ -1399,16 +1433,23 @@ export class CameraRig {
       const shaftElevOffset =
         py > 2.15
           ? Math.max(0, py - 0.06)
-          : hidingPose && py > 0.25
-            ? Math.min(1.05, Math.max(0, py * 0.48))
+          : hidingPose && py > 0.15
+            ? Math.min(1.05, Math.max(0, (py - 0.15) * 0.52))
             : py > 0.25
               ? Math.max(0, py - 0.06)
               : 0
       const maxHeight =
         py > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
-          : hidingPose && py > 0.45
-            ? Math.min(2.84, Math.max(this._getMaxThirdPersonHeight(), py + 0.92))
+          : hidingPose && py > 0
+            ? Math.min(
+                2.84,
+                Math.max(
+                  this._getMaxThirdPersonHeight(),
+                  this._getMaxThirdPersonHeight() + py * 0.43,
+                  py + 0.92
+                )
+              )
             : this._getMaxThirdPersonHeight() + shaftElevOffset
       const minFollowFloorY = py < -0.15 ? py + 0.2 : 0.35 + shaftElevOffset
       const minLookFloorY = py < -0.15 ? py + 0.15 : 0.2 + shaftElevOffset

@@ -134,9 +134,12 @@ export class ElevatedPlatformHidingController {
     this._climbEdgePos = { x: 0, y: 0, z: 0 }
     this._grabEdgePos = { x: 0, y: ELEVATED_PLATFORM_GRAB_EDGE_Y, z: 0 }
     this._mantleEdgePos = { x: 0, y: ELEVATED_PLATFORM_DECK_Y, z: 0 }
+    this._deckLipPos = { x: 0, y: ELEVATED_PLATFORM_DECK_Y, z: 0 }
     this._interiorPos = { x: 0, y: ELEVATED_PLATFORM_DECK_Y, z: 0 }
 
     this._startYaw = 0
+    this._startLookYaw = 0
+    this._startPitch = 0
     this._facingPlatformYaw = 0
     this._facingOutwardYaw = 0
     this._concealedBodyYaw = 0
@@ -161,6 +164,9 @@ export class ElevatedPlatformHidingController {
       playerY: 0,
       grabEdgeY: ELEVATED_PLATFORM_GRAB_EDGE_Y,
       deckY: ELEVATED_PLATFORM_DECK_Y,
+      barLock: 0,
+      barTargetUp: ELEVATED_PLATFORM_GRAB_EDGE_Y,
+      barTargetFwd: 0.135,
     }
     this._updateResult = { state: ELEVATED_PLATFORM_STATES.IDLE, active: false }
   }
@@ -375,13 +381,16 @@ export class ElevatedPlatformHidingController {
     this._entryPos.z = spot.entryAnchor.z
 
     const placement = spot.config?.placement || {}
-    const climbLocal = placement.climbEdgeLocal || { x: 0, y: 1.86, z: 0.76 }
+    const climbLocal = placement.climbEdgeLocal || { x: 0, y: 1.86, z: 0.7 }
     const grabLocal = placement.grabEdgeLocal || { x: 0, y: 1.86, z: 0.505 }
+    const grabLocalZ = grabLocal.z ?? 0.505
+    // Keep standing climb position 0.195m in front of the grab bar for anatomical overhead 3D hand lock
+    const climbLocalZ = Math.min(climbLocal.z ?? 0.7, grabLocalZ + 0.195)
     localToWorldXZ(
       spot.worldPos,
       spot.wallYaw,
       climbLocal.x || 0,
-      climbLocal.z ?? 0.76,
+      climbLocalZ,
       this._climbEdgePos
     )
     this._climbEdgePos.y = 0
@@ -390,23 +399,35 @@ export class ElevatedPlatformHidingController {
       spot.worldPos,
       spot.wallYaw,
       grabLocal.x || 0,
-      grabLocal.z ?? 0.505,
+      grabLocalZ,
       this._grabEdgePos
     )
     this._grabEdgePos.y = Number.isFinite(grabLocal.y)
       ? grabLocal.y
       : ELEVATED_PLATFORM_GRAB_EDGE_Y
 
+    // External mantle edge sits 0.225m outside the front grab bar (z_local = 0.73m)
+    // so shoulders stay behind the grab bar with zero IK clamping during pull-up & climb-down
     localToWorldXZ(
       spot.worldPos,
       spot.wallYaw,
       0,
-      0.34,
+      grabLocalZ + 0.225,
       this._mantleEdgePos
     )
     this._mantleEdgePos.y = Number.isFinite(spot.interiorAnchor?.y)
       ? spot.interiorAnchor.y
       : ELEVATED_PLATFORM_DECK_Y
+
+    // Deck lip sits directly above the front grab bar at full deck height (y = 1.88m)
+    localToWorldXZ(
+      spot.worldPos,
+      spot.wallYaw,
+      0,
+      grabLocalZ,
+      this._deckLipPos
+    )
+    this._deckLipPos.y = this._mantleEdgePos.y
 
     this._interiorPos.x = spot.interiorAnchor.x
     this._interiorPos.y = Number.isFinite(spot.interiorAnchor.y)
@@ -419,7 +440,9 @@ export class ElevatedPlatformHidingController {
       this._climbEdgePos.z - this._startPos.z
     )
 
-    const rigYaw = this.engine.cameraRig?.getLookDirection?.()?.yaw
+    const lookDir = this.engine.cameraRig?.getLookDirection?.()
+    const rigYaw = lookDir?.yaw
+    const rigPitch = lookDir?.pitch
     this._startYaw = normalizeAngle(
       Number.isFinite(this.engine._playerGroup?.rotation?.y)
         ? this.engine._playerGroup.rotation.y
@@ -427,6 +450,10 @@ export class ElevatedPlatformHidingController {
           ? rigYaw
           : spot.wallYaw
     )
+    this._startLookYaw = Number.isFinite(rigYaw)
+      ? normalizeAngle(rigYaw)
+      : this._startYaw
+    this._startPitch = Number.isFinite(rigPitch) ? rigPitch : 0
     this._facingPlatformYaw = normalizeAngle(spot.wallYaw)
     this._facingOutwardYaw = normalizeAngle(spot.wallYaw + Math.PI)
     this._concealedBodyYaw = this._facingOutwardYaw
@@ -459,6 +486,7 @@ export class ElevatedPlatformHidingController {
         ...camPose,
         transitionOnly: true,
       })
+      this._syncCameraHidingHeights(0)
     }
 
     this.engine.audioEngine?.onHidingInteraction?.(
@@ -551,6 +579,7 @@ export class ElevatedPlatformHidingController {
         ...camPose,
         transitionOnly: true,
       })
+      this._syncCameraHidingHeights(this._interiorPos.y)
     }
 
     const prepDur =
@@ -654,6 +683,13 @@ export class ElevatedPlatformHidingController {
       ) {
         this.engine.cameraRig.clearHidingState()
       }
+      if (this.engine.cameraRig?.setPlayerPosition && this.engine._playerWorldPos) {
+        this.engine.cameraRig.setPlayerPosition(
+          this.engine._playerWorldPos.x,
+          this.engine._playerWorldPos.y,
+          this.engine._playerWorldPos.z
+        )
+      }
       this.engine._syncHidingSpotColliders?.()
       this.engine.syncPlayerVisibility?.()
       this.engine._notifyStealthChange?.(true)
@@ -706,8 +742,14 @@ export class ElevatedPlatformHidingController {
           : this.state === ELEVATED_PLATFORM_STATES.EXITING_CLIMB_DOWN
             ? ELEVATED_PLATFORM_TIMINGS.fastExitClimbDownSec
             : ELEVATED_PLATFORM_TIMINGS.fastExitLandSec
+    // Preserve exact instantaneous curve value when switching from easeInOutQuad to easeOutCubic
+    let mappedRatio = prevRatio
+    if (this.state === ELEVATED_PLATFORM_STATES.EXITING_CLIMB_DOWN) {
+      const prevDownT = easeInOutQuad(prevRatio)
+      mappedRatio = clamp(1 - Math.cbrt(Math.max(0, 1 - prevDownT)), 0, 1)
+    }
     this._phaseDuration = fastDur
-    this._phaseElapsed = prevRatio * fastDur
+    this._phaseElapsed = mappedRatio * fastDur
   }
 
   reset() {
@@ -735,6 +777,62 @@ export class ElevatedPlatformHidingController {
     this._animPayload.breathPhase = 0
     this._animPayload.approachMove = 0
     this._animPayload.playerY = 0
+    this._animPayload.barLock = 0
+    this._animPayload.barTargetUp = ELEVATED_PLATFORM_GRAB_EDGE_Y
+    this._animPayload.barTargetFwd = 0.135
+  }
+
+  _updateBarIkTargets(px, py, pz, barLock) {
+    const spot = this._spot
+    this._animPayload.barLock = clamp(barLock, 0, 1)
+    this._animPayload.barTargetUp = this._grabEdgePos.y - py
+    if (spot) {
+      const inwardX = -Math.sin(spot.wallYaw || 0)
+      const inwardZ = -Math.cos(spot.wallYaw || 0)
+      const dx = this._grabEdgePos.x - px
+      const dz = this._grabEdgePos.z - pz
+      this._animPayload.barTargetFwd = clamp(
+        dx * inwardX + dz * inwardZ,
+        -0.05,
+        0.38
+      )
+    } else {
+      this._animPayload.barTargetFwd = 0.135
+    }
+  }
+
+  _syncCameraHidingHeights(py) {
+    const rig = this.engine?.cameraRig
+    if (!rig || typeof rig.updateHidingPoseHeights !== 'function') return
+    const maxElev = Math.max(0.1, this._interiorPos.y || ELEVATED_PLATFORM_DECK_Y)
+    const elevProgress = clamp(py / maxElev, 0, 1)
+    const camCfg = this._spot?.config?.cameraPose
+    const baseEye = Number.isFinite(rig.config?.eyeHeight) ? rig.config.eyeHeight : 1.65
+    const baseFollowH = Number.isFinite(rig.config?.followHeight)
+      ? rig.config.followHeight
+      : 2.2
+    const baseFollowD = Number.isFinite(rig.config?.followDistance)
+      ? rig.config.followDistance
+      : 2.2
+    const baseFreeLookH = Number.isFinite(rig.config?.freeLookTargetHeight)
+      ? rig.config.freeLookTargetHeight
+      : 1.05
+    const targetEye = Number.isFinite(camCfg?.eyeHeight) ? camCfg.eyeHeight : 0.76
+    const targetFollowH = Number.isFinite(camCfg?.tpFollowHeight)
+      ? camCfg.tpFollowHeight
+      : 0.72
+    const targetFollowD = Number.isFinite(camCfg?.tpFollowDistance)
+      ? camCfg.tpFollowDistance
+      : 1.85
+    const targetFreeLookH = Number.isFinite(camCfg?.freeLookTargetHeight)
+      ? camCfg.freeLookTargetHeight
+      : 0.56
+    rig.updateHidingPoseHeights(
+      lerp(baseEye, targetEye, elevProgress),
+      lerp(baseFollowH, targetFollowH, elevProgress),
+      lerp(baseFollowD, targetFollowD, elevProgress),
+      lerp(baseFreeLookH, targetFreeLookH, elevProgress)
+    )
   }
 
   getAnimatorPayload() {
@@ -768,6 +866,7 @@ export class ElevatedPlatformHidingController {
 
     if (engine.cameraRig) {
       engine.cameraRig.setPlayerPosition(x, y, z)
+      this._syncCameraHidingHeights(y)
       if (!this._isThirdPerson()) {
         if (fpCameraYaw !== null) {
           const curPitch = engine.cameraRig.getLookDirection()?.pitch || 0
@@ -777,6 +876,13 @@ export class ElevatedPlatformHidingController {
               : curPitch * (dt > 0 ? Math.exp(-8 * dt) : 0.88)
           engine.cameraRig.setLookDirection(fpCameraYaw, targetPitch)
         }
+      } else if (engine.cameraRig.isFreeLookActive?.()) {
+        engine.cameraRig.setCharacterYaw?.(bodyYaw)
+      } else if (fpCameraYaw !== null) {
+        const curPitch = engine.cameraRig.getLookDirection()?.pitch || 0
+        const targetPitch =
+          fpCameraPitch !== null ? fpCameraPitch * 0.5 : curPitch
+        engine.cameraRig.setLookDirection(bodyYaw, targetPitch)
       }
     }
   }
@@ -829,6 +935,12 @@ export class ElevatedPlatformHidingController {
     this._animPayload.breathPhase = this._breathPhase
     this._animPayload.approachMove = 0
     this._animPayload.playerY = this._interiorPos.y
+    this._updateBarIkTargets(
+      this._interiorPos.x,
+      this._interiorPos.y,
+      this._interiorPos.z,
+      0
+    )
 
     this._applyPlayerTransform(
       this._interiorPos.x,
@@ -844,7 +956,12 @@ export class ElevatedPlatformHidingController {
         ...spot.getCameraPose(),
         centerYaw: this._facingOutwardYaw,
       })
-      engine.cameraRig.setLookDirection(this._facingOutwardYaw, -0.18)
+      if (this._isThirdPerson() && engine.cameraRig.isFreeLookActive?.()) {
+        engine.cameraRig.setCharacterYaw?.(this._concealedBodyYaw)
+      } else {
+        const targetPitch = this._isThirdPerson() ? -0.09 : -0.18
+        engine.cameraRig.setLookDirection(this._facingOutwardYaw, targetPitch)
+      }
     }
 
     if (!this._entrySoundEmitted && enterRes.soundRange > 0) {
@@ -896,7 +1013,11 @@ export class ElevatedPlatformHidingController {
           0,
           this._entryPos.z
         )
-        engine.cameraRig.setLookDirection(this._facingOutwardYaw, 0)
+        if (this._isThirdPerson() && engine.cameraRig.isFreeLookActive?.()) {
+          engine.cameraRig.setCharacterYaw?.(this._facingOutwardYaw)
+        } else {
+          engine.cameraRig.setLookDirection(this._facingOutwardYaw, 0)
+        }
       }
       engine.syncPlayerVisibility?.()
       engine._syncFlashlightRig?.()
@@ -1001,9 +1122,10 @@ export class ElevatedPlatformHidingController {
       const py = lerp(this._startPos.y, 0, posT)
       const pz = lerp(this._startPos.z, this._climbEdgePos.z, posT)
       const yaw = lerpAngle(this._startYaw, this._facingPlatformYaw, posT)
-      const fpPitch = lerp(0, 0.22, smoothstep01(t))
+      const fpYaw = lerpAngle(this._startLookYaw, this._facingPlatformYaw, posT)
+      const fpPitch = lerp(this._startPitch, 0.22, smoothstep01(t))
 
-      this._applyPlayerTransform(px, py, pz, yaw, yaw, fpPitch, dt)
+      this._applyPlayerTransform(px, py, pz, yaw, fpYaw, fpPitch, dt)
 
       this._animPayload.mode = ELEVATED_PLATFORM_ANIM_MODES.ENTER_APPROACH
       this._animPayload.progress = t
@@ -1021,6 +1143,7 @@ export class ElevatedPlatformHidingController {
         ? clamp(this._approachDist / 1.2, 0.35, 1) * (1 - posT * 0.7)
         : 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(px, py, pz, 0)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(
@@ -1060,6 +1183,12 @@ export class ElevatedPlatformHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = 0
+      this._updateBarIkTargets(
+        this._climbEdgePos.x,
+        0,
+        this._climbEdgePos.z,
+        smoothstep01(clamp((t - 0.1) / 0.9, 0, 1))
+      )
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(
@@ -1073,8 +1202,8 @@ export class ElevatedPlatformHidingController {
     // Step 3: Grip the Platform Edge (hands lock onto grab bar, weight shifts & loads)
     if (this.state === ELEVATED_PLATFORM_STATES.ENTERING_GRIP) {
       const gripT = smoothstep01(t)
-      // Slight initial hop/tension lift off the toes at end of grip phase (0 -> 0.06m)
-      const py = 0.06 * smoothstep01(clamp((t - 0.4) / 0.6, 0, 1))
+      // Slight initial hop/tension lift off the toes at end of grip phase (0 -> 0.04m)
+      const py = 0.04 * smoothstep01(clamp((t - 0.35) / 0.65, 0, 1))
       const fpPitch = lerp(0.34, 0.24, gripT)
 
       this._applyPlayerTransform(
@@ -1101,6 +1230,12 @@ export class ElevatedPlatformHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(
+        this._climbEdgePos.x,
+        py,
+        this._climbEdgePos.z,
+        1.0
+      )
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(
@@ -1111,13 +1246,13 @@ export class ElevatedPlatformHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Step 4: Pull-Up Motion (arms flex deeply to pull torso & legs upward from 0.06m -> 1.18m)
+    // Step 4: Pull-Up Motion (hands stay anchored on 1.86m grab bar while arms flex to pull body up 0.04m -> 1.00m outside front edge)
     if (this.state === ELEVATED_PLATFORM_STATES.ENTERING_PULL_UP) {
       const pullT = easeInOutQuad(t)
-      const forwardT = smoothstep01(clamp((t - 0.35) / 0.65, 0, 1))
-      const px = lerp(this._climbEdgePos.x, this._mantleEdgePos.x, forwardT * 0.45)
-      const py = lerp(0.06, 1.18, pullT)
-      const pz = lerp(this._climbEdgePos.z, this._mantleEdgePos.z, forwardT * 0.45)
+      const forwardT = smoothstep01(clamp((t - 0.25) / 0.75, 0, 1))
+      const px = lerp(this._climbEdgePos.x, this._mantleEdgePos.x, forwardT)
+      const py = lerp(0.04, 1.0, pullT)
+      const pz = lerp(this._climbEdgePos.z, this._mantleEdgePos.z, forwardT)
       const fpPitch = lerp(0.24, -0.08, pullT)
 
       this._applyPlayerTransform(
@@ -1133,17 +1268,18 @@ export class ElevatedPlatformHidingController {
       this._animPayload.mode = ELEVATED_PLATFORM_ANIM_MODES.ENTER_PULL_UP
       this._animPayload.progress = t
       this._animPayload.urgency = ELEVATED_PLATFORM_EXIT_URGENCIES.FAST
-      this._animPayload.crouch = lerp(0.06, 0.58, pullT)
+      this._animPayload.crouch = lerp(0.08, 0.84, pullT)
       this._animPayload.reach = 1.0
       this._animPayload.grip = 1.0
       this._animPayload.pullUp = lerp(0.08, 1.0, pullT)
-      this._animPayload.mantle = 0.25 * clamp((t - 0.65) / 0.35, 0, 1)
-      this._animPayload.legLift = lerp(0.12, 1.0, smoothstep01(t))
+      this._animPayload.mantle = 0
+      this._animPayload.legLift = lerp(0.12, 0.85, smoothstep01(t))
       this._animPayload.landImpact = 0
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(px, py, pz, 1.0)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(
@@ -1154,15 +1290,21 @@ export class ElevatedPlatformHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Step 5: Platform Transition / Mantle over the front edge onto the 1.88m deck
+    // Step 5: Platform Transition / Mantle over the front edge onto the 1.88m deck with zero deck penetration
     if (this.state === ELEVATED_PLATFORM_STATES.ENTERING_TRANSITION) {
+      // Sub-stage A (t: 0 -> 0.45): vertical crest up to full deck height (1.00m -> 1.88m) while moving from external mantle edge (0.62m) to deck lip (0.505m)
+      // Sub-stage B (t: 0.45 -> 1.0): boots flush on top of 1.88m deck while gliding across deck from lip (0.505m) to interior Pos (-0.06m)
+      const liftT = smoothstep01(clamp(t / 0.45, 0, 1))
+      const glideT = smoothstep01(clamp((t - 0.45) / 0.55, 0, 1))
       const mantleT = easeOutCubic(t)
-      const startX = lerp(this._climbEdgePos.x, this._mantleEdgePos.x, 0.45)
-      const startZ = lerp(this._climbEdgePos.z, this._mantleEdgePos.z, 0.45)
-      const px = lerp(startX, this._interiorPos.x, mantleT)
-      const py = lerp(1.18, this._interiorPos.y, mantleT)
-      const pz = lerp(startZ, this._interiorPos.z, mantleT)
-      const turnT = smoothstep01(clamp((t - 0.45) / 0.55, 0, 1))
+
+      const lipX = lerp(this._mantleEdgePos.x, this._deckLipPos.x, liftT)
+      const lipZ = lerp(this._mantleEdgePos.z, this._deckLipPos.z, liftT)
+      const px = lerp(lipX, this._interiorPos.x, glideT)
+      const py = lerp(1.0, this._interiorPos.y, liftT)
+      const pz = lerp(lipZ, this._interiorPos.z, glideT)
+
+      const turnT = smoothstep01(clamp((t - 0.42) / 0.58, 0, 1))
       const bodyYaw = lerpAngle(
         this._facingPlatformYaw,
         this._concealedBodyYaw,
@@ -1177,20 +1319,22 @@ export class ElevatedPlatformHidingController {
 
       this._applyPlayerTransform(px, py, pz, bodyYaw, fpYaw, fpPitch, dt)
 
+      const barLock = 1 - smoothstep01(clamp(t / 0.34, 0, 1))
       this._animPayload.mode = ELEVATED_PLATFORM_ANIM_MODES.ENTER_TRANSITION
       this._animPayload.progress = t
       this._animPayload.urgency = ELEVATED_PLATFORM_EXIT_URGENCIES.FAST
-      this._animPayload.crouch = lerp(0.58, 0.94, mantleT)
+      this._animPayload.crouch = lerp(0.84, 0.96, mantleT)
       this._animPayload.reach = lerp(1.0, 0.35, mantleT)
       this._animPayload.grip = lerp(1.0, 0.25, mantleT)
       this._animPayload.pullUp = lerp(1.0, 0.2, mantleT)
       this._animPayload.mantle = Math.sin(clamp(t * 1.15, 0, 1) * Math.PI)
-      this._animPayload.legLift = lerp(1.0, 0.2, mantleT)
+      this._animPayload.legLift = lerp(0.85, 0.2, mantleT)
       this._animPayload.landImpact = 0
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(px, py, pz, barLock)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(
@@ -1225,7 +1369,7 @@ export class ElevatedPlatformHidingController {
       this._animPayload.mode = ELEVATED_PLATFORM_ANIM_MODES.ENTER_SETTLE
       this._animPayload.progress = t
       this._animPayload.urgency = ELEVATED_PLATFORM_EXIT_URGENCIES.FAST
-      this._animPayload.crouch = lerp(0.94, 1.0, settleT)
+      this._animPayload.crouch = lerp(0.96, 1.0, settleT)
       this._animPayload.reach = lerp(0.35, 0, settleT)
       this._animPayload.grip = 0
       this._animPayload.pullUp = 0
@@ -1236,6 +1380,12 @@ export class ElevatedPlatformHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = this._interiorPos.y
+      this._updateBarIkTargets(
+        this._interiorPos.x,
+        this._interiorPos.y,
+        this._interiorPos.z,
+        0
+      )
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._commitConcealedState()
@@ -1246,12 +1396,12 @@ export class ElevatedPlatformHidingController {
     // --- EXIT SEQUENCE (PHYSICAL HAND-SUPPORTED CLIMB DOWN) ---
     const isFast = this.exitUrgency === ELEVATED_PLATFORM_EXIT_URGENCIES.FAST
 
-    // Steps 1-2: Shift weight toward platform edge & pivot body to face platform for climb-down
+    // Steps 1-2: Shift weight across deck toward front lip (y = 1.88m) & pivot body to face platform
     if (this.state === ELEVATED_PLATFORM_STATES.EXITING_PREPARE) {
       const prepT = smoothstep01(t)
-      const px = lerp(this._interiorPos.x, this._mantleEdgePos.x, prepT * 0.65)
+      const px = lerp(this._interiorPos.x, this._deckLipPos.x, prepT)
       const py = this._interiorPos.y
-      const pz = lerp(this._interiorPos.z, this._mantleEdgePos.z, prepT * 0.65)
+      const pz = lerp(this._interiorPos.z, this._deckLipPos.z, prepT)
       const bodyYaw = lerpAngle(
         this._exitStartYaw,
         this._facingPlatformYaw,
@@ -1293,6 +1443,7 @@ export class ElevatedPlatformHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(px, py, pz, 0)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         const gripDur = isFast
@@ -1303,14 +1454,14 @@ export class ElevatedPlatformHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Steps 3-4: Hands establish firm contact on platform grab bar while legs swing out over the edge
+    // Steps 3-4: Swing legs out past deck lip (0.505m -> 0.62m) before lowering body (1.88m -> 1.00m) while locking hands onto grab bar
     if (this.state === ELEVATED_PLATFORM_STATES.EXITING_GRIP_EDGE) {
       const edgeT = smoothstep01(t)
-      const startX = lerp(this._interiorPos.x, this._mantleEdgePos.x, 0.65)
-      const startZ = lerp(this._interiorPos.z, this._mantleEdgePos.z, 0.65)
-      const px = lerp(startX, this._climbEdgePos.x, edgeT)
-      const py = lerp(this._interiorPos.y, 1.14, edgeT)
-      const pz = lerp(startZ, this._climbEdgePos.z, edgeT)
+      const clearLipT = smoothstep01(clamp(t / 0.38, 0, 1))
+      const lowerOverEdgeT = smoothstep01(clamp((t - 0.32) / 0.68, 0, 1))
+      const px = lerp(this._deckLipPos.x, this._mantleEdgePos.x, clearLipT)
+      const py = lerp(this._interiorPos.y, 1.0, lowerOverEdgeT)
+      const pz = lerp(this._deckLipPos.z, this._mantleEdgePos.z, clearLipT)
       const fpYaw = lerpAngle(
         lerpAngle(this._facingOutwardYaw, this._facingPlatformYaw, 0.75),
         this._facingPlatformYaw,
@@ -1328,22 +1479,24 @@ export class ElevatedPlatformHidingController {
         dt
       )
 
+      const barLock = smoothstep01(clamp((t - 0.25) / 0.55, 0, 1))
       this._animPayload.mode = isFast
         ? ELEVATED_PLATFORM_ANIM_MODES.EXIT_GRIP_EDGE_FAST
         : ELEVATED_PLATFORM_ANIM_MODES.EXIT_GRIP_EDGE_CAUTIOUS
       this._animPayload.progress = t
       this._animPayload.urgency = this.exitUrgency
-      this._animPayload.crouch = lerp(0.86, 0.42, edgeT)
+      this._animPayload.crouch = lerp(0.86, 0.62, edgeT)
       this._animPayload.reach = lerp(0.65, 1.0, edgeT)
       this._animPayload.grip = lerp(0.35, 1.0, edgeT)
       this._animPayload.pullUp = lerp(0.55, 1.0, edgeT)
-      this._animPayload.mantle = lerp(0.75, 0.25, edgeT)
-      this._animPayload.legLift = lerp(0.3, 0.9, edgeT)
+      this._animPayload.mantle = lerp(0.75, 0.12, edgeT)
+      this._animPayload.legLift = lerp(0.3, 0.82, edgeT)
       this._animPayload.landImpact = 0
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(px, py, pz, barLock)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         const downDur = isFast
@@ -1354,12 +1507,12 @@ export class ElevatedPlatformHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Steps 5-6: Lower body progressively using arms on the platform edge as elbows extend overhead
+    // Steps 5-6: Lower body progressively (1.00m -> 0.04m) while hands remain locked onto the 1.86m grab bar
     if (this.state === ELEVATED_PLATFORM_STATES.EXITING_CLIMB_DOWN) {
       const downT = isFast ? easeOutCubic(t) : easeInOutQuad(t)
-      const px = lerp(this._climbEdgePos.x, this._entryPos.x, downT * 0.45)
-      const py = lerp(1.14, 0.08, downT)
-      const pz = lerp(this._climbEdgePos.z, this._entryPos.z, downT * 0.45)
+      const px = lerp(this._mantleEdgePos.x, this._climbEdgePos.x, downT)
+      const py = lerp(1.0, 0.04, downT)
+      const pz = lerp(this._mantleEdgePos.z, this._climbEdgePos.z, downT)
       const fpPitch = lerp(-0.05, 0.28, downT)
 
       this._applyPlayerTransform(
@@ -1377,17 +1530,18 @@ export class ElevatedPlatformHidingController {
         : ELEVATED_PLATFORM_ANIM_MODES.EXIT_CLIMB_DOWN_CAUTIOUS
       this._animPayload.progress = t
       this._animPayload.urgency = this.exitUrgency
-      this._animPayload.crouch = lerp(0.42, 0.14, downT)
+      this._animPayload.crouch = lerp(0.62, 0.1, downT)
       this._animPayload.reach = 1.0
-      this._animPayload.grip = lerp(1.0, 0.65, downT)
+      this._animPayload.grip = lerp(1.0, 0.75, downT)
       this._animPayload.pullUp = lerp(1.0, 0.05, downT)
       this._animPayload.mantle = 0
-      this._animPayload.legLift = lerp(0.9, 0.12, downT)
+      this._animPayload.legLift = lerp(0.82, 0.1, downT)
       this._animPayload.landImpact = 0
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(px, py, pz, 1.0)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         const landDur = isFast
@@ -1398,14 +1552,12 @@ export class ElevatedPlatformHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Steps 7-9: Release hand grip, land naturally on floor with knee yield, turn outward & recover
+    // Steps 7-9: Release hand grip, land naturally on floor with knee yield, step to entryAnchor & turn outward
     if (this.state === ELEVATED_PLATFORM_STATES.EXITING_LAND) {
       const landT = smoothstep01(t)
-      const startX = lerp(this._climbEdgePos.x, this._entryPos.x, 0.45)
-      const startZ = lerp(this._climbEdgePos.z, this._entryPos.z, 0.45)
-      const px = lerp(startX, this._entryPos.x, landT)
-      const py = lerp(0.08, 0, clamp(t / 0.35, 0, 1))
-      const pz = lerp(startZ, this._entryPos.z, landT)
+      const px = lerp(this._climbEdgePos.x, this._entryPos.x, landT)
+      const py = lerp(0.04, 0, clamp(t / 0.32, 0, 1))
+      const pz = lerp(this._climbEdgePos.z, this._entryPos.z, landT)
       const impactBell = Math.sin(clamp(t / 0.75, 0, 1) * Math.PI)
       const bodyYaw = lerpAngle(
         this._facingPlatformYaw,
@@ -1416,6 +1568,7 @@ export class ElevatedPlatformHidingController {
 
       this._applyPlayerTransform(px, py, pz, bodyYaw, bodyYaw, fpPitch, dt)
 
+      const barLock = 1 - smoothstep01(clamp(t / 0.28, 0, 1))
       this._animPayload.mode = isFast
         ? ELEVATED_PLATFORM_ANIM_MODES.EXIT_LAND_FAST
         : ELEVATED_PLATFORM_ANIM_MODES.EXIT_LAND_CAUTIOUS
@@ -1432,6 +1585,7 @@ export class ElevatedPlatformHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
       this._animPayload.playerY = py
+      this._updateBarIkTargets(px, py, pz, barLock)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._finishExitSequence()
