@@ -137,6 +137,7 @@ export class MetalCupboardHidingController {
       approachMove: 0,
       concealedYawOffset: METAL_CUPBOARD_CONCEALED_BODY_YAW_OFFSET,
     }
+    this._updateResult = { state: METAL_CUPBOARD_STATES.IDLE, active: false }
   }
 
   getState() {
@@ -221,6 +222,7 @@ export class MetalCupboardHidingController {
     }
 
     let nearestDist = Infinity
+    let closestThreatDist = Infinity
     let threateningEnemyId = null
     let matchedThreshold = 0
 
@@ -256,7 +258,8 @@ export class MetalCupboardHidingController {
       }
 
       if (dist <= enemyThreatRange) {
-        if (!threateningEnemyId || dist < matchedThreshold) {
+        if (!threateningEnemyId || dist < closestThreatDist) {
+          closestThreatDist = dist
           threateningEnemyId = enemy.id || `enemy-${i}`
           matchedThreshold = enemyThreatRange
         }
@@ -529,9 +532,19 @@ export class MetalCupboardHidingController {
     const spot = this._spot
     const wasActive = this.isActive()
 
+    if (
+      this.engine?.hidingSpotManager?.isPlayerHiding?.() &&
+      this.engine.hidingSpotManager.getActiveSpot()?.type ===
+        HIDING_SPOT_TYPES.METAL_CUPBOARD
+    ) {
+      this.engine.hidingSpotManager.exitActiveSpot({ forced: true })
+    }
+
     if (spot) {
-      spot.setExternalDoorOpenProgress(null)
+      // Snap door cleanly closed and clear any exitActiveSpot door pulse before releasing override
       spot.setDoorCutawayOpacity(1)
+      spot.setExternalDoorOpenProgress(0)
+      spot.setExternalDoorOpenProgress(null)
       spot.setCollidersSuppressed(false)
       if (placeAtEntry && this.engine?._playerWorldPos && spot.entryAnchor) {
         this.engine._playerWorldPos.x = spot.entryAnchor.x
@@ -545,14 +558,6 @@ export class MetalCupboardHidingController {
           )
         }
       }
-    }
-
-    if (
-      this.engine?.hidingSpotManager?.isPlayerHiding?.() &&
-      this.engine.hidingSpotManager.getActiveSpot()?.type ===
-        HIDING_SPOT_TYPES.METAL_CUPBOARD
-    ) {
-      this.engine.hidingSpotManager.exitActiveSpot({ forced: true })
     }
 
     this.state = METAL_CUPBOARD_STATES.IDLE
@@ -658,7 +663,7 @@ export class MetalCupboardHidingController {
     return this._animPayload
   }
 
-  _applyPlayerTransform(x, y, z, bodyYaw, fpCameraYaw = null) {
+  _applyPlayerTransform(x, y, z, bodyYaw, fpCameraYaw = null, dt = 0) {
     const engine = this.engine
     if (!engine || !engine._playerWorldPos) return
 
@@ -676,7 +681,8 @@ export class MetalCupboardHidingController {
       engine.cameraRig.setPlayerPosition(x, y, z)
       if (fpCameraYaw !== null && !this._isThirdPerson()) {
         const curPitch = engine.cameraRig.getLookDirection()?.pitch || 0
-        engine.cameraRig.setLookDirection(fpCameraYaw, curPitch * 0.88)
+        const pitchDecay = dt > 0 ? Math.exp(-8 * dt) : 0.88
+        engine.cameraRig.setLookDirection(fpCameraYaw, curPitch * pitchDecay)
       }
     }
   }
@@ -758,8 +764,9 @@ export class MetalCupboardHidingController {
     const engine = this.engine
 
     if (spot) {
-      spot.setExternalDoorOpenProgress(null)
       spot.setDoorCutawayOpacity(1)
+      spot.setExternalDoorOpenProgress(0)
+      spot.setExternalDoorOpenProgress(null)
       spot.setCollidersSuppressed(false)
     }
 
@@ -803,9 +810,15 @@ export class MetalCupboardHidingController {
     }
   }
 
+  _setUpdateResult(active) {
+    this._updateResult.state = this.state
+    this._updateResult.active = active
+    return this._updateResult
+  }
+
   update(delta = 0) {
     if (this.isDisposed || !this.isActive()) {
-      return { state: this.state, active: false }
+      return this._setUpdateResult(false)
     }
 
     const dt = Number.isFinite(delta) ? Math.max(0, Math.min(0.1, delta)) : 0
@@ -814,7 +827,7 @@ export class MetalCupboardHidingController {
 
     if (!spot || spot.isDisposed || !engine) {
       this.cancel({ immediate: true, reason: 'invalid_state' })
-      return { state: this.state, active: false }
+      return this._setUpdateResult(false)
     }
 
     // If game ended or level transitioned externally, abort immediately
@@ -824,7 +837,7 @@ export class MetalCupboardHidingController {
       engine.isLevelTransitionActive?.()
     ) {
       this.cancel({ immediate: true, reason: 'external_interruption' })
-      return { state: this.state, active: false }
+      return this._setUpdateResult(false)
     }
 
     // Track if an enemy spots the player scrambling into the cupboard mid-entry
@@ -842,7 +855,7 @@ export class MetalCupboardHidingController {
       // Verify spot is still occupied (e.g. if something exited externally)
       if (!spot.isOccupied) {
         this.cancel({ immediate: true, reason: 'external_exit' })
-        return { state: this.state, active: false }
+        return this._setUpdateResult(false)
       }
 
       this._doorOpenProgress = 0
@@ -866,7 +879,8 @@ export class MetalCupboardHidingController {
         this._interiorPos.y,
         this._interiorPos.z,
         this._concealedBodyYaw,
-        null
+        null,
+        dt
       )
 
       this._animPayload.mode = METAL_CUPBOARD_ANIM_MODES.CONCEALED
@@ -877,7 +891,7 @@ export class MetalCupboardHidingController {
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
 
-      return { state: this.state, active: true }
+      return this._setUpdateResult(true)
     }
 
     // Dynamic mid-exit urgency upgrade: if a cautious exit starts and an enemy
@@ -926,7 +940,7 @@ export class MetalCupboardHidingController {
       this._doorCutawayOpacity = 1
       spot.setExternalDoorOpenProgress(this._doorOpenProgress)
       spot.setDoorCutawayOpacity(1)
-      this._applyPlayerTransform(px, py, pz, yaw, yaw)
+      this._applyPlayerTransform(px, py, pz, yaw, yaw, dt)
 
       this._animPayload.mode = METAL_CUPBOARD_ANIM_MODES.ENTER_OPEN
       this._animPayload.progress = t
@@ -945,7 +959,7 @@ export class MetalCupboardHidingController {
           METAL_CUPBOARD_TIMINGS.enterStepInSec
         )
       }
-      return { state: this.state, active: true }
+      return this._setUpdateResult(true)
     }
 
     if (this.state === METAL_CUPBOARD_STATES.ENTERING_STEP_IN) {
@@ -971,7 +985,7 @@ export class MetalCupboardHidingController {
       this._doorCutawayOpacity = 1
       spot.setExternalDoorOpenProgress(this._doorOpenProgress)
       spot.setDoorCutawayOpacity(1)
-      this._applyPlayerTransform(px, py, pz, bodyYaw, fpYaw)
+      this._applyPlayerTransform(px, py, pz, bodyYaw, fpYaw, dt)
 
       this._animPayload.mode = METAL_CUPBOARD_ANIM_MODES.ENTER_STEP_IN
       this._animPayload.progress = t
@@ -987,13 +1001,13 @@ export class MetalCupboardHidingController {
           METAL_CUPBOARD_TIMINGS.enterSettlePoseSec
         )
       }
-      return { state: this.state, active: true }
+      return this._setUpdateResult(true)
     }
 
     if (this.state === METAL_CUPBOARD_STATES.ENTERING_SETTLE_POSE) {
       const settleT = easeOutCubic(t)
       // Hold inside interior anchor while knees bend, torso drops below coat rail,
-      // and right hand prepares to yank the door shut.
+      // and door-side left hand prepares to yank the door shut.
       this._doorOpenProgress = lerp(0.96, 0.88, smoothstep01(clamp((t - 0.5) / 0.5, 0, 1)))
       this._doorCutawayOpacity = 1
       spot.setExternalDoorOpenProgress(this._doorOpenProgress)
@@ -1003,7 +1017,8 @@ export class MetalCupboardHidingController {
         this._interiorPos.y,
         this._interiorPos.z,
         this._concealedBodyYaw,
-        this._facingOutwardYaw
+        this._facingOutwardYaw,
+        dt
       )
 
       this._animPayload.mode = METAL_CUPBOARD_ANIM_MODES.ENTER_SETTLE
@@ -1020,7 +1035,7 @@ export class MetalCupboardHidingController {
           METAL_CUPBOARD_TIMINGS.enterCloseDoorSec
         )
       }
-      return { state: this.state, active: true }
+      return this._setUpdateResult(true)
     }
 
     if (this.state === METAL_CUPBOARD_STATES.ENTERING_CLOSE_DOOR) {
@@ -1047,7 +1062,8 @@ export class MetalCupboardHidingController {
         this._interiorPos.y,
         this._interiorPos.z,
         this._concealedBodyYaw,
-        this._facingOutwardYaw
+        this._facingOutwardYaw,
+        dt
       )
 
       this._animPayload.mode = METAL_CUPBOARD_ANIM_MODES.ENTER_CLOSE
@@ -1061,7 +1077,7 @@ export class MetalCupboardHidingController {
       if (this._phaseElapsed >= this._phaseDuration) {
         this._commitConcealedState()
       }
-      return { state: this.state, active: true }
+      return this._setUpdateResult(true)
     }
 
     // --- EXIT SEQUENCE (FAST vs CAUTIOUS) ---
@@ -1089,7 +1105,8 @@ export class MetalCupboardHidingController {
         this._interiorPos.y,
         this._interiorPos.z,
         preYaw,
-        this._facingOutwardYaw + headScan * 0.35
+        this._facingOutwardYaw + headScan * 0.35,
+        dt
       )
 
       this._animPayload.mode = isFast
@@ -1108,7 +1125,7 @@ export class MetalCupboardHidingController {
           : METAL_CUPBOARD_TIMINGS.cautiousExitEmergeSec
         this._enterPhase(METAL_CUPBOARD_STATES.EXITING_EMERGE, emergeDur)
       }
-      return { state: this.state, active: true }
+      return this._setUpdateResult(true)
     }
 
     if (this.state === METAL_CUPBOARD_STATES.EXITING_EMERGE) {
@@ -1140,7 +1157,8 @@ export class MetalCupboardHidingController {
         py,
         pz,
         bodyYaw,
-        this._facingOutwardYaw + headScan * 0.42
+        this._facingOutwardYaw + headScan * 0.42,
+        dt
       )
 
       this._animPayload.mode = isFast
@@ -1159,7 +1177,7 @@ export class MetalCupboardHidingController {
           : METAL_CUPBOARD_TIMINGS.cautiousExitStandSec
         this._enterPhase(METAL_CUPBOARD_STATES.EXITING_STAND, standDur)
       }
-      return { state: this.state, active: true }
+      return this._setUpdateResult(true)
     }
 
     if (this.state === METAL_CUPBOARD_STATES.EXITING_STAND) {
@@ -1174,7 +1192,8 @@ export class MetalCupboardHidingController {
         0,
         this._approachPos.z,
         this._facingOutwardYaw,
-        this._facingOutwardYaw
+        this._facingOutwardYaw,
+        dt
       )
 
       this._animPayload.mode = isFast
@@ -1190,10 +1209,10 @@ export class MetalCupboardHidingController {
       if (this._phaseElapsed >= this._phaseDuration) {
         this._finishExitSequence()
       }
-      return { state: this.state, active: this.isActive() }
+      return this._setUpdateResult(this.isActive())
     }
 
-    return { state: this.state, active: this.isActive() }
+    return this._setUpdateResult(this.isActive())
   }
 
   dispose() {

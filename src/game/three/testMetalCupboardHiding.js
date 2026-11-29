@@ -3,7 +3,11 @@ import * as THREE from 'three'
 import { ALL_HIDING_SPOT_TYPES, HIDING_SPOT_CONFIG, HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
 import { CELL_SIZE, gridToWorld } from '../world/worldCoords.js'
 import { buildPlayer, disposePlayer } from './buildPlayer.js'
-import { buildHidingSpotMesh, disposeHidingSpotMesh } from './buildHidingSpots.js'
+import {
+  buildHidingSpotMesh,
+  disposeHidingSpotMesh,
+  syncHidingSpotQuality,
+} from './buildHidingSpots.js'
 import { CAMERA_MODES, THIRD_PERSON_CAMERA_MODES } from './CameraRig.js'
 import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent.js'
 import { MazeSceneEngine } from './MazeSceneEngine.js'
@@ -896,6 +900,136 @@ function runTests() {
     assert.equal(ctrl.getExitUrgency(), METAL_CUPBOARD_EXIT_URGENCIES.FAST)
     stepFrames(engine, 0.75)
     assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
+
+    engine.dispose()
+  })
+
+  // 18. Final audit acceptance: level transition & dispose door close (no pop-open), transition Free Look clamp,
+  //     large cameraCollisionRadius safety, quality-vs-cutaway shadows, material disposal isolation & zero-alloc update
+  check('18. Final audit: level transition/dispose door close, Free Look transition clamp, quality shadows, disposal & zero-alloc update', () => {
+    const maze = createCorridorMaze()
+    const engine = createTestEngine(maze, { cameraMode: CAMERA_MODES.THIRD_PERSON })
+    const spot = engine.hidingSpotManager.getHidingSpot('test-metal-cupboard-1')
+    const ctrl = engine.getMetalCupboardController()
+
+    // 18a. Verify zero-allocation update return object reuse
+    const r1 = ctrl.update(1 / 60)
+    const r2 = ctrl.update(1 / 60)
+    assert.strictEqual(r1, r2, 'Controller update() must reuse pre-allocated result object')
+
+    // 18b. Switch to FREE_LOOK and verify mouse look stays clamped on open corridor side during ENTRY & EXIT
+    engine.cameraRig.setThirdPersonMode(THIRD_PERSON_CAMERA_MODES.FREE_LOOK, { immediate: true })
+    engine.cameraRig.updateConfig({ cameraCollisionRadius: 0.5 })
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
+    engine.handlePrimaryAction()
+    stepFrames(engine, 0.2)
+    assert.ok(ctrl.isEntering())
+    // Extreme horizontal mouse look attempt during entry
+    engine.applyLookDelta(2400, 0)
+    stepFrames(engine, 0.1)
+    assert.ok(
+      engine.camera.position.z > spot.worldPos.z + 0.35,
+      `FREE_LOOK during entry must remain in open corridor (camZ=${engine.camera.position.z.toFixed(3)}, spotZ=${spot.worldPos.z.toFixed(3)})`
+    )
+
+    // Complete entry into CONCEALED and verify large cameraCollisionRadius never snaps camera into cupboard
+    stepFrames(engine, 1.0)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
+    assert.ok(
+      engine.camera.position.z > spot.worldPos.z + 0.45,
+      `FREE_LOOK with large camRadius=0.50 must not snap into cupboard (camZ=${engine.camera.position.z.toFixed(3)})`
+    )
+
+    // Verify CHARACTER_FOLLOW with large camRadius=0.50 also stays in open corridor
+    engine.cameraRig.setThirdPersonMode(THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW, { immediate: true })
+    stepFrames(engine, 0.25)
+    assert.ok(
+      engine.camera.position.z > spot.worldPos.z + 0.45,
+      `CHARACTER_FOLLOW with large camRadius=0.50 must stay in open corridor (camZ=${engine.camera.position.z.toFixed(3)})`
+    )
+
+    // 18c. Graphics quality sync vs cutaway castShadow
+    const doorLeaf = spot.mesh.getObjectByName('locker-door-leaf')
+    assert.equal(doorLeaf.castShadow, false, 'Translucent cutaway door must not cast shadow')
+    syncHidingSpotQuality(spot.mesh, 'high')
+    assert.equal(doorLeaf.castShadow, false, 'syncHidingSpotQuality(high) while concealed must keep cutaway castShadow=false')
+    syncHidingSpotQuality(spot.mesh, 'performance')
+    assert.equal(doorLeaf.castShadow, false, 'Performance quality must disable castShadow')
+
+    // 18d. Level transition cancellation immediately closes door to 0 with ZERO subsequent pop-open
+    engine.setLevelTransitionState({ active: true, phase: 'closing_doors' })
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
+    assert.equal(spot.getDoorOpenProgress(), 0, 'Door must snap closed immediately on level transition cancel')
+    assert.equal(spot.getDoorCutawayOpacity(), 1, 'Door opacity must restore to 1 on level transition cancel')
+    assert.equal(spot.getColliderSpecs()[0].enabled, true, 'Cupboard collider must be restored after level transition cancel')
+    assert.equal(doorLeaf.castShadow, false, 'Performance quality must remain respected when door restores opaque')
+    // Clear level transition and step past re-enter cooldown (0.35s) to prove _doorPulseTimer does NOT pop door open
+    engine.setLevelTransitionState({ active: false, phase: 'idle' })
+    stepFrames(engine, 0.45)
+    assert.equal(spot.getDoorOpenProgress(), 0, 'Door must NOT pop back open after cancel()')
+    syncHidingSpotQuality(spot.mesh, 'high')
+    assert.equal(doorLeaf.castShadow, true, 'High quality must restore door castShadow when opaque')
+
+    // 18e. Verify FREE_LOOK orbit clamp during EXIT transition & camera switching during exit
+    engine.cameraRig.setThirdPersonMode(THIRD_PERSON_CAMERA_MODES.FREE_LOOK, { immediate: true })
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
+    engine.handlePrimaryAction()
+    stepFrames(engine, 1.2)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
+    engine.handleSecondaryAction()
+    assert.ok(ctrl.isExiting())
+    engine.applyLookDelta(-2400, 0)
+    stepFrames(engine, 0.15)
+    assert.ok(
+      engine.camera.position.z > spot.worldPos.z + 0.35,
+      `FREE_LOOK during exit must remain on corridor side (camZ=${engine.camera.position.z.toFixed(3)})`
+    )
+    // Switch FP <-> TP mid-exit and ensure clean finish
+    engine.setCameraMode(CAMERA_MODES.FIRST_PERSON, { immediate: true })
+    stepFrames(engine, 0.15)
+    engine.setCameraMode(CAMERA_MODES.THIRD_PERSON, { immediate: true })
+    stepFrames(engine, 1.2)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
+    assert.equal(spot.getDoorOpenProgress(), 0)
+    assert.equal(spot.getDoorCutawayOpacity(), 1)
+
+    // 18f. Controller dispose while actively concealed restores spot cleanly
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
+    engine.handlePrimaryAction()
+    stepFrames(engine, 1.2)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
+    ctrl.dispose()
+    assert.equal(ctrl.isDisposed, true)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
+    assert.equal(spot.isOccupied, false)
+    assert.equal(spot.getDoorOpenProgress(), 0)
+    assert.equal(spot.getDoorCutawayOpacity(), 1)
+    assert.equal(spot.getColliderSpecs()[0].enabled, true)
+
+    // 18g. Per-instance door material disposal does not affect another cupboard's shared cabinet materials
+    const cupA = buildHidingSpotMesh({ id: 'disp-a', type: HIDING_SPOT_TYPES.METAL_CUPBOARD, x: 0, y: 0, z: 0, wallYaw: 0 })
+    const cupB = buildHidingSpotMesh({ id: 'disp-b', type: HIDING_SPOT_TYPES.METAL_CUPBOARD, x: 4, y: 0, z: 0, wallYaw: 0 })
+    const disposedMats = []
+    for (const m of cupA.userData.doorCutawayMaterials) {
+      const origDispose = m.dispose.bind(m)
+      m.dispose = () => {
+        disposedMats.push(m)
+        origDispose()
+      }
+    }
+    let sharedBackDisposed = false
+    const sharedBackMat = cupA.getObjectByName('locker-back').material
+    const origBackDispose = sharedBackMat.dispose.bind(sharedBackMat)
+    sharedBackMat.dispose = () => {
+      sharedBackDisposed = true
+      origBackDispose()
+    }
+    disposeHidingSpotMesh(cupA)
+    sharedBackMat.dispose = origBackDispose
+    assert.equal(disposedMats.length, 3, 'All 3 per-instance door materials must be disposed')
+    assert.equal(sharedBackDisposed, false, 'Shared cabinet material must NOT be disposed when one cupboard is disposed')
+    assert.equal(cupB.getObjectByName('locker-back').material, sharedBackMat)
+    disposeHidingSpotMesh(cupB)
 
     engine.dispose()
   })

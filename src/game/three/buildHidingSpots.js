@@ -195,7 +195,6 @@ function buildMetalCupboard(root, userData) {
   const bodyMat = createMetalMat(PALETTE.lockerBlue, 0.68, 0.56)
   const trimMat = createMetalMat(PALETTE.darkSteel, 0.74, 0.62)
   const interiorMat = createMatteMat(PALETTE.acousticDark, 0.94, 0.1)
-  const latchMat = createMetalMat(PALETTE.ochreStripe, 0.52, 0.65)
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.9)
 
   // Outer cabinet box (open front +Z face)
@@ -306,7 +305,6 @@ function buildMetalCupboard(root, userData) {
     bodyMat,
     trimMat,
     interiorMat,
-    latchMat,
     doorBodyMat,
     doorTrimMat,
     doorLatchMat,
@@ -812,12 +810,13 @@ export function updateHidingSpotVisualState(
       }
     }
     if (Array.isArray(ud.doorCutawayMeshes)) {
+      const qualityAllowCast = ud._qualityAllowCast !== false
       for (let i = 0; i < ud.doorCutawayMeshes.length; i += 1) {
         const mesh = ud.doorCutawayMeshes[i]
         if (!mesh) continue
         mesh.renderOrder = nextTransparent ? 2 : 0
         if (!mesh.userData?.noShadowCaster) {
-          mesh.castShadow = !nextTransparent
+          mesh.castShadow = qualityAllowCast && !nextTransparent
         }
       }
     }
@@ -868,10 +867,20 @@ export function updateHidingSpotVisualState(
 export function syncHidingSpotQuality(root, qualityPreset = 'high') {
   if (!root) return false
   const allowCast = qualityPreset !== 'performance'
+  const ud = root.userData || {}
+  ud._qualityAllowCast = allowCast
+  const isCutawayTranslucent =
+    Number.isFinite(ud.doorCutawayOpacity) && ud.doorCutawayOpacity < 0.995
+  const cutawayMeshes = Array.isArray(ud.doorCutawayMeshes)
+    ? ud.doorCutawayMeshes
+    : null
   root.traverse?.((node) => {
     if (node.isMesh && node.name !== 'hiding-indicator') {
+      const suppressedByCutaway =
+        isCutawayTranslucent && cutawayMeshes && cutawayMeshes.includes(node)
       node.castShadow =
         allowCast &&
+        !suppressedByCutaway &&
         !node.userData?.noShadowCaster &&
         node.name !== 'pit-floor' &&
         node.name !== 'crawl-floor-mat'

@@ -511,9 +511,28 @@ export class CameraRig {
 
   _clampHidingAngles() {
     const hs = this._hidingState
-    if (!hs?.active || hs.transitionOnly) return
+    if (!hs?.active) return
     const minPitch = Number.isFinite(hs.minPitch) ? hs.minPitch : this.config.minPitch
     const maxPitch = Number.isFinite(hs.maxPitch) ? hs.maxPitch : this.config.maxPitch
+    if (hs.transitionOnly) {
+      if (
+        hs.tpInteriorFrontView &&
+        this.isFreeLookActive() &&
+        Number.isFinite(hs.wallYaw)
+      ) {
+        this._orbitPitch = clamp(
+          this._orbitPitch,
+          Math.max(this._getFreeLookMinPitch(), minPitch - 0.18),
+          Math.min(this._getFreeLookMaxPitch(), maxPitch + 0.18)
+        )
+        const orbitDiff = Math.atan2(
+          Math.sin(this._orbitYaw - hs.wallYaw),
+          Math.cos(this._orbitYaw - hs.wallYaw)
+        )
+        this._orbitYaw = hs.wallYaw + clamp(orbitDiff, -Math.PI * 0.42, Math.PI * 0.42)
+      }
+      return
+    }
     this._pitch = clamp(this._pitch, minPitch, maxPitch)
     this._orbitPitch = clamp(
       this._orbitPitch,
@@ -1619,20 +1638,41 @@ export class CameraRig {
             maxHeight
           )
           const camRadius = this._getCameraCollisionRadius()
+          let sweepX = this._playerPos.x
+          let sweepZ = this._playerPos.z
+          if (
+            hidingPose?.tpInteriorFrontView &&
+            Number.isFinite(hidingPose.wallYaw)
+          ) {
+            const outX = Math.sin(hidingPose.wallYaw)
+            const outZ = Math.cos(hidingPose.wallYaw)
+            const relX = this.camera.position.x - this._playerPos.x
+            const relZ = this.camera.position.z - this._playerPos.z
+            if (relX * outX + relZ * outZ > 0.05) {
+              sweepX =
+                (Number.isFinite(hidingPose.spotCenterX)
+                  ? hidingPose.spotCenterX
+                  : this._playerPos.x) +
+                outX * 0.34
+              sweepZ =
+                (Number.isFinite(hidingPose.spotCenterZ)
+                  ? hidingPose.spotCenterZ
+                  : this._playerPos.z) +
+                outZ * 0.34
+            }
+          }
           const camClear = this._sweepClearFraction(
-            this._playerPos.x,
-            this._playerPos.z,
+            sweepX,
+            sweepZ,
             this.camera.position.x,
             this.camera.position.z,
             camRadius
           )
           if (camClear < 1) {
             this.camera.position.x =
-              this._playerPos.x +
-              (this.camera.position.x - this._playerPos.x) * camClear
+              sweepX + (this.camera.position.x - sweepX) * camClear
             this.camera.position.z =
-              this._playerPos.z +
-              (this.camera.position.z - this._playerPos.z) * camClear
+              sweepZ + (this.camera.position.z - sweepZ) * camClear
           }
         }
       } else {
@@ -1644,20 +1684,37 @@ export class CameraRig {
         )
         if (this._maze?.grid) {
           const camRadius = this._getCameraCollisionRadius()
+          let sweepX = this._playerPos.x
+          let sweepZ = this._playerPos.z
+          if (
+            hidingPose?.tpInteriorFrontView &&
+            Number.isFinite(hidingPose.wallYaw)
+          ) {
+            const outX = Math.sin(hidingPose.wallYaw)
+            const outZ = Math.cos(hidingPose.wallYaw)
+            sweepX =
+              (Number.isFinite(hidingPose.spotCenterX)
+                ? hidingPose.spotCenterX
+                : this._playerPos.x) +
+              outX * 0.34
+            sweepZ =
+              (Number.isFinite(hidingPose.spotCenterZ)
+                ? hidingPose.spotCenterZ
+                : this._playerPos.z) +
+              outZ * 0.34
+          }
           const camClear = this._sweepClearFraction(
-            this._playerPos.x,
-            this._playerPos.z,
+            sweepX,
+            sweepZ,
             this.camera.position.x,
             this.camera.position.z,
             camRadius
           )
           if (camClear < 1) {
             this.camera.position.x =
-              this._playerPos.x +
-              (this.camera.position.x - this._playerPos.x) * camClear
+              sweepX + (this.camera.position.x - sweepX) * camClear
             this.camera.position.z =
-              this._playerPos.z +
-              (this.camera.position.z - this._playerPos.z) * camClear
+              sweepZ + (this.camera.position.z - sweepZ) * camClear
           }
         }
       }
