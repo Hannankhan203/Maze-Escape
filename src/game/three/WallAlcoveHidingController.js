@@ -24,16 +24,16 @@ export const WALL_ALCOVE_EXIT_URGENCIES = {
 }
 
 export const WALL_ALCOVE_TIMINGS = {
-  enterApproachSec: 0.14,
-  enterEnterSec: 0.22,
-  enterTurnAdjustSec: 0.18,
-  enterSettleSec: 0.16,
+  enterApproachSec: 0.42,
+  enterEnterSec: 0.52,
+  enterTurnAdjustSec: 0.22,
+  enterSettleSec: 0.18,
   fastExitPrepareSec: 0.06,
-  fastExitStepOutSec: 0.18,
-  fastExitStandSec: 0.14,
+  fastExitStepOutSec: 0.22,
+  fastExitStandSec: 0.16,
   cautiousExitPrepareSec: 0.2,
-  cautiousExitStepOutSec: 0.32,
-  cautiousExitStandSec: 0.22,
+  cautiousExitStepOutSec: 0.52,
+  cautiousExitStandSec: 0.24,
   enemyThreatRadius: 6.2,
   enemyChaseThreatRadius: 8.2,
   enemySightThreatRadius: 7.5,
@@ -737,6 +737,17 @@ export class WallAlcoveHidingController {
 
     const engine = this.engine
     const spot = this._spot
+
+    const isTranslating =
+      this.state === WALL_ALCOVE_STATES.ENTERING_APPROACH ||
+      this.state === WALL_ALCOVE_STATES.ENTERING_ENTER ||
+      this.state === WALL_ALCOVE_STATES.EXITING_STEP_OUT
+
+    if (engine._motionSample) {
+      engine._motionSample.moved = isTranslating
+      engine._motionSample.isSprinting = false
+      engine._motionSample.actualSpeed = isTranslating ? 1.15 : 0
+    }
 
     if (
       engine.isGameOver ||

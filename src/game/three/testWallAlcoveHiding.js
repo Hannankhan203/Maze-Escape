@@ -161,14 +161,16 @@ async function runTests() {
   assert.equal(startRes.handled, true, 'startEntry succeeds')
   assert.equal(controller.state, WALL_ALCOVE_STATES.ENTERING_APPROACH, 'State is entering_approach')
 
-  // Step through entry phases
-  controller.update(0.15) // approach
+  // Step through natural walking entry phases
+  controller.update(0.45) // approach complete
   assert.equal(controller.state, WALL_ALCOVE_STATES.ENTERING_ENTER, 'State advances to entering_enter')
+  assert.equal(engine._motionSample.moved, true, 'Walking motion active during entry translation')
+  assert.equal(engine._motionSample.actualSpeed, 1.15, 'Walking speed matches human natural pace (1.15 m/s)')
 
-  controller.update(0.25) // enter
+  controller.update(0.55) // enter complete
   assert.equal(controller.state, WALL_ALCOVE_STATES.ENTERING_TURN_ADJUST, 'State advances to entering_turn_adjust')
 
-  controller.update(0.20) // turn adjust
+  controller.update(0.25) // turn adjust complete
   assert.equal(controller.state, WALL_ALCOVE_STATES.ENTERING_SETTLE, 'State advances to entering_settle')
 
   controller.update(0.20) // settle -> commit concealed
@@ -187,10 +189,10 @@ async function runTests() {
   controller.update(0.25) // prepare
   assert.equal(controller.state, WALL_ALCOVE_STATES.EXITING_STEP_OUT, 'State advances to exiting_step_out')
 
-  controller.update(0.35) // step out
+  controller.update(0.55) // step out complete
   assert.equal(controller.state, WALL_ALCOVE_STATES.EXITING_STAND, 'State advances to exiting_stand')
 
-  controller.update(0.25) // stand -> finish
+  controller.update(0.30) // stand complete
   assert.equal(controller.state, WALL_ALCOVE_STATES.IDLE, 'State returns to IDLE after exit complete')
   assert.equal(controller.isActive(), false, 'Controller inactive')
 
