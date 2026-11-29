@@ -4163,16 +4163,18 @@ export class MazeSceneEngine {
         wardingCharmsCount: wardingCount - 1,
       }
       this.damageImmunityTimer = this.damageImmunityDuration
-      this._onPlayerDamage?.({
-        damage: dmg,
-        health: this.health,
-        maxHealth: this.maxHealth,
-        enemyId: meta?.enemyId || null,
-        hazardId: meta?.hazardId || null,
-        hazardType: meta?.hazardType || null,
-        isGameOver: false,
-        absorbedByWardingCharm: true,
-      })
+      if (typeof this._onPlayerDamage === 'function') {
+        this._onPlayerDamage({
+          damage: dmg,
+          health: this.health,
+          maxHealth: this.maxHealth,
+          enemyId: meta?.enemyId || null,
+          hazardId: meta?.hazardId || null,
+          hazardType: meta?.hazardType || null,
+          isGameOver: false,
+          absorbedByWardingCharm: true,
+        })
+      }
       return false
     }
 
@@ -4244,7 +4246,6 @@ export class MazeSceneEngine {
         this._motionSample.suspendedMachinery = null
         this._motionSample.ventilationDuct = null
       }
-      }
       this._playerAnimator?.reset?.()
       this._activeEffects = null
       this._syncSpiritLanternLighting()
@@ -4254,15 +4255,17 @@ export class MazeSceneEngine {
       this._notifyStealthChange(true)
     }
 
-    this._onPlayerDamage?.({
-      damage: dmg,
-      health: this.health,
-      maxHealth: this.maxHealth,
-      enemyId: meta?.enemyId || null,
-      hazardId: meta?.hazardId || null,
-      hazardType: meta?.hazardType || null,
-      isGameOver,
-    })
+    if (typeof this._onPlayerDamage === 'function') {
+      this._onPlayerDamage({
+        damage: dmg,
+        health: this.health,
+        maxHealth: this.maxHealth,
+        enemyId: meta?.enemyId || null,
+        hazardId: meta?.hazardId || null,
+        hazardType: meta?.hazardType || null,
+        isGameOver,
+      })
+    }
 
     if (isGameOver) {
       this._activeHorrorEventType = null
