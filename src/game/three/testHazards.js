@@ -8569,7 +8569,14 @@ console.log('Test 53: Refined Ventilation Duct Collapse — Ceiling Parity, Deco
     clearVdRes &&
       clearVdRes.handled === true &&
       clearVdRes.action === 'clear_duct' &&
-      liveVd.isAftermathCleared === true &&
+      clearVdRes.isClearing === true,
+    'Move Fallen Duct initiates physical ventilation duct clearing animation'
+  )
+  for (let s = 0; s < 65; s += 1) {
+    vdEngine.stepFrame(0.05, { render: false })
+  }
+  assert(
+    liveVd.isAftermathCleared === true &&
       getDynamicCollider(vdEngine._propCollisionIndex, ductColId)?.enabled === false &&
       vdEngine.getNearbyInteractable() === null,
     'Move Fallen Duct disables aftermath-duct collider and clears prompt'

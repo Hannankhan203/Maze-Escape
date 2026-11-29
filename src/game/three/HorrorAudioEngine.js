@@ -28,6 +28,7 @@ import {
   triggerEnvironmentalDisturbanceCue,
   triggerExitVictoryCue,
   triggerGameOverCue,
+  triggerDuctClearingStageCue,
   triggerHazardCue,
   triggerHazardInteractionCue,
   triggerLightFailureCue,
@@ -2611,6 +2612,28 @@ export class HorrorAudioEngine {
       this._emitSubtitle(sub.text, 'hazard', attenuation.distance, sub.priority, {
         maxDistance,
       })
+    }
+  }
+
+  onDuctClearingStage(stage = 'brace', worldPos = null) {
+    if (this.isDisposed || this.isPaused || this._isGameOver || this._hasWon || !stage) {
+      return
+    }
+    const maxDistance = 12
+    const { dest, attenuation } = this._createPositionalDestination(
+      worldPos || this._listenerPos,
+      {
+        maxDistance,
+        ttlMs: 900,
+        targetBus: this.hazardAudioGain || this.effectsGain,
+      }
+    )
+    this._recordCue(`duct_clear_${stage}`, {
+      stage,
+      gain: attenuation.gain,
+    })
+    if (dest) {
+      triggerDuctClearingStageCue(this.ctx, dest, this.noiseBuffer, stage)
     }
   }
 

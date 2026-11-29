@@ -58,6 +58,21 @@ function shortestAngleDiff(targetAngle, currentAngle) {
 }
 
 /**
+ * Maps total animation progress [0, 1] onto visual fallen ventilation duct +
+ * sheared louver debris clearing progress [0, 1] synchronized with the deep
+ * two-handed brace, resistance breakaway slide, footwork reposition, and final
+ * wall-flush drive before atomic completion at `completionProgress` (0.86).
+ */
+export function computeVentilationDuctClearVisualProgress(animProgress) {
+  const p = clamp(animProgress, 0, 1)
+  const braceEnd = VENTILATION_DUCT_ANIM_CONFIG.braceEndProgress
+  const completeP = VENTILATION_DUCT_ANIM_CONFIG.completionProgress
+  if (p <= braceEnd) return 0
+  if (p >= completeP) return 1
+  return clamp((p - braceEnd) / Math.max(0.05, completeP - braceEnd), 0, 1)
+}
+
+/**
  * Controller managing grounded physical player clearing of collapsed
  * `VENTILATION_DUCT_COLLAPSE` trunk and sheared hanger debris:
  * collision-safe stance approach beside the fallen `aftermath-duct` rotated OBB,
@@ -88,6 +103,11 @@ export class FallingVentilationDuctController {
     this._followStepPos = { x: 0, z: 0 }
     this._hasFollowStep = false
     this._approachLocalDir = { lx: -1, lz: 0 }
+    this._stageCueFlags = {
+      brace: false,
+      scrapePrimary: false,
+      scrapeSweep: false,
+    }
 
     this._animatorPayload = {
       mode: VENTILATION_DUCT_ANIM_MODES.NONE,
@@ -467,14 +487,14 @@ export class FallingVentilationDuctController {
       )
       if (!evaluated) continue
 
-      const idealErr = Math.abs(evaluated.distAnchor - 1.13)
+      const idealErr = Math.abs(evaluated.distAnchor - 0.98)
       const isSideLane = (evaluated.lx - fallenLx) * sSign < -extentX * 0.5
       const score =
         100 -
-        idealErr * 18 -
-        evaluated.moveDist * 12 +
-        (isSideLane ? 6 : 0) -
-        (isFallback ? 4 : 0)
+        idealErr * 32 -
+        evaluated.moveDist * 5 +
+        (isSideLane ? 10 : 0) -
+        (isFallback ? 8 : 0)
       if (score > bestScore) {
         bestScore = score
         best = evaluated
@@ -655,14 +675,15 @@ export class FallingVentilationDuctController {
         ? haz.getVentilationDuctPoseAtProgress(haz.ductClearProgress || 0)
         : null
     const fx = livePose ? livePose.lx : sSign * VENTILATION_DUCT_CONSTANTS.fallenLocalX
-    const fz = VENTILATION_DUCT_CONSTANTS.fallenLocalZ
+    const fz = livePose ? livePose.lz : VENTILATION_DUCT_CONSTANTS.fallenLocalZ
 
     const sampleLocal = [
-      { lx: fx, y: 0.28, lz: fz },
-      { lx: fx, y: 0.3, lz: fz - 0.38 },
-      { lx: fx, y: 0.3, lz: fz + 0.38 },
-      { lx: fx - sSign * 0.26, y: 0.22, lz: fz },
-      { lx: fx + sSign * 0.26, y: 0.35, lz: fz },
+      { lx: fx, y: 0.24, lz: fz },
+      { lx: fx, y: 0.24, lz: fz - 0.56 },
+      { lx: fx, y: 0.24, lz: fz + 0.56 },
+      { lx: fx - sSign * 0.26, y: 0.2, lz: fz },
+      { lx: fx + sSign * 0.26, y: 0.28, lz: fz },
+      { lx: sSign * 0.58, y: 0.08, lz: 0.35 },
     ]
 
     let minNdcDist = Infinity
@@ -681,7 +702,19 @@ export class FallingVentilationDuctController {
     }
 
     if (Math.abs(clickX) <= 0.2 && Math.abs(clickY) <= 0.2) {
-      return true
+      let minCenterDist = Infinity
+      for (let i = 0; i < sampleLocal.length; i += 1) {
+        const s = sampleLocal[i]
+        const wx = origin.x + s.lx * cos + s.lz * sin
+        const wz = origin.z - s.lx * sin + s.lz * cos
+        _tmpProjVec.set(wx, s.y, wz).project(camera)
+        if (_tmpProjVec.z < -1 || _tmpProjVec.z > 1) continue
+        const d = Math.hypot(_tmpProjVec.x, _tmpProjVec.y)
+        if (d < minCenterDist) minCenterDist = d
+      }
+      if (minCenterDist <= 0.52) {
+        return true
+      }
     }
 
     return false
@@ -714,6 +747,9 @@ export class FallingVentilationDuctController {
     this._followStepPos.x = approach.x
     this._followStepPos.z = approach.z
     this._hasFollowStep = true
+    this._stageCueFlags.brace = false
+    this._stageCueFlags.scrapePrimary = false
+    this._stageCueFlags.scrapeSweep = false
 
     const sSign =
       Number.isFinite(activeHaz.sideSign) && activeHaz.sideSign !== 0
@@ -782,6 +818,9 @@ export class FallingVentilationDuctController {
     this._clearingCommitted = false
     this._needsApproach = false
     this._hasFollowStep = false
+    this._stageCueFlags.brace = false
+    this._stageCueFlags.scrapePrimary = false
+    this._stageCueFlags.scrapeSweep = false
     this._animatorPayload.mode = VENTILATION_DUCT_ANIM_MODES.NONE
     this._animatorPayload.progress = 0
     this._animatorPayload.phase = 'idle'
@@ -880,7 +919,27 @@ export class FallingVentilationDuctController {
     this._elapsed += dt
     this._progress = clamp(this._elapsed / Math.max(0.1, this._duration), 0, 1)
 
-    const clearVisualProgress = smoothstep01(this._progress)
+    const approachEnd = VENTILATION_DUCT_ANIM_CONFIG.approachEndProgress
+    const braceEnd = VENTILATION_DUCT_ANIM_CONFIG.braceEndProgress
+    const heave1End = VENTILATION_DUCT_ANIM_CONFIG.heave1EndProgress
+    const reposEnd = VENTILATION_DUCT_ANIM_CONFIG.repositionEndProgress
+    const completeP = VENTILATION_DUCT_ANIM_CONFIG.completionProgress
+
+    // Spatial stage audio cues for gloved metal brace contact & floor scraping slides
+    if (!this._stageCueFlags.brace && this._progress >= approachEnd) {
+      this._stageCueFlags.brace = true
+      this.engine?.audioEngine?.onDuctClearingStage?.('brace', anchor)
+    }
+    if (!this._stageCueFlags.scrapePrimary && this._progress >= braceEnd + 0.04) {
+      this._stageCueFlags.scrapePrimary = true
+      this.engine?.audioEngine?.onDuctClearingStage?.('scrape_primary', anchor)
+    }
+    if (!this._stageCueFlags.scrapeSweep && this._progress >= reposEnd + 0.02) {
+      this._stageCueFlags.scrapeSweep = true
+      this.engine?.audioEngine?.onDuctClearingStage?.('scrape_sweep', anchor)
+    }
+
+    const clearVisualProgress = computeVentilationDuctClearVisualProgress(this._progress)
     if (!this._clearingCommitted) {
       const colChanged = haz.setDuctClearProgress?.(
         clearVisualProgress,
@@ -891,11 +950,6 @@ export class FallingVentilationDuctController {
       }
     }
 
-    const approachEnd = VENTILATION_DUCT_ANIM_CONFIG.approachEndProgress
-    const braceEnd = VENTILATION_DUCT_ANIM_CONFIG.braceEndProgress
-    const heave1End = VENTILATION_DUCT_ANIM_CONFIG.heave1EndProgress
-    const reposEnd = VENTILATION_DUCT_ANIM_CONFIG.repositionEndProgress
-    const completeP = VENTILATION_DUCT_ANIM_CONFIG.completionProgress
     const approachT = smoothstep01(this._progress / Math.max(0.05, approachEnd))
     let desiredX = null
     let desiredZ = null
@@ -925,20 +979,20 @@ export class FallingVentilationDuctController {
         let followGain
         if (this._progress < heave1End) {
           followGain = lerp(
-            0.54,
-            0.74,
+            0.62,
+            0.82,
             smoothstep01((this._progress - braceEnd) / Math.max(0.05, heave1End - braceEnd))
           )
         } else if (this._progress < reposEnd) {
           followGain = lerp(
-            0.74,
-            0.9,
+            0.82,
+            0.94,
             smoothstep01((this._progress - heave1End) / Math.max(0.04, reposEnd - heave1End))
           )
         } else {
           followGain = lerp(
-            0.9,
-            0.96,
+            0.94,
+            1.0,
             smoothstep01((this._progress - reposEnd) / Math.max(0.05, completeP - reposEnd))
           )
         }
@@ -1032,6 +1086,9 @@ export class FallingVentilationDuctController {
       this._progress = 0
       this._needsApproach = false
       this._hasFollowStep = false
+      this._stageCueFlags.brace = false
+      this._stageCueFlags.scrapePrimary = false
+      this._stageCueFlags.scrapeSweep = false
       this._animatorPayload.mode = VENTILATION_DUCT_ANIM_MODES.NONE
       this._animatorPayload.progress = 0
       this._animatorPayload.phase = 'idle'

@@ -29,6 +29,8 @@ import {
   updateWaterTankClearVisuals,
   computeSuspendedMachineryClearSlideU,
   updateSuspendedMachineryClearVisuals,
+  computeVentilationDuctClearSlideU,
+  updateVentilationDuctClearVisuals,
   disposeHazardMesh,
   computeRottenFurniturePose,
   ROTTEN_FURNITURE_HANDLING_LIMITS,
@@ -779,10 +781,15 @@ export class HazardAgent {
         spec.hasSideWall !== undefined ? Boolean(spec.hasSideWall) : Boolean(resolved.hasSideWall)
       this.clearedLocalX = Number.isFinite(spec.clearedLocalX)
         ? spec.clearedLocalX
-        : resolved.clearedLocalX
+        : this.sideSign *
+          (this.hasSideWall
+            ? VENTILATION_DUCT_CONSTANTS.clearedLocalX
+            : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalX)
       this.clearedLocalZ = Number.isFinite(spec.clearedLocalZ)
         ? spec.clearedLocalZ
-        : resolved.clearedLocalZ
+        : this.hasSideWall
+          ? VENTILATION_DUCT_CONSTANTS.clearedLocalZ
+          : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalZ
       this.aftermathHalfW = Number.isFinite(spec.aftermathHalfW)
         ? spec.aftermathHalfW
         : resolved.aftermathHalfW
@@ -791,7 +798,8 @@ export class HazardAgent {
         : resolved.aftermathHalfD
       this.aftermathYawOffset = Number.isFinite(spec.aftermathYawOffset)
         ? spec.aftermathYawOffset
-        : resolved.aftermathYawOffset
+        : this.sideSign * VENTILATION_DUCT_CONSTANTS.fallenRy
+      this.ductClearProgress = 0
     }
 
     this.state = HAZARD_STATES.DORMANT
@@ -1690,6 +1698,91 @@ export class HazardAgent {
     return colliderUpdated
   }
 
+  getVentilationDuctPoseAtProgress(clearProgress = this.ductClearProgress) {
+    const sSign =
+      Number.isFinite(this.sideSign) && this.sideSign !== 0 ? Math.sign(this.sideSign) : 1
+    const slideU = computeVentilationDuctClearSlideU(clearProgress)
+    const fallenLx = sSign * VENTILATION_DUCT_CONSTANTS.fallenLocalX
+    const fallenLz = VENTILATION_DUCT_CONSTANTS.fallenLocalZ
+    const fallenRy = Number.isFinite(this.aftermathYawOffset)
+      ? this.aftermathYawOffset
+      : sSign * VENTILATION_DUCT_CONSTANTS.fallenRy
+    const clearedLx = Number.isFinite(this.clearedLocalX)
+      ? this.clearedLocalX
+      : sSign *
+        (this.hasSideWall
+          ? VENTILATION_DUCT_CONSTANTS.clearedLocalX
+          : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalX)
+    const clearedLz = Number.isFinite(this.clearedLocalZ)
+      ? this.clearedLocalZ
+      : this.hasSideWall
+        ? VENTILATION_DUCT_CONSTANTS.clearedLocalZ
+        : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalZ
+    const clearedRy = sSign * VENTILATION_DUCT_CONSTANTS.clearedRy
+
+    const lx = fallenLx + (clearedLx - fallenLx) * slideU
+    const lz = fallenLz + (clearedLz - fallenLz) * slideU
+    const ry = fallenRy + (clearedRy - fallenRy) * slideU
+
+    const baseX = this.cellWorldPos ? this.cellWorldPos.x : this.worldPos?.x || 0
+    const baseZ = this.cellWorldPos ? this.cellWorldPos.z : this.worldPos?.z || 0
+    const baseYaw = Number.isFinite(this.ductYaw) ? this.ductYaw : 0
+    const cosYaw = Math.cos(baseYaw)
+    const sinYaw = Math.sin(baseYaw)
+
+    return {
+      lx,
+      lz,
+      ry,
+      slideU,
+      cx: baseX + lx * cosYaw + lz * sinYaw,
+      cz: baseZ - lx * sinYaw + lz * cosYaw,
+      yaw: baseYaw + ry,
+      halfW: this.aftermathHalfW ?? VENTILATION_DUCT_CONSTANTS.aftermathHalfW,
+      halfD: this.aftermathHalfD ?? VENTILATION_DUCT_CONSTANTS.aftermathHalfD,
+    }
+  }
+
+  setDuctClearProgress(progress, approachLocalDir = null) {
+    if (this.type !== HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE || this.isDisposed) {
+      return false
+    }
+    const p = Math.max(0, Math.min(1, Number(progress) || 0))
+    this.ductClearProgress = p
+
+    let colliderUpdated = false
+    const entry = this._colliderEntries?.[0]
+    if (entry && entry.id === `${this.id}:aftermath-duct`) {
+      const pose = this.getVentilationDuctPoseAtProgress(
+        this.isAftermathCleared ? 1 : p
+      )
+      if (
+        Math.hypot(entry.cx - pose.cx, entry.cz - pose.cz) > 1e-4 ||
+        Math.abs(entry.yaw - pose.yaw) > 1e-4
+      ) {
+        entry.cx = pose.cx
+        entry.cz = pose.cz
+        entry.yaw = pose.yaw
+        this._colliderVersion += 1
+        colliderUpdated = true
+      }
+    }
+
+    if (this.mesh?.userData) {
+      this.mesh.userData.ductClearProgress = p
+      if (approachLocalDir) {
+        this.mesh.userData.ductApproachDir = approachLocalDir
+      }
+      updateVentilationDuctClearVisuals(
+        this.mesh,
+        this.mesh.userData.isAftermathCleared ? 1 : p,
+        approachLocalDir
+      )
+    }
+
+    return colliderUpdated
+  }
+
   setPlacedPipesPose(worldPos, yaw = 0) {
     if (this.isDisposed || this.type !== HAZARD_TYPES.FALLING_PIPES_FIXTURES || !worldPos) {
       return
@@ -2422,20 +2515,47 @@ export class HazardAgent {
     if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
       return {
         range: 2.25,
-        canInteract: (agent) =>
-          (agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed) &&
-          !agent.isAftermathCleared,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed
+          if (!collapsed || agent.isAftermathCleared) {
+            return false
+          }
+          const engine = ctx?.engine || agent.engine || null
+          if (engine?.ventilationDuctController) {
+            return engine.ventilationDuctController.canStartClear(agent, {
+              playerWorldPos: ctx?.playerWorldPos || null,
+              propColliders: ctx?.propColliders || null,
+            })
+          }
+          return true
+        },
         getPrompt: () => ({
           action: 'clear_duct',
           label: 'Move Fallen Duct',
           shortLabel: 'Move',
         }),
-        onInteract: () => ({
-          handled: true,
-          action: 'clear_duct',
-          clearAftermath: true,
-          emitSoundRange: 4.5,
-        }),
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null
+          if (!ctx?.instant && engine?.ventilationDuctController) {
+            const startRes = engine.ventilationDuctController.tryStartClear(agent)
+            if (startRes?.handled) {
+              return startRes
+            }
+            return {
+              handled: false,
+              action: null,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            }
+          }
+          return {
+            handled: true,
+            action: 'clear_duct',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          }
+        },
       }
     }
     return null
@@ -2854,24 +2974,21 @@ export class HazardAgent {
       ]
     }
     if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
-      const sSign = this.sideSign || 1
-      const isCleared = Boolean(this.isAftermathCleared)
+      const pose = this.getVentilationDuctPoseAtProgress(
+        this.isAftermathCleared ? 1 : this.ductClearProgress || 0
+      )
       return [
         {
           id: `${this.id}:aftermath-duct`,
           phase: 'aftermath',
           activateProgress: VENTILATION_DUCT_CONSTANTS.impactProgress,
           kind: 'obb',
-          localX: isCleared
-            ? this.clearedLocalX
-            : sSign * VENTILATION_DUCT_CONSTANTS.fallenLocalX,
-          localZ: isCleared ? this.clearedLocalZ : VENTILATION_DUCT_CONSTANTS.fallenLocalZ,
-          halfW: this.aftermathHalfW ?? VENTILATION_DUCT_CONSTANTS.aftermathHalfW,
-          halfD: this.aftermathHalfD ?? VENTILATION_DUCT_CONSTANTS.aftermathHalfD,
+          localX: pose.lx,
+          localZ: pose.lz,
+          halfW: pose.halfW,
+          halfD: pose.halfD,
           baseYaw: this.ductYaw,
-          yawOffset: Number.isFinite(this.aftermathYawOffset)
-            ? this.aftermathYawOffset
-            : sSign * VENTILATION_DUCT_CONSTANTS.fallenRy,
+          yawOffset: pose.ry,
         },
       ]
     }
@@ -3042,6 +3159,8 @@ export class HazardAgent {
       this.waterTankClearProgress = 1
     } else if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
       this.machineryClearProgress = 1
+    } else if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
+      this.ductClearProgress = 1
     }
     if (this.mesh?.userData) {
       this.mesh.userData.isAftermathCleared = true
@@ -3051,6 +3170,8 @@ export class HazardAgent {
         this.mesh.userData.waterTankClearProgress = 1
       } else if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
         this.mesh.userData.machineryClearProgress = 1
+      } else if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
+        this.mesh.userData.ductClearProgress = 1
       }
       updateHazardVisualState(this.mesh, this.state, 1)
     }
@@ -3092,11 +3213,24 @@ export class HazardAgent {
         return this.fallenMachineryWorldPos
       }
     }
-    if (
-      this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE &&
-      this.fallenDuctWorldPos
-    ) {
-      return this.fallenDuctWorldPos
+    if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
+      if (this.ductClearProgress > 0 && !this.isAftermathCleared) {
+        const pose = this.getVentilationDuctPoseAtProgress(this.ductClearProgress)
+        if (!this._liveDuctAnchor) {
+          this._liveDuctAnchor = {
+            x: pose.cx,
+            y: VENTILATION_DUCT_CONSTANTS.fallenY,
+            z: pose.cz,
+          }
+        } else {
+          this._liveDuctAnchor.x = pose.cx
+          this._liveDuctAnchor.z = pose.cz
+        }
+        return this._liveDuctAnchor
+      }
+      if (this.fallenDuctWorldPos) {
+        return this.fallenDuctWorldPos
+      }
     }
     if (this.dangerWorldPos) return this.dangerWorldPos
     if (this.worldPos) return this.worldPos
@@ -3956,6 +4090,14 @@ export class HazardAgent {
       if (this.mesh?.userData) {
         this.mesh.userData.machineryClearProgress = 0
         this.mesh.userData.machineryApproachDir = null
+      }
+      this._rebuildColliderEntries()
+    }
+    if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
+      this.ductClearProgress = 0
+      if (this.mesh?.userData) {
+        this.mesh.userData.ductClearProgress = 0
+        this.mesh.userData.ductApproachDir = null
       }
       this._rebuildColliderEntries()
     }

@@ -828,6 +828,18 @@ export class PlayerAnimator {
     this._smEffort = 0
     this._smGazeDown = 0
     this._smRelease = 0
+    this._ductMode = VENTILATION_DUCT_ANIM_MODES.NONE
+    this._ductProgress = 0
+    this._ductBlend = 0
+    this._ductCrouch = 0
+    this._ductReach = 0
+    this._ductGrip = 0
+    this._ductHeave = 0
+    this._ductShiftTurn = 0
+    this._ductSweepWave = 0
+    this._ductEffort = 0
+    this._ductGazeDown = 0
+    this._ductRelease = 0
     this._applyNeutralPose()
   }
 
@@ -2182,6 +2194,157 @@ export class PlayerAnimator {
     const smRelease = this._smRelease
     const smArmWeight = clamp(Math.max(smReach, smBlend * 0.92), 0, 1)
 
+    // --- Fallen Ventilation Duct 6-Stage Physical Push, Resistance, Reposition & Sweep Kinematics ---
+    const ductInput = motion?.ventilationDuct || null
+    const nextDuctMode =
+      ductInput && typeof ductInput.mode === 'string'
+        ? ductInput.mode
+        : VENTILATION_DUCT_ANIM_MODES.NONE
+    const nextDuctProgress = Number.isFinite(ductInput?.progress)
+      ? clamp(ductInput.progress, 0, 1)
+      : 0
+    const ductTurnSign =
+      Number.isFinite(ductInput?.turnSign) && ductInput.turnSign !== 0
+        ? Math.sign(ductInput.turnSign)
+        : 1
+
+    let targetDuctBlend = 0
+    let targetDuctCrouch = 0
+    let targetDuctReach = 0
+    let targetDuctGrip = 0
+    let targetDuctHeave = 0
+    let targetDuctShiftTurn = 0
+    let targetDuctSweepWave = 0
+    let targetDuctEffort = 0
+    let targetDuctGazeDown = 0
+    let targetDuctRelease = 0
+
+    if (nextDuctMode === VENTILATION_DUCT_ANIM_MODES.CLEAR) {
+      targetDuctBlend = 1
+      const p = nextDuctProgress
+      if (p < 0.14) {
+        // Stage 1: Approach safe stance & begin hip hinge toward low sheet-metal duct trunk
+        const u = smoothstep01(p / 0.14)
+        targetDuctCrouch = 0.28 * u
+        targetDuctReach = 0.36 * u
+        targetDuctGazeDown = 0.44 * u
+        targetDuctEffort = 0.16 * u
+      } else if (p < 0.26) {
+        // Stage 2: Deep knee-bend brace, forward lean, and wide two-handed palm/flange contact
+        const u = smoothstep01((p - 0.14) / 0.12)
+        targetDuctCrouch = lerp(0.28, 0.9, u)
+        targetDuctReach = lerp(0.36, 0.98, u)
+        targetDuctGrip = smoothstep01((u - 0.18) / 0.82)
+        targetDuctGazeDown = lerp(0.44, 0.8, u)
+        targetDuctEffort = lerp(0.16, 0.66, u)
+      } else if (p < 0.52) {
+        // Stage 3: Initial push with static-friction resistance before breakaway slide
+        const u = clamp((p - 0.26) / 0.26, 0, 1)
+        const pushBell = Math.sin(u * Math.PI)
+        const postBreak = clamp((u - 0.14) / 0.86, 0, 1)
+        const driveSmooth = smoothstep01(postBreak)
+        const earlyStrain = smoothstep01(Math.min(1, u / 0.18))
+        targetDuctCrouch = lerp(0.9, 0.8, pushBell * postBreak)
+        targetDuctReach = lerp(0.98, 1.0, pushBell)
+        targetDuctGrip = 1
+        targetDuctHeave =
+          driveSmooth * 0.92 + pushBell * 0.12 + 0.07 * earlyStrain * (1 - postBreak)
+        targetDuctShiftTurn = 0.26 * ductTurnSign * pushBell
+        targetDuctGazeDown = lerp(0.8, 0.66, pushBell)
+        targetDuctEffort = lerp(0.82, 1.0, Math.max(earlyStrain, pushBell))
+      } else if (p < 0.64) {
+        // Stage 4: Grounded footwork reposition & standing-seam flange re-grip
+        const u = smoothstep01((p - 0.52) / 0.12)
+        targetDuctCrouch = lerp(0.9, 0.96, Math.sin(u * Math.PI))
+        targetDuctReach = lerp(0.96, 0.84, Math.sin(u * Math.PI))
+        targetDuctGrip = lerp(1, 0.56, Math.sin(u * Math.PI))
+        targetDuctHeave = lerp(0.28, 0.18, u)
+        targetDuctShiftTurn = lerp(0.1, -0.18, u) * ductTurnSign
+        targetDuctGazeDown = 0.84
+        targetDuctEffort = lerp(0.56, 0.44, u)
+      } else if (p < 0.86) {
+        // Stage 5: Sustained wall-flush push (0.64..0.76) + sheared louver/shard sweep (0.76..0.86)
+        const u = clamp((p - 0.64) / 0.22, 0, 1)
+        const sweepSplit = 0.12 / 0.22
+        if (u < sweepSplit) {
+          const t = smoothstep01(u / sweepSplit)
+          const pushBell = Math.sin(t * Math.PI)
+          targetDuctCrouch = lerp(0.92, 0.84, pushBell)
+          targetDuctReach = lerp(0.98, 1.0, pushBell)
+          targetDuctGrip = 0.98
+          targetDuctHeave = lerp(0.32, 1.0, pushBell)
+          targetDuctShiftTurn = lerp(-0.16, 0.28, t) * ductTurnSign
+          targetDuctGazeDown = 0.78
+          targetDuctEffort = 0.98
+        } else {
+          const t = clamp((u - sweepSplit) / (1 - sweepSplit), 0, 1)
+          targetDuctCrouch = lerp(0.88, 0.95, Math.sin(t * Math.PI * 0.75))
+          targetDuctReach = lerp(0.92, 0.98, Math.sin(t * Math.PI * 0.85))
+          targetDuctGrip = 0.28 * (1 - t)
+          targetDuctHeave = 0.15 * (1 - t)
+          targetDuctSweepWave = Math.sin(t * Math.PI * 2)
+          targetDuctShiftTurn =
+            (0.28 * targetDuctSweepWave + 0.12 * (1 - t)) * ductTurnSign
+          targetDuctGazeDown = 0.9
+          targetDuctEffort = 0.78 * (1 - 0.28 * t)
+        }
+      } else {
+        // Stage 6: Gradual force reduction, release sheet-metal contact & rise back to standing
+        const u = smoothstep01((p - 0.86) / 0.14)
+        targetDuctBlend = lerp(1, 0.04, u)
+        targetDuctCrouch = lerp(0.88, 0, u)
+        targetDuctReach = lerp(0.82, 0, u)
+        targetDuctGrip = 0
+        targetDuctHeave = 0
+        targetDuctShiftTurn = lerp(0.1 * ductTurnSign, 0, u)
+        targetDuctSweepWave = 0
+        targetDuctRelease = Math.sin(clamp(u * 1.4, 0, 1) * Math.PI)
+        targetDuctGazeDown = lerp(0.86, 0, u)
+        targetDuctEffort = lerp(0.45, 0, u)
+      }
+    }
+
+    const ductRate = nextDuctMode === VENTILATION_DUCT_ANIM_MODES.NONE ? 13 : 16
+    const ductAlpha = dt > 0 ? 1 - Math.exp(-ductRate * dt) : 1
+    const ductWaveAlpha = dt > 0 ? 1 - Math.exp(-24 * dt) : 1
+    this._ductMode = nextDuctMode
+    this._ductProgress = nextDuctProgress
+    this._ductBlend += (targetDuctBlend - this._ductBlend) * ductAlpha
+    this._ductCrouch += (targetDuctCrouch - this._ductCrouch) * ductAlpha
+    this._ductReach += (targetDuctReach - this._ductReach) * ductAlpha
+    this._ductGrip += (targetDuctGrip - this._ductGrip) * ductAlpha
+    this._ductHeave += (targetDuctHeave - this._ductHeave) * ductAlpha
+    this._ductShiftTurn += (targetDuctShiftTurn - this._ductShiftTurn) * ductWaveAlpha
+    this._ductSweepWave += (targetDuctSweepWave - this._ductSweepWave) * ductWaveAlpha
+    this._ductEffort += (targetDuctEffort - this._ductEffort) * ductAlpha
+    this._ductGazeDown += (targetDuctGazeDown - this._ductGazeDown) * ductAlpha
+    this._ductRelease += (targetDuctRelease - this._ductRelease) * ductAlpha
+
+    if (nextDuctMode === VENTILATION_DUCT_ANIM_MODES.NONE && this._ductBlend < 0.002) {
+      this._ductBlend = 0
+      this._ductCrouch = 0
+      this._ductReach = 0
+      this._ductGrip = 0
+      this._ductHeave = 0
+      this._ductShiftTurn = 0
+      this._ductSweepWave = 0
+      this._ductEffort = 0
+      this._ductGazeDown = 0
+      this._ductRelease = 0
+    }
+
+    const ductBlend = this._ductBlend
+    const ductCrouch = this._ductCrouch
+    const ductReach = this._ductReach
+    const ductGrip = this._ductGrip
+    const ductHeave = this._ductHeave
+    const ductShiftTurn = this._ductShiftTurn
+    const ductSweepWave = this._ductSweepWave
+    const ductEffort = this._ductEffort
+    const ductGazeDown = this._ductGazeDown
+    const ductRelease = this._ductRelease
+    const ductArmWeight = clamp(Math.max(ductReach, ductBlend * 0.92), 0, 1)
+
     const loco = clamp(this.walkWeight + this.sprintWeight, 0, 1)
     const sprintRatio = loco > 1e-5 ? this.sprintWeight / loco : 0
     const idleWeight = 1 - loco
@@ -2707,6 +2870,34 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, smAnkleR, stanceW)
     }
 
+    // --- Fallen Ventilation Duct Low Wide-Span Brace & Leg Drive ---
+    if (ductBlend > 1e-4) {
+      const stanceW = clamp(Math.max(ductCrouch * 1.15, ductBlend * 0.88), 0, 1)
+      const ductHipL = 1.18 * ductCrouch + 0.16 * ductHeave + 0.11 * ductShiftTurn
+      const ductHipR = 0.96 * ductCrouch - 0.11 * ductHeave - 0.11 * ductShiftTurn
+      const ductKneeL = -1.7 * ductCrouch - 0.09 * ductHeave
+      const ductKneeR = -1.5 * ductCrouch + 0.06 * ductHeave
+      const ductPelvisPitch = -0.32 * ductCrouch - 0.11 * ductHeave - 0.04 * ductEffort
+      const ductWeightShiftX = 0.072 * ductShiftTurn + 0.026 * ductSweepWave
+
+      effPelvisX = lerp(effPelvisX, ductPelvisPitch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.25 * ductShiftTurn, stanceW)
+      effPelvisZ = lerp(effPelvisZ, -0.026 * ductCrouch + 0.052 * ductShiftTurn, stanceW)
+      effPelvisShiftX = lerp(effPelvisShiftX, ductWeightShiftX, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, -0.13 * ductCrouch - 0.07 * ductHeave, stanceW)
+
+      effLeftHipX = lerp(effLeftHipX, ductHipL, stanceW)
+      effRightHipX = lerp(effRightHipX, ductHipR, stanceW)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, ductKneeL, stanceW), -1.78, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, ductKneeR, stanceW), -1.78, 0)
+
+      // Analytical flat-sole ankle dorsiflexion keeps both boots firmly planted on concrete
+      const ductAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.6, 0.84)
+      const ductAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.6, 0.84)
+      effLeftAnkleX = lerp(effLeftAnkleX, ductAnkleL, stanceW)
+      effRightAnkleX = lerp(effRightAnkleX, ductAnkleR, stanceW)
+    }
+
     // --- Grounding & Pelvis Height ---
     const leftBootMinY = computeBootMinRelY(
       effPelvisX,
@@ -2740,7 +2931,8 @@ export class PlayerAnimator {
           fgBlend,
           wcBlend,
           wtBlend,
-          smBlend
+          smBlend,
+          ductBlend
         ))
 
     if (pelvis) {
@@ -2762,7 +2954,9 @@ export class PlayerAnimator {
       ewCrouch,
       fgCrouch,
       wcCrouch,
-      wtCrouch
+      wtCrouch,
+      smCrouch,
+      ductCrouch
     )
     const hipTurnout = lerp(0.036, 0.02, sprintRatio) + 0.055 * activeCrouch
     const ankleTurnout = lerp(0.038, 0.022, sprintRatio) + 0.04 * activeCrouch
@@ -3186,6 +3380,52 @@ export class PlayerAnimator {
       lerp(0, -0.24, smReach) - 0.1 * smHeave - 0.08 * smGrip + 0.14 * smRelease
     const smRightWristZ = -0.32 - 0.1 * smGrip
 
+    // --- Fallen Ventilation Duct Wide Two-Handed Sheet-Metal Flange Push Arm Targets ---
+    const ductFpLiftPitch = isFirstPersonView ? 0.24 * ductBlend : 0
+    const ductLeftShoulderX =
+      lerp(0.38, 1.08, ductReach) +
+      0.12 * ductHeave +
+      0.06 * ductEffort +
+      0.14 * Math.max(0, ductSweepWave) -
+      0.16 * ductRelease +
+      ductFpLiftPitch
+    const ductLeftShoulderYaw =
+      lerp(0.06, 0.14, ductReach) + 0.14 * ductShiftTurn + 0.18 * ductSweepWave
+    const ductLeftShoulderAbduct =
+      lerp(0.12, 0.24, ductReach) - 0.06 * ductGrip + 0.06 * ductRelease
+    const ductLeftElbowX =
+      lerp(0.26, 0.42, ductReach) -
+      0.26 * ductHeave +
+      0.06 * ductGrip -
+      0.14 * ductRelease +
+      (isFirstPersonView ? 0.22 * ductBlend : 0)
+    const ductLeftElbowYaw = 0.18 + 0.06 * ductGrip
+    const ductLeftWristX =
+      lerp(0, -0.28, ductReach) - 0.12 * ductHeave - 0.08 * ductGrip + 0.14 * ductRelease
+    const ductLeftWristZ = 0.32 + 0.08 * ductGrip
+
+    const ductRightShoulderX =
+      lerp(0.36, 1.04, ductReach) +
+      0.12 * ductHeave +
+      0.06 * ductEffort +
+      0.14 * Math.max(0, -ductSweepWave) -
+      0.16 * ductRelease +
+      ductFpLiftPitch
+    const ductRightShoulderYaw =
+      lerp(0.06, 0.13, ductReach) - 0.14 * ductShiftTurn - 0.18 * ductSweepWave
+    const ductRightShoulderAbduct =
+      lerp(0.12, 0.22, ductReach) - 0.06 * ductGrip + 0.06 * ductRelease
+    const ductRightElbowX =
+      lerp(0.24, 0.38, ductReach) -
+      0.24 * ductHeave +
+      0.06 * ductGrip -
+      0.14 * ductRelease +
+      (isFirstPersonView ? 0.2 * ductBlend : 0)
+    const ductRightElbowYaw = 0.16 + 0.06 * ductGrip
+    const ductRightWristX =
+      lerp(0, -0.26, ductReach) - 0.12 * ductHeave - 0.08 * ductGrip + 0.14 * ductRelease
+    const ductRightWristZ = -0.32 - 0.08 * ductGrip
+
     const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
       ? restPose.leftShoulderY
       : 0.36
@@ -3200,7 +3440,8 @@ export class PlayerAnimator {
         0.06 * fgBlend +
         0.06 * wcBlend +
         0.07 * wtBlend +
-        0.08 * smBlend
+        0.08 * smBlend +
+        0.08 * ductBlend
       : 0
     const fpArmForwardZ = isFirstPersonView
       ? -0.1 * fBlend -
@@ -3210,7 +3451,8 @@ export class PlayerAnimator {
         0.16 * fgBlend -
         0.15 * wcBlend -
         0.14 * wtBlend -
-        0.16 * smBlend
+        0.16 * smBlend -
+        0.16 * ductBlend
       : 0
 
     if (leftShoulder) {
@@ -3273,9 +3515,13 @@ export class PlayerAnimator {
       const wtLY = lerp(wcLY, -wtLeftShoulderYaw, wtArmWeight) || 0
       const wtLZ = lerp(wcLZ, -wtLeftShoulderAbduct, wtArmWeight) || 0
 
-      leftShoulder.rotation.x = lerp(wtLX, smLeftShoulderX, smArmWeight) || 0
-      leftShoulder.rotation.y = lerp(wtLY, -smLeftShoulderYaw, smArmWeight) || 0
-      leftShoulder.rotation.z = lerp(wtLZ, -smLeftShoulderAbduct, smArmWeight) || 0
+      const smLX = lerp(wtLX, smLeftShoulderX, smArmWeight) || 0
+      const smLY = lerp(wtLY, -smLeftShoulderYaw, smArmWeight) || 0
+      const smLZ = lerp(wtLZ, -smLeftShoulderAbduct, smArmWeight) || 0
+
+      leftShoulder.rotation.x = lerp(smLX, ductLeftShoulderX, ductArmWeight) || 0
+      leftShoulder.rotation.y = lerp(smLY, -ductLeftShoulderYaw, ductArmWeight) || 0
+      leftShoulder.rotation.z = lerp(smLZ, -ductLeftShoulderAbduct, ductArmWeight) || 0
     }
     if (leftElbow) {
       const leftIdleElbow = cfg.idleElbowBend + 0.024 + idleBreathChest * 0.017
@@ -3301,8 +3547,10 @@ export class PlayerAnimator {
       const wcLElbowY = lerp(fgLElbowY, -wcLeftElbowYaw, wcArmWeight) || 0
       const wtLElbowX = lerp(wcLElbowX, wtLeftElbowX, wtArmWeight) || 0
       const wtLElbowY = lerp(wcLElbowY, -wtLeftElbowYaw, wtArmWeight) || 0
-      leftElbow.rotation.x = lerp(wtLElbowX, smLeftElbowX, smArmWeight) || 0
-      leftElbow.rotation.y = lerp(wtLElbowY, -smLeftElbowYaw, smArmWeight) || 0
+      const smLElbowX = lerp(wtLElbowX, smLeftElbowX, smArmWeight) || 0
+      const smLElbowY = lerp(wtLElbowY, -smLeftElbowYaw, smArmWeight) || 0
+      leftElbow.rotation.x = lerp(smLElbowX, ductLeftElbowX, ductArmWeight) || 0
+      leftElbow.rotation.y = lerp(smLElbowY, -ductLeftElbowYaw, ductArmWeight) || 0
     }
     if (leftWrist) {
       const leftIdleWrist = -0.044 + idleBreathChest * 0.015
@@ -3339,9 +3587,12 @@ export class PlayerAnimator {
       const wtLWristX = lerp(wcLWristX, wtLeftWristX, wtArmWeight) || 0
       const wtLWristY = lerp(wcLWristY, -0.08 * wtGrip, wtArmWeight) || 0
       const wtLWristZ = lerp(wcLWristZ, wtLeftWristZ, wtArmWeight) || 0
-      leftWrist.rotation.x = lerp(wtLWristX, smLeftWristX, smArmWeight) || 0
-      leftWrist.rotation.y = lerp(wtLWristY, -0.1 * smGrip, smArmWeight) || 0
-      leftWrist.rotation.z = lerp(wtLWristZ, smLeftWristZ, smArmWeight) || 0
+      const smLWristX = lerp(wtLWristX, smLeftWristX, smArmWeight) || 0
+      const smLWristY = lerp(wtLWristY, -0.1 * smGrip, smArmWeight) || 0
+      const smLWristZ = lerp(wtLWristZ, smLeftWristZ, smArmWeight) || 0
+      leftWrist.rotation.x = lerp(smLWristX, ductLeftWristX, ductArmWeight) || 0
+      leftWrist.rotation.y = lerp(smLWristY, -0.1 * ductGrip, ductArmWeight) || 0
+      leftWrist.rotation.z = lerp(smLWristZ, ductLeftWristZ, ductArmWeight) || 0
     }
 
     if (rightShoulder) {
@@ -3404,9 +3655,13 @@ export class PlayerAnimator {
       const wtRY = lerp(wcRY, wtRightShoulderYaw, wtArmWeight) || 0
       const wtRZ = lerp(wcRZ, wtRightShoulderAbduct, wtArmWeight) || 0
 
-      rightShoulder.rotation.x = lerp(wtRX, smRightShoulderX, smArmWeight) || 0
-      rightShoulder.rotation.y = lerp(wtRY, smRightShoulderYaw, smArmWeight) || 0
-      rightShoulder.rotation.z = lerp(wtRZ, smRightShoulderAbduct, smArmWeight) || 0
+      const smRX = lerp(wtRX, smRightShoulderX, smArmWeight) || 0
+      const smRY = lerp(wtRY, smRightShoulderYaw, smArmWeight) || 0
+      const smRZ = lerp(wtRZ, smRightShoulderAbduct, smArmWeight) || 0
+
+      rightShoulder.rotation.x = lerp(smRX, ductRightShoulderX, ductArmWeight) || 0
+      rightShoulder.rotation.y = lerp(smRY, ductRightShoulderYaw, ductArmWeight) || 0
+      rightShoulder.rotation.z = lerp(smRZ, ductRightShoulderAbduct, ductArmWeight) || 0
     }
     if (rightElbow) {
       const rightIdleElbow = cfg.idleElbowBend - 0.016 - idleBreathChest * 0.013
@@ -3432,8 +3687,10 @@ export class PlayerAnimator {
       const wcRElbowY = lerp(fgRElbowY, wcRightElbowYaw, wcArmWeight) || 0
       const wtRElbowX = lerp(wcRElbowX, wtRightElbowX, wtArmWeight) || 0
       const wtRElbowY = lerp(wcRElbowY, wtRightElbowYaw, wtArmWeight) || 0
-      rightElbow.rotation.x = lerp(wtRElbowX, smRightElbowX, smArmWeight) || 0
-      rightElbow.rotation.y = lerp(wtRElbowY, smRightElbowYaw, smArmWeight) || 0
+      const smRElbowX = lerp(wtRElbowX, smRightElbowX, smArmWeight) || 0
+      const smRElbowY = lerp(wtRElbowY, smRightElbowYaw, smArmWeight) || 0
+      rightElbow.rotation.x = lerp(smRElbowX, ductRightElbowX, ductArmWeight) || 0
+      rightElbow.rotation.y = lerp(smRElbowY, ductRightElbowYaw, ductArmWeight) || 0
     }
     if (rightWrist) {
       const rightIdleWrist = -0.036 - idleBreathChest * 0.013
@@ -3470,9 +3727,12 @@ export class PlayerAnimator {
       const wtRWristX = lerp(wcRWristX, wtRightWristX, wtArmWeight) || 0
       const wtRWristY = lerp(wcRWristY, 0.08 * wtGrip, wtArmWeight) || 0
       const wtRWristZ = lerp(wcRWristZ, wtRightWristZ, wtArmWeight) || 0
-      rightWrist.rotation.x = lerp(wtRWristX, smRightWristX, smArmWeight) || 0
-      rightWrist.rotation.y = lerp(wtRWristY, 0.1 * smGrip, smArmWeight) || 0
-      rightWrist.rotation.z = lerp(wtRWristZ, smRightWristZ, smArmWeight) || 0
+      const smRWristX = lerp(wtRWristX, smRightWristX, smArmWeight) || 0
+      const smRWristY = lerp(wtRWristY, 0.1 * smGrip, smArmWeight) || 0
+      const smRWristZ = lerp(wtRWristZ, smRightWristZ, smArmWeight) || 0
+      rightWrist.rotation.x = lerp(smRWristX, ductRightWristX, ductArmWeight) || 0
+      rightWrist.rotation.y = lerp(smRWristY, 0.1 * ductGrip, ductArmWeight) || 0
+      rightWrist.rotation.z = lerp(smRWristZ, ductRightWristZ, ductArmWeight) || 0
     }
 
     // --- Spine / Upper Body & Head Stabilization (with Heavy-Load Counterbalance & Target Gaze) ---
@@ -3590,6 +3850,21 @@ export class PlayerAnimator {
         smBlend
       )
     }
+    if (ductBlend > 1e-4) {
+      // Coordinated low forward torso lean & asymmetric shoulder twist driving long sheet-metal trunk
+      const ductSpineLean = -0.54 * ductCrouch - 0.18 * ductHeave - 0.05 * ductEffort
+      effSpineLean = lerp(effSpineLean, ductSpineLean, ductBlend)
+      effSpineTwist = lerp(
+        effSpineTwist,
+        0.52 * ductShiftTurn + 0.16 * ductSweepWave,
+        ductBlend
+      )
+      effSpineRoll = lerp(
+        effSpineRoll,
+        0.064 * ductShiftTurn + 0.03 * ductSweepWave,
+        ductBlend
+      )
+    }
 
     if (spine) {
       if (spine.position) {
@@ -3623,7 +3898,8 @@ export class PlayerAnimator {
       fgGazeDown,
       wcGazeDown,
       wtGazeDown,
-      smGazeDown
+      smGazeDown,
+      ductGazeDown
     )
     const activeBlend = Math.max(
       rBlend,
@@ -3634,7 +3910,8 @@ export class PlayerAnimator {
       fgBlend,
       wcBlend,
       wtBlend,
-      smBlend
+      smBlend,
+      ductBlend
     )
     const gazeDownNeck = -0.18 * activeGazeDown
     const gazeDownHead = -0.26 * activeGazeDown

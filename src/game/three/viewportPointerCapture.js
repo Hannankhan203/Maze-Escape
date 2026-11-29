@@ -387,6 +387,17 @@ export function createViewportPointerController({
         dispatchPrimaryAction(clickNdc)
         return
       }
+      const ventilationDuctCtrl = engine?.getVentilationDuctController?.()
+      if (
+        ventilationDuctCtrl &&
+        !ventilationDuctCtrl.isActive?.() &&
+        ventilationDuctCtrl.canQuickStart?.(clickNdc)
+      ) {
+        clearDragState({ releaseCapture: true })
+        handledPrimaryOnDown = true
+        dispatchPrimaryAction(clickNdc)
+        return
+      }
     }
 
     handledPrimaryOnDown = false

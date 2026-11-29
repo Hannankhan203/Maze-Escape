@@ -2220,11 +2220,45 @@ export function triggerHazardInteractionCue(
     return
   }
 
+  if (action === 'clear_duct') {
+    // Hollow galvanized sheet-metal trunk settle thud + resonant flange ring + final scrape
+    playToneBurst(ctx, dest, {
+      type: 'triangle',
+      freqStart: 164,
+      freqEnd: 62,
+      duration: 0.25,
+      attack: 0.006,
+      gain: 0.24,
+      filterType: 'lowpass',
+      filterFreq: 520,
+    })
+    playToneBurst(ctx, dest, {
+      type: 'sine',
+      freqStart: 312,
+      freqEnd: 248,
+      duration: 0.18,
+      attack: 0.008,
+      gain: 0.11,
+      filterType: 'bandpass',
+      filterFreq: 340,
+      filterQ: 4.5,
+    })
+    playNoiseBurst(ctx, dest, noiseBuffer, {
+      duration: 0.22,
+      attack: 0.008,
+      gain: 0.2,
+      filterType: 'bandpass',
+      filterFreq: 1680,
+      filterFreqEnd: 620,
+      filterQ: 2.3,
+    })
+    return
+  }
+
   if (
     action === 'clear_pipe' ||
     action === 'clear_tank' ||
-    action === 'clear_machinery' ||
-    action === 'clear_duct'
+    action === 'clear_machinery'
   ) {
     // Heavy metallic drag + grounded settle thud
     playToneBurst(ctx, dest, {
@@ -2268,6 +2302,78 @@ export function triggerHazardInteractionCue(
     filterFreq: 960,
     filterFreqEnd: 380,
     filterQ: 1.5,
+  })
+}
+
+export function triggerDuctClearingStageCue(ctx, dest, noiseBuffer, stage = 'brace') {
+  if (!ctx || !dest) return
+  if (stage === 'brace') {
+    // Two-handed gloved contact + hollow sheet-metal thump
+    playToneBurst(ctx, dest, {
+      type: 'triangle',
+      freqStart: 215,
+      freqEnd: 118,
+      duration: 0.14,
+      attack: 0.004,
+      gain: 0.16,
+      filterType: 'lowpass',
+      filterFreq: 620,
+    })
+    playNoiseBurst(ctx, dest, noiseBuffer, {
+      duration: 0.11,
+      attack: 0.005,
+      gain: 0.11,
+      filterType: 'bandpass',
+      filterFreq: 1150,
+      filterFreqEnd: 720,
+      filterQ: 2.0,
+    })
+    return
+  }
+  if (stage === 'scrape_primary') {
+    // Initial static-friction resistance flex + galvanized floor scrape
+    playToneBurst(ctx, dest, {
+      type: 'sawtooth',
+      freqStart: 132,
+      freqEnd: 92,
+      duration: 0.34,
+      attack: 0.04,
+      gain: 0.14,
+      filterType: 'bandpass',
+      filterFreq: 380,
+      filterQ: 3.4,
+    })
+    playNoiseBurst(ctx, dest, noiseBuffer, {
+      duration: 0.38,
+      attack: 0.04,
+      gain: 0.16,
+      filterType: 'bandpass',
+      filterFreq: 1850,
+      filterFreqEnd: 920,
+      filterQ: 2.6,
+    })
+    return
+  }
+  // 'scrape_sweep': Sustained wall-flush slide & loose shard sweep
+  playToneBurst(ctx, dest, {
+    type: 'sawtooth',
+    freqStart: 118,
+    freqEnd: 78,
+    duration: 0.3,
+    attack: 0.02,
+    gain: 0.15,
+    filterType: 'bandpass',
+    filterFreq: 340,
+    filterQ: 3.0,
+  })
+  playNoiseBurst(ctx, dest, noiseBuffer, {
+    duration: 0.34,
+    attack: 0.02,
+    gain: 0.18,
+    filterType: 'bandpass',
+    filterFreq: 1620,
+    filterFreqEnd: 760,
+    filterQ: 2.4,
   })
 }
 

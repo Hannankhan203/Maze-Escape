@@ -8120,6 +8120,8 @@ export function buildHazardMesh(hazardData = {}) {
         clearedLocalZ,
         clearedRy,
         isAftermathCleared: false,
+        ductClearProgress: 0,
+        ductApproachDir: null,
         ductMountGroup,
         ceilingRigGroup,
         ceilingSaddleMesh,
@@ -11262,6 +11264,18 @@ export function updateHazardVisualState(hazardRoot, state = 'dormant', progress 
       }
 
       if (state === 'disabled' || state === 'collapsed' || data.isPermanentlyCollapsed) {
+        if (
+          !isCleared &&
+          Number.isFinite(data.ductClearProgress) &&
+          data.ductClearProgress > 1e-4
+        ) {
+          updateVentilationDuctClearVisuals(
+            hazardRoot,
+            data.ductClearProgress,
+            data.ductApproachDir || null
+          )
+          break
+        }
         ductPivotGroup.position.set(0, ductRestY, pivotZ)
         ductPivotGroup.rotation.set(0, 0, 0)
         ductBodyGroup.position.set(
@@ -12080,6 +12094,233 @@ export function updateSuspendedMachineryClearVisuals(
 }
 
 /**
+ * Shared two-stage sheet-metal drag curve for `VENTILATION_DUCT_COLLAPSE`:
+ *  - [0.0000 .. 0.4333]: static-friction resistance flex + primary lateral breakaway slide (~48% travel)
+ *  - (0.4333 .. 0.6333]: strictly held stationary at 0.48 during footwork & flange regrip
+ *  - (0.6333 .. 0.8333]: secondary breakaway + wall-flush drive (100% travel)
+ *  - (0.8333 .. 1.0000]: duct settled flush while sheared louver/bracket shards sweep clear
+ */
+export function computeVentilationDuctClearSlideU(clearProgress = 0) {
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
+  const h1End = 0.26 / 0.6
+  const repoEnd = 0.38 / 0.6
+  const h2End = 0.5 / 0.6
+  if (p <= 0) return 0
+  if (p < h1End) {
+    const u1 = p / h1End
+    const lag = Math.min(1, u1 / 0.18)
+    const lagSmooth = lag * lag * (3 - 2 * lag)
+    const drive = Math.max(0, Math.min(1, (u1 - 0.14) / 0.86))
+    const driveSmooth = drive * drive * (3 - 2 * drive)
+    return 0.015 * lagSmooth + 0.465 * driveSmooth
+  }
+  if (p < repoEnd) {
+    return 0.48
+  }
+  if (p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd)
+    const lag2 = Math.min(1, u2 / 0.12)
+    const drive2 = Math.max(0, Math.min(1, (u2 - 0.09) / 0.91))
+    const drive2Smooth = drive2 * drive2 * (3 - 2 * drive2)
+    return 0.48 + 0.012 * lag2 + 0.508 * drive2Smooth
+  }
+  return 1
+}
+
+/**
+ * Staged physical movement of the fallen galvanized ventilation duct trunk and sheared
+ * louver/bracket shards from their resting corridor footprint into flush side clearance
+ * (`clearedLocalX`, `clearedLocalZ`), keeping all corners grounded above concrete with
+ * subtle sheet-metal flex/shudder on resistance.
+ */
+export function updateVentilationDuctClearVisuals(
+  root,
+  clearProgress = 0,
+  approachLocalDir = null
+) {
+  const data = root?.userData
+  if (!data || data.hazardType !== HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) return
+
+  const {
+    ductRestY = VENTILATION_DUCT_CONSTANTS.ductRestYRib,
+    hangerPivotY = VENTILATION_DUCT_CONSTANTS.ceilingAnchorY,
+    hangerZ = 0.78,
+    pivotZ = VENTILATION_DUCT_CONSTANTS.pivotZ,
+    fallenY = VENTILATION_DUCT_CONSTANTS.fallenY,
+    sideSign = 1,
+    hasSideWall = false,
+    fallenLocalX: rawFallenX,
+    fallenLocalZ = VENTILATION_DUCT_CONSTANTS.fallenLocalZ,
+    fallenRy: rawFallenRy,
+    clearedLocalX: rawClearedX,
+    clearedLocalZ: rawClearedZ,
+    clearedRy: rawClearedRy,
+    ductWidth = VENTILATION_DUCT_CONSTANTS.ductWidth,
+    ductHeight = VENTILATION_DUCT_CONSTANTS.ductHeight,
+    ductLen = VENTILATION_DUCT_CONSTANTS.ductLen,
+    rearHangerGroup,
+    frontHangerGroup,
+    ductPivotGroup,
+    ductBodyGroup,
+    warnScrewGroup,
+    warnDustGroup,
+    warnDustMat,
+    ductDebrisGroup,
+    ductDebrisMeshes,
+    ductDebrisConfigs,
+    ductImpactDustGroup,
+    ductImpactDustMeshes,
+    ductImpactDustConfigs,
+    ductImpactDustMat,
+  } = data
+
+  if (!ductPivotGroup || !ductBodyGroup) return
+
+  const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
+  data.ductClearProgress = p
+  if (approachLocalDir) {
+    data.ductApproachDir = approachLocalDir
+  }
+
+  const sSign = sideSign >= 0 ? 1 : -1
+  const fallenLocalY = fallenY - ductRestY
+  const fallenX = Number.isFinite(rawFallenX)
+    ? rawFallenX
+    : sSign * VENTILATION_DUCT_CONSTANTS.fallenLocalX
+  const fallenZ = fallenLocalZ
+  const fallenRy = Number.isFinite(rawFallenRy)
+    ? rawFallenRy
+    : sSign * VENTILATION_DUCT_CONSTANTS.fallenRy
+  const clearedX = Number.isFinite(rawClearedX)
+    ? rawClearedX
+    : sSign *
+      (hasSideWall
+        ? VENTILATION_DUCT_CONSTANTS.clearedLocalX
+        : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalX)
+  const clearedZ = Number.isFinite(rawClearedZ)
+    ? rawClearedZ
+    : hasSideWall
+      ? VENTILATION_DUCT_CONSTANTS.clearedLocalZ
+      : VENTILATION_DUCT_CONSTANTS.clearedOpenLocalZ
+  const clearedRy = Number.isFinite(rawClearedRy)
+    ? rawClearedRy
+    : sSign * VENTILATION_DUCT_CONSTANTS.clearedRy
+
+  const h1End = 0.26 / 0.6
+  const repoEnd = 0.38 / 0.6
+  const h2End = 0.5 / 0.6
+  const slideU = computeVentilationDuctClearSlideU(p)
+
+  // Sheet-metal duct exhibits slight roll/flex shudder during resistance & active scraping
+  let ductRockRz = 0
+  let ductPitchRx = 0
+  if (p > 0 && p < h1End) {
+    const u1 = p / h1End
+    const bell1 = Math.sin(u1 * Math.PI)
+    const shudder1 = Math.sin(u1 * Math.PI * 3.5) * (1 - u1) * 0.012
+    ductRockRz = -sSign * (bell1 * 0.048 + shudder1)
+    ductPitchRx = bell1 * 0.022
+  } else if (p >= repoEnd && p < h2End) {
+    const u2 = (p - repoEnd) / (h2End - repoEnd)
+    const bell2 = Math.sin(u2 * Math.PI)
+    ductRockRz = -sSign * bell2 * 0.034
+    ductPitchRx = bell2 * 0.016
+  }
+
+  const curRx = ductPitchRx
+  const curRy = fallenRy + (clearedRy - fallenRy) * slideU
+  const curRz = ductRockRz
+
+  // Floor-preserving center height for tilted 0.66 x 0.28 x 1.80 sheet-metal box
+  const halfAx = (ductWidth + 0.06) * 0.5
+  const halfAy = (ductHeight + 0.06) * 0.5
+  const halfAz = ductLen * 0.5 + 0.015
+  _slabEuler.set(curRx, curRy, curRz, 'YXZ')
+  _slabRotMat.makeRotationFromEuler(_slabEuler)
+  const m = _slabRotMat.elements
+  const minCenterY =
+    Math.abs(m[1]) * halfAx +
+    Math.abs(m[5]) * halfAy +
+    Math.abs(m[9]) * halfAz +
+    0.004
+  const curLocalY = Math.max(minCenterY - ductRestY, fallenLocalY)
+  const curLocalX = fallenX + (clearedX - fallenX) * slideU
+  const curLocalZ = fallenZ + (clearedZ - fallenZ) * slideU
+
+  ductPivotGroup.position.set(0, ductRestY, pivotZ)
+  ductPivotGroup.rotation.set(0, 0, 0)
+  ductBodyGroup.position.set(curLocalX, curLocalY, curLocalZ - pivotZ)
+  ductBodyGroup.rotation.set(curRx, curRy, curRz)
+
+  if (rearHangerGroup) {
+    rearHangerGroup.position.set(0, hangerPivotY - 0.05, -hangerZ)
+    rearHangerGroup.rotation.set(0.12, 0, -sSign * 0.08)
+  }
+  if (frontHangerGroup) {
+    frontHangerGroup.position.set(sSign * 0.04, hangerPivotY - 0.24, hangerZ)
+    frontHangerGroup.rotation.set(-0.48, 0, sSign * 0.52)
+  }
+  if (warnScrewGroup) warnScrewGroup.visible = false
+  if (warnDustGroup) warnDustGroup.visible = false
+  if (warnDustMat) warnDustMat.opacity = 0
+
+  // Subtle floor-drag dust puff strictly during the two active duct slides
+  if (ductImpactDustGroup && ductImpactDustMeshes && ductImpactDustConfigs && ductImpactDustMat) {
+    let dragEnv = 0
+    if (p > 0.05 && p < h1End) {
+      dragEnv = Math.sin(((p - 0.05) / (h1End - 0.05)) * Math.PI)
+    } else if (p > repoEnd && p < h2End) {
+      dragEnv = Math.sin(((p - repoEnd) / (h2End - repoEnd)) * Math.PI) * 0.85
+    }
+    const showDragDust = dragEnv > 0.02
+    ductImpactDustGroup.visible = showDragDust
+    if (showDragDust) {
+      ductImpactDustMat.opacity = 0.16 * Math.max(0, dragEnv)
+      for (let i = 0; i < ductImpactDustMeshes.length; i += 1) {
+        const dc = ductImpactDustConfigs[i]
+        const puff = ductImpactDustMeshes[i]
+        const spread = 0.35 + dragEnv * 0.45
+        puff.position.set(
+          curLocalX + (dc.dx - fallenX * 0.35) * 0.45 * spread,
+          0.07 + dc.riseY * 0.28 * dragEnv,
+          curLocalZ + (dc.dz - fallenZ) * 0.4 * spread
+        )
+        puff.scale.setScalar(dc.baseScale * (0.36 + dragEnv * 0.52))
+      }
+    } else {
+      ductImpactDustMat.opacity = 0
+    }
+  }
+
+  // Staggered sheared louver & bracket shards sweep during final corner-sweep sub-phase
+  if (ductDebrisGroup && ductDebrisMeshes && ductDebrisConfigs) {
+    ductDebrisGroup.visible = true
+    for (let i = 0; i < ductDebrisMeshes.length; i += 1) {
+      const dc = ductDebrisConfigs[i]
+      const shard = ductDebrisMeshes[i]
+      const winStart = h2End - 0.015 + (i / Math.max(1, ductDebrisMeshes.length)) * 0.075
+      const winEnd = Math.min(1, winStart + 0.11)
+      const rawU =
+        p <= winStart
+          ? 0
+          : p >= winEnd
+            ? 1
+            : (p - winStart) / Math.max(1e-4, winEnd - winStart)
+      const s = rawU * rawU * (3 - 2 * rawU)
+      const arcY = Math.sin(rawU * Math.PI) * 0.042
+      shard.position.set(
+        dc.endX + (dc.clearX - dc.endX) * s,
+        0.018 + arcY,
+        dc.endZ + (dc.clearZ - dc.endZ) * s
+      )
+      shard.rotation.set(0.14 + Math.sin(rawU * Math.PI) * 0.2, dc.rotY + s * 0.35, 0.1)
+    }
+  }
+
+  data._visualStateKey = p <= 1e-4 ? 'disabled' : data.isAftermathCleared ? 'disabled:cleared' : 'clearing'
+}
+
+/**
  * Safely disposes instance-owned hazard geometries and materials without destroying shared pools.
  */
 export function disposeHazardMesh(root) {
@@ -12270,6 +12511,8 @@ export function disposeHazardMesh(root) {
     root.userData.impactDustGroup = null
     root.userData.impactDustMeshes = null
     root.userData.impactDustConfigs = null
+    root.userData.ductClearProgress = null
+    root.userData.ductApproachDir = null
     root.userData.ductMountGroup = null
     root.userData.ceilingRigGroup = null
     root.userData.wallBulkheadGroup = null
