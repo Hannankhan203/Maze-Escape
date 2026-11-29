@@ -619,21 +619,40 @@ function buildMachineryHiding(root, userData) {
   const baffleMat = createMatteMat(PALETTE.acousticDark, 0.9, 0.14)
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.85)
 
-  // Heavy bolted base skid
-  addBoxPart(root, 1.54, 0.12, 0.88, 0, 0.06, 0, skidMat, { name: 'machinery-skid' })
+  // Dedicated per-instance non-pooled materials for the hinged door + latch + louvers
+  // so third-person cutaway opacity isolates strictly to this unit's door without
+  // leaking onto static housing walls, the turbine, or any other machinery bay.
+  const doorPlateMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.oliveMetal,
+    roughness: 0.66,
+    metalness: 0.45,
+  })
+  const doorFrameMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.darkSteel,
+    roughness: 0.74,
+    metalness: 0.62,
+  })
+  const doorLatchMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.copperBrass,
+    roughness: 0.42,
+    metalness: 0.82,
+  })
 
-  // Main compressor turbine cylinder on left half
-  addCylPart(root, 0.34, 0.34, 0.92, 16, -0.26, 0.76, -0.06, housingMat, {
+  // Heavy bolted base skid (bay floor surface at y = 0.12m)
+  addBoxPart(root, 1.58, 0.12, 0.9, 0, 0.06, -0.02, skidMat, { name: 'machinery-skid' })
+
+  // Main compressor turbine cylinder cleanly isolated on the left half (X: [-0.71, -0.03])
+  addCylPart(root, 0.33, 0.33, 0.68, 16, -0.37, 0.76, -0.06, housingMat, {
     name: 'machinery-turbine-core',
     rz: Math.PI / 2,
   })
-  // Cooling fin ribs
+  // Cooling fin ribs (strictly left of bulkhead x = -0.04)
   for (let i = 0; i < 4; i += 1) {
-    addBoxPart(root, 0.04, 0.76, 0.74, -0.58 + i * 0.2, 0.76, -0.06, skidMat, {
+    addBoxPart(root, 0.035, 0.74, 0.72, -0.6 + i * 0.16, 0.76, -0.06, skidMat, {
       name: `machinery-fin-${i}`,
     })
   }
-  addBoxPart(root, 0.44, 0.56, 0.52, -0.45, 1.32, -0.14, skidMat, { name: 'machinery-hopper' })
+  addBoxPart(root, 0.42, 0.56, 0.5, -0.44, 1.32, -0.14, skidMat, { name: 'machinery-hopper' })
 
   // Rotating flywheel at left end
   const flywheelPivot = new THREE.Group()
@@ -647,29 +666,111 @@ function buildMachineryHiding(root, userData) {
   addBoxPart(flywheelPivot, 0.08, 0.48, 0.05, 0, 0, 0, skidMat, { name: 'machinery-flywheel-spoke-a' })
   addBoxPart(flywheelPivot, 0.08, 0.05, 0.48, 0, 0, 0, skidMat, { name: 'machinery-flywheel-spoke-b' })
 
-  // Recessed acoustic maintenance bay pocket on right side (+X)
-  addBoxPart(root, 0.82, 1.66, 0.08, 0.32, 0.9, -0.36, baffleMat, { name: 'machinery-bay-back' })
-  addBoxPart(root, 0.08, 1.66, 0.76, 0.72, 0.9, -0.02, housingMat, { name: 'machinery-bay-side' })
-  addBoxPart(root, 0.86, 0.08, 0.82, 0.32, 1.72, -0.02, skidMat, { name: 'machinery-bay-roof' })
+  // Fully walled & baffled recessed maintenance bay (inner cavity X:[0.02, 0.72], Y:[0.12, 1.72], Z:[-0.40, 0.36])
+  addBoxPart(root, 0.06, 1.64, 0.84, -0.01, 0.94, -0.04, baffleMat, { name: 'machinery-bay-left' })
+  addBoxPart(root, 0.82, 1.66, 0.06, 0.35, 0.94, -0.43, baffleMat, { name: 'machinery-bay-back' })
+  addBoxPart(root, 0.07, 1.66, 0.84, 0.755, 0.94, -0.04, housingMat, { name: 'machinery-bay-side' })
+  addBoxPart(root, 0.86, 0.08, 0.88, 0.35, 1.76, -0.04, skidMat, { name: 'machinery-bay-roof' })
 
-  // Hinged front inspection guard panel
+  // Front structural doorframe (lintel, sill, left strike jamb, right hinge jamb)
+  addBoxPart(root, 0.78, 0.14, 0.06, 0.36, 1.65, 0.37, skidMat, { name: 'machinery-door-lintel' })
+  addBoxPart(root, 0.78, 0.04, 0.05, 0.36, 0.14, 0.37, skidMat, { name: 'machinery-door-sill' })
+  addBoxPart(root, 0.05, 1.52, 0.06, 0.025, 0.89, 0.37, skidMat, { name: 'machinery-jamb-left' })
+  addBoxPart(root, 0.04, 1.52, 0.06, 0.71, 0.89, 0.37, skidMat, { name: 'machinery-jamb-right' })
+
+  // Hinged front heavy steel inspection door (pivot on right jamb at x=0.70, y=0.87, z=0.38)
   const panelPivot = new THREE.Group()
   panelPivot.name = 'machinery-panel-pivot'
-  panelPivot.position.set(0.69, 0.88, 0.37)
+  panelPivot.position.set(0.7, 0.87, 0.38)
   root.add(panelPivot)
-  addBoxPart(panelPivot, 0.68, 1.48, 0.04, -0.34, 0, 0, housingMat, { name: 'machinery-door-panel' })
-  addBoxPart(panelPivot, 0.22, 0.06, 0.05, -0.58, 0.08, 0.02, copperMat, { name: 'machinery-panel-latch' })
 
-  const indicatorMesh = addBoxPart(root, 0.06, 0.06, 0.03, -0.05, 1.54, 0.36, indicatorMat, {
+  const doorCutawayMeshes = []
+  // Lower main steel door leaf (worldY: 0.15..1.22 -> localY: -0.72..+0.35)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.66, 1.07, 0.04, -0.33, -0.185, 0, doorPlateMat, {
+      name: 'machinery-door-panel',
+    })
+  )
+  // Upper steel header leaf (worldY: 1.31..1.59 -> localY: +0.44..+0.72)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.66, 0.28, 0.04, -0.33, 0.58, 0, doorPlateMat, {
+      name: 'machinery-door-upper-panel',
+    })
+  )
+  // Flanking stiles framing the horizontal armored louver viewport (worldY: 1.22..1.31)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.07, 0.09, 0.04, -0.625, 0.395, 0, doorPlateMat, {
+      name: 'machinery-door-stile-left',
+    }),
+    addBoxPart(panelPivot, 0.07, 0.09, 0.04, -0.035, 0.395, 0, doorPlateMat, {
+      name: 'machinery-door-stile-right',
+    })
+  )
+  // Angled louver rim slats framing clear horizontal eye slot at worldY = 1.265m (localY = +0.395)
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.52, 0.012, 0.032, -0.33, 0.356, 0, doorFrameMat, {
+      name: 'machinery-door-louver-bottom',
+      rx: -0.28,
+    }),
+    addBoxPart(panelPivot, 0.52, 0.012, 0.032, -0.33, 0.434, 0, doorFrameMat, {
+      name: 'machinery-door-louver-top',
+      rx: -0.28,
+    })
+  )
+  // Hinge knuckles along right edge
+  doorCutawayMeshes.push(
+    addCylPart(panelPivot, 0.016, 0.016, 0.1, 8, 0, 0.46, 0.01, doorFrameMat, {
+      name: 'machinery-door-hinge-top',
+    }),
+    addCylPart(panelPivot, 0.016, 0.016, 0.1, 8, 0, -0.46, 0.01, doorFrameMat, {
+      name: 'machinery-door-hinge-bottom',
+    })
+  )
+
+  // Exterior cam-latch handle pivot (world when closed: x = +0.12, y = 0.93, z = +0.405)
+  const latchPivot = new THREE.Group()
+  latchPivot.name = 'machinery-latch-pivot'
+  latchPivot.position.set(-0.58, 0.06, 0.025)
+  panelPivot.add(latchPivot)
+  doorCutawayMeshes.push(
+    addBoxPart(latchPivot, 0.045, 0.07, 0.02, 0, 0, -0.005, doorFrameMat, {
+      name: 'machinery-latch-escutcheon',
+    }),
+    addBoxPart(latchPivot, 0.16, 0.032, 0.03, 0.07, 0, 0.015, doorLatchMat, {
+      name: 'machinery-panel-latch',
+    })
+  )
+
+  // Interior emergency grab D-handle on inside face of door
+  doorCutawayMeshes.push(
+    addBoxPart(panelPivot, 0.035, 0.16, 0.03, -0.56, 0.06, -0.032, doorLatchMat, {
+      name: 'machinery-door-interior-handle',
+    })
+  )
+
+  const indicatorMesh = addBoxPart(root, 0.06, 0.06, 0.03, -0.04, 1.56, 0.39, indicatorMat, {
     name: 'hiding-indicator',
     castShadow: false,
   })
 
   userData.flywheelPivot = flywheelPivot
   userData.doorPivot = panelPivot
+  userData.latchPivot = latchPivot
+  userData.doorCutawayMaterials = [doorPlateMat, doorFrameMat, doorLatchMat]
+  userData.doorCutawayMeshes = doorCutawayMeshes
+  userData.doorCutawayOpacity = 1
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
-  userData.materials = [skidMat, housingMat, copperMat, baffleMat, indicatorMat]
+  userData.materials = [
+    skidMat,
+    housingMat,
+    copperMat,
+    baffleMat,
+    indicatorMat,
+    doorPlateMat,
+    doorFrameMat,
+    doorLatchMat,
+  ]
 }
 
 function buildWallAlcove(root, userData) {
@@ -936,6 +1037,7 @@ export function updateHidingSpotVisualState(
   root,
   {
     openProgress = 0,
+    latchProgress = 0,
     occupied = false,
     warning = false,
     compromised = false,
@@ -967,7 +1069,11 @@ export function updateHidingSpotVisualState(
       ud.doorPivot.rotation.x =
         -Math.max(-0.22, Math.min(0.65, forwardPush * 0.42 + pendulumAngle))
     } else if (type === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
-      ud.doorPivot.rotation.y = openProgress * 1.38
+      ud.doorPivot.rotation.y = openProgress * 1.64
+      if (ud.latchPivot) {
+        const clampedLatch = Math.max(0, Math.min(1, Number(latchProgress) || 0))
+        ud.latchPivot.rotation.z = -clampedLatch * 0.92
+      }
     } else if (type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
       ud.doorPivot.rotation.x = -openProgress * 0.92
     }
@@ -1040,7 +1146,8 @@ export function updateHidingSpotVisualState(
   }
 
   if (
-    type === HIDING_SPOT_TYPES.METAL_CUPBOARD &&
+    (type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
+      type === HIDING_SPOT_TYPES.MACHINERY_HIDING) &&
     Array.isArray(ud.doorCutawayMaterials)
   ) {
     const clampedOpacity = Number.isFinite(doorCutawayOpacity)

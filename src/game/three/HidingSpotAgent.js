@@ -88,8 +88,10 @@ export class HidingSpotAgent {
     this.warning = false
     this.reenterCooldownSec = 0
     this._openProgress = 0
+    this._latchProgress = 0
     this._doorPulseTimer = 0
     this._externalDoorOpenOverride = null
+    this._externalLatchOverride = null
     this._doorCutawayOpacity = 1
     this._externalCurtainState = null
     this._curtainCutawayOpacity = 1
@@ -155,7 +157,8 @@ export class HidingSpotAgent {
     if (
       this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
       this.type !== HIDING_SPOT_TYPES.ELEVATED_PLATFORM &&
-      this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
+      this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+      this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING
     ) {
       return false
     }
@@ -167,7 +170,12 @@ export class HidingSpotAgent {
   }
 
   setExternalDoorOpenProgress(progress) {
-    if (this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD) return false
+    if (
+      this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
+      this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING
+    ) {
+      return false
+    }
     if (progress === null || progress === undefined) {
       this._externalDoorOpenOverride = null
       return true
@@ -179,6 +187,7 @@ export class HidingSpotAgent {
     if (this.mesh) {
       updateHidingSpotVisualState(this.mesh, {
         openProgress: this._openProgress,
+        latchProgress: this._latchProgress,
         occupied: this.isOccupied,
         warning: this.warning,
         compromised: this.compromised,
@@ -191,8 +200,58 @@ export class HidingSpotAgent {
     return true
   }
 
+  setExternalLatchProgress(progress) {
+    if (this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+      return false
+    }
+    if (progress === null || progress === undefined) {
+      this._externalLatchOverride = null
+      this._latchProgress = 0
+      if (this.mesh) {
+        updateHidingSpotVisualState(this.mesh, {
+          openProgress: this._openProgress,
+          latchProgress: 0,
+          occupied: this.isOccupied,
+          warning: this.warning,
+          compromised: this.compromised,
+          swayPhase: this._swayPhase,
+          swayAmp: this._swayAmp,
+          flywheelAngle: this._flywheelAngle,
+          doorCutawayOpacity: this._doorCutawayOpacity,
+        })
+      }
+      return true
+    }
+    const clamped = Math.max(0, Math.min(1, Number(progress) || 0))
+    this._externalLatchOverride = clamped
+    this._latchProgress = clamped
+    if (this.mesh) {
+      updateHidingSpotVisualState(this.mesh, {
+        openProgress: this._openProgress,
+        latchProgress: this._latchProgress,
+        occupied: this.isOccupied,
+        warning: this.warning,
+        compromised: this.compromised,
+        swayPhase: this._swayPhase,
+        swayAmp: this._swayAmp,
+        flywheelAngle: this._flywheelAngle,
+        doorCutawayOpacity: this._doorCutawayOpacity,
+      })
+    }
+    return true
+  }
+
+  getLatchProgress() {
+    return this._latchProgress
+  }
+
   setDoorCutawayOpacity(opacity = 1) {
-    if (this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD) return false
+    if (
+      this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
+      this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING
+    ) {
+      return false
+    }
     const clamped = Number.isFinite(opacity)
       ? Math.max(0.12, Math.min(1, opacity))
       : 1
@@ -200,6 +259,7 @@ export class HidingSpotAgent {
     if (this.mesh) {
       updateHidingSpotVisualState(this.mesh, {
         openProgress: this._openProgress,
+        latchProgress: this._latchProgress,
         occupied: this.isOccupied,
         warning: this.warning,
         compromised: this.compromised,
@@ -365,7 +425,8 @@ export class HidingSpotAgent {
     const pose = this.config.cameraPose
     if (
       this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
-      this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
+      this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
+      this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING
     ) {
       const outwardLookYaw = Math.atan2(
         Math.sin(this.wallYaw + Math.PI),
@@ -389,7 +450,9 @@ export class HidingSpotAgent {
         minPitch: pose.minPitch,
         maxPitch: pose.maxPitch,
         tpInteriorFrontView: Boolean(
-          pose.tpInteriorFrontView || pose.tpCrawlspaceFrontView
+          pose.tpInteriorFrontView ||
+            pose.tpCrawlspaceFrontView ||
+            pose.tpMachineryFrontView
         ),
         tpViewDistance: pose.tpViewDistance,
         tpViewHeight: pose.tpViewHeight,
@@ -486,8 +549,10 @@ export class HidingSpotAgent {
     this.warning = false
     this.reenterCooldownSec = 0
     this._openProgress = 0
+    this._latchProgress = 0
     this._doorPulseTimer = 0
     this._externalDoorOpenOverride = null
+    this._externalLatchOverride = null
     this._doorCutawayOpacity = 1
     this._externalCurtainState = null
     this._curtainCutawayOpacity = 1
@@ -496,6 +561,7 @@ export class HidingSpotAgent {
     this._colliderVersion += 1
     updateHidingSpotVisualState(this.mesh, {
       openProgress: 0,
+      latchProgress: 0,
       occupied: false,
       warning: false,
       compromised: false,
@@ -547,11 +613,23 @@ export class HidingSpotAgent {
     this._flywheelAngle = (this._flywheelAngle + delta * 3.8) % (Math.PI * 2)
 
     const hasExternalDoorOverride =
-      this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD &&
+      (this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
+        this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING) &&
       Number.isFinite(this._externalDoorOpenOverride)
+    const hasExternalLatchOverride =
+      this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING &&
+      Number.isFinite(this._externalLatchOverride)
     const hasExternalCurtainOverride =
       this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
       Boolean(this._externalCurtainState)
+
+    if (hasExternalLatchOverride) {
+      this._latchProgress = this._externalLatchOverride
+    } else if (this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING) {
+      const targetLatch = this._doorPulseTimer > 0 ? 0.85 : 0
+      const latchAlpha = 1 - Math.exp(-speedRate * delta)
+      this._latchProgress += (targetLatch - this._latchProgress) * latchAlpha
+    }
 
     if (hasExternalDoorOverride) {
       this._openProgress = this._externalDoorOpenOverride
@@ -650,6 +728,7 @@ export class HidingSpotAgent {
 
     updateHidingSpotVisualState(this.mesh, {
       openProgress: this._openProgress,
+      latchProgress: this._latchProgress,
       occupied: this.isOccupied,
       warning: this.warning,
       compromised: this.compromised,

@@ -118,6 +118,25 @@ export const PIPE_CRAWLSPACE_ANIM_MODES = {
   EXIT_STAND_CAUTIOUS: 'exit_stand_cautious',
 }
 
+export const MACHINERY_ANIM_MODES = {
+  NONE: 'none',
+  ENTER_APPROACH: 'enter_approach',
+  ENTER_REACH_UNLATCH: 'enter_reach_unlatch',
+  ENTER_OPEN_DOOR: 'enter_open_door',
+  ENTER_CROUCH_STEP: 'enter_crouch_step',
+  ENTER_SQUEEZE_SETTLE: 'enter_squeeze_settle',
+  ENTER_CLOSE_DOOR: 'enter_close_door',
+  CONCEALED: 'concealed',
+  EXIT_PREPARE_FAST: 'exit_prepare_fast',
+  EXIT_OPEN_DOOR_FAST: 'exit_open_door_fast',
+  EXIT_EXTRACT_FAST: 'exit_extract_fast',
+  EXIT_CLOSE_STAND_FAST: 'exit_close_stand_fast',
+  EXIT_PREPARE_CAUTIOUS: 'exit_prepare_cautious',
+  EXIT_OPEN_DOOR_CAUTIOUS: 'exit_open_door_cautious',
+  EXIT_EXTRACT_CAUTIOUS: 'exit_extract_cautious',
+  EXIT_CLOSE_STAND_CAUTIOUS: 'exit_close_stand_cautious',
+}
+
 export const DEFAULT_PLAYER_ANIM_CONFIG = {
   idleFrequency: 2.1,
   idleBobAmplitude: 0.008,
@@ -431,6 +450,23 @@ export class PlayerAnimator {
     this._pcGazePitch = 0
     this._pcBreathPhase = 0
     this._pcUrgency = 0
+
+    // Procedural Machinery Hiding latch-turn, door swing, crouched step-in & cramped bay channels
+    this._machMode = MACHINERY_ANIM_MODES.NONE
+    this._machProgress = 0
+    this._machBlend = 0
+    this._machCrouch = 0
+    this._machRightReach = 0
+    this._machRightPull = 0
+    this._machLatchTurn = 0
+    this._machLeftBrace = 0
+    this._machTuck = 0
+    this._machStepWave = 0
+    this._machHeadScan = 0
+    this._machLookOutYaw = 0
+    this._machGazePitch = 0
+    this._machBreathPhase = 0
+    this._machUrgency = 0
 
     this._restLeftShoulderX = -0.205
     this._restRightShoulderX = 0.205
@@ -846,6 +882,52 @@ export class PlayerAnimator {
     this._pcUrgency = 0
   }
 
+  getMachineryState() {
+    return {
+      mode: this._machMode,
+      machineryMode: this._machMode,
+      machineryProgress: this._machProgress,
+      machineryBlend: this._machBlend,
+      machineryCrouch: this._machCrouch,
+      machineryRightReach: this._machRightReach,
+      machineryRightPull: this._machRightPull,
+      machineryLatchTurn: this._machLatchTurn,
+      machineryLeftBrace: this._machLeftBrace,
+      machineryTuck: this._machTuck,
+      machineryHeadScan: this._machHeadScan,
+      machineryLookOutYaw: this._machLookOutYaw,
+      machineryGazePitch: this._machGazePitch,
+    }
+  }
+
+  clearMachineryState() {
+    this._machMode = MACHINERY_ANIM_MODES.NONE
+    this._machProgress = 0
+    this._machBlend = 0
+    this._machCrouch = 0
+    this._machRightReach = 0
+    this._machRightPull = 0
+    this._machLatchTurn = 0
+    this._machLeftBrace = 0
+    this._machTuck = 0
+    this._machStepWave = 0
+    this._machHeadScan = 0
+    this._machLookOutYaw = 0
+    this._machGazePitch = 0
+    this._machBreathPhase = 0
+    this._machUrgency = 0
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    if (ls?.position) {
+      ls.position.x = this._restLeftShoulderX
+      ls.position.z = 0
+    }
+    if (rs?.position) {
+      rs.position.x = this._restRightShoulderX
+      rs.position.z = 0
+    }
+  }
+
   _applyNeutralPose() {
     const rig = this.rig
     if (!rig) return
@@ -1121,6 +1203,21 @@ export class PlayerAnimator {
     this._pcGazePitch = 0
     this._pcBreathPhase = 0
     this._pcUrgency = 0
+    this._machMode = MACHINERY_ANIM_MODES.NONE
+    this._machProgress = 0
+    this._machBlend = 0
+    this._machCrouch = 0
+    this._machRightReach = 0
+    this._machRightPull = 0
+    this._machLatchTurn = 0
+    this._machLeftBrace = 0
+    this._machTuck = 0
+    this._machStepWave = 0
+    this._machHeadScan = 0
+    this._machLookOutYaw = 0
+    this._machGazePitch = 0
+    this._machBreathPhase = 0
+    this._machUrgency = 0
     this._applyNeutralPose()
   }
 
@@ -3194,6 +3291,247 @@ export class PlayerAnimator {
     const pcBreath = Math.sin(this._pcBreathPhase) * (0.011 + 0.009 * pcUrgency)
     const pcArmWeight = clamp(pcBlend, 0, 1)
 
+    // --- Machinery Hiding Latch-Unlatch, Door Swing, Crouched Threshold Step & Cramped Bay Channels ---
+    const machInput = motion?.machinery || null
+    const nextMachMode =
+      machInput && typeof machInput.mode === 'string'
+        ? machInput.mode
+        : MACHINERY_ANIM_MODES.NONE
+    const nextMachProgress = Number.isFinite(machInput?.progress)
+      ? clamp(machInput.progress, 0, 1)
+      : 0
+    const machBreathPhase = Number.isFinite(machInput?.breathPhase)
+      ? machInput.breathPhase
+      : this.idlePhase
+    const machConcealedYawOffset = Number.isFinite(machInput?.concealedYawOffset)
+      ? machInput.concealedYawOffset
+      : -0.34
+    const machApproachMove = Number.isFinite(machInput?.approachMove)
+      ? clamp(machInput.approachMove, 0, 1)
+      : 0
+
+    let targetMachBlend = 0
+    let targetMachCrouch = 0
+    let targetMachRightReach = 0
+    let targetMachRightPull = 0
+    let targetMachLatchTurn = 0
+    let targetMachLeftBrace = 0
+    let targetMachTuck = 0
+    let targetMachStepWave = 0
+    let targetMachHeadScan = 0
+    let targetMachLookOutYaw = 0
+    let targetMachGazePitch = 0
+    let targetMachUrgency = 0
+
+    if (nextMachMode === MACHINERY_ANIM_MODES.ENTER_APPROACH) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = 0.14 * smoothstep01(p)
+      targetMachRightReach = 0.25 * smoothstep01(clamp((p - 0.35) / 0.65, 0, 1))
+      targetMachLeftBrace = 0.2 * smoothstep01(p)
+      targetMachStepWave =
+        machApproachMove > 0.04
+          ? Math.sin(p * Math.PI * 2.1) * machApproachMove
+          : 0
+      targetMachGazePitch = -0.1 * smoothstep01(p)
+      targetMachUrgency = 0.85
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.ENTER_REACH_UNLATCH) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(0.14, 0.22, smoothstep01(p))
+      targetMachRightReach = lerp(0.25, 1.0, smoothstep01(Math.min(1, p / 0.45)))
+      targetMachLatchTurn = smoothstep01(clamp((p - 0.32) / 0.68, 0, 1))
+      targetMachLeftBrace = 0.35
+      targetMachGazePitch = lerp(-0.1, -0.16, smoothstep01(p))
+      targetMachUrgency = 0.95
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.ENTER_OPEN_DOOR) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      // Duck below the 1.58m steel door lintel while swinging door outward on right hinges
+      targetMachCrouch = lerp(0.22, 0.72, smoothstep01(p))
+      targetMachRightReach = lerp(1.0, 0.86, smoothstep01(p))
+      targetMachRightPull = smoothstep01(p)
+      targetMachLatchTurn = lerp(1.0, 0.25, smoothstep01(p))
+      targetMachLeftBrace = 0.45
+      targetMachGazePitch = lerp(-0.16, -0.1, smoothstep01(p))
+      targetMachUrgency = 1
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.ENTER_CROUCH_STEP) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(0.72, 0.9, smoothstep01(p))
+      targetMachRightReach = lerp(0.75, 0.15, smoothstep01(Math.min(1, p / 0.6)))
+      targetMachRightPull = lerp(0.7, 0, smoothstep01(Math.min(1, p / 0.5)))
+      targetMachLeftBrace = 0.55
+      targetMachTuck = lerp(0.18, 0.65, smoothstep01(p))
+      targetMachStepWave = Math.sin(p * Math.PI * 1.45)
+      targetMachLookOutYaw = -machConcealedYawOffset * 0.55 * smoothstep01(p)
+      targetMachGazePitch = -0.08
+      targetMachUrgency = 1
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.ENTER_SQUEEZE_SETTLE) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(0.9, 1.0, smoothstep01(p))
+      targetMachRightReach = lerp(0.15, 0.92, smoothstep01(p))
+      targetMachRightPull = 0.12 * smoothstep01(p)
+      targetMachLeftBrace = 0.4
+      targetMachTuck = lerp(0.65, 0.92, smoothstep01(p))
+      targetMachLookOutYaw = -machConcealedYawOffset * lerp(0.55, 0.92, smoothstep01(p))
+      targetMachGazePitch = lerp(-0.08, -0.02, smoothstep01(p))
+      targetMachUrgency = 1
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.ENTER_CLOSE_DOOR) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = 1.0
+      targetMachRightReach = lerp(0.92, 0, smoothstep01(clamp((p - 0.36) / 0.64, 0, 1)))
+      targetMachRightPull = Math.sin(clamp(p / 0.78, 0, 1) * Math.PI)
+      targetMachLatchTurn = p > 0.65 ? Math.sin(((p - 0.65) / 0.35) * Math.PI) * 0.6 : 0
+      targetMachLeftBrace = lerp(0.4, 0, smoothstep01(p))
+      targetMachTuck = lerp(0.86, 1.0, smoothstep01(clamp((p - 0.32) / 0.68, 0, 1)))
+      targetMachLookOutYaw = -machConcealedYawOffset * 0.95
+      targetMachGazePitch = -0.02
+      targetMachUrgency = 1
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.CONCEALED) {
+      targetMachBlend = 1
+      targetMachCrouch = 1.0
+      targetMachTuck = 1.0
+      targetMachLookOutYaw = -machConcealedYawOffset * 0.95
+      targetMachGazePitch = -0.02
+      targetMachUrgency = 0.72
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_PREPARE_FAST) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(1.0, 0.84, smoothstep01(p))
+      targetMachRightReach = smoothstep01(p) * 0.85
+      targetMachLatchTurn = smoothstep01(p) * 0.8
+      targetMachTuck = lerp(1.0, 0.45, smoothstep01(p))
+      targetMachLookOutYaw = -machConcealedYawOffset * lerp(0.95, 0.55, smoothstep01(p))
+      targetMachUrgency = 1
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_OPEN_DOOR_FAST) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(0.84, 0.72, smoothstep01(p))
+      targetMachRightReach = lerp(0.85, 0.48, smoothstep01(p))
+      targetMachRightPull = -0.88 * smoothstep01(p)
+      targetMachTuck = lerp(0.45, 0.2, smoothstep01(p))
+      targetMachLookOutYaw = -machConcealedYawOffset * lerp(0.55, 0.25, smoothstep01(p))
+      targetMachUrgency = 1
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_EXTRACT_FAST) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(0.72, 0.22, smoothstep01(p))
+      targetMachRightReach = lerp(0.55, 0.12, smoothstep01(p))
+      targetMachRightPull = lerp(-0.5, 0, smoothstep01(p))
+      targetMachTuck = lerp(0.2, 0, smoothstep01(p))
+      targetMachStepWave = Math.sin(p * Math.PI * 1.4)
+      targetMachLookOutYaw = -machConcealedYawOffset * lerp(0.25, 0, smoothstep01(p))
+      targetMachUrgency = 1
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_CLOSE_STAND_FAST) {
+      const p = nextMachProgress
+      targetMachBlend = lerp(1, 0, smoothstep01(clamp((p - 0.3) / 0.7, 0, 1)))
+      targetMachCrouch = lerp(0.22, 0, smoothstep01(p))
+      targetMachRightReach = Math.sin(clamp(p / 0.68, 0, 1) * Math.PI) * 0.55
+      targetMachRightPull = Math.sin(clamp(p / 0.68, 0, 1) * Math.PI) * 0.4
+      targetMachStepWave = Math.sin(p * Math.PI) * 0.25
+      targetMachUrgency = 0.45 * (1 - p)
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_PREPARE_CAUTIOUS) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(1.0, 0.88, smoothstep01(p))
+      targetMachRightReach = smoothstep01(p) * 0.82
+      targetMachLatchTurn = smoothstep01(p) * 0.7
+      targetMachTuck = lerp(1.0, 0.65, smoothstep01(p))
+      targetMachHeadScan = Number.isFinite(machInput?.headScan) ? machInput.headScan : 0
+      targetMachLookOutYaw = -machConcealedYawOffset * lerp(0.95, 0.68, smoothstep01(p))
+      targetMachUrgency = 0.35
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_OPEN_DOOR_CAUTIOUS) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(0.88, 0.74, smoothstep01(p))
+      targetMachRightReach = lerp(0.82, 0.52, smoothstep01(p))
+      targetMachRightPull = -0.48 * smoothstep01(p)
+      targetMachTuck = lerp(0.65, 0.35, smoothstep01(p))
+      targetMachHeadScan = Number.isFinite(machInput?.headScan) ? machInput.headScan : 0
+      targetMachLookOutYaw = -machConcealedYawOffset * lerp(0.68, 0.32, smoothstep01(p))
+      targetMachUrgency = 0.28
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_EXTRACT_CAUTIOUS) {
+      const p = nextMachProgress
+      targetMachBlend = 1
+      targetMachCrouch = lerp(0.74, 0.24, smoothstep01(p))
+      targetMachRightReach = lerp(0.6, 0.14, smoothstep01(p))
+      targetMachRightPull = lerp(-0.28, 0, smoothstep01(p))
+      targetMachTuck = lerp(0.35, 0.04, smoothstep01(p))
+      targetMachStepWave = Math.sin(p * Math.PI * 1.5) * 0.75
+      targetMachHeadScan = Number.isFinite(machInput?.headScan) ? machInput.headScan : 0
+      targetMachLookOutYaw = -machConcealedYawOffset * lerp(0.32, 0, smoothstep01(p))
+      targetMachUrgency = 0.22
+    } else if (nextMachMode === MACHINERY_ANIM_MODES.EXIT_CLOSE_STAND_CAUTIOUS) {
+      const p = nextMachProgress
+      targetMachBlend = lerp(1, 0, smoothstep01(clamp((p - 0.35) / 0.65, 0, 1)))
+      targetMachCrouch = lerp(0.24, 0, smoothstep01(p))
+      targetMachRightReach = Math.sin(clamp(p / 0.72, 0, 1) * Math.PI) * 0.52
+      targetMachRightPull = Math.sin(clamp(p / 0.72, 0, 1) * Math.PI) * 0.36
+      targetMachStepWave = Math.sin(p * Math.PI) * 0.22
+      targetMachUrgency = 0.12 * (1 - p)
+    }
+
+    const machRate =
+      nextMachMode === MACHINERY_ANIM_MODES.NONE
+        ? 16
+        : nextMachMode === MACHINERY_ANIM_MODES.CONCEALED
+          ? 24
+          : 46
+    const machAlpha = dt > 0 ? 1 - Math.exp(-machRate * dt) : 1
+    const machTrackAlpha =
+      nextMachMode !== MACHINERY_ANIM_MODES.NONE &&
+      nextMachMode !== MACHINERY_ANIM_MODES.CONCEALED
+        ? 1
+        : machAlpha
+    this._machMode = nextMachMode
+    this._machProgress = nextMachProgress
+    this._machBreathPhase = machBreathPhase
+    this._machBlend += (targetMachBlend - this._machBlend) * machTrackAlpha
+    this._machCrouch += (targetMachCrouch - this._machCrouch) * machTrackAlpha
+    this._machRightReach += (targetMachRightReach - this._machRightReach) * machTrackAlpha
+    this._machRightPull += (targetMachRightPull - this._machRightPull) * machTrackAlpha
+    this._machLatchTurn += (targetMachLatchTurn - this._machLatchTurn) * machTrackAlpha
+    this._machLeftBrace += (targetMachLeftBrace - this._machLeftBrace) * machTrackAlpha
+    this._machTuck += (targetMachTuck - this._machTuck) * machTrackAlpha
+    this._machStepWave += (targetMachStepWave - this._machStepWave) * machTrackAlpha
+    this._machHeadScan += (targetMachHeadScan - this._machHeadScan) * machTrackAlpha
+    this._machLookOutYaw += (targetMachLookOutYaw - this._machLookOutYaw) * machTrackAlpha
+    this._machGazePitch += (targetMachGazePitch - this._machGazePitch) * machTrackAlpha
+    this._machUrgency += (targetMachUrgency - this._machUrgency) * machTrackAlpha
+
+    if (nextMachMode === MACHINERY_ANIM_MODES.NONE && this._machBlend < 0.002) {
+      this._machBlend = 0
+      this._machCrouch = 0
+      this._machRightReach = 0
+      this._machRightPull = 0
+      this._machLatchTurn = 0
+      this._machLeftBrace = 0
+      this._machTuck = 0
+      this._machStepWave = 0
+      this._machHeadScan = 0
+      this._machLookOutYaw = 0
+      this._machGazePitch = 0
+      this._machUrgency = 0
+    }
+
+    const machBlend = this._machBlend
+    const machCrouch = this._machCrouch
+    const machRightReach = this._machRightReach
+    const machRightPull = this._machRightPull
+    const machLatchTurn = this._machLatchTurn
+    const machLeftBrace = this._machLeftBrace
+    const machTuck = this._machTuck
+    const machStepWave = this._machStepWave
+    const machHeadScan = this._machHeadScan
+    const machLookOutYaw = this._machLookOutYaw
+    const machGazePitch = this._machGazePitch
+    const machUrgency = this._machUrgency
+    const machBreath = Math.sin(this._machBreathPhase) * (0.011 + 0.009 * machUrgency)
+    const machArmWeight = clamp(machBlend, 0, 1)
+
     const loco = clamp(this.walkWeight + this.sprintWeight, 0, 1)
     const sprintRatio = loco > 1e-5 ? this.sprintWeight / loco : 0
     const idleWeight = 1 - loco
@@ -3877,6 +4215,42 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, pcAnkleR, stanceW)
     }
 
+    // --- Machinery Hiding Cramped Bay Crouch & Threshold Step-In Kinematics ---
+    // Drops crown cleanly below 1.58m door lintel during step-in and settles inside X:[0.02,0.72], Z:[-0.36,0.36]
+    if (machBlend > 1e-4) {
+      const stanceW = clamp(machBlend, 0, 1)
+      const stepStride = machStepWave * 0.36
+      const tuckK = machTuck * 0.85
+      const machHipL = lerp(1.36, 1.24, tuckK) * machCrouch + stepStride
+      const machHipR = lerp(1.28, 1.12, tuckK) * machCrouch - stepStride
+      const machKneeL =
+        lerp(-2.3, -2.26, tuckK) * machCrouch - Math.max(0, stepStride) * 0.55
+      const machKneeR =
+        lerp(-2.2, -2.12, tuckK) * machCrouch - Math.max(0, -stepStride) * 0.55
+      const machPelvisPitch = lerp(-0.22, -0.18, tuckK) * machCrouch
+      const machPelvisShiftZ = lerp(0.025, 0.025, tuckK) * machCrouch
+
+      effPelvisX = lerp(effPelvisX, machPelvisPitch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.04 * machTuck, stanceW)
+      effPelvisZ = lerp(
+        effPelvisZ,
+        -0.015 * machCrouch + machBreath * 0.16,
+        stanceW
+      )
+      effPelvisShiftX = lerp(effPelvisShiftX, 0, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, machPelvisShiftZ, stanceW)
+
+      effLeftHipX = lerp(effLeftHipX, machHipL, stanceW)
+      effRightHipX = lerp(effRightHipX, machHipR, stanceW)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, machKneeL, stanceW), -2.52, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, machKneeR, stanceW), -2.52, 0)
+
+      const machAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.58, 1.24)
+      const machAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 1.24)
+      effLeftAnkleX = lerp(effLeftAnkleX, machAnkleL, stanceW)
+      effRightAnkleX = lerp(effRightAnkleX, machAnkleR, stanceW)
+    }
+
     // --- Grounding & Pelvis Height ---
     const leftBootMinY = computeBootMinRelY(
       effPelvisX,
@@ -3914,7 +4288,8 @@ export class PlayerAnimator {
           ductBlend,
           cbBlend,
           epBlend,
-          pcBlend
+          pcBlend,
+          machBlend
         ))
 
     if (pelvis) {
@@ -3941,7 +4316,8 @@ export class PlayerAnimator {
       ductCrouch,
       cbCrouch,
       epCrouch,
-      pcCrouch
+      pcCrouch,
+      machCrouch
     )
     const hipTurnout = lerp(0.036, 0.02, sprintRatio) + 0.055 * activeCrouch
     const ankleTurnout = lerp(0.038, 0.022, sprintRatio) + 0.04 * activeCrouch
@@ -4651,6 +5027,55 @@ export class PlayerAnimator {
       0.18 * pcCrawlArmR
     const pcRightWristZ = lerp(-0.14 * pcCrouch, pcRightSweepWristZ, pcRightReachBlend)
 
+    // --- Machinery Hiding Latch/Door Reach, Interior Handle Pull & Cramped Bay Chest Tuck ---
+    // Right arm reaches to exterior cam-latch (y ≈ 0.93m) during entry unlatch & door swing,
+    // reaches to interior D-handle during settle/close and exit open, then tucks tight inside bay.
+    const machFpReachLift = isFirstPersonView ? 0.12 * machRightReach : 0
+    const machLeftShoulderX =
+      lerp(0.16 * machCrouch, -0.08, machTuck) +
+      0.16 * machLeftBrace * (1 - machTuck * 0.7) +
+      machBreath * 0.25
+    const machLeftShoulderYaw =
+      lerp(-0.08 * machLeftBrace, -0.44, machTuck)
+    const machLeftShoulderAbduct =
+      lerp(0.08 * machLeftBrace, -0.16, machTuck)
+    const machLeftElbowX =
+      lerp(0.32 + 0.28 * machLeftBrace, 1.42, machTuck)
+    const machLeftElbowYaw =
+      lerp(-0.12, -0.82, machTuck)
+    const machLeftWristX = lerp(0.06, 0.14, machTuck)
+    const machLeftWristZ = 0.22 * machTuck
+
+    const machInteriorArmBias = clamp((machCrouch - 0.4) / 0.5, 0, 1)
+    const machRightReachPitch =
+      lerp(0.92, 1.88, machInteriorArmBias) +
+      0.14 * Math.max(0, -machRightPull) -
+      0.16 * Math.max(0, machRightPull) +
+      machFpReachLift
+    const machRightShoulderX =
+      lerp(0.18 * machCrouch, -0.08, machTuck) * (1 - machRightReach * 0.9) +
+      machRightReachPitch * machRightReach +
+      machBreath * 0.25
+    const machRightShoulderYaw =
+      lerp(0.08 * machLeftBrace, 0.44, machTuck) * (1 - machRightReach) +
+      (lerp(-0.14, -0.24, machInteriorArmBias) +
+        0.18 * machRightPull -
+        0.1 * machLatchTurn) *
+        machRightReach
+    const machRightShoulderAbduct =
+      lerp(0.08 * machLeftBrace, -0.16, machTuck) * (1 - machRightReach) +
+      (0.08 + 0.06 * Math.abs(machRightPull)) * machRightReach
+    const machRightElbowX =
+      lerp(0.34, 1.42, machTuck) * (1 - machRightReach) +
+      lerp(0.24, 0.96, Math.max(0, machRightPull)) * machRightReach
+    const machRightElbowYaw =
+      lerp(0.12, 0.82, machTuck) * (1 - machRightReach) +
+      (0.2 * Math.max(0, machRightPull) - 0.16 * machLatchTurn) * machRightReach
+    const machRightWristX =
+      lerp(0.08, -0.18, machRightReach) + 0.08 * machLatchTurn
+    const machRightWristZ =
+      -0.22 * machTuck * (1 - machRightReach) - 0.32 * machLatchTurn * machRightReach
+
     const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
       ? restPose.leftShoulderY
       : 0.36
@@ -4668,7 +5093,8 @@ export class PlayerAnimator {
         0.08 * smBlend +
         0.01 * ductBlend +
         0.05 * epBlend * epReach +
-        0.04 * pcBlend * Math.max(pcReach, pcSweep)
+        0.04 * pcBlend * Math.max(pcReach, pcSweep) +
+        0.04 * machBlend * machRightReach
       : 0
     const fpArmForwardZ = isFirstPersonView
       ? -0.1 * fBlend -
@@ -4681,11 +5107,12 @@ export class PlayerAnimator {
         0.16 * smBlend -
         0.04 * ductBlend -
         0.14 * epBlend * epReach -
-        0.14 * pcBlend * Math.max(pcReach, pcSweep)
+        0.14 * pcBlend * Math.max(pcReach, pcSweep) -
+        0.12 * machBlend * machRightReach
       : 0
 
-    const cbShoulderTuckInX = 0.036 * cbTuck
-    const cbShoulderTuckFwdZ = -0.024 * cbTuck
+    const cbShoulderTuckInX = 0.036 * Math.max(cbTuck, machTuck)
+    const cbShoulderTuckFwdZ = -0.024 * Math.max(cbTuck, machTuck)
 
     if (leftShoulder) {
       if (leftShoulder.position) {
@@ -4764,9 +5191,13 @@ export class PlayerAnimator {
       const epLY = lerp(cbLY, epLeftShoulderYaw, epArmWeight) || 0
       const epLZ = lerp(cbLZ, -epLeftShoulderAbduct, epArmWeight) || 0
 
-      leftShoulder.rotation.x = lerp(epLX, pcLeftShoulderX, pcArmWeight) || 0
-      leftShoulder.rotation.y = lerp(epLY, pcLeftShoulderYaw, pcArmWeight) || 0
-      leftShoulder.rotation.z = lerp(epLZ, -pcLeftShoulderAbduct, pcArmWeight) || 0
+      const pcLX = lerp(epLX, pcLeftShoulderX, pcArmWeight) || 0
+      const pcLY = lerp(epLY, pcLeftShoulderYaw, pcArmWeight) || 0
+      const pcLZ = lerp(epLZ, -pcLeftShoulderAbduct, pcArmWeight) || 0
+
+      leftShoulder.rotation.x = lerp(pcLX, machLeftShoulderX, machArmWeight) || 0
+      leftShoulder.rotation.y = lerp(pcLY, machLeftShoulderYaw, machArmWeight) || 0
+      leftShoulder.rotation.z = lerp(pcLZ, -machLeftShoulderAbduct, machArmWeight) || 0
     }
     if (leftElbow) {
       const leftIdleElbow = cfg.idleElbowBend + 0.024 + idleBreathChest * 0.017
@@ -4800,8 +5231,10 @@ export class PlayerAnimator {
       const cbLElbowY = lerp(ductLElbowY, cbLeftElbowYaw, cbArmWeight) || 0
       const epLElbowX = lerp(cbLElbowX, epLeftElbowX, epArmWeight) || 0
       const epLElbowY = lerp(cbLElbowY, epLeftElbowYaw, epArmWeight) || 0
-      leftElbow.rotation.x = lerp(epLElbowX, pcLeftElbowX, pcArmWeight) || 0
-      leftElbow.rotation.y = lerp(epLElbowY, pcLeftElbowYaw, pcArmWeight) || 0
+      const pcLElbowX = lerp(epLElbowX, pcLeftElbowX, pcArmWeight) || 0
+      const pcLElbowY = lerp(epLElbowY, pcLeftElbowYaw, pcArmWeight) || 0
+      leftElbow.rotation.x = lerp(pcLElbowX, machLeftElbowX, machArmWeight) || 0
+      leftElbow.rotation.y = lerp(pcLElbowY, machLeftElbowYaw, machArmWeight) || 0
     }
     if (leftWrist) {
       const leftIdleWrist = -0.044 + idleBreathChest * 0.015
@@ -4850,9 +5283,12 @@ export class PlayerAnimator {
       const epLWristX = lerp(cbLWristX, epLeftWristX, epArmWeight) || 0
       const epLWristY = lerp(cbLWristY, -0.05 * epGrip, epArmWeight) || 0
       const epLWristZ = lerp(cbLWristZ, epLeftWristZ, epArmWeight) || 0
-      leftWrist.rotation.x = lerp(epLWristX, pcLeftWristX, pcArmWeight) || 0
-      leftWrist.rotation.y = lerp(epLWristY, -0.04 * pcCrawlArmL, pcArmWeight) || 0
-      leftWrist.rotation.z = lerp(epLWristZ, pcLeftWristZ, pcArmWeight) || 0
+      const pcLWristX = lerp(epLWristX, pcLeftWristX, pcArmWeight) || 0
+      const pcLWristY = lerp(epLWristY, -0.04 * pcCrawlArmL, pcArmWeight) || 0
+      const pcLWristZ = lerp(epLWristZ, pcLeftWristZ, pcArmWeight) || 0
+      leftWrist.rotation.x = lerp(pcLWristX, machLeftWristX, machArmWeight) || 0
+      leftWrist.rotation.y = lerp(pcLWristY, -0.04 * machTuck, machArmWeight) || 0
+      leftWrist.rotation.z = lerp(pcLWristZ, machLeftWristZ, machArmWeight) || 0
     }
 
     if (rightShoulder) {
@@ -4932,9 +5368,13 @@ export class PlayerAnimator {
       const epRY = lerp(cbRY, epRightShoulderYaw, epArmWeight) || 0
       const epRZ = lerp(cbRZ, epRightShoulderAbduct, epArmWeight) || 0
 
-      rightShoulder.rotation.x = lerp(epRX, pcRightShoulderX, pcArmWeight) || 0
-      rightShoulder.rotation.y = lerp(epRY, pcRightShoulderYaw, pcArmWeight) || 0
-      rightShoulder.rotation.z = lerp(epRZ, pcRightShoulderAbduct, pcArmWeight) || 0
+      const pcRX = lerp(epRX, pcRightShoulderX, pcArmWeight) || 0
+      const pcRY = lerp(epRY, pcRightShoulderYaw, pcArmWeight) || 0
+      const pcRZ = lerp(epRZ, pcRightShoulderAbduct, pcArmWeight) || 0
+
+      rightShoulder.rotation.x = lerp(pcRX, machRightShoulderX, machArmWeight) || 0
+      rightShoulder.rotation.y = lerp(pcRY, machRightShoulderYaw, machArmWeight) || 0
+      rightShoulder.rotation.z = lerp(pcRZ, machRightShoulderAbduct, machArmWeight) || 0
     }
     if (rightElbow) {
       const rightIdleElbow = cfg.idleElbowBend - 0.016 - idleBreathChest * 0.013
@@ -4968,8 +5408,10 @@ export class PlayerAnimator {
       const cbRElbowY = lerp(ductRElbowY, cbRightElbowYaw, cbArmWeight) || 0
       const epRElbowX = lerp(cbRElbowX, epRightElbowX, epArmWeight) || 0
       const epRElbowY = lerp(cbRElbowY, epRightElbowYaw, epArmWeight) || 0
-      rightElbow.rotation.x = lerp(epRElbowX, pcRightElbowX, pcArmWeight) || 0
-      rightElbow.rotation.y = lerp(epRElbowY, pcRightElbowYaw, pcArmWeight) || 0
+      const pcRElbowX = lerp(epRElbowX, pcRightElbowX, pcArmWeight) || 0
+      const pcRElbowY = lerp(epRElbowY, pcRightElbowYaw, pcArmWeight) || 0
+      rightElbow.rotation.x = lerp(pcRElbowX, machRightElbowX, machArmWeight) || 0
+      rightElbow.rotation.y = lerp(pcRElbowY, machRightElbowYaw, machArmWeight) || 0
     }
     if (rightWrist) {
       const rightIdleWrist = -0.036 - idleBreathChest * 0.013
@@ -5018,9 +5460,13 @@ export class PlayerAnimator {
       const epRWristX = lerp(cbRWristX, epRightWristX, epArmWeight) || 0
       const epRWristY = lerp(cbRWristY, 0.05 * epGrip, epArmWeight) || 0
       const epRWristZ = lerp(cbRWristZ, epRightWristZ, epArmWeight) || 0
-      rightWrist.rotation.x = lerp(epRWristX, pcRightWristX, pcArmWeight) || 0
-      rightWrist.rotation.y = lerp(epRWristY, 0.08 * pcSweep, pcArmWeight) || 0
-      rightWrist.rotation.z = lerp(epRWristZ, pcRightWristZ, pcArmWeight) || 0
+      const pcRWristX = lerp(epRWristX, pcRightWristX, pcArmWeight) || 0
+      const pcRWristY = lerp(epRWristY, 0.08 * pcSweep, pcArmWeight) || 0
+      const pcRWristZ = lerp(epRWristZ, pcRightWristZ, pcArmWeight) || 0
+      rightWrist.rotation.x = lerp(pcRWristX, machRightWristX, machArmWeight) || 0
+      rightWrist.rotation.y =
+        lerp(pcRWristY, 0.06 * machTuck - 0.1 * machLatchTurn * machRightReach, machArmWeight) || 0
+      rightWrist.rotation.z = lerp(pcRWristZ, machRightWristZ, machArmWeight) || 0
     }
 
     // --- Spine / Upper Body & Head Stabilization (with Heavy-Load Counterbalance & Target Gaze) ---
@@ -5205,6 +5651,22 @@ export class PlayerAnimator {
       effSpineTwist = lerp(effSpineTwist, pcSpineTwist, pcBlend)
       effSpineRoll = lerp(effSpineRoll, pcSpineRoll, pcBlend)
     }
+    if (machBlend > 1e-4) {
+      // Deep forward crouch clears the 1.58m door lintel during step-in, then settles slightly
+      // more upright-tucked inside the 0.70m x 0.72m bay so head & knees stay behind Z = +0.36m.
+      const machSpineLean =
+        -0.54 * (1 - 0.4 * machTuck) * machCrouch -
+        0.18 * machRightReach * (1 - machCrouch * 0.55) +
+        machBreath
+      const machSpineTwist =
+        clamp(machLookOutYaw, -1.5, 1.5) * 0.1 +
+        machHeadScan * 0.22 -
+        0.1 * machRightPull
+      const machSpineRoll = 0.03 * machRightPull - 0.015 * machTuck
+      effSpineLean = lerp(effSpineLean, machSpineLean, machBlend)
+      effSpineTwist = lerp(effSpineTwist, machSpineTwist, machBlend)
+      effSpineRoll = lerp(effSpineRoll, machSpineRoll, machBlend)
+    }
 
     if (spine) {
       if (spine.position) {
@@ -5254,27 +5716,33 @@ export class PlayerAnimator {
       ductBlend,
       cbBlend,
       epBlend,
-      pcBlend
+      pcBlend,
+      machBlend
     )
     const gazeDownNeck =
       -0.18 * activeGazeDown -
       0.08 * cbCrouch +
       0.24 * epGazePitch * epBlend +
-      0.22 * pcGazePitch * pcBlend
+      0.22 * pcGazePitch * pcBlend +
+      0.2 * machGazePitch * machBlend
     const gazeDownHead =
       -0.26 * activeGazeDown -
       0.1 * cbCrouch +
       0.34 * epGazePitch * epBlend +
-      0.32 * pcGazePitch * pcBlend
+      0.32 * pcGazePitch * pcBlend +
+      0.28 * machGazePitch * machBlend
     const cbClampedLookOut = clamp(cbLookOutYaw, -1.5, 1.5)
+    const machClampedLookOut = clamp(machLookOutYaw, -1.5, 1.5)
     const cbNeckYaw =
       (cbClampedLookOut * 0.32 + cbHeadScan * 0.42) * cbBlend +
       epHeadScan * 0.42 * epBlend +
-      pcHeadScan * 0.42 * pcBlend
+      pcHeadScan * 0.42 * pcBlend +
+      (machClampedLookOut * 0.34 + machHeadScan * 0.42) * machBlend
     const cbHeadYaw =
       (cbClampedLookOut * 0.48 + cbHeadScan * 0.68) * cbBlend +
       epHeadScan * 0.68 * epBlend +
-      pcHeadScan * 0.68 * pcBlend
+      pcHeadScan * 0.68 * pcBlend +
+      (machClampedLookOut * 0.52 + machHeadScan * 0.68) * machBlend
 
     if (neck) {
       neck.rotation.x =

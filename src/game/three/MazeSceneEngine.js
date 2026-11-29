@@ -108,6 +108,10 @@ import {
   PipeCrawlspaceHidingController,
 } from './PipeCrawlspaceHidingController.js'
 import {
+  MACHINERY_TP_DOOR_CUTAWAY_OPACITY,
+  MachineryHidingController,
+} from './MachineryHidingController.js'
+import {
   acquireSharedPools,
   getActiveSharedPoolOwnerCount,
   isSharedResource,
@@ -486,6 +490,7 @@ export class MazeSceneEngine {
       metalCupboard: null,
       elevatedPlatform: null,
       pipeCrawlspace: null,
+      machinery: null,
       isFirstPerson: false,
     }
     this._playerFrameVelocity = { x: 0, z: 0 }
@@ -503,6 +508,7 @@ export class MazeSceneEngine {
     this.metalCupboardController = new MetalCupboardHidingController(this)
     this.elevatedPlatformController = new ElevatedPlatformHidingController(this)
     this.pipeCrawlspaceController = new PipeCrawlspaceHidingController(this)
+    this.machineryController = new MachineryHidingController(this)
     this._elevatorExitSequence = new ElevatorExitSequence(this.config.spawnSequence)
     this._elevatorExtractionSequence = new ElevatorExtractionSequence(
       this.config.extractionSequence
@@ -1675,6 +1681,7 @@ export class MazeSceneEngine {
     this.metalCupboardController?.reset?.()
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
+    this.machineryController?.reset?.()
     this.hidingSpotManager?.clear()
     this.cameraRig?.clearHidingState?.()
     this._notifyStealthChange(true)
@@ -1710,7 +1717,8 @@ export class MazeSceneEngine {
       !this.hidingSpotManager?.isPlayerHiding?.() &&
       !this.metalCupboardController?.isActive?.() &&
       !this.elevatedPlatformController?.isActive?.() &&
-      !this.pipeCrawlspaceController?.isActive?.()
+      !this.pipeCrawlspaceController?.isActive?.() &&
+      !this.machineryController?.isActive?.()
     ) {
       const pushRes = resolveSafePushOut(
         this._playerWorldPos.x,
@@ -2736,7 +2744,8 @@ export class MazeSceneEngine {
         }
       } else if (
         (this.elevatedPlatformController?.isEntering?.() ||
-          this.pipeCrawlspaceController?.isEntering?.()) &&
+          this.pipeCrawlspaceController?.isEntering?.() ||
+          this.machineryController?.isEntering?.()) &&
         enemy._checkPerception?.({
           playerWorldPos: this._playerWorldPos,
           maze: this._currentMaze,
@@ -3345,6 +3354,12 @@ export class MazeSceneEngine {
           reason: 'level_transition',
         })
       }
+      if (this.machineryController?.isActive?.()) {
+        this.machineryController.cancel({
+          immediate: true,
+          reason: 'level_transition',
+        })
+      }
       if (this.hidingSpotManager?.isPlayerHiding?.()) {
         this.hidingSpotManager.exitActiveSpot({ forced: true })
       }
@@ -3506,6 +3521,10 @@ export class MazeSceneEngine {
     return this.pipeCrawlspaceController || null
   }
 
+  getMachineryController() {
+    return this.machineryController || null
+  }
+
   handlePrimaryAction(options = null) {
     if (
       this.isDisposed ||
@@ -3531,7 +3550,8 @@ export class MazeSceneEngine {
       this.ventilationDuctController?.isActive?.() ||
       this.metalCupboardController?.isTransitioning?.() ||
       this.elevatedPlatformController?.isTransitioning?.() ||
-      this.pipeCrawlspaceController?.isTransitioning?.()
+      this.pipeCrawlspaceController?.isTransitioning?.() ||
+      this.machineryController?.isTransitioning?.()
     ) {
       return { handled: false, action: null, reason: 'already_handling' }
     }
@@ -3541,7 +3561,8 @@ export class MazeSceneEngine {
       this.hidingSpotManager?.isPlayerHiding?.() ||
       this.metalCupboardController?.isActive?.() ||
       this.elevatedPlatformController?.isActive?.() ||
-      this.pipeCrawlspaceController?.isActive?.()
+      this.pipeCrawlspaceController?.isActive?.() ||
+      this.machineryController?.isActive?.()
     ) {
       return { handled: false, action: null, reason: 'hiding_requires_secondary' }
     }
@@ -3697,6 +3718,15 @@ export class MazeSceneEngine {
             spottedEntering,
           })
         }
+        if (
+          nearestSpot.type === HIDING_SPOT_TYPES.MACHINERY_HIDING &&
+          this.machineryController
+        ) {
+          const machineryAgent = this.hidingSpotManager.getHidingSpot(nearestSpot.id)
+          return this.machineryController.startEntry(machineryAgent, {
+            spottedEntering,
+          })
+        }
         const hidingRes = this.hidingSpotManager.enterSpot(nearestSpot.id, {
           spottedEntering,
         })
@@ -3785,6 +3815,9 @@ export class MazeSceneEngine {
     if (this.pipeCrawlspaceController?.isActive?.()) {
       return this.pipeCrawlspaceController.startExit({ forced: false })
     }
+    if (this.machineryController?.isActive?.()) {
+      return this.machineryController.startExit({ forced: false })
+    }
     if (this.hidingSpotManager?.isPlayerHiding?.()) {
       const exitRes = this.hidingSpotManager.exitActiveSpot({ forced: false })
       return this._applyHidingExitTransition(exitRes, { forced: false })
@@ -3850,8 +3883,13 @@ export class MazeSceneEngine {
       : null
     const hiddenBehindSealedDoors =
       this._levelTransitionActive && this._levelTransitionPhase === 'traveling'
+    const isMachineryConcealedTP =
+      isThirdPerson &&
+      Boolean(this.machineryController?.isConcealed?.()) &&
+      !hiddenBehindSealedDoors
     const blockedByCover =
-      Boolean(activeSpot?.config?.hidePlayerMesh) || hiddenBehindSealedDoors
+      (Boolean(activeSpot?.config?.hidePlayerMesh) && !isMachineryConcealedTP) ||
+      hiddenBehindSealedDoors
     const showFirstPersonInteractionArms =
       !isThirdPerson &&
       !blockedByCover &&
@@ -3867,7 +3905,8 @@ export class MazeSceneEngine {
           this.suspendedMachineryController?.isActive?.() ||
           this.ventilationDuctController?.isActive?.() ||
           this.elevatedPlatformController?.isTransitioning?.() ||
-          this.pipeCrawlspaceController?.isTransitioning?.()
+          this.pipeCrawlspaceController?.isTransitioning?.() ||
+          this.machineryController?.isTransitioning?.()
       )
 
     if (
@@ -3903,6 +3942,24 @@ export class MazeSceneEngine {
           : 1
         this.pipeCrawlspaceController._curtainCutawayOpacity = targetOpacity
         activeCrawlspace.setCurtainCutawayOpacity(targetOpacity)
+      }
+    }
+
+    if (
+      this.machineryController?.isConcealed?.() ||
+      this.machineryController?.getState?.() === 'entering_close_door'
+    ) {
+      const activeMachinery = this.machineryController.getActiveSpot()
+      if (activeMachinery) {
+        const isClosing =
+          this.machineryController.getState() === 'entering_close_door'
+        const targetOpacity = isThirdPerson
+          ? isClosing
+            ? Math.min(1, this.machineryController.getDoorCutawayOpacity())
+            : MACHINERY_TP_DOOR_CUTAWAY_OPACITY
+          : 1
+        this.machineryController._doorCutawayOpacity = targetOpacity
+        activeMachinery.setDoorCutawayOpacity(targetOpacity)
       }
     }
 
@@ -3963,6 +4020,7 @@ export class MazeSceneEngine {
       this.metalCupboardController?.reset?.()
       this.elevatedPlatformController?.reset?.()
       this.pipeCrawlspaceController?.reset?.()
+      this.machineryController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
@@ -3973,6 +4031,7 @@ export class MazeSceneEngine {
         this._motionSample.metalCupboard = null
         this._motionSample.elevatedPlatform = null
         this._motionSample.pipeCrawlspace = null
+        this._motionSample.machinery = null
       }
       this._playerAnimator?.reset?.()
       this._activeHorrorEventType = null
@@ -4053,6 +4112,7 @@ export class MazeSceneEngine {
     this.metalCupboardController?.reset?.()
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
+    this.machineryController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
@@ -4063,6 +4123,7 @@ export class MazeSceneEngine {
       this._motionSample.metalCupboard = null
       this._motionSample.elevatedPlatform = null
       this._motionSample.pipeCrawlspace = null
+      this._motionSample.machinery = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
@@ -4073,6 +4134,7 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearMetalCupboardState?.()
     this._playerAnimator?.clearElevatedPlatformState?.()
     this._playerAnimator?.clearPipeCrawlspaceState?.()
+    this._playerAnimator?.clearMachineryState?.()
     this.enemyManager?.resetEnemyStates()
     this.hazardManager?.resetHazardStates()
     this.hidingSpotManager?.resetStates()
@@ -4525,6 +4587,9 @@ export class MazeSceneEngine {
     if (!isGameOver && this.pipeCrawlspaceController?.isActive?.()) {
       this.pipeCrawlspaceController.handleDamage({ lethal: false })
     }
+    if (!isGameOver && this.machineryController?.isActive?.()) {
+      this.machineryController.handleDamage({ lethal: false })
+    }
     if (isGameOver) {
       this.isGameOver = true
       this.furnitureController?.reset?.()
@@ -4539,6 +4604,7 @@ export class MazeSceneEngine {
       this.metalCupboardController?.reset?.()
       this.elevatedPlatformController?.reset?.()
       this.pipeCrawlspaceController?.reset?.()
+      this.machineryController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
@@ -4549,6 +4615,7 @@ export class MazeSceneEngine {
         this._motionSample.metalCupboard = null
         this._motionSample.elevatedPlatform = null
         this._motionSample.pipeCrawlspace = null
+        this._motionSample.machinery = null
       }
       this._playerAnimator?.reset?.()
       this._activeEffects = null
@@ -4978,7 +5045,8 @@ export class MazeSceneEngine {
       !this.isExtractionSequenceActive() &&
       !this.metalCupboardController?.isActive?.() &&
       !this.elevatedPlatformController?.isActive?.() &&
-      !this.pipeCrawlspaceController?.isActive?.()
+      !this.pipeCrawlspaceController?.isActive?.() &&
+      !this.machineryController?.isActive?.()
     ) {
       const yawOffset = this.isSpawnSequenceActive()
         ? this._elevatorExitSequence._currentYawOffset || 0
@@ -5031,7 +5099,8 @@ export class MazeSceneEngine {
       this._arrivalActive ||
       this.hidingSpotManager?.isPlayerHiding?.() ||
       this.elevatedPlatformController?.isActive?.() ||
-      this.pipeCrawlspaceController?.isActive?.()
+      this.pipeCrawlspaceController?.isActive?.() ||
+      this.machineryController?.isActive?.()
     ) {
       return false
     }
@@ -5146,6 +5215,7 @@ export class MazeSceneEngine {
       this.metalCupboardController?.isBlockingMovement?.() ||
       this.elevatedPlatformController?.isBlockingMovement?.() ||
       this.pipeCrawlspaceController?.isBlockingMovement?.() ||
+      this.machineryController?.isBlockingMovement?.() ||
       !this._currentMaze?.grid ||
       !inputState ||
       !Number.isFinite(delta) ||
@@ -5218,6 +5288,8 @@ export class MazeSceneEngine {
         this.elevatedPlatformController?.getAnimatorPayload?.() || null
       this._motionSample.pipeCrawlspace =
         this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
+      this._motionSample.machinery =
+        this.machineryController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (options?.updateAnimation !== false) {
@@ -5612,6 +5684,8 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.getAnimatorPayload?.() || null
     this._motionSample.pipeCrawlspace =
       this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
+    this._motionSample.machinery =
+      this.machineryController?.getAnimatorPayload?.() || null
     this._motionSample.isFirstPerson =
       this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
     if (options?.updateAnimation !== false) {
@@ -5852,6 +5926,7 @@ export class MazeSceneEngine {
     this.metalCupboardController?.reset?.()
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
+    this.machineryController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
@@ -5862,6 +5937,7 @@ export class MazeSceneEngine {
       this._motionSample.metalCupboard = null
       this._motionSample.elevatedPlatform = null
       this._motionSample.pipeCrawlspace = null
+      this._motionSample.machinery = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
@@ -5870,6 +5946,7 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearMetalCupboardState?.()
     this._playerAnimator?.clearElevatedPlatformState?.()
     this._playerAnimator?.clearPipeCrawlspaceState?.()
+    this._playerAnimator?.clearMachineryState?.()
     this._playerAnimator?.clearSuspendedMachineryState?.()
     this._soundEvent = null
     this._soundTimer = 0
@@ -6930,6 +7007,14 @@ export class MazeSceneEngine {
       ) {
         this.pipeCrawlspaceController.update(safeDelta)
       }
+      if (
+        this.machineryController &&
+        !this.isGameOver &&
+        !this.hasWon &&
+        !levelTransitionActive
+      ) {
+        this.machineryController.update(safeDelta)
+      }
 
       this._motionSample.rubble =
         this.rubbleController?.getAnimatorPayload?.() || null
@@ -6957,6 +7042,8 @@ export class MazeSceneEngine {
         this.elevatedPlatformController?.getAnimatorPayload?.() || null
       this._motionSample.pipeCrawlspace =
         this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
+      this._motionSample.machinery =
+        this.machineryController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (this._playerAnimator) {
@@ -7144,6 +7231,11 @@ export class MazeSceneEngine {
             this.pipeCrawlspaceController?.isConcealed?.()
           ) {
             this.pipeCrawlspaceController.startExit({ forced: true })
+          } else if (
+            hidingUpdate.ejected.spotType === HIDING_SPOT_TYPES.MACHINERY_HIDING &&
+            this.machineryController?.isConcealed?.()
+          ) {
+            this.machineryController.startExit({ forced: true })
           } else {
             this._applyHidingExitTransition(hidingUpdate.ejected, { forced: true })
           }
@@ -7597,6 +7689,11 @@ export class MazeSceneEngine {
     if (this.pipeCrawlspaceController) {
       this.pipeCrawlspaceController.dispose()
       this.pipeCrawlspaceController = null
+    }
+
+    if (this.machineryController) {
+      this.machineryController.dispose()
+      this.machineryController = null
     }
 
     if (this._playerAnimator) {
