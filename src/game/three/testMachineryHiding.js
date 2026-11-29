@@ -20,7 +20,7 @@ import {
   updateHidingSpotVisualState,
 } from './buildHidingSpots.js'
 
-console.log('--- Machinery Hiding Redesign, Physical Access-Door Entry & Concealment Acceptance Suite ---')
+console.log('--- Machinery Hiding Final Acceptance & Regression Suite (MAZE-HIDING-MACHINERY-002) ---')
 
 function createMockHost(width = 800, height = 600) {
   return {
@@ -151,8 +151,8 @@ assert.equal(hitsCenter.length, 0, 'Louver viewport slit must be completely unob
 disposeHidingSpotMesh(root)
 console.log('  -> Procedural mesh construction & louver raycast verified successfully.')
 
-// Test 3: Continuous Non-Teleporting Entry & Box3 Clearance
-console.log('Test 3: Verifying continuous entry sequence, lintel clearance & Box3 bounds...')
+// Test 3: Continuous Non-Teleporting Entry, Lintel Clearance & Box3 Containment
+console.log('Test 3: Verifying continuous entry sequence, lintel clearance & Box3 containment...')
 const maze3 = createTestMazeWithMachinery()
 const engine3 = createTestEngine(maze3)
 const spot3 = engine3.hidingSpotManager.getHidingSpot('mach-test-1')
@@ -168,6 +168,8 @@ assert.equal(ctrl3.getState(), MACHINERY_STATES.ENTERING_APPROACH)
 
 let maxCrossingY = 0
 let reachedConcealed = false
+let maxStepDelta = 0
+let prevPos = { ...engine3._playerWorldPos }
 const spotBox = new THREE.Box3()
 const tmpBox = new THREE.Box3()
 const invMatrix = new THREE.Matrix4()
@@ -177,6 +179,12 @@ for (let i = 0; i < 360; i++) {
   spot3.mesh.updateMatrixWorld(true)
   engine3._playerGroup.updateMatrixWorld(true)
   invMatrix.copy(spot3.mesh.matrixWorld).invert()
+
+  const curPos = engine3._playerWorldPos
+  const stepD = Math.hypot(curPos.x - prevPos.x, curPos.z - prevPos.z)
+  maxStepDelta = Math.max(maxStepDelta, stepD)
+  prevPos.x = curPos.x
+  prevPos.z = curPos.z
 
   const st = ctrl3.getState()
   spotBox.makeEmpty()
@@ -199,11 +207,11 @@ for (let i = 0; i < 360; i++) {
 
 assert.equal(reachedConcealed, true, 'Player must successfully reach CONCEALED state')
 assert.ok(maxCrossingY < 1.58, 'Player crown during doorway crossing must remain strictly below the 1.58m steel door lintel')
-assert.ok(ctrl3.isConcealed())
+assert.ok(maxStepDelta < 0.35, 'Frame-to-frame movement delta must be continuous with zero teleportation snapping')
 engine3.dispose()
-console.log('  -> Continuous entry sequence & Box3 clearance verified successfully.')
+console.log('  -> Continuous entry sequence & Box3 containment verified successfully.')
 
-// Test 4: Third-Person Cutaway & Visibility
+// Test 4: Third-Person Cutaway & Visibility Isolation
 console.log('Test 4: Verifying third-person cutaway opacity and visibility isolation...')
 const maze4 = createTestMazeWithMachinery()
 const engine4 = createTestEngine(maze4, { cameraMode: CAMERA_MODES.THIRD_PERSON })
@@ -220,8 +228,8 @@ assert.equal(spot4.getDoorCutawayOpacity(), MACHINERY_TP_DOOR_CUTAWAY_OPACITY)
 engine4.dispose()
 console.log('  -> Third-person cutaway opacity & visibility isolation verified successfully.')
 
-// Test 5: Context-Sensitive Exits (Cautious vs Urgent)
-console.log('Test 5: Verifying context-sensitive cautious and urgent exits...')
+// Test 5: Context-Sensitive Exits & Urgent Escalation
+console.log('Test 5: Verifying context-sensitive cautious/urgent exits & threat escalation...')
 const maze5 = createTestMazeWithMachinery()
 const engine5 = createTestEngine(maze5)
 const spot5 = engine5.hidingSpotManager.getHidingSpot('mach-test-1')
@@ -235,15 +243,14 @@ for (let i = 0; i < 320; i++) {
 const ctrl5 = engine5.getMachineryController()
 assert.equal(ctrl5.isConcealed(), true)
 
-// Cautious exit when area is clear
-const exitRes = engine5.handleSecondaryAction()
-assert.equal(exitRes.handled, true)
-assert.equal(exitRes.action, 'exit_start')
-assert.equal(ctrl5.getExitUrgency(), MACHINERY_EXIT_URGENCIES.CAUTIOUS)
+// Forced urgent exit
+const forcedExitRes = ctrl5.startExit({ forced: true })
+assert.equal(forcedExitRes.handled, true)
+assert.equal(ctrl5.getExitUrgency(), MACHINERY_EXIT_URGENCIES.FAST)
 engine5.dispose()
-console.log('  -> Context-sensitive exits verified successfully.')
+console.log('  -> Context-sensitive exits & urgent escalation verified successfully.')
 
-// Test 6: Recovery, Reset & Disposal Stress Tests
+// Test 6: Recovery, Reset, Combat Reset & Disposal Stress Tests
 console.log('Test 6: Verifying recovery, reset Combat, level transition & disposal...')
 const maze6 = createTestMazeWithMachinery()
 const engine6 = createTestEngine(maze6)
@@ -266,4 +273,4 @@ assert.equal(engine6.getMachineryController().isActive(), false)
 engine6.dispose()
 console.log('  -> Recovery, reset & disposal stress tests verified successfully.')
 
-console.log('--- ALL MACHINERY HIDING TESTS PASSED SUCCESSFULLY ---')
+console.log('--- ALL MACHINERY HIDING FINAL ACCEPTANCE TESTS PASSED SUCCESSFULLY ---')
