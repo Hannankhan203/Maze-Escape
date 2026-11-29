@@ -2151,9 +2151,30 @@ export class HazardAgent {
       return null
     }
     if (this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES) {
-      // Falling Pipes & Fixtures are handled manually via mouse grip (left-click) & WASD physical carrying/pushing/dragging (right-click release);
-      // instant clearing prompts are intentionally disabled.
-      return null
+      return {
+        range: 2.25,
+        canInteract: (agent, ctx) => {
+          const collapsed =
+            agent.state === HAZARD_STATES.DISABLED || agent.isPermanentlyCollapsed
+          if (!collapsed || agent.isAftermathCleared) {
+            return false
+          }
+          return true
+        },
+        getPrompt: () => ({
+          action: 'clear_pipe',
+          label: 'Move Fallen Pipe',
+          shortLabel: 'Move',
+        }),
+        onInteract: (agent, ctx) => {
+          return {
+            handled: true,
+            action: 'clear_pipe',
+            clearAftermath: true,
+            emitSoundRange: 4.5,
+          }
+        },
+      }
     }
     if (this.type === HAZARD_TYPES.STEAM_PIPE_BURST) {
       const shouldUseValveShutoff = (agent, playerPos) => {
@@ -2262,7 +2283,7 @@ export class HazardAgent {
     }
     if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
       return {
-        range: 3.05,
+        range: 2.35,
         canInteract: (agent, ctx) => {
           if (agent.state !== HAZARD_STATES.ACTIVE || agent.isAftermathCleared) {
             return false
@@ -4412,7 +4433,6 @@ export class HazardAgent {
         }
       } else if (
         this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES ||
-        this.type === HAZARD_TYPES.WALL_COLLAPSE ||
         this.type === HAZARD_TYPES.FALLING_WATER_TANK
       ) {
         const isPlayerApproaching =

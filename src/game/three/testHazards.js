@@ -5739,8 +5739,16 @@ console.log('Test 47: Refined Steam Pipe Burst — Wall/Ceiling Structural Integ
     'Player beyond 2.35m from the broken pipe cannot operate Seal Steam Pipe'
   )
 
+  const safeValvePos = {
+    x: eSteam.valveWorldPos.x - 0.75,
+    y: 0,
+    z: eSteam.valveWorldPos.z - 0.25,
+  }
+  steamEngine.setPlayerWorldPosition(safeValvePos.x, 0, safeValvePos.z, { immediate: true })
+  steamEngine.stepFrame(0.016, { render: false })
+
   const activePrompt = steamEngine.getNearbyInteractable()
-  const activeDesc = eSteam.getInteractableDescriptor(steamCellWorld, steamCell)
+  const activeDesc = eSteam.getInteractableDescriptor(safeValvePos, steamCell)
   assert(
     activePrompt &&
       activePrompt.kind === 'hazard' &&
@@ -5749,7 +5757,7 @@ console.log('Test 47: Refined Steam Pipe Burst — Wall/Ceiling Structural Integ
       activePrompt.shortLabel === 'Seal' &&
       activeDesc &&
       activeDesc.action === 'seal_steam_pipe',
-    'Active steam pipe exposes "Seal Steam Pipe" ("Seal") prompt near broken pipe'
+    'Active steam pipe exposes "Seal Steam Pipe" ("Seal") prompt near shutoff valve'
   )
 
   // Left-click -> shows bolted patch clamp, immediately stops steam & damage, removes prompt
