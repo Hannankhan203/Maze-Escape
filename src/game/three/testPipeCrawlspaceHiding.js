@@ -281,15 +281,37 @@ function measurePlayerLocalBoxInSpot(playerGroup, spot) {
   let crouchStartedBeforeThreshold = false
   let minYDuringEntry = Infinity
   let maxCrownUnderPipes = 0
+  let maxSingleStepDist = 0
+  let crouchMinHandZ = Infinity
+  const prevPos = { ...engine._playerWorldPos }
+  const handRightObj = engine._playerGroup.getObjectByName('maze-player-hand-right')
+  assert.ok(handRightObj, 'Right hand mesh present for hand-curtain sync measurement')
+  const handWorldVec = new THREE.Vector3()
+  const animPayloadRef = controller.getAnimatorPayload()
+  const updateResultRef = controller.update(0)
 
   for (let i = 0; i < 120 && controller.isEntering(); i += 1) {
     engine.stepFrame(1 / 60, { render: false })
+    assert.equal(controller.getAnimatorPayload(), animPayloadRef, 'Controller reuses _animPayload without per-frame allocation')
+    assert.equal(controller.update(0), updateResultRef, 'Controller reuses update result object without allocation')
     const st = controller.getState()
     seenStates.add(st)
+
+    const stepDx = engine._playerWorldPos.x - prevPos.x
+    const stepDz = engine._playerWorldPos.z - prevPos.z
+    maxSingleStepDist = Math.max(maxSingleStepDist, Math.hypot(stepDx, stepDz))
+    prevPos.x = engine._playerWorldPos.x
+    prevPos.z = engine._playerWorldPos.z
 
     const localPos = worldToSpotLocal(engine._playerWorldPos, spot)
     const { worldBox, minSpot, maxSpot } = measurePlayerLocalBoxInSpot(engine._playerGroup, spot)
     minYDuringEntry = Math.min(minYDuringEntry, worldBox.min.y)
+
+    handRightObj.getWorldPosition(handWorldVec)
+    const handLocal = worldToSpotLocal(handWorldVec, spot)
+    if (st === PIPE_CRAWLSPACE_STATES.ENTERING_CROUCH) {
+      crouchMinHandZ = Math.min(crouchMinHandZ, handLocal.z)
+    }
 
     const curtainMetrics = controller.getCurtainMetrics()
     maxCurtainSweepRight = Math.max(maxCurtainSweepRight, curtainMetrics.sweepRight)
@@ -326,6 +348,8 @@ function measurePlayerLocalBoxInSpot(playerGroup, spot) {
   assert.ok(seenStates.has(PIPE_CRAWLSPACE_STATES.ENTERING_CRAWL), 'Entered CRAWL phase')
   assert.ok(seenStates.has(PIPE_CRAWLSPACE_STATES.ENTERING_SETTLE), 'Entered SETTLE phase')
   assert.ok(crouchStartedBeforeThreshold, 'Player crouches low BEFORE crossing pipes/curtain')
+  assert.ok(crouchMinHandZ > 0.42, `Hand stays outside closed curtain (+0.375m) throughout crouch (minHandZ=${crouchMinHandZ.toFixed(3)})`)
+  assert.ok(maxSingleStepDist < 0.12, `No instant teleport steps during entry (maxFrameStep=${maxSingleStepDist.toFixed(4)}m)`)
   assert.ok(sawCurtainSweep && maxCurtainSweepRight > 0.72, `Hand sweeps curtain open cleanly (maxSweep=${maxCurtainSweepRight.toFixed(3)})`)
   assert.ok(maxCrawlDrive > 0.6, `Under-pipe crawl animation drive active (${maxCrawlDrive.toFixed(3)})`)
   assert.ok(minYDuringEntry >= -0.02, `Player boots never sink into floor during entry (minY=${minYDuringEntry.toFixed(3)})`)
@@ -588,16 +612,40 @@ function measurePlayerLocalBoxInSpot(playerGroup, spot) {
     `TP follow camera lowers to clear corridor frame & read crouched interior (${engine.cameraRig.camera.position.y.toFixed(3)})`
   )
 
-  // Switch to TP Free Look
+  // Switch to TP Free Look and verify 3D obstacle clearance across full yaw/pitch orbit bounds
   engine.setThirdPersonCameraMode(THIRD_PERSON_CAMERA_MODES.FREE_LOOK)
-  engine.stepFrame(1 / 60, { render: false })
+  for (let i = 0; i < 40; i += 1) engine.stepFrame(1 / 60, { render: false })
   assert.equal(engine._playerGroup.visible, true)
 
-  // Exit -> cutaway restores to full 1.0 opacity
+  for (const [label, yawOff, pitchVal] of [
+    ['center', 0, -0.14],
+    ['left_extreme', -2.0, -0.14],
+    ['right_extreme', 2.0, -0.14],
+    ['pitch_down', 0, 1.0],
+    ['pitch_up', 0, -1.0],
+  ]) {
+    engine.cameraRig._orbitYaw = spot.wallYaw + yawOff
+    engine.cameraRig._orbitPitch = pitchVal
+    for (let i = 0; i < 40; i += 1) engine.stepFrame(1 / 60, { render: false })
+    const camLocal = worldToSpotLocal(engine.cameraRig.camera.position, spot)
+    assert.ok(
+      camLocal.y >= 0.4,
+      `TP Free Look (${label}) keeps camera clear of floor (y=${camLocal.y.toFixed(3)})`
+    )
+    assert.ok(
+      camLocal.z >= 0.4,
+      `TP Free Look (${label}) stays out in corridor clear of curtain/pipes/backing wall (z=${camLocal.z.toFixed(3)})`
+    )
+  }
+
+  // Exit -> cutaway restores to full 1.0 opacity & curtain stays closed with zero post-exit re-pulse
   engine.handleSecondaryAction()
   for (let i = 0; i < 100; i += 1) engine.stepFrame(1 / 60, { render: false })
   assert.equal(controller.isActive(), false)
   assert.equal(spot.getCurtainCutawayOpacity(), 1, 'Curtain opacity restores cleanly to 1.0 on exit')
+  for (let i = 0; i < 30; i += 1) engine.stepFrame(1 / 60, { render: false })
+  assert.equal(spot._doorPulseTimer, 0, 'HidingSpotAgent door pulse timer remains cleared after fast pipe crawlspace exit')
+  assert.equal(spot._openProgress, 0, 'Curtain stays completely closed after exit without lingering re-opening pulse')
   engine.dispose()
 
   // Verify placement & entry/exit across south, east, west orientations
@@ -702,6 +750,162 @@ function measurePlayerLocalBoxInSpot(playerGroup, spot) {
   engine.dispose()
   assert.equal(controller.isDisposed, true)
   console.log('✓ 6. Damage/transition recovery, other spot non-regression & clean disposal verified')
+}
+
+// ============================================================================
+// 7. Exhaustive All-Phase Interruption Matrix, Frame-Rate Spring Stability & Sound/Spotting
+// ============================================================================
+{
+  const allEntryPhases = [
+    PIPE_CRAWLSPACE_STATES.ENTERING_APPROACH,
+    PIPE_CRAWLSPACE_STATES.ENTERING_CROUCH,
+    PIPE_CRAWLSPACE_STATES.ENTERING_REACH,
+    PIPE_CRAWLSPACE_STATES.ENTERING_SWEEP_CURTAIN,
+    PIPE_CRAWLSPACE_STATES.ENTERING_CRAWL,
+    PIPE_CRAWLSPACE_STATES.ENTERING_SETTLE,
+  ]
+  const allExitPhases = [
+    PIPE_CRAWLSPACE_STATES.EXITING_PREPARE,
+    PIPE_CRAWLSPACE_STATES.EXITING_SWEEP_CURTAIN,
+    PIPE_CRAWLSPACE_STATES.EXITING_CRAWL_OUT,
+    PIPE_CRAWLSPACE_STATES.EXITING_RELEASE_CURTAIN,
+    PIPE_CRAWLSPACE_STATES.EXITING_STAND,
+  ]
+
+  const maze = createTestMazeWithCrawlspace()
+  const engine = createTestEngine(maze, { cameraMode: CAMERA_MODES.THIRD_PERSON })
+  const spot = engine.hidingSpotManager.getHidingSpots()[0]
+  const controller = engine.getPipeCrawlspaceController()
+
+  // 7A. Interrupt every entry phase with non-lethal damage -> clean cancel & immediate re-entry works
+  for (const targetPhase of allEntryPhases) {
+    engine.health = 100
+    engine.damageImmunityTimer = 0
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z, { immediate: true })
+    assert.equal(engine.handlePrimaryAction().handled, true, `Starts entry before interrupting ${targetPhase}`)
+    for (let i = 0; i < 150 && controller.getState() !== targetPhase; i += 1) {
+      engine.stepFrame(1 / 60, { render: false })
+    }
+    assert.equal(controller.getState(), targetPhase, `Reached ${targetPhase} for interruption test`)
+    engine.applyDamage(10, { enemyId: 'interrupt-test' })
+    assert.equal(controller.isActive(), false, `Non-lethal damage cleanly cancels ${targetPhase}`)
+    assert.equal(spot._colliderSuppressed, false, `Colliders restored after cancelling ${targetPhase}`)
+    assert.equal(spot.getCurtainCutawayOpacity(), 1, `Curtain cutaway restored after ${targetPhase}`)
+    assert.equal(engine.cameraRig.getHidingState()?.active ?? false, false, `Camera hiding cleared after ${targetPhase}`)
+    assert.equal(engine.stepMovement({ forwardAxis: 1, strafeAxis: 0 }, 1 / 60).moved, true, `Movement unlocked after ${targetPhase}`)
+  }
+
+  // 7B. Interrupt every exit phase (damage cancels mid-exit cleanly, lethal/resetCombat/setMaze)
+  for (const targetPhase of allExitPhases) {
+    engine.health = 100
+    engine.damageImmunityTimer = 0
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z, { immediate: true })
+    engine.handlePrimaryAction()
+    for (let i = 0; i < 120; i += 1) engine.stepFrame(1 / 60, { render: false })
+    assert.equal(controller.getState(), PIPE_CRAWLSPACE_STATES.CONCEALED)
+    engine.handleSecondaryAction()
+    for (let i = 0; i < 150 && controller.getState() !== targetPhase; i += 1) {
+      engine.stepFrame(1 / 60, { render: false })
+    }
+    assert.equal(controller.getState(), targetPhase, `Reached ${targetPhase} for exit interruption test`)
+    engine.applyDamage(10, { enemyId: 'exit-interrupt' })
+    assert.equal(
+      controller.exitUrgency,
+      PIPE_CRAWLSPACE_EXIT_URGENCIES.FAST,
+      `Damage during ${targetPhase} escalates exit urgency to FAST`
+    )
+    for (let i = 0; i < 65 && controller.isActive(); i += 1) {
+      engine.stepFrame(1 / 60, { render: false })
+    }
+    assert.equal(controller.isActive(), false, `Escalated exit from ${targetPhase} completes cleanly without lock`)
+    assert.equal(spot._colliderSuppressed, false)
+    assert.equal(spot.getCurtainCutawayOpacity(), 1)
+    assert.equal(engine.cameraRig.getHidingState()?.active ?? false, false)
+    assert.equal(engine.stepMovement({ forwardAxis: 1, strafeAxis: 0 }, 1 / 60).moved, true)
+  }
+
+  // Test setMaze & clearMaze replacement mid-exit
+  engine.damageImmunityTimer = 0
+  engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z, { immediate: true })
+  engine.handlePrimaryAction()
+  for (let i = 0; i < 120; i += 1) engine.stepFrame(1 / 60, { render: false })
+  engine.handleSecondaryAction()
+  for (let i = 0; i < 6; i += 1) engine.stepFrame(1 / 60, { render: false })
+  assert.equal(controller.isExiting(), true)
+  engine.setMaze(createTestMazeWithCrawlspace({ spotId: 'crawlspace-replaced' }))
+  assert.equal(controller.isActive(), false, 'setMaze mid-exit resets controller to IDLE')
+  assert.equal(engine.hidingSpotManager.getHidingSpots()[0].id, 'crawlspace-replaced')
+
+  // 7C. Lethal damage & resetCombat while concealed + frame-rate curtain spring stability (30/60/120fps)
+  const freshSpot = engine.hidingSpotManager.getHidingSpots()[0]
+  engine.damageImmunityTimer = 0
+  engine.health = 100
+  engine.setPlayerWorldPosition(freshSpot.entryAnchor.x, 0, freshSpot.entryAnchor.z, { immediate: true })
+  engine.handlePrimaryAction()
+  for (let i = 0; i < 120; i += 1) engine.stepFrame(1 / 60, { render: false })
+  engine.applyDamage(200, { enemyId: 'lethal-test' })
+  assert.equal(controller.isActive(), false, 'Lethal damage immediately clears pipe crawlspace controller')
+  assert.equal(freshSpot.getCurtainCutawayOpacity(), 1)
+
+  engine.resetCombat()
+  engine.setPlayerWorldPosition(freshSpot.entryAnchor.x, 0, freshSpot.entryAnchor.z, { immediate: true })
+  // Test choppy / high-step frame rates (30fps & 120fps & mixed)
+  engine.handlePrimaryAction()
+  const dtSchedule = [1 / 30, 1 / 120, 1 / 30, 1 / 60, 1 / 120]
+  for (let i = 0; i < 90; i += 1) {
+    engine.stepFrame(dtSchedule[i % dtSchedule.length], { render: false })
+    const m = controller.getCurtainMetrics()
+    assert.ok(
+      Number.isFinite(m.sweepRight) && Number.isFinite(m.pendulum) && Math.abs(m.sweepRight) < 1.5,
+      'Curtain spring remains finite and bounded across variable frame rates'
+    )
+  }
+  assert.equal(controller.getState(), PIPE_CRAWLSPACE_STATES.CONCEALED)
+  assert.ok(
+    Math.abs(controller.getCurtainMetrics().sweepRight) < 0.03,
+    'Curtain settles smoothly to 0 even under variable 30/60/120fps stepping'
+  )
+
+  // 7D. Sound emissions + active chase before entry marks spot compromised
+  const emittedSounds = []
+  const origEmitSound = engine.emitSound.bind(engine)
+  engine.emitSound = (pos, range, intensity) => {
+    emittedSounds.push({ pos: { ...pos }, range, intensity })
+    return origEmitSound(pos, range, intensity)
+  }
+  engine.handleSecondaryAction()
+  for (let i = 0; i < 120; i += 1) engine.stepFrame(1 / 60, { render: false })
+  assert.ok(emittedSounds.length >= 1, 'Cautious exit emits discrete scaled sound event')
+
+  const chaser = engine.enemyManager.spawnEnemy({
+    id: 'crawl-chaser',
+    type: ENEMY_TYPES.PATROL,
+    spawnCell: { row: 2, col: 3 },
+    position: gridToWorld(2, 3, engine._currentMaze),
+  })
+  chaser.state = ENEMY_STATES.CHASE
+  chaser.lastKnownPlayerPos = { ...engine._playerWorldPos }
+  engine.setPlayerWorldPosition(freshSpot.entryAnchor.x, 0, freshSpot.entryAnchor.z, { immediate: true })
+  engine.handlePrimaryAction()
+  for (let i = 0; i < 120; i += 1) engine.stepFrame(1 / 60, { render: false })
+  assert.equal(controller.getState(), PIPE_CRAWLSPACE_STATES.CONCEALED)
+  assert.equal(freshSpot.compromised, true, 'Spotted/chased before crawlspace entry marks spot compromised for active AI pursuit')
+  assert.ok(emittedSounds.length >= 2, 'Entry completion emits sound event')
+
+  // Verify TP Follow smooth vertical interpolation (no sudden height drop jump on first frame)
+  engine.handleSecondaryAction()
+  let prevCamY = engine.cameraRig.camera.position.y
+  let maxCamYFrameDelta = 0
+  for (let i = 0; i < 100 && controller.isActive(); i += 1) {
+    engine.stepFrame(1 / 60, { render: false })
+    const curY = engine.cameraRig.camera.position.y
+    maxCamYFrameDelta = Math.max(maxCamYFrameDelta, Math.abs(curY - prevCamY))
+    prevCamY = curY
+  }
+  assert.ok(maxCamYFrameDelta < 0.25, `TP Follow camera vertical elevation changes smoothly across exit (maxDeltaY=${maxCamYFrameDelta.toFixed(3)})`)
+
+  engine.dispose()
+  console.log('✓ 7. All-phase interruption matrix, variable-dt spring stability, sound/compromise & smooth camera Y verified')
 }
 
 console.log('ALL PIPE CRAWLSPACE HIDING TESTS PASSED')

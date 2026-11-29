@@ -216,6 +216,25 @@ export class HidingSpotAgent {
     if (this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) return false
     if (!state) {
       this._externalCurtainState = null
+      this._doorPulseTimer = 0
+      this._swayAmp = 0
+      this._openProgress = 0
+      if (this.mesh) {
+        updateHidingSpotVisualState(this.mesh, {
+          openProgress: 0,
+          occupied: this.isOccupied,
+          warning: this.warning,
+          compromised: this.compromised,
+          swayPhase: this._swayPhase,
+          swayAmp: 0,
+          flywheelAngle: this._flywheelAngle,
+          curtainSweepRight: 0,
+          curtainSweepLeft: 0,
+          curtainForwardPush: 0,
+          curtainPendulum: 0,
+          curtainCutawayOpacity: this._curtainCutawayOpacity,
+        })
+      }
       return true
     }
     this._externalCurtainState = {
@@ -376,6 +395,9 @@ export class HidingSpotAgent {
         tpViewHeight: pose.tpViewHeight,
         tpViewSideOffset: pose.tpViewSideOffset,
         tpViewTargetHeight: pose.tpViewTargetHeight,
+        tpFreeLookOrbitArc: pose.tpFreeLookOrbitArc,
+        tpFreeLookMinFloorY: pose.tpFreeLookMinFloorY,
+        tpFreeLookMinOutwardZ: pose.tpFreeLookMinOutwardZ,
       }
     }
     return {

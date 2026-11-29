@@ -193,6 +193,9 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
       tpViewHeight: 0.96,
       tpViewSideOffset: 0.44,
       tpViewTargetHeight: 0.54,
+      tpFreeLookOrbitArc: Math.PI * 0.34,
+      tpFreeLookMinFloorY: 0.42,
+      tpFreeLookMinOutwardZ: 0.62,
     },
     placement: {
       requiresWall: true,

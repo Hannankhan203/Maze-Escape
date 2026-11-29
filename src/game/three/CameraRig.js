@@ -520,25 +520,32 @@ export class CameraRig {
         this.isFreeLookActive() &&
         Number.isFinite(hs.wallYaw)
       ) {
-        this._orbitPitch = clamp(
-          this._orbitPitch,
-          Math.max(this._getFreeLookMinPitch(), minPitch - 0.18),
-          Math.min(this._getFreeLookMaxPitch(), maxPitch + 0.18)
-        )
+        const freeMinPitch = hs.tpFreeLookMinFloorY
+          ? Math.max(this._getFreeLookMinPitch(), -0.45)
+          : Math.max(this._getFreeLookMinPitch(), minPitch - 0.18)
+        const freeMaxPitch = hs.tpFreeLookMinFloorY
+          ? Math.min(this._getFreeLookMaxPitch(), 0.08)
+          : Math.min(this._getFreeLookMaxPitch(), maxPitch + 0.18)
+        this._orbitPitch = clamp(this._orbitPitch, freeMinPitch, freeMaxPitch)
+        const orbitArc = Number.isFinite(hs.tpFreeLookOrbitArc)
+          ? hs.tpFreeLookOrbitArc
+          : Math.PI * 0.42
         const orbitDiff = Math.atan2(
           Math.sin(this._orbitYaw - hs.wallYaw),
           Math.cos(this._orbitYaw - hs.wallYaw)
         )
-        this._orbitYaw = hs.wallYaw + clamp(orbitDiff, -Math.PI * 0.42, Math.PI * 0.42)
+        this._orbitYaw = hs.wallYaw + clamp(orbitDiff, -orbitArc, orbitArc)
       }
       return
     }
     this._pitch = clamp(this._pitch, minPitch, maxPitch)
-    this._orbitPitch = clamp(
-      this._orbitPitch,
-      Math.max(this._getFreeLookMinPitch(), minPitch - 0.18),
-      Math.min(this._getFreeLookMaxPitch(), maxPitch + 0.18)
-    )
+    const freeMinPitch = hs.tpFreeLookMinFloorY
+      ? Math.max(this._getFreeLookMinPitch(), -0.45)
+      : Math.max(this._getFreeLookMinPitch(), minPitch - 0.18)
+    const freeMaxPitch = hs.tpFreeLookMinFloorY
+      ? Math.min(this._getFreeLookMaxPitch(), 0.08)
+      : Math.min(this._getFreeLookMaxPitch(), maxPitch + 0.18)
+    this._orbitPitch = clamp(this._orbitPitch, freeMinPitch, freeMaxPitch)
     if (Number.isFinite(hs.centerYaw) && Number.isFinite(hs.yawHalfArc)) {
       const yawDiff = Math.atan2(
         Math.sin(this._yaw - hs.centerYaw),
@@ -547,8 +554,8 @@ export class CameraRig {
       this._yaw = hs.centerYaw + clamp(yawDiff, -hs.yawHalfArc, hs.yawHalfArc)
 
       if (this.isFreeLookActive()) {
-        // When tpInteriorFrontView is active (metal_cupboard), orbit camera sits in the
-        // corridor looking inward toward the cupboard (inward yaw = wallYaw).
+        // When tpInteriorFrontView is active, orbit camera sits in the
+        // corridor looking inward toward the spot (inward yaw = wallYaw).
         const orbitCenter =
           hs.tpInteriorFrontView && Number.isFinite(hs.wallYaw)
             ? hs.wallYaw
@@ -558,7 +565,9 @@ export class CameraRig {
           Math.cos(this._orbitYaw - orbitCenter)
         )
         const orbitArc = hs.tpInteriorFrontView
-          ? Math.PI * 0.42
+          ? Number.isFinite(hs.tpFreeLookOrbitArc)
+            ? hs.tpFreeLookOrbitArc
+            : Math.PI * 0.42
           : Math.min(Math.PI * 0.92, hs.yawHalfArc + 0.35)
         this._orbitYaw = orbitCenter + clamp(orbitDiff, -orbitArc, orbitArc)
       } else {
@@ -598,7 +607,11 @@ export class CameraRig {
     eyeHeight,
     followHeight,
     followDistance,
-    freeLookTargetHeight
+    freeLookTargetHeight,
+    tpViewHeight,
+    tpViewTargetHeight,
+    tpViewDistance,
+    tpViewSideOffset
   ) {
     if (this.isDisposed || !this._hidingState?.active) return false
     if (Number.isFinite(eyeHeight)) {
@@ -612,6 +625,18 @@ export class CameraRig {
     }
     if (Number.isFinite(freeLookTargetHeight)) {
       this._hidingState.freeLookTargetHeight = freeLookTargetHeight
+    }
+    if (Number.isFinite(tpViewHeight)) {
+      this._hidingState.tpViewHeight = tpViewHeight
+    }
+    if (Number.isFinite(tpViewTargetHeight)) {
+      this._hidingState.tpViewTargetHeight = tpViewTargetHeight
+    }
+    if (Number.isFinite(tpViewDistance)) {
+      this._hidingState.tpViewDistance = tpViewDistance
+    }
+    if (Number.isFinite(tpViewSideOffset)) {
+      this._hidingState.tpViewSideOffset = tpViewSideOffset
     }
     return true
   }
@@ -1138,15 +1163,18 @@ export class CameraRig {
                 )
               )
             : this._getMaxThirdPersonHeight() + Math.max(0, shaftElevOffset)
+      const baseFreeFloorY = Number.isFinite(hidingPose?.tpFreeLookMinFloorY)
+        ? Math.max(this._getFreeLookMinY(), hidingPose.tpFreeLookMinFloorY)
+        : this._getFreeLookMinY()
       const minFloorY =
         py < -0.15
           ? py + 0.16
           : py > 2.15
-            ? this._getFreeLookMinY() + Math.max(0, py - 0.06)
+            ? baseFreeFloorY + Math.max(0, py - 0.06)
             : hidingPose && py > 0.15
-              ? this._getFreeLookMinY() +
+              ? baseFreeFloorY +
                 Math.min(1.05, Math.max(0, (py - 0.15) * 0.52))
-              : this._getFreeLookMinY() + (py > 0.25 ? Math.max(0, py - 0.06) : 0)
+              : baseFreeFloorY + (py > 0.25 ? Math.max(0, py - 0.06) : 0)
 
       let safeDist = idealDist
       if (this._maze?.grid) {
@@ -1318,14 +1346,14 @@ export class CameraRig {
           )
       const idealSide = baseSide - yawDiff * 0.42
 
-      // Sweep from just outside the cupboard doorway into the open corridor so the
-      // backing wall behind the cupboard does not erroneously clamp the camera arm.
-      const doorOriginX =
-        (Number.isFinite(hidingPose.spotCenterX) ? hidingPose.spotCenterX : px) +
-        outX * 0.34
-      const doorOriginZ =
-        (Number.isFinite(hidingPose.spotCenterZ) ? hidingPose.spotCenterZ : pz) +
-        outZ * 0.34
+      // Sweep from just outside the spot doorway (or player pos if already farther into the corridor)
+      // so neither the backing wall behind the spot nor intermediate spot frames falsely clamp the arm.
+      const spotCX = Number.isFinite(hidingPose.spotCenterX) ? hidingPose.spotCenterX : px
+      const spotCZ = Number.isFinite(hidingPose.spotCenterZ) ? hidingPose.spotCenterZ : pz
+      const playerOutDot = (px - spotCX) * outX + (pz - spotCZ) * outZ
+      const sweepOriginAlongOut = Math.max(0.34, playerOutDot)
+      const doorOriginX = spotCX + outX * sweepOriginAlongOut
+      const doorOriginZ = spotCZ + outZ * sweepOriginAlongOut
       const idealCamX = px + outX * idealDist + tanX * idealSide
       const idealCamZ = pz + outZ * idealDist + tanZ * idealSide
 
@@ -1686,10 +1714,13 @@ export class CameraRig {
             : this._getMaxThirdPersonHeight() + shaftElevOffset
       if (this.isFreeLookActive()) {
         if (this._maze?.grid) {
+          const baseFreeFloorY = Number.isFinite(hidingPose?.tpFreeLookMinFloorY)
+            ? Math.max(this._getFreeLookMinY(), hidingPose.tpFreeLookMinFloorY)
+            : this._getFreeLookMinY()
           const minFloorY =
             py < -0.15
               ? py + 0.16
-              : this._getFreeLookMinY() + shaftElevOffset
+              : baseFreeFloorY + shaftElevOffset
           this.camera.position.y = clamp(
             this.camera.position.y,
             minFloorY,
@@ -1750,16 +1781,18 @@ export class CameraRig {
           ) {
             const outX = Math.sin(hidingPose.wallYaw)
             const outZ = Math.cos(hidingPose.wallYaw)
-            sweepX =
-              (Number.isFinite(hidingPose.spotCenterX)
-                ? hidingPose.spotCenterX
-                : this._playerPos.x) +
-              outX * 0.34
-            sweepZ =
-              (Number.isFinite(hidingPose.spotCenterZ)
-                ? hidingPose.spotCenterZ
-                : this._playerPos.z) +
-              outZ * 0.34
+            const spotCX = Number.isFinite(hidingPose.spotCenterX)
+              ? hidingPose.spotCenterX
+              : this._playerPos.x
+            const spotCZ = Number.isFinite(hidingPose.spotCenterZ)
+              ? hidingPose.spotCenterZ
+              : this._playerPos.z
+            const playerOutDot =
+              (this._playerPos.x - spotCX) * outX +
+              (this._playerPos.z - spotCZ) * outZ
+            const sweepOriginAlongOut = Math.max(0.34, playerOutDot)
+            sweepX = spotCX + outX * sweepOriginAlongOut
+            sweepZ = spotCZ + outZ * sweepOriginAlongOut
           }
           const camClear = this._sweepClearFraction(
             sweepX,

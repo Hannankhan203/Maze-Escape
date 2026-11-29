@@ -51,7 +51,7 @@ export const PIPE_CRAWLSPACE_TIMINGS = {
   enterSweepCurtainSec: 0.18,
   enterCrawlSec: 0.36,
   enterSettleSec: 0.24,
-  cautiousExitPrepareSec: 0.14,
+  cautiousExitPrepareSec: 0.2,
   cautiousExitSweepSec: 0.18,
   cautiousExitCrawlOutSec: 0.34,
   cautiousExitReleaseSec: 0.16,
@@ -381,7 +381,7 @@ export class PipeCrawlspaceHidingController {
     this._startPos.y = playerPos.y || 0
     this._startPos.z = playerPos.z
 
-    localToWorldXZ(spot.worldPos, spot.wallYaw, 0, 0.76, this._approachPos)
+    localToWorldXZ(spot.worldPos, spot.wallYaw, 0, 0.86, this._approachPos)
     this._approachPos.y = 0
 
     localToWorldXZ(spot.worldPos, spot.wallYaw, 0, 0.28, this._thresholdPos)
@@ -770,15 +770,39 @@ export class PipeCrawlspaceHidingController {
     const targetFreeLookH = Number.isFinite(camCfg?.freeLookTargetHeight)
       ? camCfg.freeLookTargetHeight
       : 0.54
+    const targetTpViewH = Number.isFinite(camCfg?.tpViewHeight)
+      ? camCfg.tpViewHeight
+      : 0.96
+    const targetTpViewTargetH = Number.isFinite(camCfg?.tpViewTargetHeight)
+      ? camCfg.tpViewTargetHeight
+      : 0.54
+    const targetTpViewD = Number.isFinite(camCfg?.tpViewDistance)
+      ? camCfg.tpViewDistance
+      : 1.56
+    const targetTpViewSide = Number.isFinite(camCfg?.tpViewSideOffset)
+      ? camCfg.tpViewSideOffset
+      : 0.44
     rig.updateHidingPoseHeights(
       lerp(baseEye, targetEye, c),
       lerp(baseFollowH, targetFollowH, c),
       lerp(baseFollowD, targetFollowD, c),
-      lerp(baseFreeLookH, targetFreeLookH, c)
+      lerp(baseFreeLookH, targetFreeLookH, c),
+      lerp(1.64, targetTpViewH, c),
+      lerp(1.12, targetTpViewTargetH, c),
+      lerp(1.74, targetTpViewD, c),
+      lerp(0.22, targetTpViewSide, c)
     )
   }
 
-  _stepCurtainSpring(targetRight, targetLeft, targetForward, targetPendulum, dt, driven = true) {
+  _stepCurtainSpring(
+    targetRight,
+    targetLeft,
+    targetForward,
+    targetPendulum,
+    dt,
+    driven = true,
+    fastSettle = false
+  ) {
     if (dt <= 0) {
       this._curtainRight = targetRight
       this._curtainLeft = targetLeft
@@ -792,14 +816,14 @@ export class PipeCrawlspaceHidingController {
       })
       return
     }
-    // Driven hand/shoulder motion responds crisply (zeta ~0.85, omega 22);
+    // Driven hand/shoulder motion responds crisply (zeta ~0.86, omega 22);
     // released pendulum return uses lightly damped spring (zeta ~0.48, omega 13.5)
-    // so heavy vinyl panels swing smoothly closed with realistic weighted settle.
-    const omega = driven ? 22.0 : 13.5
-    const zeta = driven ? 0.86 : 0.48
+    // inside entry settle, or crisper damping (zeta ~0.64, omega 17.5) after exit release.
+    const omega = driven ? 22.0 : fastSettle ? 17.5 : 13.5
+    const zeta = driven ? 0.86 : fastSettle ? 0.64 : 0.48
     const k = omega * omega
     const d = 2 * zeta * omega
-    const steps = dt > 0.02 ? 2 : 1
+    const steps = dt > 0.035 ? 3 : dt > 0.018 ? 2 : 1
     const subDt = dt / steps
 
     for (let s = 0; s < steps; s += 1) {
@@ -915,19 +939,12 @@ export class PipeCrawlspaceHidingController {
     this._phaseElapsed = 0
     this._phaseDuration = 0
 
-    this._curtainRight = 0
-    this._curtainRightVel = 0
-    this._curtainLeft = 0
-    this._curtainLeftVel = 0
-    this._curtainForward = 0
-    this._curtainForwardVel = 0
-    this._curtainPendulum = 0
-    this._curtainPendulumVel = 0
+    // Preserve natural spring inertia across the settle->concealed boundary with zero snap
     spot.setExternalCurtainState({
-      sweepRight: 0,
-      sweepLeft: 0,
-      forwardPush: 0,
-      pendulum: 0,
+      sweepRight: this._curtainRight,
+      sweepLeft: this._curtainLeft,
+      forwardPush: this._curtainForward,
+      pendulum: this._curtainPendulum,
     })
 
     const isThirdPerson = this._isThirdPerson()
@@ -1159,7 +1176,7 @@ export class PipeCrawlspaceHidingController {
       const yaw = lerpAngle(this._startYaw, this._facingCrawlYaw, posT)
       const fpYaw = lerpAngle(this._startLookYaw, this._facingCrawlYaw, posT)
       const fpPitch = lerp(this._startPitch, -0.06, smoothstep01(t))
-      const crouchAmt = 0.28 * smoothstep01(t)
+      const crouchAmt = 0.22 * smoothstep01(t)
 
       this._applyPlayerTransform(px, 0, pz, yaw, fpYaw, fpPitch, crouchAmt, dt)
       this._stepCurtainSpring(0, 0, 0, 0, dt, true)
@@ -1168,7 +1185,7 @@ export class PipeCrawlspaceHidingController {
       this._animPayload.progress = t
       this._animPayload.urgency = PIPE_CRAWLSPACE_EXIT_URGENCIES.FAST
       this._animPayload.crouch = crouchAmt
-      this._animPayload.reach = 0.15 * smoothstep01(t)
+      this._animPayload.reach = 0
       this._animPayload.sweep = 0
       this._animPayload.crawlDrive = 0
       this._animPayload.approachMove = hasApproachSteps
@@ -1185,10 +1202,10 @@ export class PipeCrawlspaceHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Step 2: Bend down & crouch low before touching pipes or curtain
+    // Step 2: Bend down & crouch low outside curtain before reaching
     if (this.state === PIPE_CRAWLSPACE_STATES.ENTERING_CROUCH) {
       const cT = smoothstep01(t)
-      const crouchAmt = lerp(0.28, 0.96, cT)
+      const crouchAmt = lerp(0.22, 0.96, cT)
       const fpPitch = lerp(-0.06, -0.1, cT)
 
       this._applyPlayerTransform(
@@ -1207,7 +1224,7 @@ export class PipeCrawlspaceHidingController {
       this._animPayload.progress = t
       this._animPayload.urgency = PIPE_CRAWLSPACE_EXIT_URGENCIES.FAST
       this._animPayload.crouch = crouchAmt
-      this._animPayload.reach = lerp(0.15, 0.35, cT)
+      this._animPayload.reach = 0.08 * cT
       this._animPayload.sweep = 0
       this._animPayload.crawlDrive = 0
       this._animPayload.approachMove = 0
@@ -1222,11 +1239,12 @@ export class PipeCrawlspaceHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Step 3: Reach right hand forward to make physical contact with hanging curtain strips
+    // Step 3: Reach right hand forward up to curtain plane (z ≈ +0.375) and make first contact
     if (this.state === PIPE_CRAWLSPACE_STATES.ENTERING_REACH) {
       const rT = smoothstep01(t)
-      const reachAmt = lerp(0.35, 1.0, rT)
-      const contactImpulse = clamp((t - 0.55) / 0.45, 0, 1)
+      const reachAmt = lerp(0.08, 0.54, rT)
+      // Hand meets the outer curtain face near t = 0.22 and initiates physical push/parting
+      const contactImpulse = clamp((t - 0.22) / 0.78, 0, 1)
 
       this._applyPlayerTransform(
         this._approachPos.x,
@@ -1239,10 +1257,10 @@ export class PipeCrawlspaceHidingController {
         dt
       )
       this._stepCurtainSpring(
-        contactImpulse * 0.22,
-        contactImpulse * 0.08,
+        contactImpulse * 0.34,
         contactImpulse * 0.14,
-        -contactImpulse * 0.03,
+        contactImpulse * 0.24,
+        -contactImpulse * 0.04,
         dt,
         true
       )
@@ -1252,7 +1270,7 @@ export class PipeCrawlspaceHidingController {
       this._animPayload.urgency = PIPE_CRAWLSPACE_EXIT_URGENCIES.FAST
       this._animPayload.crouch = 0.96
       this._animPayload.reach = reachAmt
-      this._animPayload.sweep = contactImpulse * 0.15
+      this._animPayload.sweep = contactImpulse * 0.22
       this._animPayload.crawlDrive = 0
       this._animPayload.breathPhase = this._breathPhase
 
@@ -1268,10 +1286,10 @@ export class PipeCrawlspaceHidingController {
     // Step 4: Hand sweeps hanging curtain panels wide aside before body crosses threshold
     if (this.state === PIPE_CRAWLSPACE_STATES.ENTERING_SWEEP_CURTAIN) {
       const sT = easeOutCubic(t)
-      const sweepAmt = lerp(0.15, 1.0, sT)
-      // Step slightly forward as curtain parts
-      const px = lerp(this._approachPos.x, this._approachPos.x + (this._thresholdPos.x - this._approachPos.x) * 0.25, sT)
-      const pz = lerp(this._approachPos.z, this._approachPos.z + (this._thresholdPos.z - this._approachPos.z) * 0.25, sT)
+      const sweepAmt = lerp(0.22, 1.0, sT)
+      // Lean/step slightly forward toward curtain threshold only as strips part open
+      const px = lerp(this._approachPos.x, this._approachPos.x + (this._thresholdPos.x - this._approachPos.x) * 0.36, sT)
+      const pz = lerp(this._approachPos.z, this._approachPos.z + (this._thresholdPos.z - this._approachPos.z) * 0.36, sT)
 
       this._applyPlayerTransform(
         px,
@@ -1284,10 +1302,10 @@ export class PipeCrawlspaceHidingController {
         dt
       )
       this._stepCurtainSpring(
-        lerp(0.22, 0.98, sT),
-        lerp(0.08, 0.45, sT),
-        lerp(0.14, 0.72, sT),
-        lerp(-0.03, -0.08, sT),
+        lerp(0.34, 1.0, sT),
+        lerp(0.14, 0.5, sT),
+        lerp(0.24, 0.76, sT),
+        lerp(-0.04, -0.09, sT),
         dt,
         true
       )
@@ -1296,9 +1314,9 @@ export class PipeCrawlspaceHidingController {
       this._animPayload.progress = t
       this._animPayload.urgency = PIPE_CRAWLSPACE_EXIT_URGENCIES.FAST
       this._animPayload.crouch = lerp(0.96, 1.0, sT)
-      this._animPayload.reach = 1.0
+      this._animPayload.reach = lerp(0.54, 1.0, sT)
       this._animPayload.sweep = sweepAmt
-      this._animPayload.crawlDrive = 0.2 * sT
+      this._animPayload.crawlDrive = 0.22 * sT
       this._animPayload.breathPhase = this._breathPhase
 
       if (this._phaseElapsed >= this._phaseDuration) {
@@ -1315,8 +1333,8 @@ export class PipeCrawlspaceHidingController {
       const cT = easeInOutQuad(t)
       this._crawlPhase = (this._crawlPhase + dt * 15.5) % (Math.PI * 2)
 
-      const startX = this._approachPos.x + (this._thresholdPos.x - this._approachPos.x) * 0.25
-      const startZ = this._approachPos.z + (this._thresholdPos.z - this._approachPos.z) * 0.25
+      const startX = this._approachPos.x + (this._thresholdPos.x - this._approachPos.x) * 0.36
+      const startZ = this._approachPos.z + (this._thresholdPos.z - this._approachPos.z) * 0.36
       // Complete forward under-pipe crawl by t=0.72 and tuck arms before turning inside bay (t >= 0.70)
       const moveT = easeInOutQuad(clamp(t / 0.76, 0, 1))
       const px = lerp(startX, this._interiorPos.x, moveT)
@@ -1391,7 +1409,7 @@ export class PipeCrawlspaceHidingController {
         1.0,
         dt
       )
-      this._stepCurtainSpring(0, 0, 0, 0, dt, false)
+      this._stepCurtainSpring(0, 0, 0, 0, dt, false, true)
 
       this._animPayload.mode = PIPE_CRAWLSPACE_ANIM_MODES.ENTER_SETTLE
       this._animPayload.progress = t
@@ -1402,7 +1420,14 @@ export class PipeCrawlspaceHidingController {
       this._animPayload.crawlDrive = 0
       this._animPayload.breathPhase = this._breathPhase
 
-      if (this._phaseElapsed >= this._phaseDuration) {
+      const curtainClosedEnough =
+        Math.abs(this._curtainRight) < 0.05 &&
+        Math.abs(this._curtainLeft) < 0.05 &&
+        Math.abs(this._curtainForward) < 0.06
+      if (
+        this._phaseElapsed >= this._phaseDuration &&
+        (curtainClosedEnough || this._phaseElapsed >= this._phaseDuration + 0.18)
+      ) {
         this._commitConcealedState()
       }
       return this._setUpdateResult(true)
@@ -1411,7 +1436,7 @@ export class PipeCrawlspaceHidingController {
     // --- EXIT SEQUENCE (CAUTIOUS OR FAST) ---
     const isFast = this.exitUrgency === PIPE_CRAWLSPACE_EXIT_URGENCIES.FAST
 
-    // Step E1: Prepare & peek or brace inside crawlspace
+    // Step E1: Prepare & scan corridor carefully (or brace urgently) inside crawlspace
     if (this.state === PIPE_CRAWLSPACE_STATES.EXITING_PREPARE) {
       const pT = smoothstep01(t)
       const bodyYaw = lerpAngle(this._exitStartYaw, this._facingOutwardYaw, pT)
@@ -1435,7 +1460,7 @@ export class PipeCrawlspaceHidingController {
       this._animPayload.crouch = 1.0
       this._animPayload.reach = 0.4 * pT
       this._animPayload.sweep = 0
-      this._animPayload.headScan = isFast ? 0 : Math.sin(pT * Math.PI) * 0.45
+      this._animPayload.headScan = isFast ? 0 : Math.sin(pT * Math.PI * 2) * 0.42
       this._animPayload.breathPhase = this._breathPhase
 
       if (this._phaseElapsed >= this._phaseDuration) {
@@ -1570,7 +1595,7 @@ export class PipeCrawlspaceHidingController {
         crouchAmt,
         dt
       )
-      this._stepCurtainSpring(0, 0, 0, 0, dt, false)
+      this._stepCurtainSpring(0, 0, 0, 0, dt, false, true)
 
       this._animPayload.mode = isFast
         ? PIPE_CRAWLSPACE_ANIM_MODES.EXIT_RELEASE_CURTAIN_FAST
@@ -1594,7 +1619,7 @@ export class PipeCrawlspaceHidingController {
       return this._setUpdateResult(true)
     }
 
-    // Step E5: Smoothly recover upright standing posture in corridor
+    // Step E5: Smoothly recover upright standing posture in corridor while curtain finishes closing
     if (this.state === PIPE_CRAWLSPACE_STATES.EXITING_STAND) {
       const stT = easeOutCubic(t)
       const crouchAmt = lerp(0.32, 0, stT)
@@ -1609,7 +1634,7 @@ export class PipeCrawlspaceHidingController {
         crouchAmt,
         dt
       )
-      this._stepCurtainSpring(0, 0, 0, 0, dt, false)
+      this._stepCurtainSpring(0, 0, 0, 0, dt, false, true)
 
       this._animPayload.mode = isFast
         ? PIPE_CRAWLSPACE_ANIM_MODES.EXIT_STAND_FAST
@@ -1622,7 +1647,14 @@ export class PipeCrawlspaceHidingController {
       this._animPayload.crawlDrive = 0
       this._animPayload.breathPhase = this._breathPhase
 
-      if (this._phaseElapsed >= this._phaseDuration) {
+      const curtainSettled =
+        Math.abs(this._curtainRight) < 0.04 &&
+        Math.abs(this._curtainLeft) < 0.04 &&
+        Math.abs(this._curtainForward) < 0.04
+      if (
+        this._phaseElapsed >= this._phaseDuration &&
+        (curtainSettled || this._phaseElapsed >= this._phaseDuration + 0.14)
+      ) {
         this._finishExitSequence()
       }
       return this._setUpdateResult(this.isActive())
