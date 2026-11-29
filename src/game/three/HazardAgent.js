@@ -40,6 +40,13 @@ import {
 import { hasLineOfSightInMaze } from '../world/gridCollision.js'
 import { hasUnobstructedPropLineOfSight } from '../world/propCollision.js'
 import { CELL_SIZE, PLAYER_RADIUS, gridToWorld, worldToGrid } from '../world/worldCoords.js'
+import {
+  HAZARD_PROXIMITY_CONFIG,
+  PROXIMITY_CLASSIFICATIONS,
+  evaluateDangerShapeDistance,
+  evaluateHazardProximity,
+  worldToLocalXZ,
+} from './hazardProximity.js'
 
 export const DEFAULT_HAZARD_INTERACT_RANGE = 2.2
 
@@ -312,6 +319,8 @@ export class HazardAgent {
       worldPos: { x: 0, y: 0, z: 0 },
     }
     this._interactTargetOut = { x: 0, y: 0, z: 0, dist: Infinity }
+    this._lastObservedPlayerPos = null
+    this._lastProximityEvaluation = null
 
     if (this.type === HAZARD_TYPES.CEILING_COLLAPSE) {
       const resolved = resolveCeilingCollapseMount(
@@ -4005,8 +4014,473 @@ export class HazardAgent {
     return localX >= minX && localX <= maxX && Math.abs(localZ) <= halfD
   }
 
+  /**
+   * Returns the exact danger-boundary shape used by both active damage checks
+   * and the shared capsule-aware one-step-ahead proximity trigger system.
+   */
+  getProximityDangerShape() {
+    if (this.type === HAZARD_TYPES.CEILING_COLLAPSE) {
+      const base = this.dangerWorldPos || this.cellWorldPos
+      if (!base) return null
+      const halfW = this.dangerHalfW ?? CEILING_COLLAPSE_CONSTANTS.dangerHalfW
+      return {
+        kind: 'obb',
+        cx: base.x,
+        cz: base.z,
+        yaw: Number.isFinite(this.collapseYaw) ? this.collapseYaw : 0,
+        minX: -halfW,
+        maxX: halfW,
+        minZ: this.dangerMinLocalZ ?? -CEILING_COLLAPSE_CONSTANTS.dangerHalfD,
+        maxZ: this.dangerMaxLocalZ ?? CEILING_COLLAPSE_CONSTANTS.dangerHalfD,
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE) {
+      const base = this.cellWorldPos || this.dangerWorldPos
+      if (!base) return null
+      const halfD = this.dangerHalfD ?? ROTTEN_FURNITURE_CONSTANTS.dangerHalfD
+      return {
+        kind: 'obb',
+        cx: base.x,
+        cz: base.z,
+        yaw: Number.isFinite(this.wallYaw) ? this.wallYaw : 0,
+        minX: this.dangerMinLocalX ?? -ROTTEN_FURNITURE_CONSTANTS.dangerHalfWOpen,
+        maxX: this.dangerMaxLocalX ?? ROTTEN_FURNITURE_CONSTANTS.dangerHalfWOpen,
+        minZ: -halfD,
+        maxZ: halfD,
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES) {
+      const base = this.dangerWorldPos || this.cellWorldPos
+      if (!base) return null
+      const halfW =
+        this.dangerHalfW ?? this.config.dangerHalfW ?? FALLING_PIPES_CONSTANTS.dangerHalfW
+      const halfD =
+        this.dangerHalfD ?? this.config.dangerHalfD ?? FALLING_PIPES_CONSTANTS.dangerHalfD
+      return {
+        kind: 'obb',
+        cx: base.x,
+        cz: base.z,
+        yaw: Number.isFinite(this.pipeYaw) ? this.pipeYaw : 0,
+        minX: -halfW,
+        maxX: halfW,
+        minZ: -halfD,
+        maxZ: halfD,
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.STEAM_PIPE_BURST) {
+      const base = this.cellWorldPos || this.dangerWorldPos
+      if (!base) return null
+      const centerX = Number.isFinite(this.steamDangerCenterLocalX)
+        ? this.steamDangerCenterLocalX
+        : STEAM_PIPE_CONSTANTS.dangerCenterLocalX
+      const hw =
+        (Number.isFinite(this.steamDangerHalfW)
+          ? this.steamDangerHalfW
+          : STEAM_PIPE_CONSTANTS.dangerHalfW) + STEAM_PIPE_CONSTANTS.playerFootprintPad
+      const minZ = Number.isFinite(this.steamDangerMinLocalZ)
+        ? this.steamDangerMinLocalZ
+        : this.mountType === 'ceiling'
+          ? STEAM_PIPE_CONSTANTS.ceilingDangerMinLocalZ
+          : STEAM_PIPE_CONSTANTS.dangerMinLocalZ
+      const maxZ = Number.isFinite(this.steamDangerMaxLocalZ)
+        ? this.steamDangerMaxLocalZ
+        : STEAM_PIPE_CONSTANTS.dangerMaxLocalZ
+      return {
+        kind: 'obb',
+        cx: base.x,
+        cz: base.z,
+        yaw: Number.isFinite(this.steamYaw) ? this.steamYaw : 0,
+        minX: centerX - hw,
+        maxX: centerX + hw,
+        minZ,
+        maxZ,
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
+      const base = this.cellWorldPos || this.dangerWorldPos
+      if (!base) return null
+      const isCeiling = this.mountType === 'ceiling'
+      const yaw = isCeiling ? 0 : Number.isFinite(this.wallYaw) ? this.wallYaw : 0
+      const minX = Number.isFinite(this.electricalDangerMinLocalX)
+        ? this.electricalDangerMinLocalX
+        : isCeiling
+          ? ELECTRICAL_WIRING_CONSTANTS.ceilingDangerMinLocalX
+          : ELECTRICAL_WIRING_CONSTANTS.wallDangerMinLocalX
+      const maxX = Number.isFinite(this.electricalDangerMaxLocalX)
+        ? this.electricalDangerMaxLocalX
+        : isCeiling
+          ? ELECTRICAL_WIRING_CONSTANTS.ceilingDangerMaxLocalX
+          : ELECTRICAL_WIRING_CONSTANTS.wallDangerMaxLocalX
+      const minZ = Number.isFinite(this.electricalDangerMinLocalZ)
+        ? this.electricalDangerMinLocalZ
+        : isCeiling
+          ? ELECTRICAL_WIRING_CONSTANTS.ceilingDangerMinLocalZ
+          : ELECTRICAL_WIRING_CONSTANTS.wallDangerMinLocalZ
+      const maxZ = Number.isFinite(this.electricalDangerMaxLocalZ)
+        ? this.electricalDangerMaxLocalZ
+        : isCeiling
+          ? ELECTRICAL_WIRING_CONSTANTS.ceilingDangerMaxLocalZ
+          : ELECTRICAL_WIRING_CONSTANTS.wallDangerMaxLocalZ
+      const cornerRadius = Number.isFinite(this.electricalBoundaryTolerance)
+        ? Math.max(0, this.electricalBoundaryTolerance)
+        : ELECTRICAL_WIRING_CONSTANTS.boundaryTolerance
+      return {
+        kind: 'obb',
+        cx: base.x,
+        cz: base.z,
+        yaw,
+        minX,
+        maxX,
+        minZ,
+        maxZ,
+        cornerRadius,
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.COLLAPSING_FLOOR_GRATE) {
+      const base = this.dangerWorldPos || this.cellWorldPos
+      if (!base) return null
+      const halfW = (this.pitInnerHalfW ?? FLOOR_GRATE_CONSTANTS.pitInnerHalfW) + 0.04
+      const halfD = (this.pitInnerHalfD ?? FLOOR_GRATE_CONSTANTS.pitInnerHalfD) + 0.04
+      return {
+        kind: 'obb',
+        cx: base.x,
+        cz: base.z,
+        yaw: Number.isFinite(this.grateYaw) ? this.grateYaw : 0,
+        minX: -halfW,
+        maxX: halfW,
+        minZ: -halfD,
+        maxZ: halfD,
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
+      const base = this.cellWorldPos || this.dangerWorldPos
+      if (!base) return null
+      const halfW = (this.config.dangerHalfW ?? WALL_COLLAPSE_CONSTANTS.dangerHalfW) + 0.04
+      const minZ = (this.config.dangerMinLocalZ ?? WALL_COLLAPSE_CONSTANTS.dangerMinLocalZ) - 0.04
+      const maxZ = (this.config.dangerMaxLocalZ ?? WALL_COLLAPSE_CONSTANTS.dangerMaxLocalZ) + 0.04
+      return {
+        kind: 'obb',
+        cx: base.x,
+        cz: base.z,
+        yaw: Number.isFinite(this.wallYaw) ? this.wallYaw : 0,
+        minX: -halfW,
+        maxX: halfW,
+        minZ,
+        maxZ,
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.FALLING_WATER_TANK) {
+      const base = this.dangerWorldPos || this.cellWorldPos
+      if (!base) return null
+      const fx = this.flowDir ? this.flowDir.x : 0
+      const fz = this.flowDir ? this.flowDir.z : 1
+      const flowYaw = Math.atan2(fx, fz)
+      const surgeHalfW = Number.isFinite(this.surgeHalfWidth)
+        ? this.surgeHalfWidth
+        : WATER_TANK_CONSTANTS.surgeHalfWidth
+      const surgeLen = Number.isFinite(this.surgeLength)
+        ? this.surgeLength
+        : WATER_TANK_CONSTANTS.surgeLengthOpen
+      return {
+        kind: 'union',
+        shapes: [
+          {
+            kind: 'circle',
+            cx: base.x,
+            cz: base.z,
+            radius: this.dangerRadius,
+          },
+          {
+            kind: 'obb',
+            cx: base.x,
+            cz: base.z,
+            yaw: flowYaw,
+            minX: -surgeHalfW,
+            maxX: surgeHalfW,
+            minZ: -0.62,
+            maxZ: surgeLen,
+          },
+        ],
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY) {
+      const origin = this.originWorldPos || this.dangerWorldPos || this.cellWorldPos
+      if (!origin) return null
+      const yaw = Number.isFinite(this.machineryYaw) ? this.machineryYaw : 0
+      const dischPos = this.dangerWorldPos || origin
+      const fallenPos = this.fallenMachineryWorldPos || dischPos
+      const dischLocal = worldToLocalXZ(dischPos.x, dischPos.z, origin.x, origin.z, yaw)
+      const fallenLocal = worldToLocalXZ(fallenPos.x, fallenPos.z, origin.x, origin.z, yaw)
+      const sSign = (this.sideSign || 1) >= 0 ? 1 : -1
+      const earlyMinX = sSign >= 0 ? -0.82 : -1.65
+      const earlyMaxX = sSign >= 0 ? 1.65 : 0.82
+      const crashMinX = sSign >= 0 ? -0.82 : -1.68
+      const crashMaxX = sSign >= 0 ? 1.68 : 0.82
+      return {
+        kind: 'union',
+        shapes: [
+          {
+            kind: 'clipped_circle',
+            cx: origin.x,
+            cz: origin.z,
+            yaw,
+            circleLocalX: 0,
+            circleLocalZ: 0,
+            radius: 0.95,
+            minX: earlyMinX,
+            maxX: earlyMaxX,
+            minZ: -0.78,
+            maxZ: 1.55,
+          },
+          {
+            kind: 'clipped_circle',
+            cx: origin.x,
+            cz: origin.z,
+            yaw,
+            circleLocalX: dischLocal.x,
+            circleLocalZ: dischLocal.z,
+            radius: 1.15,
+            minX: earlyMinX,
+            maxX: earlyMaxX,
+            minZ: -0.78,
+            maxZ: 1.55,
+          },
+          {
+            kind: 'clipped_circle',
+            cx: origin.x,
+            cz: origin.z,
+            yaw,
+            circleLocalX: dischLocal.x,
+            circleLocalZ: dischLocal.z,
+            radius: 1.15,
+            minX: crashMinX,
+            maxX: crashMaxX,
+            minZ: -0.45,
+            maxZ: 1.62,
+          },
+          {
+            kind: 'clipped_circle',
+            cx: origin.x,
+            cz: origin.z,
+            yaw,
+            circleLocalX: fallenLocal.x,
+            circleLocalZ: fallenLocal.z,
+            radius: 0.95,
+            minX: crashMinX,
+            maxX: crashMaxX,
+            minZ: -0.45,
+            maxZ: 1.62,
+          },
+        ],
+      }
+    }
+
+    if (this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE) {
+      const origin = this.originWorldPos || this.dangerWorldPos || this.cellWorldPos
+      if (!origin) return null
+      const yaw = Number.isFinite(this.ductYaw) ? this.ductYaw : 0
+      const halfW = this.config.ductHalfWidth ?? 0.88
+      const minZ = this.config.ductMinLocalZ ?? -0.58
+      const maxZ = this.config.ductMaxLocalZ ?? 1.68
+      const fallenPos = this.fallenDuctWorldPos || this.dangerWorldPos || origin
+      const fallenLocal = worldToLocalXZ(fallenPos.x, fallenPos.z, origin.x, origin.z, yaw)
+      const sSign = (this.sideSign || 1) >= 0 ? 1 : -1
+      const fallenMinX = sSign >= 0 ? -0.78 : -Infinity
+      const fallenMaxX = sSign >= 0 ? Infinity : 0.78
+      return {
+        kind: 'union',
+        shapes: [
+          {
+            kind: 'obb',
+            cx: origin.x,
+            cz: origin.z,
+            yaw,
+            minX: -halfW,
+            maxX: halfW,
+            minZ,
+            maxZ,
+          },
+          {
+            kind: 'obb',
+            cx: origin.x,
+            cz: origin.z,
+            yaw,
+            minX: -0.75,
+            maxX: 0.75,
+            minZ: -0.95,
+            maxZ: 1.15,
+          },
+          {
+            kind: 'clipped_circle',
+            cx: origin.x,
+            cz: origin.z,
+            yaw,
+            circleLocalX: fallenLocal.x,
+            circleLocalZ: fallenLocal.z,
+            radius: 0.78,
+            minX: fallenMinX,
+            maxX: fallenMaxX,
+            minZ: -Infinity,
+            maxZ: Infinity,
+          },
+        ],
+      }
+    }
+
+    const base = this.dangerWorldPos || this.cellWorldPos || this.worldPos
+    if (!base) return null
+    return {
+      kind: 'circle',
+      cx: base.x,
+      cz: base.z,
+      radius: Number.isFinite(this.dangerRadius) ? this.dangerRadius : 0.85,
+    }
+  }
+
+  _hasProximityLineOfSight(playerWorldPos, dangerShape, getDischargeLOS, getOriginLOS) {
+    if (!this.maze?.grid || !playerWorldPos) return true
+    if (this.maze.grid[this.row]?.[this.col] !== 0) return true
+
+    if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
+      return this._hasElectricalTileLineOfSight(playerWorldPos.x, playerWorldPos.z)
+    }
+
+    if (
+      this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY ||
+      this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE
+    ) {
+      return Boolean(getDischargeLOS() || getOriginLOS())
+    }
+
+    if (getDischargeLOS()) {
+      return true
+    }
+
+    // For hazards with extended footprints spanning adjacent walkable corridor cells,
+    // verify direct line of sight to the nearest walkable interior boundary point.
+    if (
+      dangerShape &&
+      (this.type === HAZARD_TYPES.CEILING_COLLAPSE ||
+        this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE ||
+        this.type === HAZARD_TYPES.FALLING_WATER_TANK ||
+        this.type === HAZARD_TYPES.STEAM_PIPE_BURST)
+    ) {
+      const distInfo = evaluateDangerShapeDistance(
+        playerWorldPos.x,
+        playerWorldPos.z,
+        dangerShape
+      )
+      const probeX = distInfo.nearestX - distInfo.normalX * 0.06
+      const probeZ = distInfo.nearestZ - distInfo.normalZ * 0.06
+      const probeCell = worldToGrid(probeX, probeZ, this.maze)
+      if (probeCell && this.maze.grid[probeCell.row]?.[probeCell.col] === 0) {
+        if (
+          hasLineOfSightInMaze(
+            probeX,
+            probeZ,
+            playerWorldPos.x,
+            playerWorldPos.z,
+            this.maze
+          )
+        ) {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
+  /**
+   * Evaluates capsule-aware proximity to this hazard's actual danger footprint
+   * without mutating hazard state.
+   */
+  evaluateProximity(playerContext = null, options = null) {
+    const playerWorldPos = playerContext?.playerWorldPos || null
+    const playerRadius = Number.isFinite(playerContext?.playerRadius)
+      ? Math.max(0, playerContext.playerRadius)
+      : PLAYER_RADIUS
+    const dangerShape = this.getProximityDangerShape()
+    if (!playerWorldPos || !dangerShape) {
+      return {
+        shouldActivate: false,
+        classification: PROXIMITY_CLASSIFICATIONS.OUT_OF_RANGE,
+        centerDistance: Infinity,
+        capsuleDistance: Infinity,
+        nearestBoundary: null,
+        boundaryNormal: null,
+        approachDot: 0,
+        rayHitsDanger: false,
+        rayHitDistance: Infinity,
+      }
+    }
+
+    const isSyntheticWallHostCell =
+      Boolean(this.maze?.grid) && this.maze.grid[this.row]?.[this.col] !== 0
+    const playerCell =
+      playerContext?.playerGridCell ||
+      (this.maze ? worldToGrid(playerWorldPos.x, playerWorldPos.z, this.maze) : null)
+    const isPlayerOnTile =
+      playerCell && playerCell.row === this.row && playerCell.col === this.col
+    const needsLos = Boolean(this.maze && !isPlayerOnTile && !isSyntheticWallHostCell)
+
+    const getDischargeLOS = () =>
+      !needsLos ||
+      !this.dangerWorldPos ||
+      hasLineOfSightInMaze(
+        this.dangerWorldPos.x,
+        this.dangerWorldPos.z,
+        playerWorldPos.x,
+        playerWorldPos.z,
+        this.maze
+      )
+    const getOriginLOS = () =>
+      !needsLos ||
+      !this.originWorldPos ||
+      hasLineOfSightInMaze(
+        this.originWorldPos.x,
+        this.originWorldPos.z,
+        playerWorldPos.x,
+        playerWorldPos.z,
+        this.maze
+      )
+
+    const hasLineOfSight = this._hasProximityLineOfSight(
+      playerWorldPos,
+      dangerShape,
+      getDischargeLOS,
+      getOriginLOS
+    )
+
+    return evaluateHazardProximity({
+      playerPos: playerWorldPos,
+      prevPlayerPos:
+        playerContext?.prevPlayerPos !== undefined
+          ? playerContext.prevPlayerPos
+          : this._lastObservedPlayerPos,
+      playerVelocity: playerContext?.playerVelocity || null,
+      playerMoveDir: playerContext?.playerMoveDir || null,
+      playerRadius,
+      dangerShape,
+      hasLineOfSight,
+      leadDistance: Number.isFinite(options?.leadDistance)
+        ? options.leadDistance
+        : HAZARD_PROXIMITY_CONFIG.targetCapsuleLead,
+    })
+  }
+
   resetState() {
     this._applyInitialTimerPhase()
+    this._lastObservedPlayerPos = null
+    this._lastProximityEvaluation = null
     if (this.type === HAZARD_TYPES.CEILING_COLLAPSE) {
       for (let i = 0; i < this._rubblePieces.length; i += 1) {
         const piece = this._rubblePieces[i]
@@ -4393,98 +4867,47 @@ export class HazardAgent {
 
     if (this.state === HAZARD_STATES.DORMANT) {
       this.hasDealtDamage = false
-      if (this.type === HAZARD_TYPES.CEILING_COLLAPSE) {
-        const isPlayerApproaching =
-          playerWorldPos && this.dangerWorldPos
-            ? this._isPointInCeilingCollapseTriggerArea(playerWorldPos.x, playerWorldPos.z) &&
-              getDischargeLOS()
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
+      if (playerWorldPos && (this.dangerWorldPos || this.cellWorldPos)) {
+        const dangerShape = this.getProximityDangerShape()
+        const hasLOS = this._hasProximityLineOfSight(
+          playerWorldPos,
+          dangerShape,
+          getDischargeLOS,
+          getOriginLOS
+        )
+        const prox = evaluateHazardProximity({
+          playerPos: playerWorldPos,
+          prevPlayerPos:
+            playerContext?.prevPlayerPos !== undefined
+              ? playerContext.prevPlayerPos
+              : this._lastObservedPlayerPos,
+          playerVelocity: playerContext?.playerVelocity || null,
+          playerMoveDir: playerContext?.playerMoveDir || null,
+          playerRadius,
+          dangerShape,
+          hasLineOfSight: hasLOS,
+        })
+        this._lastProximityEvaluation = prox
+        if (prox.shouldActivate) {
           this.state = HAZARD_STATES.WARNING
           this.timer = 0
         }
-      } else if (this.type === HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE) {
-        const isPlayerApproaching =
-          playerWorldPos && this.dangerWorldPos
-            ? this._isPointInRottenFurnitureTriggerArea(playerWorldPos.x, playerWorldPos.z) &&
-              getDischargeLOS()
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
-          this.state = HAZARD_STATES.WARNING
-          this.timer = 0
-        }
-      } else if (this.type === HAZARD_TYPES.STEAM_PIPE_BURST) {
-        const isPlayerApproaching =
-          playerWorldPos && this.dangerWorldPos
-            ? (distToDischarge <= this.triggerRadius ||
-                this._isPointInSteamPlumeArea(playerWorldPos.x, playerWorldPos.z, 0.45)) &&
-              getDischargeLOS()
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
-          this.state = HAZARD_STATES.WARNING
-          this.timer = 0
-        }
-      } else if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
-        const isPlayerApproaching =
-          playerWorldPos && (this.cellWorldPos || this.dangerWorldPos)
-            ? (distToDischarge <= this.triggerRadius && getDischargeLOS()) ||
-              isPlayerInImpactArea
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
-          this.state = HAZARD_STATES.WARNING
-          this.timer = 0
-        }
-      } else if (
-        this.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES ||
-        this.type === HAZARD_TYPES.FALLING_WATER_TANK
-      ) {
-        const isPlayerApproaching =
-          playerWorldPos && this.dangerWorldPos
-            ? distToDischarge <= this.triggerRadius && getDischargeLOS()
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
-          this.state = HAZARD_STATES.WARNING
-          this.timer = 0
-        }
-      } else if (this.type === HAZARD_TYPES.COLLAPSING_FLOOR_GRATE) {
-        const isPlayerApproaching =
-          playerWorldPos && this.dangerWorldPos
-            ? this._isPointInGrateArea(
-                playerWorldPos.x,
-                playerWorldPos.z,
-                0.72
-              ) && getDischargeLOS()
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
-          this.state = HAZARD_STATES.WARNING
-          this.timer = 0
-        }
-      } else if (this.type === HAZARD_TYPES.WALL_COLLAPSE) {
-        const isPlayerApproaching =
-          playerWorldPos && this.dangerWorldPos
-            ? this._isPointInWallCollapseArea(
-                playerWorldPos.x,
-                playerWorldPos.z,
-                0.72
-              ) && getDischargeLOS()
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
-          this.state = HAZARD_STATES.WARNING
-          this.timer = 0
-        }
-      } else if (
-        this.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY ||
-        this.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE
-      ) {
-        const isPlayerApproaching =
-          playerWorldPos && this.dangerWorldPos
-            ? (distToDischarge <= this.triggerRadius && getDischargeLOS()) ||
-              (distToOrigin <= this.triggerRadius && getOriginLOS())
-            : Boolean(isPlayerOnTile)
-        if (isPlayerApproaching) {
-          this.state = HAZARD_STATES.WARNING
-          this.timer = 0
-        }
+      } else if (isPlayerOnTile) {
+        this.state = HAZARD_STATES.WARNING
+        this.timer = 0
+      }
+    }
+
+    if (
+      playerWorldPos &&
+      Number.isFinite(playerWorldPos.x) &&
+      Number.isFinite(playerWorldPos.z)
+    ) {
+      if (!this._lastObservedPlayerPos) {
+        this._lastObservedPlayerPos = { x: playerWorldPos.x, z: playerWorldPos.z }
+      } else {
+        this._lastObservedPlayerPos.x = playerWorldPos.x
+        this._lastObservedPlayerPos.z = playerWorldPos.z
       }
     }
 
@@ -4803,6 +5226,8 @@ export class HazardAgent {
     this.lastMovementEffect = null
     this._movementEffectOut = null
     this._interactTargetOut = null
+    this._lastObservedPlayerPos = null
+    this._lastProximityEvaluation = null
     return true
   }
 }

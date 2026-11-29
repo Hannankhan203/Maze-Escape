@@ -11073,12 +11073,17 @@ console.log(
         y: 0,
         z: c12.z - 1.15,
       }
+      eng60.setPlayerWorldPosition(safeBreakerPos.x, 0, safeBreakerPos.z, { immediate: true })
     } else if (
       tc.type === HAZARD_TYPES.FALLING_WATER_TANK ||
       tc.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY ||
       tc.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE
     ) {
-      eng60.setPlayerWorldPosition(anchor.x, 0, anchor.z - 1.2, { immediate: true })
+      const resSafe = resolveGridCollision(anchor.x - 1.65, c12.z, auditMaze, {
+        radius: PLAYER_RADIUS,
+        propColliders: eng60._propCollisionIndex,
+      })
+      eng60.setPlayerWorldPosition(resSafe.x, 0, resSafe.z, { immediate: true })
     } else {
       // Position cleanly outside aftermath collider bounds within walkable corridor
       const rawSafePos = {
@@ -11436,7 +11441,7 @@ console.log(
 
     // 3a. removeHazard() immediately invalidates getNearbyInteractable() even before next stepFrame()
     const hRemove = addCollapsedWall('stale-remove-haz', 2)
-    engStale.setPlayerWorldPosition(c12.x, 0, c12.z - 0.25, { immediate: true })
+    engStale.setPlayerWorldPosition(c12.x, 0, c12.z + 1.15, { immediate: true })
     engStale.stepFrame(0.016, { render: false })
     assert(engStale.getNearbyInteractable()?.id === 'stale-remove-haz', 'Prompt active before removal')
     engStale.hazardManager.removeHazard('stale-remove-haz')
@@ -11733,8 +11738,7 @@ console.log(
     wallSoundHaz._syncColliderStates(1)
     engSound.syncHazardColliders({ allowPushOut: false })
 
-    const wallAnchor = wallSoundHaz.getInteractionAnchor()
-    engSound.setPlayerWorldPosition(wallAnchor.x - 1.35, 0, wallAnchor.z + 0.55, { immediate: true })
+    engSound.setPlayerWorldPosition(c12.x, 0, c12.z + 1.15, { immediate: true })
     engSound.stepFrame(0.016, { render: false })
     enemy.state = 'patrol'
     enemy.awareness = 0
@@ -12208,10 +12212,23 @@ console.log(
       }
 
       // Stand in open corridor safely outside tile/OBB hazards within reach and expire activation sound first
+      const anchor62 = haz.getInteractionAnchor()
       if (spec.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
         engSound62.setPlayerWorldPosition(c12_62.x - 2.95, 0, c12_62.z - 1.15, { immediate: true })
+      } else if (spec.type === HAZARD_TYPES.STEAM_PIPE_BURST && haz.valveWorldPos) {
+        engSound62.setPlayerWorldPosition(
+          haz.valveWorldPos.x - 0.85,
+          0,
+          haz.valveWorldPos.z + 0.35,
+          { immediate: true }
+        )
+      } else if (
+        spec.type === HAZARD_TYPES.COLLAPSING_FLOOR_GRATE ||
+        spec.type === HAZARD_TYPES.WALL_COLLAPSE
+      ) {
+        engSound62.setPlayerWorldPosition(c12_62.x, 0, c12_62.z + 1.15, { immediate: true })
       } else {
-        const resPos62 = resolveGridCollision(c12_62.x - 1.35, c12_62.z + 0.55, testMaze62, {
+        const resPos62 = resolveGridCollision(anchor62.x - 1.65, c12_62.z, testMaze62, {
           radius: PLAYER_RADIUS,
           propColliders: engSound62._propCollisionIndex,
         })
@@ -12221,9 +12238,12 @@ console.log(
       engSound62._soundTimer = 0
       engSound62.stepFrame(0.016, { render: false })
 
-      const pivot = haz.getInteractionAnchor()
+      const pivot =
+        spec.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING && haz.breakerWorldPos
+          ? haz.breakerWorldPos
+          : haz.getInteractionAnchor()
       inRangeEnemy.setPosition(
-        pivot.x + (spec.expectedAftermathSoundRange - 0.6),
+        pivot.x + (spec.expectedAftermathSoundRange - 1.0),
         0,
         c12_62.z,
         Math.PI * 0.5
@@ -12320,8 +12340,9 @@ console.log(
         col: 2,
         wallSide: 'north',
       })
-      // Step once while DORMANT so HorrorAudioEngine registers initial state = DORMANT
-      engAudio62.setPlayerWorldPosition(c11_62.x, 0, c11_62.z, { immediate: true })
+      // Step once while DORMANT (8m away at (1,4), strictly outside extended 3.4m + 0.75m capsule footprints)
+      const c14_62 = gridToWorld(1, 4, testMaze62)
+      engAudio62.setPlayerWorldPosition(c14_62.x, 0, c14_62.z, { immediate: true })
       engAudio62.stepFrame(0.02, { render: false })
       assert(haz.getState() === HAZARD_STATES.DORMANT, `${spec.type} starts DORMANT`)
 
@@ -12332,8 +12353,8 @@ console.log(
       engAudio62.stepFrame(0.05, { render: false })
       assert(haz.getState() === HAZARD_STATES.WARNING, `${spec.type} transitions to WARNING`)
 
-      // Step back to (1,1) and advance until WARNING -> ACTIVE
-      engAudio62.setPlayerWorldPosition(c11_62.x, 0, c11_62.z, { immediate: true })
+      // Step back to (1,4) and advance until WARNING -> ACTIVE
+      engAudio62.setPlayerWorldPosition(c14_62.x, 0, c14_62.z, { immediate: true })
       for (let s = 0; s < 25; s += 1) {
         engAudio62.stepFrame(0.08, { render: false })
         if (

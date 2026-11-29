@@ -471,6 +471,7 @@ export class MazeSceneEngine {
       ventilationDuct: null,
       isFirstPerson: false,
     }
+    this._playerFrameVelocity = { x: 0, z: 0 }
     this._playerAnimator = new PlayerAnimator(null, this.config.animation)
     this.rubbleController = new CeilingRubbleController(this)
     this.furnitureController = new RottenFurnitureController(this)
@@ -4556,6 +4557,8 @@ export class MazeSceneEngine {
     this._playerWorldPos.x = nextX
     this._playerWorldPos.y = nextY
     this._playerWorldPos.z = nextZ
+    this._playerFrameVelocity.x = 0
+    this._playerFrameVelocity.z = 0
 
     if (this._currentMaze) {
       const cell = worldToGrid(nextX, nextZ, this._currentMaze)
@@ -4873,6 +4876,8 @@ export class MazeSceneEngine {
       this._motionSample.moved = false
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
+      this._playerFrameVelocity.x = 0
+      this._playerFrameVelocity.z = 0
       this._motionSample.rubble =
         this.rubbleController?.getAnimatorPayload?.() || null
       this._motionSample.furniture =
@@ -4948,6 +4953,8 @@ export class MazeSceneEngine {
       this._tmpForward.z * forwardAxis + this._tmpRight.z * strafeAxis
     const mag = Math.hypot(rawX, rawZ)
     if (mag <= 1e-6) {
+      this._playerFrameVelocity.x = 0
+      this._playerFrameVelocity.z = 0
       this._updatePlayerVerticalGrounding(delta)
       return {
         moved: false,
@@ -5237,6 +5244,8 @@ export class MazeSceneEngine {
       this._motionSample.moved = false
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
+      this._playerFrameVelocity.x = 0
+      this._playerFrameVelocity.z = 0
       this._playerAnimator?.reset()
     } else {
       this._motionSample.moved = moved && actualSpeed > 0.05
@@ -5247,6 +5256,13 @@ export class MazeSceneEngine {
         effectiveSprint &&
         this._motionSample.moved &&
         actualSpeed > this.movementConfig.walkSpeed * 1.1
+      if (moved && delta > 1e-5) {
+        this._playerFrameVelocity.x = (nextX - startX) / delta
+        this._playerFrameVelocity.z = (nextZ - startZ) / delta
+      } else {
+        this._playerFrameVelocity.x = 0
+        this._playerFrameVelocity.z = 0
+      }
     }
 
     this._motionSample.rubble =
@@ -6775,6 +6791,7 @@ export class MazeSceneEngine {
         playerWorldPos: this._playerWorldPos,
         playerGridCell: resolvePlayerGridCell(),
         playerRadius: this.movementConfig?.radius ?? PLAYER_RADIUS,
+        playerVelocity: this._playerFrameVelocity,
       })
       this._syncHazardColliders({ allowPushOut: true })
       if (hazardResult?.triggeredHazards?.length > 0) {
