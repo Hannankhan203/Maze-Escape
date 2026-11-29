@@ -12104,25 +12104,26 @@ export function computeVentilationDuctClearSlideU(clearProgress = 0) {
   const p = Math.max(0, Math.min(1, Number(clearProgress) || 0))
   const h1End = 0.26 / 0.6
   const repoEnd = 0.38 / 0.6
-  const h2End = 0.5 / 0.6
+  const h2End = 0.52 / 0.6
   if (p <= 0) return 0
   if (p < h1End) {
     const u1 = p / h1End
-    const lag = Math.min(1, u1 / 0.18)
+    const lag = Math.min(1, u1 / 0.19)
     const lagSmooth = lag * lag * (3 - 2 * lag)
-    const drive = Math.max(0, Math.min(1, (u1 - 0.14) / 0.86))
+    const drive = Math.max(0, Math.min(1, (u1 - 0.15) / 0.85))
     const driveSmooth = drive * drive * (3 - 2 * drive)
-    return 0.015 * lagSmooth + 0.465 * driveSmooth
+    return 0.008 * lagSmooth + 0.452 * driveSmooth
   }
   if (p < repoEnd) {
-    return 0.48
+    return 0.46
   }
   if (p < h2End) {
     const u2 = (p - repoEnd) / (h2End - repoEnd)
-    const lag2 = Math.min(1, u2 / 0.12)
-    const drive2 = Math.max(0, Math.min(1, (u2 - 0.09) / 0.91))
+    const lag2 = Math.min(1, u2 / 0.11)
+    const lag2Smooth = lag2 * lag2 * (3 - 2 * lag2)
+    const drive2 = Math.max(0, Math.min(1, (u2 - 0.08) / 0.92))
     const drive2Smooth = drive2 * drive2 * (3 - 2 * drive2)
-    return 0.48 + 0.012 * lag2 + 0.508 * drive2Smooth
+    return 0.46 + 0.008 * lag2Smooth + 0.532 * drive2Smooth
   }
   return 1
 }
@@ -12208,23 +12209,26 @@ export function updateVentilationDuctClearVisuals(
 
   const h1End = 0.26 / 0.6
   const repoEnd = 0.38 / 0.6
-  const h2End = 0.5 / 0.6
+  const h2End = 0.52 / 0.6
   const slideU = computeVentilationDuctClearSlideU(p)
 
-  // Sheet-metal duct exhibits slight roll/flex shudder during resistance & active scraping
+  // Sheet-metal duct exhibits slight pre-breakaway strain shudder followed by damped sliding rock
   let ductRockRz = 0
   let ductPitchRx = 0
   if (p > 0 && p < h1End) {
     const u1 = p / h1End
     const bell1 = Math.sin(u1 * Math.PI)
-    const shudder1 = Math.sin(u1 * Math.PI * 3.5) * (1 - u1) * 0.012
-    ductRockRz = -sSign * (bell1 * 0.048 + shudder1)
-    ductPitchRx = bell1 * 0.022
+    const preBreakShudder =
+      u1 < 0.24 ? Math.sin(u1 * Math.PI * 6) * (1 - u1 / 0.24) * 0.014 : 0
+    const slideShudder1 = Math.sin(u1 * Math.PI * 3.2) * (1 - u1) * 0.008
+    ductRockRz = -sSign * (bell1 * 0.044 + preBreakShudder + slideShudder1)
+    ductPitchRx = bell1 * 0.02
   } else if (p >= repoEnd && p < h2End) {
     const u2 = (p - repoEnd) / (h2End - repoEnd)
-    const bell2 = Math.sin(u2 * Math.PI)
-    ductRockRz = -sSign * bell2 * 0.034
-    ductPitchRx = bell2 * 0.016
+    const bell2 = Math.sin(u2 * Math.PI) * (1 - 0.35 * u2)
+    const slideShudder2 = Math.sin(u2 * Math.PI * 2.5) * (1 - u2) * 0.006
+    ductRockRz = -sSign * (bell2 * 0.032 + slideShudder2)
+    ductPitchRx = bell2 * 0.014
   }
 
   const curRx = ductPitchRx
@@ -12264,13 +12268,15 @@ export function updateVentilationDuctClearVisuals(
   if (warnDustGroup) warnDustGroup.visible = false
   if (warnDustMat) warnDustMat.opacity = 0
 
-  // Subtle floor-drag dust puff strictly during the two active duct slides
+  // Floor-drag dust puff strictly during active breakaway/sustained concrete scraping
   if (ductImpactDustGroup && ductImpactDustMeshes && ductImpactDustConfigs && ductImpactDustMat) {
     let dragEnv = 0
-    if (p > 0.05 && p < h1End) {
-      dragEnv = Math.sin(((p - 0.05) / (h1End - 0.05)) * Math.PI)
-    } else if (p > repoEnd && p < h2End) {
-      dragEnv = Math.sin(((p - repoEnd) / (h2End - repoEnd)) * Math.PI) * 0.85
+    const break1 = h1End * 0.14
+    const break2 = repoEnd + (h2End - repoEnd) * 0.08
+    if (p > break1 && p < h1End) {
+      dragEnv = Math.sin(((p - break1) / (h1End - break1)) * Math.PI)
+    } else if (p > break2 && p < h2End) {
+      dragEnv = Math.sin(((p - break2) / (h2End - break2)) * Math.PI) * 0.85
     }
     const showDragDust = dragEnv > 0.02
     ductImpactDustGroup.visible = showDragDust
@@ -12292,14 +12298,14 @@ export function updateVentilationDuctClearVisuals(
     }
   }
 
-  // Staggered sheared louver & bracket shards sweep during final corner-sweep sub-phase
+  // Staggered sheared louver & bracket shards sweep once duct trunk clears into wall margin
   if (ductDebrisGroup && ductDebrisMeshes && ductDebrisConfigs) {
     ductDebrisGroup.visible = true
     for (let i = 0; i < ductDebrisMeshes.length; i += 1) {
       const dc = ductDebrisConfigs[i]
       const shard = ductDebrisMeshes[i]
-      const winStart = h2End - 0.015 + (i / Math.max(1, ductDebrisMeshes.length)) * 0.075
-      const winEnd = Math.min(1, winStart + 0.11)
+      const winStart = h2End - 0.02 + (i / Math.max(1, ductDebrisMeshes.length)) * 0.065
+      const winEnd = Math.min(1, winStart + 0.095)
       const rawU =
         p <= winStart
           ? 0

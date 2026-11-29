@@ -2331,35 +2331,46 @@ export function triggerDuctClearingStageCue(ctx, dest, noiseBuffer, stage = 'bra
     return
   }
   if (stage === 'scrape_primary') {
-    // Initial static-friction resistance flex + galvanized floor scrape
+    // Initial static-friction sheet-metal oil-canning flex + heavy galvanized floor scrape
+    playToneBurst(ctx, dest, {
+      type: 'triangle',
+      freqStart: 238,
+      freqEnd: 152,
+      duration: 0.11,
+      attack: 0.006,
+      gain: 0.1,
+      filterType: 'bandpass',
+      filterFreq: 480,
+      filterQ: 4.2,
+    })
     playToneBurst(ctx, dest, {
       type: 'sawtooth',
       freqStart: 132,
-      freqEnd: 92,
-      duration: 0.34,
-      attack: 0.04,
+      freqEnd: 88,
+      duration: 0.38,
+      attack: 0.035,
       gain: 0.14,
       filterType: 'bandpass',
       filterFreq: 380,
       filterQ: 3.4,
     })
     playNoiseBurst(ctx, dest, noiseBuffer, {
-      duration: 0.38,
-      attack: 0.04,
+      duration: 0.42,
+      attack: 0.035,
       gain: 0.16,
       filterType: 'bandpass',
       filterFreq: 1850,
-      filterFreqEnd: 920,
+      filterFreqEnd: 880,
       filterQ: 2.6,
     })
     return
   }
-  // 'scrape_sweep': Sustained wall-flush slide & loose shard sweep
+  // 'scrape_sweep': Sustained wall-flush slide & loose louver shard sweep
   playToneBurst(ctx, dest, {
     type: 'sawtooth',
     freqStart: 118,
-    freqEnd: 78,
-    duration: 0.3,
+    freqEnd: 74,
+    duration: 0.34,
     attack: 0.02,
     gain: 0.15,
     filterType: 'bandpass',
@@ -2367,12 +2378,12 @@ export function triggerDuctClearingStageCue(ctx, dest, noiseBuffer, stage = 'bra
     filterQ: 3.0,
   })
   playNoiseBurst(ctx, dest, noiseBuffer, {
-    duration: 0.34,
+    duration: 0.38,
     attack: 0.02,
     gain: 0.18,
     filterType: 'bandpass',
     filterFreq: 1620,
-    filterFreqEnd: 760,
+    filterFreqEnd: 740,
     filterQ: 2.4,
   })
 }

@@ -1447,7 +1447,7 @@ export const VENTILATION_DUCT_CONSTANTS = Object.freeze({
   fallenLocalX: 1.12,
   fallenLocalZ: 0.62,
   fallenRy: 0.14,
-  clearedLocalX: 1.56,
+  clearedLocalX: 1.54,
   clearedLocalZ: 0.25,
   clearedOpenLocalX: 1.48,
   clearedOpenLocalZ: 0.78,

@@ -592,6 +592,7 @@ export class HorrorAudioEngine {
     this._activeLightTransientCues = new Set()
     this._activeElevatorCues = new Set()
     this._activeEnemyCues = new Set()
+    this._activeDuctClearingCleanups = new Set()
     this._lastDispatchRejectedBySlot = false
     this._pendingFadeCleanups = new Set()
     this._activeAuditionHandles = []
@@ -2054,6 +2055,7 @@ export class HorrorAudioEngine {
       this._stopActiveDirectorCues({ immediate: false })
       this._stopActiveEnemyCues({ immediate: false })
       this._stopActiveElevatorCues({ immediate: false })
+      this.stopDuctClearingCues({ immediate: false })
       this.stopPlayerVoice({ immediate: false })
       this.stopAudition({ immediate: true })
       this._ambientBed?.setPaused?.(true)
@@ -2131,6 +2133,7 @@ export class HorrorAudioEngine {
     this._stopActiveDirectorCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
     this._stopActiveElevatorCues({ immediate: true })
+    this.stopDuctClearingCues({ immediate: true })
     this._playerVoiceController?.reset()
     this.stopAudition({ immediate: true })
     this._pendingElevatorImpact = false
@@ -2176,6 +2179,7 @@ export class HorrorAudioEngine {
     this._stopActiveLightTransientCues({ immediate: true })
     this._stopActiveDirectorCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
+    this.stopDuctClearingCues({ immediate: true })
     this._playerVoiceController?.reset()
     if (!preserveElevatorQueue) {
       this._stopActiveElevatorCues({ immediate: true })
@@ -2615,17 +2619,51 @@ export class HorrorAudioEngine {
     }
   }
 
+  stopDuctClearingCues({ immediate = false } = {}) {
+    if (!this._activeDuctClearingCleanups || this._activeDuctClearingCleanups.size === 0) {
+      return false
+    }
+    const entries = Array.from(this._activeDuctClearingCleanups)
+    this._activeDuctClearingCleanups.clear()
+    const now = this.ctx?.currentTime || 0
+    for (const entry of entries) {
+      try {
+        if (!immediate && entry.dest?.gain && this.ctx) {
+          setGainSmooth(entry.dest, 0, now, 0.025)
+          this._scheduleFadeCleanup(() => entry.cleanup?.(), 65)
+        } else {
+          if (entry.dest?.gain) {
+            entry.dest.gain.cancelScheduledValues?.(now)
+            if (typeof entry.dest.gain.setValueAtTime === 'function') {
+              entry.dest.gain.setValueAtTime(0, now)
+            } else {
+              entry.dest.gain.value = 0
+            }
+          }
+          entry.cleanup?.()
+        }
+      } catch {
+        // Ignore already-cleaned node errors
+      }
+    }
+    return true
+  }
+
   onDuctClearingStage(stage = 'brace', worldPos = null) {
     if (this.isDisposed || this.isPaused || this._isGameOver || this._hasWon || !stage) {
       return
     }
     const maxDistance = 12
-    const { dest, attenuation } = this._createPositionalDestination(
+    const activeEntry = { cleanup: null, dest: null }
+    const { dest, attenuation, cleanup } = this._createPositionalDestination(
       worldPos || this._listenerPos,
       {
         maxDistance,
         ttlMs: 900,
         targetBus: this.hazardAudioGain || this.effectsGain,
+        onCleanup: () => {
+          this._activeDuctClearingCleanups?.delete(activeEntry)
+        },
       }
     )
     this._recordCue(`duct_clear_${stage}`, {
@@ -2633,6 +2671,9 @@ export class HorrorAudioEngine {
       gain: attenuation.gain,
     })
     if (dest) {
+      activeEntry.cleanup = cleanup
+      activeEntry.dest = dest
+      this._activeDuctClearingCleanups?.add(activeEntry)
       triggerDuctClearingStageCue(this.ctx, dest, this.noiseBuffer, stage)
     }
   }
@@ -3033,6 +3074,7 @@ export class HorrorAudioEngine {
     this._stopActiveSilhouetteAudio({ immediate: true })
     this._stopActiveDirectorCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
+    this.stopDuctClearingCues({ immediate: true })
     this.stopPlayerVoice({ immediate: true, preserveDeath: true })
     this.clearPendingElevatorCues()
     this.stopAudition({ immediate: true })
@@ -5431,6 +5473,7 @@ export class HorrorAudioEngine {
     this._stopActiveLightTransientCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
     this._stopActiveElevatorCues({ immediate: true })
+    this.stopDuctClearingCues({ immediate: true })
     this._playerVoiceController?.dispose()
     this.stopAudition({ immediate: true })
     this._clearTransientTimers()

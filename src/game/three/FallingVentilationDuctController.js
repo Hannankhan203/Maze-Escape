@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { CELL_TYPES } from '../generation/mazeConfig.js'
 import {
   HAZARD_TYPES,
   VENTILATION_DUCT_CONSTANTS,
@@ -8,7 +9,7 @@ import {
   moveWithSubsteps,
 } from '../world/gridCollision.js'
 import { hasUnobstructedPropLineOfSight } from '../world/propCollision.js'
-import { PLAYER_RADIUS } from '../world/worldCoords.js'
+import { CELL_SIZE, PLAYER_RADIUS } from '../world/worldCoords.js'
 import { CAMERA_MODES } from './CameraRig.js'
 import { HAZARD_STATES } from './HazardAgent.js'
 import { VENTILATION_DUCT_ANIM_MODES } from './PlayerAnimator.js'
@@ -214,7 +215,7 @@ export class FallingVentilationDuctController {
       return lerp(-0.36, -0.26, Math.sin(u * Math.PI))
     }
     const u = smoothstep01((p - completeP) / Math.max(0.04, 1 - completeP))
-    return lerp(-0.32, 0, u)
+    return lerp(-0.36, 0, u)
   }
 
   _getDuctAnchor(hazard) {
@@ -305,6 +306,116 @@ export class FallingVentilationDuctController {
     const minClearance =
       Math.max(0, Number(radius) || 0) + Math.max(0, Number(extraPad) || 0)
     return dist > minClearance
+  }
+
+  _isDuctSweepPathClear(hazard, maze, propColliders = null) {
+    if (!hazard || !maze?.grid?.length) return false
+    const rows = maze.grid.length
+    const cols = Array.isArray(maze.grid[0]) ? maze.grid[0].length : 0
+    if (cols === 0) return false
+
+    const originX = -(cols * CELL_SIZE) / 2
+    const originZ = -(rows * CELL_SIZE) / 2
+
+    const isWalkableWorldPoint = (wx, wz) => {
+      const c = Math.floor((wx - originX) / CELL_SIZE)
+      const r = Math.floor((wz - originZ) / CELL_SIZE)
+      if (r < 0 || r >= rows || c < 0 || c >= cols) return false
+      return maze.grid[r][c] === CELL_TYPES.PATH
+    }
+
+    const colliders = Array.isArray(propColliders?.colliders)
+      ? propColliders.colliders
+      : null
+
+    const getPose = (cp) => {
+      if (typeof hazard.getVentilationDuctPoseAtProgress === 'function') {
+        return hazard.getVentilationDuctPoseAtProgress(cp)
+      }
+      const origin = this._getDuctOrigin(hazard)
+      if (!origin) return null
+      const baseYaw = Number.isFinite(hazard.ductYaw) ? hazard.ductYaw : 0
+      const cosB = Math.cos(baseYaw)
+      const sinB = Math.sin(baseYaw)
+      const sSign =
+        Number.isFinite(hazard.sideSign) && hazard.sideSign !== 0
+          ? Math.sign(hazard.sideSign)
+          : 1
+      const fallenLx = sSign * VENTILATION_DUCT_CONSTANTS.fallenLocalX
+      const fallenLz = VENTILATION_DUCT_CONSTANTS.fallenLocalZ
+      const clearedLx = sSign * VENTILATION_DUCT_CONSTANTS.clearedLocalX
+      const clearedLz = VENTILATION_DUCT_CONSTANTS.clearedLocalZ
+      const lx = lerp(fallenLx, clearedLx, cp)
+      const lz = lerp(fallenLz, clearedLz, cp)
+      return {
+        cx: origin.x + lx * cosB + lz * sinB,
+        cz: origin.z - lx * sinB + lz * cosB,
+        yaw: baseYaw + lerp(sSign * VENTILATION_DUCT_CONSTANTS.fallenRy, sSign * VENTILATION_DUCT_CONSTANTS.clearedRy, cp),
+        halfW: Number.isFinite(hazard.aftermathHalfW)
+          ? hazard.aftermathHalfW
+          : VENTILATION_DUCT_CONSTANTS.aftermathHalfW,
+        halfD: Number.isFinite(hazard.aftermathHalfD)
+          ? hazard.aftermathHalfD
+          : VENTILATION_DUCT_CONSTANTS.aftermathHalfD,
+      }
+    }
+
+    const sampleProgress = [0.35, 0.7, 1.0]
+    for (let s = 0; s < sampleProgress.length; s += 1) {
+      const pose = getPose(sampleProgress[s])
+      if (!pose) return false
+      const cosO = Math.cos(pose.yaw)
+      const sinO = Math.sin(pose.yaw)
+      const iw = Math.max(0.08, pose.halfW * 0.85)
+      const id = Math.max(0.12, pose.halfD * 0.85)
+      const pts = [
+        { x: pose.cx, z: pose.cz },
+        { x: pose.cx + iw * cosO + id * sinO, z: pose.cz - iw * sinO + id * cosO },
+        { x: pose.cx - iw * cosO + id * sinO, z: pose.cz + iw * sinO + id * cosO },
+        { x: pose.cx + iw * cosO - id * sinO, z: pose.cz - iw * sinO - id * cosO },
+        { x: pose.cx - iw * cosO - id * sinO, z: pose.cz + iw * sinO - id * cosO },
+      ]
+      for (let pIdx = 0; pIdx < pts.length; pIdx += 1) {
+        if (!isWalkableWorldPoint(pts[pIdx].x, pts[pIdx].z)) {
+          return false
+        }
+      }
+
+      if (colliders) {
+        for (let ci = 0; ci < colliders.length; ci += 1) {
+          const col = colliders[ci]
+          if (!col || !col.enabled || col.traversable) continue
+          if (
+            col.ownerId === hazard.id ||
+            (typeof col.id === 'string' && col.id.startsWith(`${hazard.id}:`))
+          ) {
+            continue
+          }
+          if (col.kind === 2) {
+            const dx = col.cx - pose.cx
+            const dz = col.cz - pose.cz
+            const relX = dx * cosO - dz * sinO
+            const relZ = dx * sinO + dz * cosO
+            const clampedX = clamp(relX, -iw, iw)
+            const clampedZ = clamp(relZ, -id, id)
+            if (Math.hypot(relX - clampedX, relZ - clampedZ) < col.radius * 0.85) {
+              return false
+            }
+          } else {
+            for (let pIdx = 0; pIdx < pts.length; pIdx += 1) {
+              const dx = pts[pIdx].x - col.cx
+              const dz = pts[pIdx].z - col.cz
+              const rx = dx * col.ux + dz * col.uz
+              const rz = dx * col.vx + dz * col.vz
+              if (Math.abs(rx) < col.halfW * 0.88 && Math.abs(rz) < col.halfD * 0.88) {
+                return false
+              }
+            }
+          }
+        }
+      }
+    }
+    return true
   }
 
   _hasClearSightToDuct(fromX, fromZ, anchor, maze, propColliders, hazardId) {
@@ -589,7 +700,8 @@ export class FallingVentilationDuctController {
       activeHaz.type !== HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE ||
       activeHaz.isDisposed ||
       !isCollapsed ||
-      activeHaz.isAftermathCleared
+      activeHaz.isAftermathCleared ||
+      Number(activeHaz.ductClearProgress) >= 0.99
     ) {
       return { ok: false, reason: 'invalid_target' }
     }
@@ -615,6 +727,9 @@ export class FallingVentilationDuctController {
       options?.propColliders !== undefined
         ? options.propColliders
         : this.engine._propCollisionIndex || null
+    if (!this._isDuctSweepPathClear(activeHaz, maze, propColliders)) {
+      return { ok: false, reason: 'path_blocked' }
+    }
     if (
       !this._hasClearSightToDuct(
         playerPos.x,
@@ -755,10 +870,20 @@ export class FallingVentilationDuctController {
       Number.isFinite(activeHaz.sideSign) && activeHaz.sideSign !== 0
         ? Math.sign(activeHaz.sideSign)
         : 1
-    this._turnSign = sSign
-
+    const pose0 = activeHaz.getVentilationDuctPoseAtProgress?.(0)
+    const pose1 = activeHaz.getVentilationDuctPoseAtProgress?.(1)
     const faceDx = anchor.x - approach.x
     const faceDz = anchor.z - approach.z
+    let resolvedTurnSign = sSign
+    if (pose0 && pose1) {
+      const pushDx = pose1.cx - pose0.cx
+      const pushDz = pose1.cz - pose0.cz
+      const cross = faceDx * pushDz - faceDz * pushDx
+      if (Math.abs(cross) > 0.04) {
+        resolvedTurnSign = Math.sign(cross)
+      }
+    }
+    this._turnSign = resolvedTurnSign
     this._targetYaw = Math.atan2(-faceDx, -faceDz)
     this._startYaw =
       this.engine._playerGroup?.rotation?.y ??
@@ -809,6 +934,9 @@ export class FallingVentilationDuctController {
       if (revertedCol) {
         this.engine?._syncHazardColliders?.({ allowPushOut: false })
       }
+    }
+    if (!wasCommitted || immediate) {
+      this.engine?.audioEngine?.stopDuctClearingCues?.({ immediate })
     }
 
     this._state = VENTILATION_DUCT_STATES.IDLE
@@ -925,16 +1053,16 @@ export class FallingVentilationDuctController {
     const reposEnd = VENTILATION_DUCT_ANIM_CONFIG.repositionEndProgress
     const completeP = VENTILATION_DUCT_ANIM_CONFIG.completionProgress
 
-    // Spatial stage audio cues for gloved metal brace contact & floor scraping slides
-    if (!this._stageCueFlags.brace && this._progress >= approachEnd) {
+    // Spatial stage audio cues synchronized with gloved brace contact & breakaway floor scrapes
+    if (!this._stageCueFlags.brace && this._progress >= approachEnd + 0.07) {
       this._stageCueFlags.brace = true
       this.engine?.audioEngine?.onDuctClearingStage?.('brace', anchor)
     }
-    if (!this._stageCueFlags.scrapePrimary && this._progress >= braceEnd + 0.04) {
+    if (!this._stageCueFlags.scrapePrimary && this._progress >= braceEnd + 0.045) {
       this._stageCueFlags.scrapePrimary = true
       this.engine?.audioEngine?.onDuctClearingStage?.('scrape_primary', anchor)
     }
-    if (!this._stageCueFlags.scrapeSweep && this._progress >= reposEnd + 0.02) {
+    if (!this._stageCueFlags.scrapeSweep && this._progress >= reposEnd + 0.035) {
       this._stageCueFlags.scrapeSweep = true
       this.engine?.audioEngine?.onDuctClearingStage?.('scrape_sweep', anchor)
     }
@@ -979,21 +1107,21 @@ export class FallingVentilationDuctController {
         let followGain
         if (this._progress < heave1End) {
           followGain = lerp(
-            0.62,
-            0.82,
+            0.66,
+            0.84,
             smoothstep01((this._progress - braceEnd) / Math.max(0.05, heave1End - braceEnd))
           )
         } else if (this._progress < reposEnd) {
           followGain = lerp(
-            0.82,
-            0.94,
+            0.84,
+            0.95,
             smoothstep01((this._progress - heave1End) / Math.max(0.04, reposEnd - heave1End))
           )
         } else {
           followGain = lerp(
-            0.94,
+            0.95,
             1.0,
-            smoothstep01((this._progress - reposEnd) / Math.max(0.05, completeP - reposEnd))
+            smoothstep01((this._progress - reposEnd) / 0.14)
           )
         }
         desiredX = this._approachPos.x + deltaX * followGain
@@ -1058,7 +1186,11 @@ export class FallingVentilationDuctController {
       ) {
         const lookYaw = this.engine.cameraRig?.getLookDirection?.()?.yaw
         if (Number.isFinite(lookYaw)) {
-          this.engine._playerGroup.rotation.y = lookYaw
+          const curYaw = this.engine._playerGroup.rotation.y
+          const diff = shortestAngleDiff(lookYaw, curYaw)
+          const turnAlpha = dt > 0 ? 1 - Math.exp(-24 * dt) : 1
+          this.engine._playerGroup.rotation.y =
+            Math.abs(diff) < 1e-3 ? lookYaw : curYaw + diff * turnAlpha
         }
       } else {
         const curYaw = this.engine._playerGroup.rotation.y

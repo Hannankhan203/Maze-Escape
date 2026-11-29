@@ -1,5 +1,5 @@
 /**
- * Automated Verification Suite for MAZE-HAZARD-AIR-DUCT-001:
+ * Automated Verification Suite for MAZE-HAZARD-AIR-DUCT-001 & 002:
  * Physical Ventilation Duct Clearing Animation & Controller
  *
  * Covers:
@@ -103,6 +103,7 @@ function createCrossCorridorMaze() {
     seed: 9701,
     level: 30,
     difficulty: 'hard',
+    environmentalProps: [],
   }
 }
 
@@ -125,6 +126,7 @@ function createStraightCorridorMaze() {
     seed: 9702,
     level: 30,
     difficulty: 'normal',
+    environmentalProps: [],
   }
 }
 
@@ -269,6 +271,23 @@ function computeSafeStandBesideDuct(haz, engine) {
     }
   }
   throw new Error('Could not find collision-safe stand beside fallen ventilation duct')
+}
+
+const _invMat = new THREE.Matrix4()
+const _localHandPt = new THREE.Vector3()
+function getRotatedDuctObbSignedDistance(ductBodyGroup, worldPoint) {
+  _invMat.copy(ductBodyGroup.matrixWorld).invert()
+  _localHandPt.copy(worldPoint).applyMatrix4(_invMat)
+  const dx = Math.max(0, Math.abs(_localHandPt.x) - 0.36)
+  const dy = Math.max(0, Math.abs(_localHandPt.y) - 0.17)
+  const dz = Math.max(0, Math.abs(_localHandPt.z) - 0.90)
+  const outside = Math.hypot(dx, dy, dz)
+  if (outside > 0) return outside
+  return -Math.min(
+    0.36 - Math.abs(_localHandPt.x),
+    0.17 - Math.abs(_localHandPt.y),
+    0.90 - Math.abs(_localHandPt.z)
+  )
 }
 
 function createFakeEnemy(engine, row = 3, col = 6, yaw = Math.PI, patrolRoute = [{ row, col }]) {
@@ -1069,12 +1088,13 @@ export function runVentilationDuctTests() {
 
     const handBoxL = new THREE.Box3()
     const handBoxR = new THREE.Box3()
-    const bodyBox = new THREE.Box3()
     const tmpL = new THREE.Vector3()
     const tmpR = new THREE.Vector3()
 
     let minHeave1Dist = Infinity
     let minHeave2Dist = Infinity
+    let minHeaveSignedDist = Infinity
+    let maxHeaveDist = -Infinity
     let repoDuctXMin = Infinity
     let repoDuctXMax = -Infinity
     let earlyBreakawayX = null
@@ -1119,24 +1139,26 @@ export function runVentilationDuctTests() {
         }
       }
 
-      if (p >= 0.28 && p <= 0.51) {
+      if (p >= 0.28 && p <= 0.50) {
         engine._playerGroup.updateMatrixWorld(true)
         haz.getMesh().updateMatrixWorld(true)
         handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
         handBoxR.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-right'))
-        bodyBox.setFromObject(data.ductBodyGroup)
-        const dL = bodyBox.distanceToPoint(handBoxL.getCenter(tmpL))
-        const dR = bodyBox.distanceToPoint(handBoxR.getCenter(tmpR))
-        minHeave1Dist = Math.min(minHeave1Dist, dL, dR)
-      } else if (p >= 0.65 && p <= 0.75) {
+        const dL = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxL.getCenter(tmpL))
+        const dR = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxR.getCenter(tmpR))
+        minHeave1Dist = Math.min(minHeave1Dist, Math.max(0, dL), Math.max(0, dR))
+        minHeaveSignedDist = Math.min(minHeaveSignedDist, dL, dR)
+        maxHeaveDist = Math.max(maxHeaveDist, dL, dR)
+      } else if (p >= 0.65 && p <= 0.77) {
         engine._playerGroup.updateMatrixWorld(true)
         haz.getMesh().updateMatrixWorld(true)
         handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
         handBoxR.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-right'))
-        bodyBox.setFromObject(data.ductBodyGroup)
-        const dL = bodyBox.distanceToPoint(handBoxL.getCenter(tmpL))
-        const dR = bodyBox.distanceToPoint(handBoxR.getCenter(tmpR))
-        minHeave2Dist = Math.min(minHeave2Dist, dL, dR)
+        const dL = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxL.getCenter(tmpL))
+        const dR = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxR.getCenter(tmpR))
+        minHeave2Dist = Math.min(minHeave2Dist, Math.max(0, dL), Math.max(0, dR))
+        minHeaveSignedDist = Math.min(minHeaveSignedDist, dL, dR)
+        maxHeaveDist = Math.max(maxHeaveDist, dL, dR)
       }
     }
 
@@ -1153,8 +1175,8 @@ export function runVentilationDuctTests() {
     assert(dustSuppressedInRepo, 'Floor drag dust pauses while duct is stationary in reposition')
     assert(debrisDelayedUntilSweep, 'Sheared louver debris waits until Stage 5 corner sweep phase (>=0.72) before sweeping')
     assert(
-      minHeave1Dist <= 0.24 && minHeave2Dist <= 0.24,
-      `Gloved hands remain closely aligned to duct flange across BOTH heaves (3P heave1=${minHeave1Dist.toFixed(3)}m, heave2=${minHeave2Dist.toFixed(3)}m)`
+      minHeave1Dist <= 0.10 && minHeave2Dist <= 0.10 && maxHeaveDist <= 0.12 && minHeaveSignedDist >= -0.025,
+      `Gloved hands maintain tight, non-clipping flange contact in 3P (h1=${minHeave1Dist.toFixed(3)}m, h2=${minHeave2Dist.toFixed(3)}m, max=${maxHeaveDist.toFixed(3)}m, minSigned=${minHeaveSignedDist.toFixed(3)}m)`
     )
 
     // Verify First-Person hand proximity + post-commit release interruption safety
@@ -1166,6 +1188,8 @@ export function runVentilationDuctTests() {
 
     let min1pHeave1Dist = Infinity
     let min1pHeave2Dist = Infinity
+    let min1pSignedDist = Infinity
+    let max1pHeaveDist = -Infinity
     while (ctrl.isActive()) {
       engine.stepFrame(1 / 60, { render: false })
       const p = ctrl.getInteractionSnapshot().progress
@@ -1173,14 +1197,22 @@ export function runVentilationDuctTests() {
         engine._playerGroup.updateMatrixWorld(true)
         haz.getMesh().updateMatrixWorld(true)
         handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
-        bodyBox.setFromObject(data.ductBodyGroup)
-        min1pHeave1Dist = Math.min(min1pHeave1Dist, bodyBox.distanceToPoint(handBoxL.getCenter(tmpL)))
-      } else if (p >= 0.66 && p <= 0.74) {
+        handBoxR.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-right'))
+        const dL = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxL.getCenter(tmpL))
+        const dR = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxR.getCenter(tmpR))
+        min1pHeave1Dist = Math.min(min1pHeave1Dist, Math.max(0, dL), Math.max(0, dR))
+        min1pSignedDist = Math.min(min1pSignedDist, dL, dR)
+        max1pHeaveDist = Math.max(max1pHeaveDist, dL, dR)
+      } else if (p >= 0.66 && p <= 0.77) {
         engine._playerGroup.updateMatrixWorld(true)
         haz.getMesh().updateMatrixWorld(true)
         handBoxL.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-left'))
-        bodyBox.setFromObject(data.ductBodyGroup)
-        min1pHeave2Dist = Math.min(min1pHeave2Dist, bodyBox.distanceToPoint(handBoxL.getCenter(tmpL)))
+        handBoxR.setFromObject(engine._playerGroup.getObjectByName('maze-player-hand-right'))
+        const dL = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxL.getCenter(tmpL))
+        const dR = getRotatedDuctObbSignedDistance(data.ductBodyGroup, handBoxR.getCenter(tmpR))
+        min1pHeave2Dist = Math.min(min1pHeave2Dist, Math.max(0, dL), Math.max(0, dR))
+        min1pSignedDist = Math.min(min1pSignedDist, dL, dR)
+        max1pHeaveDist = Math.max(max1pHeaveDist, dL, dR)
       }
       if (p >= 0.90) {
         // Interrupt during Stage 6 release (post-commit): must preserve cleared state & disabled collider
@@ -1189,8 +1221,8 @@ export function runVentilationDuctTests() {
       }
     }
     assert(
-      min1pHeave1Dist <= 0.26 && min1pHeave2Dist <= 0.26,
-      `1P crouched arms remain closely aligned to duct across both heaves (h1=${min1pHeave1Dist.toFixed(3)}m, h2=${min1pHeave2Dist.toFixed(3)}m)`
+      min1pHeave1Dist <= 0.10 && min1pHeave2Dist <= 0.10 && max1pHeaveDist <= 0.12 && min1pSignedDist >= -0.025,
+      `1P crouched arms maintain tight non-clipping duct contact (h1=${min1pHeave1Dist.toFixed(3)}m, h2=${min1pHeave2Dist.toFixed(3)}m, max=${max1pHeaveDist.toFixed(3)}m, minSigned=${min1pSignedDist.toFixed(3)}m)`
     )
     assert.equal(ctrl.isActive(), false)
     assert.equal(haz.isAftermathCleared, true, 'Post-commit interruption preserves cleared state')
@@ -1279,7 +1311,106 @@ export function runVentilationDuctTests() {
     engine.dispose()
   }
 
-  console.log('\nAll MAZE-HAZARD-AIR-DUCT-001 test groups (12/12) PASSED!')
+  // ==========================================================================
+  // Group 13: AIR-DUCT-002 Refinements (Wall Margin, Sweep Path Blocking, 1P Continuity & Audio Sync/Cleanup)
+  // ==========================================================================
+  console.log('Group 13: AIR-DUCT-002 refinements (wall margin, sweep path block, 1P eye/yaw continuity, audio cleanup)...')
+  {
+    const maze = createStraightCorridorMaze()
+    const engine = createHeadlessEngine(maze)
+    const haz = spawnDuct(engine, 3, 1, 'south', { sideSign: 1, hasSideWall: true })
+    forceDuctCollapsed(engine, haz)
+    const ctrl = engine.getVentilationDuctController()
+
+    // 13a. Cleared OBB stays strictly inside the 2.00m side wall face with >= 1.60m passage
+    const clearedPose = haz.getVentilationDuctPoseAtProgress(1)
+    const outerSideExtent =
+      Math.abs(clearedPose.lx) +
+      Math.abs(Math.cos(clearedPose.ry)) * clearedPose.halfW +
+      Math.abs(Math.sin(clearedPose.ry)) * clearedPose.halfD
+    assert(
+      outerSideExtent < 2.0,
+      `Walled cleared duct outer OBB stays inside 2.00m corridor wall face (outer=${outerSideExtent.toFixed(4)}m)`
+    )
+
+    // 13b. Sweep path blocked by solid prop at cleared destination cleanly rejects start
+    const stand = computeSafeStandBesideDuct(haz, engine)
+    positionPlayer(engine, stand.x, stand.z, 0)
+    registerDynamicCollider(engine._propCollisionIndex, {
+      id: 'sweep-blocker-prop',
+      kind: 'box',
+      cx: clearedPose.cx,
+      cz: clearedPose.cz,
+      halfW: 0.45,
+      halfD: 0.45,
+      enabled: true,
+      traversable: false,
+      stepHeight: 0,
+    })
+    assert.equal(ctrl.canStartClear(haz), false, 'Rejects clearing when cleared slide destination is blocked by solid prop')
+    const blockedStart = ctrl.tryStartClear(haz)
+    assert.equal(blockedStart.handled, false)
+    assert.equal(blockedStart.reason, 'path_blocked')
+    unregisterDynamicCollider(engine._propCollisionIndex, 'sweep-blocker-prop')
+
+    // 13c. 1P eye offset continuity across completionProgress (0.86) + smooth yaw damping (no snap jump)
+    engine.setCameraMode(CAMERA_MODES.FIRST_PERSON)
+    positionPlayer(engine, stand.x, stand.z, 0.4, -0.3)
+    assert.equal(ctrl.tryStartClear(haz).handled, true)
+    let prevEye = ctrl.getFirstPersonEyeOffsetY()
+    let maxEyeStep = 0
+    let prevYaw = engine._playerGroup.rotation.y
+    let maxYawStep = 0
+    let braceStageP = null
+    let scrapePrimaryP = null
+    let scrapeSweepP = null
+    let stopCueCount = 0
+
+    const origStage = engine.audioEngine?.onDuctClearingStage?.bind(engine.audioEngine)
+    const origStop = engine.audioEngine?.stopDuctClearingCues?.bind(engine.audioEngine)
+    if (engine.audioEngine) {
+      engine.audioEngine.onDuctClearingStage = (stage, worldPos) => {
+        const pNow = ctrl.getInteractionSnapshot().progress
+        if (stage === 'brace') braceStageP = pNow
+        if (stage === 'scrape_primary') scrapePrimaryP = pNow
+        if (stage === 'scrape_sweep') scrapeSweepP = pNow
+        return origStage?.(stage, worldPos)
+      }
+      engine.audioEngine.stopDuctClearingCues = (opts) => {
+        stopCueCount += 1
+        return origStop?.(opts)
+      }
+    }
+
+    while (ctrl.isActive()) {
+      engine.stepFrame(1 / 60, { render: false })
+      const curEye = ctrl.getFirstPersonEyeOffsetY()
+      maxEyeStep = Math.max(maxEyeStep, Math.abs(curEye - prevEye))
+      prevEye = curEye
+      const curYaw = engine._playerGroup.rotation.y
+      maxYawStep = Math.max(maxYawStep, Math.abs(Math.atan2(Math.sin(curYaw - prevYaw), Math.cos(curYaw - prevYaw))))
+      prevYaw = curYaw
+    }
+    assert(maxEyeStep < 0.03, `1P eye offset stays smooth across stage transitions (maxStep=${maxEyeStep.toFixed(4)}m)`)
+    assert(maxYawStep < 0.40, `1P facing yaw damps smoothly without sudden snap (maxStep=${maxYawStep.toFixed(4)}rad)`)
+    assert(braceStageP !== null && braceStageP >= 0.21, `Brace audio syncs with seated contact (p=${braceStageP})`)
+    assert(scrapePrimaryP !== null && scrapePrimaryP >= 0.305, `Primary scrape syncs after breakaway lag (p=${scrapePrimaryP})`)
+    assert(scrapeSweepP !== null && scrapeSweepP >= 0.675, `Secondary scrape syncs after breakaway lag (p=${scrapeSweepP})`)
+
+    // 13d. Pre-commit interruption cancels active duct clearing audio handles
+    engine.resetCombat()
+    forceDuctCollapsed(engine, haz)
+    positionPlayer(engine, stand.x, stand.z, 0)
+    assert.equal(ctrl.tryStartClear(haz).handled, true)
+    stepUntilProgress(engine, 0.36)
+    stopCueCount = 0
+    engine.setPaused(true)
+    assert(stopCueCount >= 1, 'Pre-commit pause/interruption actively stops ongoing duct clearing audio cues')
+
+    engine.dispose()
+  }
+
+  console.log('\nAll MAZE-HAZARD-AIR-DUCT-001 & 002 test groups (13/13) PASSED!')
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
