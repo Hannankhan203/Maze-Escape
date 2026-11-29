@@ -152,6 +152,21 @@ export const WALL_ALCOVE_ANIM_MODES = {
   EXIT_STAND_CAUTIOUS: 'exit_stand_cautious',
 }
 
+export const HEAVY_CURTAINS_ANIM_MODES = {
+  NONE: 'none',
+  APPROACH: 'approach',
+  REACH: 'reach',
+  SWEEP: 'sweep',
+  WALK_THROUGH: 'walk_through',
+  TURN_ADJUST: 'turn_adjust',
+  SETTLE: 'settle',
+  CONCEALED: 'concealed',
+  EXIT_PREPARE: 'exit_prepare',
+  EXIT_SWEEP: 'exit_sweep',
+  EXIT_STEP_OUT: 'exit_step_out',
+  EXIT_STAND: 'exit_stand',
+}
+
 export const DEFAULT_PLAYER_ANIM_CONFIG = {
   idleFrequency: 2.1,
   idleBobAmplitude: 0.008,
@@ -966,6 +981,45 @@ export class PlayerAnimator {
     this._waHeadScan = 0
     this._waBreathPhase = 0
     this._waApproachMove = 0
+  }
+
+  getHeavyCurtainsState() {
+    return {
+      mode: this._hcMode,
+      heavyCurtainsMode: this._hcMode,
+      heavyCurtainsProgress: this._hcProgress,
+      heavyCurtainsBlend: this._hcBlend,
+      heavyCurtainsCrouch: this._hcCrouch,
+      heavyCurtainsReach: this._hcReach,
+      heavyCurtainsSweep: this._hcSweep,
+      heavyCurtainsTurn: this._hcTurn,
+      heavyCurtainsSettle: this._hcSettle,
+      heavyCurtainsHeadScan: this._hcHeadScan,
+    }
+  }
+
+  clearHeavyCurtainsState() {
+    this._hcMode = HEAVY_CURTAINS_ANIM_MODES.NONE
+    this._hcProgress = 0
+    this._hcBlend = 0
+    this._hcCrouch = 0
+    this._hcReach = 0
+    this._hcSweep = 0
+    this._hcTurn = 0
+    this._hcSettle = 0
+    this._hcHeadScan = 0
+    this._hcBreathPhase = 0
+    this._hcUrgency = 0
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    if (ls?.position) {
+      ls.position.x = this._restLeftShoulderX
+      ls.position.z = 0
+    }
+    if (rs?.position) {
+      rs.position.x = this._restRightShoulderX
+      rs.position.z = 0
+    }
   }
 
   _applyNeutralPose() {
