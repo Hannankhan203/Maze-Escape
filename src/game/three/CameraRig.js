@@ -211,13 +211,25 @@ export class CameraRig {
       nextMode === CAMERA_MODES.THIRD_PERSON &&
       this._mode !== CAMERA_MODES.THIRD_PERSON
     ) {
-      // Align orbit direction to current facing when entering third-person
-      this._orbitYaw = this._yaw
-      this._orbitPitch = clamp(
-        this._pitch,
-        this._getFreeLookMinPitch(),
-        this._getFreeLookMaxPitch()
-      )
+      const hs = this._hidingState
+      if (hs?.active && hs.tpInteriorFrontView && Number.isFinite(hs.wallYaw)) {
+        // Metal cupboard corridor vantage: orient Free Look orbit from the open corridor
+        // looking inward toward the cupboard rather than behind the backing wall.
+        this._orbitYaw = hs.wallYaw
+        this._orbitPitch = clamp(
+          -0.14,
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
+        )
+      } else {
+        // Align orbit direction to current facing when entering third-person
+        this._orbitYaw = this._yaw
+        this._orbitPitch = clamp(
+          this._pitch,
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
+        )
+      }
     }
 
     if (options?.immediate) {
@@ -264,13 +276,23 @@ export class CameraRig {
 
     if (changed && this._mode === CAMERA_MODES.THIRD_PERSON) {
       if (nextThirdPersonMode === THIRD_PERSON_CAMERA_MODES.FREE_LOOK) {
-        // Preserve current viewing angle seamlessly when activating Free Look
-        this._orbitYaw = this._yaw
-        this._orbitPitch = clamp(
-          this._pitch,
-          this._getFreeLookMinPitch(),
-          this._getFreeLookMaxPitch()
-        )
+        const hs = this._hidingState
+        if (hs?.active && hs.tpInteriorFrontView && Number.isFinite(hs.wallYaw)) {
+          this._orbitYaw = hs.wallYaw
+          this._orbitPitch = clamp(
+            -0.14,
+            this._getFreeLookMinPitch(),
+            this._getFreeLookMaxPitch()
+          )
+        } else {
+          // Preserve current viewing angle seamlessly when activating Free Look
+          this._orbitYaw = this._yaw
+          this._orbitPitch = clamp(
+            this._pitch,
+            this._getFreeLookMinPitch(),
+            this._getFreeLookMaxPitch()
+          )
+        }
       }
 
       if (!options?.immediate) {
@@ -531,7 +553,20 @@ export class CameraRig {
     if (!pose || !pose.active) {
       return this.clearHidingState()
     }
+    const wasTpFront = Boolean(this._hidingState?.tpInteriorFrontView)
     this._hidingState = { ...pose, active: true }
+    if (
+      this._hidingState.tpInteriorFrontView &&
+      !wasTpFront &&
+      Number.isFinite(this._hidingState.wallYaw)
+    ) {
+      this._orbitYaw = this._hidingState.wallYaw
+      this._orbitPitch = clamp(
+        -0.14,
+        this._getFreeLookMinPitch(),
+        this._getFreeLookMaxPitch()
+      )
+    }
     this._clampHidingAngles()
     return this.getHidingState()
   }
@@ -594,17 +629,29 @@ export class CameraRig {
 
   setLookDirection(yaw, pitch = this._pitch) {
     if (this.isDisposed) return
+    const preserveCupboardOrbit =
+      Boolean(this._hidingState?.active) &&
+      Boolean(this._hidingState?.tpInteriorFrontView) &&
+      Number.isFinite(this._hidingState?.wallYaw) &&
+      this._mode === CAMERA_MODES.THIRD_PERSON &&
+      this.isFreeLookActive()
     if (Number.isFinite(yaw)) {
       this._yaw = yaw
-      this._orbitYaw = yaw
+      if (preserveCupboardOrbit) {
+        this._orbitYaw = this._hidingState.wallYaw
+      } else {
+        this._orbitYaw = yaw
+      }
     }
     if (Number.isFinite(pitch)) {
       this._pitch = clamp(pitch, this.config.minPitch, this.config.maxPitch)
-      this._orbitPitch = clamp(
-        pitch,
-        this._getFreeLookMinPitch(),
-        this._getFreeLookMaxPitch()
-      )
+      if (!preserveCupboardOrbit) {
+        this._orbitPitch = clamp(
+          pitch,
+          this._getFreeLookMinPitch(),
+          this._getFreeLookMaxPitch()
+        )
+      }
     }
     this._clampHidingAngles()
   }

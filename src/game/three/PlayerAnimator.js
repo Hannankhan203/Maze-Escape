@@ -348,6 +348,8 @@ export class PlayerAnimator {
     this._cupboardCrouch = 0
     this._cupboardRightReach = 0
     this._cupboardRightPull = 0
+    this._cupboardLeftReach = 0
+    this._cupboardLeftPull = 0
     this._cupboardTuck = 0
     this._cupboardStepWave = 0
     this._cupboardHeadScan = 0
@@ -652,6 +654,8 @@ export class PlayerAnimator {
       metalCupboardCrouch: this._cupboardCrouch,
       metalCupboardRightReach: this._cupboardRightReach,
       metalCupboardRightPull: this._cupboardRightPull,
+      metalCupboardLeftReach: this._cupboardLeftReach,
+      metalCupboardLeftPull: this._cupboardLeftPull,
       metalCupboardTuck: this._cupboardTuck,
       metalCupboardHeadScan: this._cupboardHeadScan,
       metalCupboardLookOutYaw: this._cupboardLookOutYaw,
@@ -665,12 +669,25 @@ export class PlayerAnimator {
     this._cupboardCrouch = 0
     this._cupboardRightReach = 0
     this._cupboardRightPull = 0
+    this._cupboardLeftReach = 0
+    this._cupboardLeftPull = 0
     this._cupboardTuck = 0
     this._cupboardStepWave = 0
     this._cupboardHeadScan = 0
     this._cupboardLookOutYaw = 0
     this._cupboardBreathPhase = 0
     this._cupboardUrgency = 0
+    // Immediately restore rest shoulder offsets so zero protraction offset can linger
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    if (ls?.position) {
+      ls.position.x = this._restLeftShoulderX
+      ls.position.z = 0
+    }
+    if (rs?.position) {
+      rs.position.x = this._restRightShoulderX
+      rs.position.z = 0
+    }
   }
 
   _applyNeutralPose() {
@@ -912,6 +929,8 @@ export class PlayerAnimator {
     this._cupboardCrouch = 0
     this._cupboardRightReach = 0
     this._cupboardRightPull = 0
+    this._cupboardLeftReach = 0
+    this._cupboardLeftPull = 0
     this._cupboardTuck = 0
     this._cupboardStepWave = 0
     this._cupboardHeadScan = 0
@@ -2447,49 +2466,66 @@ export class PlayerAnimator {
     let targetCbCrouch = 0
     let targetCbRightReach = 0
     let targetCbRightPull = 0
+    let targetCbLeftReach = 0
+    let targetCbLeftPull = 0
     let targetCbTuck = 0
     let targetCbStepWave = 0
     let targetCbHeadScan = 0
     let targetCbLookOutYaw = 0
     let targetCbUrgency = 0
+    const cbApproachMove = Number.isFinite(cbInput?.approachMove)
+      ? clamp(cbInput.approachMove, 0, 1)
+      : 0
 
     if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_OPEN) {
       const p = nextCbProgress
       targetCbBlend = 1
-      targetCbCrouch = 0.14 * smoothstep01(p)
-      // Right hand reaches forward-right toward handle and briskly pulls open
-      targetCbRightReach = smoothstep01(Math.min(1, p / 0.45))
+      targetCbCrouch = 0.16 * smoothstep01(p)
+      // Exterior handle is on player's right (+X) when facing cupboard; reach briskly
+      // and take quick urgent steps if triggered from a step back so feet never slide.
+      targetCbRightReach = smoothstep01(Math.min(1, p / 0.28))
       targetCbRightPull = smoothstep01(clamp((p - 0.22) / 0.78, 0, 1))
+      targetCbLeftReach = 0
+      targetCbLeftPull = 0
       targetCbTuck = 0.12 * p
+      targetCbStepWave = cbApproachMove > 0.05 ? Math.sin(p * Math.PI * 2.2) * cbApproachMove : 0
       targetCbUrgency = 1
     } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_STEP_IN) {
       const p = nextCbProgress
       targetCbBlend = 1
-      targetCbCrouch = lerp(0.14, 0.56, smoothstep01(p))
-      targetCbRightReach = lerp(0.85, 0.32, smoothstep01(p))
-      targetCbRightPull = lerp(0.9, 0.15, smoothstep01(p))
-      targetCbTuck = lerp(0.25, 0.68, smoothstep01(p))
-      targetCbStepWave = Math.sin(p * Math.PI * 1.5)
+      targetCbCrouch = lerp(0.16, 0.58, smoothstep01(p))
+      // Release exterior right-hand grip as body ducks and turns sideways onto plinth
+      targetCbRightReach = lerp(0.75, 0, smoothstep01(Math.min(1, p / 0.55)))
+      targetCbRightPull = lerp(0.8, 0, smoothstep01(Math.min(1, p / 0.5)))
+      targetCbLeftReach = smoothstep01(clamp((p - 0.45) / 0.55, 0, 1)) * 0.45
+      targetCbLeftPull = 0
+      targetCbTuck = lerp(0.25, 0.7, smoothstep01(p))
+      targetCbStepWave = Math.sin(p * Math.PI * 1.55)
       targetCbLookOutYaw = -cbConcealedYawOffset * 0.45 * smoothstep01(p)
       targetCbUrgency = 1
     } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_SETTLE) {
       const p = nextCbProgress
       targetCbBlend = 1
-      targetCbCrouch = lerp(0.56, 1.0, smoothstep01(p))
-      // Reach right arm toward open door rim to grab it while knees/torso drop low
-      targetCbRightReach = lerp(0.32, 0.92, smoothstep01(p))
-      targetCbRightPull = 0.15 * p
-      targetCbTuck = lerp(0.68, 0.92, smoothstep01(p))
+      targetCbCrouch = lerp(0.58, 1.0, smoothstep01(p))
+      // Inside cupboard (sideways -1.52 rad), left side faces the open door:
+      // right arm tucks safely off rear liner while left hand grabs the open door edge.
+      targetCbRightReach = 0
+      targetCbRightPull = 0
+      targetCbLeftReach = lerp(0.45, 0.9, smoothstep01(p))
+      targetCbLeftPull = 0.18 * p
+      targetCbTuck = lerp(0.7, 0.94, smoothstep01(p))
       targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.45, 0.88, smoothstep01(p))
       targetCbUrgency = 1
     } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_CLOSE) {
       const p = nextCbProgress
       targetCbBlend = 1
       targetCbCrouch = 1.0
-      // Pull door sharply closed then snap right arm cleanly into tight concealed tuck
-      targetCbRightReach = lerp(0.92, 0, smoothstep01(clamp((p - 0.35) / 0.65, 0, 1)))
-      targetCbRightPull = Math.sin(clamp(p / 0.78, 0, 1) * Math.PI)
-      targetCbTuck = lerp(0.85, 1.0, smoothstep01(clamp((p - 0.3) / 0.7, 0, 1)))
+      targetCbRightReach = 0
+      targetCbRightPull = 0
+      // Left arm yanks the door sharply closed then snaps cleanly into tight chest tuck
+      targetCbLeftReach = lerp(0.9, 0, smoothstep01(clamp((p - 0.34) / 0.66, 0, 1)))
+      targetCbLeftPull = Math.sin(clamp(p / 0.78, 0, 1) * Math.PI)
+      targetCbTuck = lerp(0.88, 1.0, smoothstep01(clamp((p - 0.3) / 0.7, 0, 1)))
       targetCbLookOutYaw = -cbConcealedYawOffset * 0.92
       targetCbUrgency = 1
     } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.CONCEALED) {
@@ -2497,6 +2533,8 @@ export class PlayerAnimator {
       targetCbCrouch = 1.0
       targetCbRightReach = 0
       targetCbRightPull = 0
+      targetCbLeftReach = 0
+      targetCbLeftPull = 0
       targetCbTuck = 1.0
       targetCbLookOutYaw = -cbConcealedYawOffset * 0.92
       targetCbUrgency = 0.72
@@ -2504,9 +2542,11 @@ export class PlayerAnimator {
       const p = nextCbProgress
       targetCbBlend = 1
       targetCbCrouch = lerp(1.0, 0.56, smoothstep01(p))
-      // Decisive forward shove of the door
-      targetCbRightReach = smoothstep01(Math.min(1, p / 0.55))
-      targetCbRightPull = -0.75 * smoothstep01(p)
+      // Decisive forward shove of the door with the door-side left arm
+      targetCbRightReach = 0
+      targetCbRightPull = 0
+      targetCbLeftReach = smoothstep01(Math.min(1, p / 0.5))
+      targetCbLeftPull = -0.8 * smoothstep01(p)
       targetCbTuck = lerp(1.0, 0.28, smoothstep01(p))
       targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.92, 0.32, smoothstep01(p))
       targetCbUrgency = 1
@@ -2514,23 +2554,27 @@ export class PlayerAnimator {
       const p = nextCbProgress
       targetCbBlend = 1
       targetCbCrouch = lerp(0.56, 0.12, smoothstep01(p))
-      targetCbRightReach = lerp(0.82, 0.15, smoothstep01(p))
-      targetCbRightPull = lerp(-0.55, 0, smoothstep01(p))
+      targetCbRightReach = 0
+      targetCbRightPull = 0
+      targetCbLeftReach = lerp(0.78, 0.12, smoothstep01(p))
+      targetCbLeftPull = lerp(-0.55, 0, smoothstep01(p))
       targetCbTuck = lerp(0.28, 0.04, smoothstep01(p))
       targetCbStepWave = Math.sin(p * Math.PI * 1.4)
       targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.32, 0, smoothstep01(p))
       targetCbUrgency = 1
     } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_STAND_FAST) {
       const p = nextCbProgress
-      targetCbBlend = lerp(1, 0.05, smoothstep01(p))
+      targetCbBlend = lerp(1, 0, smoothstep01(p))
       targetCbCrouch = lerp(0.12, 0, smoothstep01(p))
       targetCbUrgency = 0.4 * (1 - p)
     } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_OPEN_CAUTIOUS) {
       const p = nextCbProgress
       targetCbBlend = 1
       targetCbCrouch = lerp(1.0, 0.78, smoothstep01(p))
-      targetCbRightReach = 0.76 * smoothstep01(p)
-      targetCbRightPull = -0.32 * smoothstep01(p)
+      targetCbRightReach = 0
+      targetCbRightPull = 0
+      targetCbLeftReach = 0.76 * smoothstep01(p)
+      targetCbLeftPull = -0.34 * smoothstep01(p)
       targetCbTuck = lerp(1.0, 0.62, smoothstep01(p))
       targetCbHeadScan = Number.isFinite(cbInput?.headScan) ? cbInput.headScan : 0
       targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.92, 0.52, smoothstep01(p))
@@ -2539,15 +2583,18 @@ export class PlayerAnimator {
       const p = nextCbProgress
       targetCbBlend = 1
       targetCbCrouch = lerp(0.78, 0.14, smoothstep01(p))
-      targetCbRightReach = lerp(0.68, 0.12, smoothstep01(p))
-      targetCbTuck = lerp(0.62, 0.1, smoothstep01(p))
+      targetCbRightReach = 0
+      targetCbRightPull = 0
+      targetCbLeftReach = lerp(0.68, 0.1, smoothstep01(p))
+      targetCbLeftPull = lerp(-0.22, 0, smoothstep01(p))
+      targetCbTuck = lerp(0.62, 0.08, smoothstep01(p))
       targetCbStepWave = Math.sin(p * Math.PI * 1.6) * 0.72
       targetCbHeadScan = Number.isFinite(cbInput?.headScan) ? cbInput.headScan : 0
       targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.52, 0, smoothstep01(p))
       targetCbUrgency = 0.2
     } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_STAND_CAUTIOUS) {
       const p = nextCbProgress
-      targetCbBlend = lerp(1, 0.05, smoothstep01(p))
+      targetCbBlend = lerp(1, 0, smoothstep01(p))
       targetCbCrouch = lerp(0.14, 0, smoothstep01(p))
       targetCbHeadScan = 0
       targetCbUrgency = 0.1 * (1 - p)
@@ -2569,6 +2616,10 @@ export class PlayerAnimator {
       (targetCbRightReach - this._cupboardRightReach) * cbAlpha
     this._cupboardRightPull +=
       (targetCbRightPull - this._cupboardRightPull) * cbAlpha
+    this._cupboardLeftReach +=
+      (targetCbLeftReach - this._cupboardLeftReach) * cbAlpha
+    this._cupboardLeftPull +=
+      (targetCbLeftPull - this._cupboardLeftPull) * cbAlpha
     this._cupboardTuck += (targetCbTuck - this._cupboardTuck) * cbAlpha
     this._cupboardStepWave +=
       (targetCbStepWave - this._cupboardStepWave) * cbAlpha
@@ -2586,6 +2637,8 @@ export class PlayerAnimator {
       this._cupboardCrouch = 0
       this._cupboardRightReach = 0
       this._cupboardRightPull = 0
+      this._cupboardLeftReach = 0
+      this._cupboardLeftPull = 0
       this._cupboardTuck = 0
       this._cupboardStepWave = 0
       this._cupboardHeadScan = 0
@@ -2597,6 +2650,8 @@ export class PlayerAnimator {
     const cbCrouch = this._cupboardCrouch
     const cbRightReach = this._cupboardRightReach
     const cbRightPull = this._cupboardRightPull
+    const cbLeftReach = this._cupboardLeftReach
+    const cbLeftPull = this._cupboardLeftPull
     const cbTuck = this._cupboardTuck
     const cbStepWave = this._cupboardStepWave
     const cbHeadScan = this._cupboardHeadScan
@@ -3726,19 +3781,31 @@ export class PlayerAnimator {
       lerp(0, -0.44, ductReach) - 0.12 * ductHeave - 0.08 * ductGrip + 0.16 * ductRelease
     const ductRightWristZ = -0.26 - 0.1 * ductGrip
 
-    // --- Metal Cupboard Arm Targets (Handle Reach, Door Pull/Push & Tight Concealed Chest Tuck) ---
-    // Left arm hugs tightly across chest/ribs when concealed so elbow and forearm never clip the closed door.
+    // --- Metal Cupboard Arm Targets (Exterior Right Handle Pull, Interior Left Door Pull/Push & Tight Concealed Chest Tuck) ---
+    // Left arm is on the open-door side inside the sideways-crouched cupboard: reaches out to pull
+    // the door shut or shove it open, then tucks tightly across chest/ribs when concealed.
     const cbLeftShoulderX =
-      lerp(0.18, 0.34, cbTuck) + 0.05 * cbCrouch + cbBreath * 0.35
-    const cbLeftShoulderYaw = lerp(-0.08, -0.26, cbTuck)
-    const cbLeftShoulderAbduct = lerp(0.06, -0.14, cbTuck)
-    const cbLeftElbowX = lerp(0.45, 1.62, cbTuck)
-    const cbLeftElbowYaw = lerp(-0.14, -0.64, cbTuck)
-    const cbLeftWristX = lerp(-0.04, 0.14, cbTuck)
-    const cbLeftWristZ = 0.22 * cbTuck
+      (lerp(0.18, 0.34, cbTuck) + 0.05 * cbCrouch) * (1 - cbLeftReach * 0.85) +
+      (0.92 + 0.22 * Math.max(0, -cbLeftPull) - 0.26 * Math.max(0, cbLeftPull)) *
+        cbLeftReach +
+      cbBreath * 0.35
+    const cbLeftShoulderYaw =
+      lerp(-0.08, -0.26, cbTuck) * (1 - cbLeftReach) +
+      (0.24 - 0.44 * cbLeftPull) * cbLeftReach
+    const cbLeftShoulderAbduct =
+      lerp(0.06, -0.14, cbTuck) * (1 - cbLeftReach) +
+      (0.14 + 0.06 * Math.abs(cbLeftPull)) * cbLeftReach
+    const cbLeftElbowX =
+      lerp(0.45, 1.62, cbTuck) * (1 - cbLeftReach) +
+      lerp(0.36, 1.12, Math.max(0, cbLeftPull)) * cbLeftReach
+    const cbLeftElbowYaw =
+      lerp(-0.14, -0.64, cbTuck) * (1 - cbLeftReach) +
+      (-0.22 * Math.max(0, cbLeftPull)) * cbLeftReach
+    const cbLeftWristX = lerp(0.14, -0.18, cbLeftReach)
+    const cbLeftWristZ = 0.22 * cbTuck * (1 - cbLeftReach)
 
-    // Right arm reaches to door handle / open door edge, pulls shut or shoves open,
-    // and tucks tightly against torso once concealed.
+    // Right arm reaches to the exterior handle during ENTER_OPEN, then stays cleanly tucked
+    // against the torso inside the cupboard so it clears the rear liner with comfortable margin.
     const cbRightShoulderX =
       lerp(0.22, 0.38, cbTuck) * (1 - cbRightReach * 0.85) +
       (1.06 + 0.24 * Math.max(0, -cbRightPull) - 0.28 * Math.max(0, cbRightPull)) *
@@ -4224,10 +4291,16 @@ export class PlayerAnimator {
     if (cbBlend > 1e-4) {
       // Compact forward torso crouch keeps crown well under the 1.60m coat rail and keeps
       // shoulders aligned along the wide 1.04m locker axis while subtle breathing conveys tension.
-      const cbSpineLean = -0.34 * cbCrouch - 0.06 * cbRightReach + cbBreath
+      const cbSpineLean =
+        -0.34 * cbCrouch -
+        0.06 * Math.max(cbRightReach, cbLeftReach) +
+        cbBreath
       const cbSpineTwist =
-        clamp(cbLookOutYaw, -1.5, 1.5) * 0.06 + cbHeadScan * 0.2 - 0.1 * cbRightPull
-      const cbSpineRoll = 0.035 * cbRightPull - 0.015 * cbTuck
+        clamp(cbLookOutYaw, -1.5, 1.5) * 0.06 +
+        cbHeadScan * 0.2 -
+        0.1 * cbRightPull +
+        0.08 * cbLeftPull
+      const cbSpineRoll = 0.035 * cbRightPull - 0.03 * cbLeftPull - 0.015 * cbTuck
       effSpineLean = lerp(effSpineLean, cbSpineLean, cbBlend)
       effSpineTwist = lerp(effSpineTwist, cbSpineTwist, cbBlend)
       effSpineRoll = lerp(effSpineRoll, cbSpineRoll, cbBlend)

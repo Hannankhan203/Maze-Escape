@@ -54,7 +54,7 @@ export const METAL_CUPBOARD_TIMINGS = {
 // facing so the character's backpack, bent knees, and tucked arms align along the
 // 1.04m interior width and clear both the rear liner (-0.22m) and closed door (+0.2475m).
 export const METAL_CUPBOARD_CONCEALED_BODY_YAW_OFFSET = -1.52
-export const METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY = 0.2
+export const METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY = 0.28
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v
@@ -112,6 +112,7 @@ export class MetalCupboardHidingController {
     this._doorOpenProgress = 0
     this._doorCutawayOpacity = 1
     this._entrySoundEmitted = false
+    this._approachDist = 0
 
     // Captured world transforms for smooth non-teleporting entry & exit
     this._startPos = { x: 0, y: 0, z: 0 }
@@ -133,6 +134,7 @@ export class MetalCupboardHidingController {
       doorOpen: 0,
       headScan: 0,
       breathPhase: 0,
+      approachMove: 0,
       concealedYawOffset: METAL_CUPBOARD_CONCEALED_BODY_YAW_OFFSET,
     }
   }
@@ -329,6 +331,10 @@ export class MetalCupboardHidingController {
     this._approachPos.x = spot.entryAnchor.x
     this._approachPos.y = 0
     this._approachPos.z = spot.entryAnchor.z
+    this._approachDist = Math.hypot(
+      this._approachPos.x - this._startPos.x,
+      this._approachPos.z - this._startPos.z
+    )
 
     this._interiorPos.x = spot.interiorAnchor.x
     this._interiorPos.y = Number.isFinite(spot.interiorAnchor.y)
@@ -366,9 +372,12 @@ export class MetalCupboardHidingController {
     this.engine._playerVerticalVelocity = 0
     this.engine._playerGrounded = true
 
+    // Scale initial approach + handle-grab duration gently when triggered from a step away
+    // so the character takes brisk urgent steps rather than sliding across the floor.
+    const approachExtraSec = clamp((this._approachDist - 0.25) / 5.5, 0, 0.18)
     this._enterPhase(
       METAL_CUPBOARD_STATES.ENTERING_OPEN_DOOR,
-      METAL_CUPBOARD_TIMINGS.enterOpenDoorSec
+      METAL_CUPBOARD_TIMINGS.enterOpenDoorSec + approachExtraSec
     )
 
     // Engage smooth front-corridor third-person vantage while preserving natural FP rotation
@@ -557,6 +566,7 @@ export class MetalCupboardHidingController {
     this._doorOpenProgress = 0
     this._doorCutawayOpacity = 1
     this._entrySoundEmitted = false
+    this._approachDist = 0
     this._resetAnimPayload()
 
     if (wasActive && this.engine) {
@@ -577,6 +587,49 @@ export class MetalCupboardHidingController {
     return wasActive
   }
 
+  /**
+   * Handles incoming player damage cleanly so the player is never trapped inside
+   * a cupboard entry lock, a compromised locker, or a slow cautious exit.
+   */
+  handleDamage({ lethal = false } = {}) {
+    if (this.isDisposed || !this.isActive()) return false
+    if (lethal) {
+      return this.cancel({ immediate: true, reason: 'lethal_damage' })
+    }
+    if (this.isEntering()) {
+      return this.cancel({
+        immediate: true,
+        reason: 'damage_during_entry',
+        placeAtEntry: true,
+      })
+    }
+    if (this.isConcealed()) {
+      const res = this.startExit({ forced: true })
+      return Boolean(res?.handled)
+    }
+    if (
+      this.isExiting() &&
+      this.exitUrgency === METAL_CUPBOARD_EXIT_URGENCIES.CAUTIOUS
+    ) {
+      const prevRatio = clamp(
+        this._phaseElapsed / Math.max(0.01, this._phaseDuration),
+        0,
+        1
+      )
+      this.exitUrgency = METAL_CUPBOARD_EXIT_URGENCIES.FAST
+      const fastDur =
+        this.state === METAL_CUPBOARD_STATES.EXITING_OPEN_DOOR
+          ? METAL_CUPBOARD_TIMINGS.fastExitOpenDoorSec
+          : this.state === METAL_CUPBOARD_STATES.EXITING_EMERGE
+            ? METAL_CUPBOARD_TIMINGS.fastExitEmergeSec
+            : METAL_CUPBOARD_TIMINGS.fastExitStandSec
+      this._phaseDuration = fastDur
+      this._phaseElapsed = prevRatio * fastDur
+      return true
+    }
+    return false
+  }
+
   reset() {
     return this.cancel({ immediate: true, reason: 'reset' })
   }
@@ -595,6 +648,7 @@ export class MetalCupboardHidingController {
     this._animPayload.doorOpen = 0
     this._animPayload.headScan = 0
     this._animPayload.breathPhase = 0
+    this._animPayload.approachMove = 0
   }
 
   getAnimatorPayload() {
@@ -856,8 +910,13 @@ export class MetalCupboardHidingController {
 
     // --- ENTRY SEQUENCE ---
     if (this.state === METAL_CUPBOARD_STATES.ENTERING_OPEN_DOOR) {
-      const posT = easeOutCubic(t)
-      const doorT = smoothstep01(clamp((t - 0.14) / 0.86, 0, 1))
+      const hasApproachSteps = this._approachDist > 0.28
+      const posT = easeOutCubic(
+        hasApproachSteps ? clamp(t / 0.72, 0, 1) : t
+      )
+      // Synchronize door opening with physical right-hand arrival at the handle
+      const doorStartT = hasApproachSteps ? 0.36 : 0.24
+      const doorT = smoothstep01(clamp((t - doorStartT) / (1 - doorStartT), 0, 1))
       const px = lerp(this._startPos.x, this._approachPos.x, posT)
       const py = lerp(this._startPos.y, 0, posT)
       const pz = lerp(this._startPos.z, this._approachPos.z, posT)
@@ -876,6 +935,9 @@ export class MetalCupboardHidingController {
       this._animPayload.doorOpen = this._doorOpenProgress
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
+      this._animPayload.approachMove = hasApproachSteps
+        ? clamp(this._approachDist / 1.4, 0.35, 1) * (1 - posT * 0.75)
+        : 0
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(
@@ -1055,10 +1117,11 @@ export class MetalCupboardHidingController {
       const px = lerp(this._interiorPos.x, this._approachPos.x, moveT)
       const py = lerp(this._interiorPos.y, 0, dropT)
       const pz = lerp(this._interiorPos.z, this._approachPos.z, moveT)
+      const yawAlpha = dt > 0 ? 1 - Math.exp(-(isFast ? 18 : 10) * dt) : 1
       const bodyYaw = lerpAngle(
         this._currentBodyYaw,
         this._facingOutwardYaw,
-        clamp(dt * (isFast ? 18 : 10), 0, 1)
+        yawAlpha
       )
 
       // Cautious exit performs a clear left-then-right corridor check while emerging

@@ -213,27 +213,84 @@ function buildMetalCupboard(root, userData) {
     rz: Math.PI / 2,
   })
 
-  // Hinged louvered steel door (dedicated per-instance materials enable third-person cutaway reveal
-  // without affecting cabinet walls, plinth, shelf, or any other cupboard instances)
-  const doorBodyMat = createMetalMat(PALETTE.lockerBlue, 0.68, 0.56)
-  const doorTrimMat = createMetalMat(PALETTE.darkSteel, 0.74, 0.62)
-  const doorLatchMat = createMetalMat(PALETTE.ochreStripe, 0.52, 0.65)
+  // Hinged louvered steel door with dedicated per-instance materials (never pooled)
+  // so third-person cutaway ONLY fades this cupboard's front door and never affects
+  // cabinet walls, shelf, plinth, or any other cupboard/hiding spot instances.
+  const doorBodyMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.lockerBlue,
+    roughness: 0.68,
+    metalness: 0.56,
+    envMapIntensity: 0.45,
+  })
+  const doorTrimMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.darkSteel,
+    roughness: 0.74,
+    metalness: 0.62,
+    envMapIntensity: 0.45,
+  })
+  const doorLatchMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.ochreStripe,
+    roughness: 0.52,
+    metalness: 0.65,
+    envMapIntensity: 0.45,
+  })
 
   const doorPivot = new THREE.Group()
   doorPivot.name = 'locker-door-pivot'
   doorPivot.position.set(-0.52, 1.01, 0.27)
   root.add(doorPivot)
 
-  addBoxPart(doorPivot, 1.04, 1.88, 0.045, 0.52, 0, 0, doorBodyMat, { name: 'locker-door-leaf' })
-  addBoxPart(doorPivot, 0.28, 0.14, 0.015, 0.52, 0.42, 0.028, doorLatchMat, { name: 'locker-stencil-plate' })
-  // Louver vents (peep/breath slits)
-  for (let i = 0; i < 4; i += 1) {
-    addBoxPart(doorPivot, 0.52, 0.035, 0.02, 0.52, 0.66 - i * 0.07, 0.024, doorTrimMat, {
-      name: `locker-louver-top-${i}`,
+  // Frame the door leaf around a genuine open horizontal louver viewing slit at
+  // crouched first-person eye height (world Y = 1.23..1.45, doorPivot local Y = 0.22..0.44)
+  // so first-person players genuinely peek out between the slats into the corridor.
+  const doorCutawayMeshes = []
+  doorCutawayMeshes.push(
+    addBoxPart(doorPivot, 1.04, 1.16, 0.045, 0.52, -0.36, 0, doorBodyMat, {
+      name: 'locker-door-leaf',
+    })
+  )
+  doorCutawayMeshes.push(
+    addBoxPart(doorPivot, 1.04, 0.5, 0.045, 0.52, 0.69, 0, doorBodyMat, {
+      name: 'locker-door-leaf-upper',
+    })
+  )
+  doorCutawayMeshes.push(
+    addBoxPart(doorPivot, 0.24, 0.22, 0.045, 0.12, 0.33, 0, doorBodyMat, {
+      name: 'locker-door-stile-left',
+    })
+  )
+  doorCutawayMeshes.push(
+    addBoxPart(doorPivot, 0.24, 0.22, 0.045, 0.92, 0.33, 0, doorBodyMat, {
+      name: 'locker-door-stile-right',
+    })
+  )
+  // Upper stencil plate mounted above the louver eye-slit band
+  doorCutawayMeshes.push(
+    addBoxPart(doorPivot, 0.28, 0.12, 0.015, 0.52, 0.56, 0.028, doorLatchMat, {
+      name: 'locker-stencil-plate',
+    })
+  )
+  // Physical angled horizontal louver slats across the eye-level opening (real sightline gaps)
+  for (let i = 0; i < 3; i += 1) {
+    doorCutawayMeshes.push(
+      addBoxPart(doorPivot, 0.56, 0.014, 0.036, 0.52, 0.265 + i * 0.068, 0.004, doorTrimMat, {
+        name: `locker-louver-top-${i}`,
+        rx: 0.32,
+      })
+    )
+  }
+  // Upper decorative ventilation louver slats above stencil plate
+  doorCutawayMeshes.push(
+    addBoxPart(doorPivot, 0.52, 0.026, 0.02, 0.52, 0.74, 0.024, doorTrimMat, {
+      name: 'locker-louver-top-3',
       rx: 0.35,
     })
-  }
-  addBoxPart(doorPivot, 0.045, 0.24, 0.05, 0.94, 0.02, 0.035, doorLatchMat, { name: 'locker-handle' })
+  )
+  doorCutawayMeshes.push(
+    addBoxPart(doorPivot, 0.045, 0.24, 0.05, 0.94, 0.02, 0.035, doorLatchMat, {
+      name: 'locker-handle',
+    })
+  )
   const indicatorMesh = addBoxPart(doorPivot, 0.05, 0.05, 0.02, 0.94, 0.2, 0.03, indicatorMat, {
     name: 'hiding-indicator',
     castShadow: false,
@@ -241,6 +298,7 @@ function buildMetalCupboard(root, userData) {
 
   userData.doorPivot = doorPivot
   userData.doorCutawayMaterials = [doorBodyMat, doorTrimMat, doorLatchMat]
+  userData.doorCutawayMeshes = doorCutawayMeshes
   userData.doorCutawayOpacity = 1
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
@@ -738,7 +796,7 @@ export function updateHidingSpotVisualState(
     Array.isArray(ud.doorCutawayMaterials)
   ) {
     const clampedOpacity = Number.isFinite(doorCutawayOpacity)
-      ? Math.max(0.12, Math.min(1, doorCutawayOpacity))
+      ? Math.max(0.18, Math.min(1, doorCutawayOpacity))
       : 1
     const nextTransparent = clampedOpacity < 0.995
     ud.doorCutawayOpacity = clampedOpacity
@@ -751,6 +809,16 @@ export function updateHidingSpotVisualState(
       mat.depthWrite = !nextTransparent
       if (transparencyChanged) {
         mat.needsUpdate = true
+      }
+    }
+    if (Array.isArray(ud.doorCutawayMeshes)) {
+      for (let i = 0; i < ud.doorCutawayMeshes.length; i += 1) {
+        const mesh = ud.doorCutawayMeshes[i]
+        if (!mesh) continue
+        mesh.renderOrder = nextTransparent ? 2 : 0
+        if (!mesh.userData?.noShadowCaster) {
+          mesh.castShadow = !nextTransparent
+        }
       }
     }
   }

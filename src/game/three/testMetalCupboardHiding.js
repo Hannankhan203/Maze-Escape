@@ -646,6 +646,260 @@ function runTests() {
     engine.dispose()
   })
 
+  // 13. Per-instance door cutaway isolation (cabinet walls & other cupboards stay 100% opaque) + real FP louver sightline
+  check('13. Per-instance door cutaway never leaks to cabinet walls or other cupboards, and FP louver has a real sightline', () => {
+    const cupboardA = buildHidingSpotMesh({ type: HIDING_SPOT_TYPES.METAL_CUPBOARD, wallYaw: 0 })
+    const cupboardB = buildHidingSpotMesh({ type: HIDING_SPOT_TYPES.METAL_CUPBOARD, wallYaw: 0 })
+    const doorMatsA = cupboardA.userData.doorCutawayMaterials
+    const doorMatsB = cupboardB.userData.doorCutawayMaterials
+    assert.ok(Array.isArray(doorMatsA) && doorMatsA.length === 3)
+    assert.ok(Array.isArray(doorMatsB) && doorMatsB.length === 3)
+
+    // Door materials must NOT be shared with cabinet body or another cupboard's door
+    const bodyMeshA = cupboardA.getObjectByName('locker-back')
+    const shelfMeshA = cupboardA.getObjectByName('locker-top-shelf')
+    assert.ok(bodyMeshA && shelfMeshA)
+    assert.notEqual(doorMatsA[0], bodyMeshA.material, 'Door body mat must be per-instance, not pooled with cabinet back')
+    assert.notEqual(doorMatsA[1], shelfMeshA.material, 'Door trim mat must be per-instance, not pooled with top shelf')
+    assert.notEqual(doorMatsA[0], doorMatsB[0], 'Cupboard A door mat must not be shared with Cupboard B')
+
+    // Apply cutaway opacity to Cupboard A only via visual state updater
+    const maze = createCorridorMaze()
+    const engine = createTestEngine(maze, { cameraMode: CAMERA_MODES.THIRD_PERSON })
+    const spot = engine.hidingSpotManager.getHidingSpot('test-metal-cupboard-1')
+    spot.setDoorCutawayOpacity(METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY)
+    spot.update(0.016)
+
+    const spotBack = spot.mesh.getObjectByName('locker-back')
+    const spotShelf = spot.mesh.getObjectByName('locker-top-shelf')
+    const spotDoorLeaf = spot.mesh.getObjectByName('locker-door-leaf')
+    assert.equal(spotDoorLeaf.material.transparent, true)
+    assert.ok(Math.abs(spotDoorLeaf.material.opacity - METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY) < 0.01)
+    assert.equal(spotDoorLeaf.castShadow, false, 'Translucent cutaway door must not cast solid shadow onto concealed player')
+    assert.equal(spotDoorLeaf.renderOrder, 2)
+    assert.equal(spotBack.material.transparent, false, 'Cabinet back must remain 100% opaque during door cutaway')
+    assert.equal(spotBack.material.opacity, 1)
+    assert.equal(spotShelf.material.transparent, false, 'Interior shelf must remain 100% opaque during door cutaway')
+    assert.equal(doorMatsB[0].transparent, false, 'Other cupboard door materials must remain 100% opaque')
+
+    // Verify real physical open sightline through eye-level louver slit in closed door (world Y = 1.34)
+    cupboardA.updateMatrixWorld(true)
+    const raycaster = new THREE.Raycaster()
+    const eyeCfgY = HIDING_SPOT_CONFIG[HIDING_SPOT_TYPES.METAL_CUPBOARD].cameraPose.eyeHeight
+    // Check the horizontal sightline gap between louver slats at y = 1.309 (between slats 0 and 1) and y = 1.377 (between slats 1 and 2)
+    const gapOrigins = [
+      new THREE.Vector3(0.08, 1.309, 0.006),
+      new THREE.Vector3(0.08, 1.377, 0.006),
+    ]
+    const forwardOut = new THREE.Vector3(0, 0, 1)
+    for (const origin of gapOrigins) {
+      raycaster.set(origin, forwardOut)
+      const hits = raycaster.intersectObjects(cupboardA.userData.doorCutawayMeshes, false)
+      assert.equal(
+        hits.length,
+        0,
+        `First-person louver gap at y=${origin.y.toFixed(3)} (eyeHeight=${eyeCfgY}) must be genuinely open to the corridor`
+      )
+    }
+    // Verify solid lower door panel below the louver band (y = 0.85) IS solid
+    raycaster.set(new THREE.Vector3(0.08, 0.85, 0.006), forwardOut)
+    const lowerHits = raycaster.intersectObjects(cupboardA.userData.doorCutawayMeshes, false)
+    assert.ok(lowerHits.length > 0, 'Lower steel door panel must remain solid geometry')
+
+    engine.dispose()
+    disposeHidingSpotMesh(cupboardA)
+    disposeHidingSpotMesh(cupboardB)
+  })
+
+  // 14. Full breathing-cycle 3D vertex containment inside cupboard envelope
+  check('14. Concealed player vertices remain inside cupboard envelope across entire breathing cycle', () => {
+    const player = buildPlayer()
+    const cupboard = buildHidingSpotMesh({ type: HIDING_SPOT_TYPES.METAL_CUPBOARD, wallYaw: 0 })
+    const animator = new PlayerAnimator(player)
+    const interiorLocal = HIDING_SPOT_CONFIG[HIDING_SPOT_TYPES.METAL_CUPBOARD].placement.interiorLocal
+    player.position.set(interiorLocal.x, interiorLocal.y, interiorLocal.z)
+    player.rotation.y = Math.PI + METAL_CUPBOARD_CONCEALED_BODY_YAW_OFFSET
+
+    // Settle into concealed pose first
+    for (let i = 0; i < 60; i += 1) {
+      animator.update(1 / 60, {
+        speed: 0,
+        metalCupboard: {
+          mode: METAL_CUPBOARD_ANIM_MODES.CONCEALED,
+          progress: 1,
+          crouch: 1,
+          doorOpen: 0,
+          breathPhase: 0,
+          concealedYawOffset: METAL_CUPBOARD_CONCEALED_BODY_YAW_OFFSET,
+        },
+      })
+    }
+
+    for (let k = 0; k < 8; k += 1) {
+      const phase = (k / 8) * Math.PI * 2
+      animator.update(1 / 60, {
+        speed: 0,
+        metalCupboard: {
+          mode: METAL_CUPBOARD_ANIM_MODES.CONCEALED,
+          progress: 1,
+          crouch: 1,
+          doorOpen: 0,
+          breathPhase: phase,
+          concealedYawOffset: METAL_CUPBOARD_CONCEALED_BODY_YAW_OFFSET,
+        },
+      })
+      const b = measurePlayerInCupboardLocalSpace(player, cupboard)
+      assert.ok(b.minX >= -0.52 && b.maxX <= 0.52, `Breath phase ${phase.toFixed(2)} X out of bounds: [${b.minX.toFixed(3)}, ${b.maxX.toFixed(3)}]`)
+      assert.ok(b.minY >= 0.075 && b.maxY <= 1.602, `Breath phase ${phase.toFixed(2)} Y out of bounds: [${b.minY.toFixed(3)}, ${b.maxY.toFixed(3)}]`)
+      assert.ok(b.minZ >= -0.22 && b.maxZ <= 0.2475, `Breath phase ${phase.toFixed(2)} Z out of bounds: [${b.minZ.toFixed(3)}, ${b.maxZ.toFixed(3)}]`)
+    }
+
+    animator.dispose()
+    disposePlayer(player)
+    disposeHidingSpotMesh(cupboard)
+  })
+
+  // 15. Third-person FREE_LOOK & FP/TP camera mode switching during entry, concealed, and exit
+  check('15. Camera mode switching (FP, TP Follow, TP Free Look) stays cleanly in open corridor with accurate cutaway', () => {
+    const maze = createCorridorMaze()
+    const engine = createTestEngine(maze, { cameraMode: CAMERA_MODES.FIRST_PERSON })
+    const spot = engine.hidingSpotManager.getHidingSpot('test-metal-cupboard-1')
+    const ctrl = engine.getMetalCupboardController()
+
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
+    engine.handlePrimaryAction()
+
+    // Switch to TP FREE_LOOK mid-entry and verify camera stays in open corridor (z > spot.worldPos.z)
+    stepFrames(engine, 0.25)
+    engine.setCameraMode(CAMERA_MODES.THIRD_PERSON, { immediate: true })
+    engine.setThirdPersonCameraMode(THIRD_PERSON_CAMERA_MODES.FREE_LOOK, { immediate: true })
+    stepFrames(engine, 0.9)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
+
+    const camPosFreeLook = engine.camera.position.clone()
+    assert.ok(
+      camPosFreeLook.z > spot.worldPos.z + 0.45,
+      `TP FREE_LOOK concealed camera must sit in open corridor (camZ=${camPosFreeLook.z.toFixed(2)}, spotZ=${spot.worldPos.z.toFixed(2)})`
+    )
+    assert.equal(engine.getPlayer().visible, true)
+    assert.ok(Math.abs(spot.getDoorCutawayOpacity() - METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY) < 0.02)
+
+    // Switch to FIRST_PERSON while concealed -> solid door, hidden player body, eye height 1.34m
+    engine.setCameraMode(CAMERA_MODES.FIRST_PERSON, { immediate: true })
+    assert.equal(engine.getPlayer().visible, false)
+    assert.equal(spot.getDoorCutawayOpacity(), 1)
+    assert.ok(
+      Math.abs(engine.camera.position.y - HIDING_SPOT_CONFIG[HIDING_SPOT_TYPES.METAL_CUPBOARD].cameraPose.eyeHeight) < 0.05
+    )
+
+    // Switch back to TP CHARACTER_FOLLOW -> restores visible player & cutaway opacity cleanly
+    engine.setCameraMode(CAMERA_MODES.THIRD_PERSON, { immediate: true })
+    engine.setThirdPersonCameraMode(THIRD_PERSON_CAMERA_MODES.CHARACTER_FOLLOW, { immediate: true })
+    assert.equal(engine.getPlayer().visible, true)
+    assert.ok(Math.abs(spot.getDoorCutawayOpacity() - METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY) < 0.02)
+    assert.ok(engine.camera.position.z > spot.worldPos.z + 0.45)
+
+    // Switch back to TP FREE_LOOK from CHARACTER_FOLLOW while concealed -> MUST stay in open corridor
+    engine.setThirdPersonCameraMode(THIRD_PERSON_CAMERA_MODES.FREE_LOOK, { immediate: true })
+    assert.ok(
+      engine.camera.position.z > spot.worldPos.z + 0.45,
+      `Switching CHARACTER_FOLLOW -> FREE_LOOK while concealed must stay in open corridor (camZ=${engine.camera.position.z.toFixed(2)})`
+    )
+
+    engine.dispose()
+  })
+
+  // 16. Approach stepping from distance (no floor sliding) + synchronized hand-to-door timing
+  check('16. Triggering cupboard from distance steps urgently without sliding and syncs door open to hand arrival', () => {
+    const maze = createCorridorMaze()
+    const engine = createTestEngine(maze, { cameraMode: CAMERA_MODES.THIRD_PERSON })
+    const spot = engine.hidingSpotManager.getHidingSpot('test-metal-cupboard-1')
+    const ctrl = engine.getMetalCupboardController()
+
+    // Stand ~1.35m back from the entry anchor (within triggerRadius=2.35m)
+    engine.setPlayerWorldPosition(spot.entryAnchor.x + 0.45, 0, spot.entryAnchor.z + 1.25)
+    const res = engine.handlePrimaryAction()
+    assert.equal(res.handled, true)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.ENTERING_OPEN_DOOR)
+
+    let maxApproachMove = 0
+    let doorOpenEarly = 0
+    stepFrames(engine, 0.08, 1 / 60, () => {
+      const p = ctrl.getAnimatorPayload()
+      if (p && p.approachMove > maxApproachMove) maxApproachMove = p.approachMove
+      doorOpenEarly = spot.getDoorOpenProgress()
+    })
+    assert.ok(maxApproachMove > 0.25, `Distant click must drive active approach stepping (got ${maxApproachMove.toFixed(2)})`)
+    assert.equal(doorOpenEarly, 0, 'Door must wait until character closes distance and reaches handle')
+
+    stepFrames(engine, 1.3)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
+    engine.dispose()
+  })
+
+  // 17. Non-lethal damage handling (entry, concealed, cautious exit) + zero residual animator/shoulder state after exit
+  check('17. Non-lethal damage cleanly interrupts/escalates cupboard states and exit leaves zero residual shoulder/pose offsets', () => {
+    const maze = createCorridorMaze()
+    const engine = createTestEngine(maze, { cameraMode: CAMERA_MODES.THIRD_PERSON })
+    const spot = engine.hidingSpotManager.getHidingSpot('test-metal-cupboard-1')
+    const ctrl = engine.getMetalCupboardController()
+    const rig = engine.getPlayer().userData.rig
+    const restLeftX = rig.leftShoulderPivot.position.x
+    const restRightX = rig.rightShoulderPivot.position.x
+
+    // 17a. Non-lethal damage mid-entry cancels cleanly to IDLE and restores movement & shoulder offsets
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
+    engine.handlePrimaryAction()
+    stepFrames(engine, 0.22)
+    assert.ok(ctrl.isEntering())
+    engine.applyDamage(15, { enemyId: 'stalker-hit' })
+    assert.equal(engine.isGameOver, false)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
+    assert.equal(spot.getDoorCutawayOpacity(), 1)
+    assert.ok(Math.abs(rig.leftShoulderPivot.position.x - restLeftX) < 1e-5, 'Left shoulder X restored immediately after cancel')
+    assert.ok(Math.abs(rig.rightShoulderPivot.position.x - restRightX) < 1e-5, 'Right shoulder X restored immediately after cancel')
+
+    // 17b. Non-lethal damage while concealed triggers immediate FAST forced exit
+    engine.damageImmunityTimer = 0
+    stepFrames(engine, 0.5)
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
+    engine.handlePrimaryAction()
+    stepFrames(engine, 1.15)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
+    engine.applyDamage(15, { enemyId: 'stalker-hit' })
+    assert.ok(ctrl.isExiting(), 'Non-lethal hit while concealed must burst player out of cupboard')
+    assert.equal(ctrl.getExitUrgency(), METAL_CUPBOARD_EXIT_URGENCIES.FAST)
+    stepFrames(engine, 0.75)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
+
+    // Verify zero residual shoulder offsets, crouch, or cupboard blend after normal exit
+    assert.ok(Math.abs(rig.leftShoulderPivot.position.x - restLeftX) < 1e-5, 'Left shoulder X restored after exit')
+    assert.ok(Math.abs(rig.rightShoulderPivot.position.x - restRightX) < 1e-5, 'Right shoulder X restored after exit')
+    assert.equal(rig.leftShoulderPivot.position.z, 0)
+    assert.equal(rig.rightShoulderPivot.position.z, 0)
+    const animState = engine._playerAnimator.getMetalCupboardState()
+    assert.equal(animState.metalCupboardBlend, 0)
+    assert.equal(animState.metalCupboardCrouch, 0)
+    assert.equal(animState.metalCupboardLeftReach, 0)
+    assert.equal(animState.metalCupboardLeftPull, 0)
+
+    // 17c. Non-lethal damage during CAUTIOUS exit escalates immediately to FAST
+    engine.damageImmunityTimer = 0
+    stepFrames(engine, 0.5)
+    engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
+    engine.handlePrimaryAction()
+    stepFrames(engine, 1.15)
+    const cautiousStart = engine.handleSecondaryAction()
+    assert.equal(cautiousStart.exitUrgency, METAL_CUPBOARD_EXIT_URGENCIES.CAUTIOUS)
+    stepFrames(engine, 0.08)
+    engine.applyDamage(15, { enemyId: 'stalker-hit' })
+    assert.equal(ctrl.getExitUrgency(), METAL_CUPBOARD_EXIT_URGENCIES.FAST)
+    stepFrames(engine, 0.75)
+    assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
+
+    engine.dispose()
+  })
+
   console.log(`\nALL ${passed} METAL CUPBOARD HIDING TESTS PASSED!`)
 }
 

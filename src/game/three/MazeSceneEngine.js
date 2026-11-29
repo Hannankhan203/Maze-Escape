@@ -3794,11 +3794,18 @@ export class MazeSceneEngine {
           this.ventilationDuctController?.isActive?.()
       )
 
-    if (this.metalCupboardController?.isConcealed?.()) {
+    if (
+      this.metalCupboardController?.isConcealed?.() ||
+      this.metalCupboardController?.getState?.() === 'entering_close_door'
+    ) {
       const activeCupboard = this.metalCupboardController.getActiveSpot()
       if (activeCupboard) {
+        const isClosing =
+          this.metalCupboardController.getState() === 'entering_close_door'
         const targetOpacity = isThirdPerson
-          ? METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY
+          ? isClosing
+            ? Math.min(1, this.metalCupboardController.getDoorCutawayOpacity())
+            : METAL_CUPBOARD_TP_DOOR_CUTAWAY_OPACITY
           : 1
         this.metalCupboardController._doorCutawayOpacity = targetOpacity
         activeCupboard.setDoorCutawayOpacity(targetOpacity)
@@ -4405,6 +4412,9 @@ export class MazeSceneEngine {
     }
 
     const isGameOver = this.health <= 0
+    if (!isGameOver && this.metalCupboardController?.isActive?.()) {
+      this.metalCupboardController.handleDamage({ lethal: false })
+    }
     if (isGameOver) {
       this.isGameOver = true
       this.furnitureController?.reset?.()
