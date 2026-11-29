@@ -780,18 +780,18 @@ function buildWallAlcove(root, userData) {
   const grabMat = createMetalMat(PALETTE.copperBrass, 0.48, 0.7)
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.8)
 
-  // Deep steel & concrete shadow portal surround
-  addBoxPart(root, 1.36, 2.26, 0.06, 0, 1.13, -0.2, padMat, { name: 'alcove-back-padding' })
-  addBoxPart(root, 0.16, 2.3, 0.44, -0.66, 1.15, -0.01, concreteMat, { name: 'alcove-left-pillar' })
-  addBoxPart(root, 0.16, 2.3, 0.44, 0.66, 1.15, -0.01, concreteMat, { name: 'alcove-right-pillar' })
-  addBoxPart(root, 1.48, 0.22, 0.48, 0, 2.26, 0.0, beamMat, { name: 'alcove-lintel' })
-  addBoxPart(root, 1.24, 0.04, 0.42, 0, 0.02, -0.01, beamMat, { name: 'alcove-threshold' })
+  // Deep steel & concrete shadow portal surround with extended back recess (Z: -0.32)
+  addBoxPart(root, 1.36, 2.26, 0.06, 0, 1.13, -0.32, padMat, { name: 'alcove-back-padding' })
+  addBoxPart(root, 0.16, 2.3, 0.58, -0.66, 1.15, -0.11, concreteMat, { name: 'alcove-left-pillar' })
+  addBoxPart(root, 0.16, 2.3, 0.58, 0.66, 1.15, -0.11, concreteMat, { name: 'alcove-right-pillar' })
+  addBoxPart(root, 1.48, 0.22, 0.62, 0, 2.26, -0.04, beamMat, { name: 'alcove-lintel' })
+  addBoxPart(root, 1.24, 0.04, 0.56, 0, 0.02, -0.04, beamMat, { name: 'alcove-threshold' })
 
-  // Internal side steel I-flanges & grab handles
-  addBoxPart(root, 0.05, 2.08, 0.36, -0.56, 1.1, 0.01, beamMat, { name: 'alcove-flange-l' })
-  addBoxPart(root, 0.05, 2.08, 0.36, 0.56, 1.1, 0.01, beamMat, { name: 'alcove-flange-r' })
-  addCylPart(root, 0.02, 0.02, 0.72, 8, -0.48, 1.15, 0.12, grabMat, { name: 'alcove-grab-l' })
-  addCylPart(root, 0.02, 0.02, 0.72, 8, 0.48, 1.15, 0.12, grabMat, { name: 'alcove-grab-r' })
+  // Internal side steel I-flanges & grab handles extending deeper into recess
+  addBoxPart(root, 0.05, 2.08, 0.48, -0.56, 1.1, -0.06, beamMat, { name: 'alcove-flange-l' })
+  addBoxPart(root, 0.05, 2.08, 0.48, 0.56, 1.1, -0.06, beamMat, { name: 'alcove-flange-r' })
+  addCylPart(root, 0.02, 0.02, 0.72, 8, -0.48, 1.15, 0.02, grabMat, { name: 'alcove-grab-l' })
+  addCylPart(root, 0.02, 0.02, 0.72, 8, 0.48, 1.15, 0.02, grabMat, { name: 'alcove-grab-r' })
 
   // Hooded overhead bulkhead light housing
   addBoxPart(root, 0.36, 0.1, 0.18, 0, 2.11, 0.14, beamMat, { name: 'alcove-hood' })

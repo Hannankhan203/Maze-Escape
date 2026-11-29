@@ -112,6 +112,9 @@ import {
   MachineryHidingController,
 } from './MachineryHidingController.js'
 import {
+  WallAlcoveHidingController,
+} from './WallAlcoveHidingController.js'
+import {
   acquireSharedPools,
   getActiveSharedPoolOwnerCount,
   isSharedResource,
@@ -509,6 +512,7 @@ export class MazeSceneEngine {
     this.elevatedPlatformController = new ElevatedPlatformHidingController(this)
     this.pipeCrawlspaceController = new PipeCrawlspaceHidingController(this)
     this.machineryController = new MachineryHidingController(this)
+    this.wallAlcoveController = new WallAlcoveHidingController(this)
     this._elevatorExitSequence = new ElevatorExitSequence(this.config.spawnSequence)
     this._elevatorExtractionSequence = new ElevatorExtractionSequence(
       this.config.extractionSequence
@@ -1682,6 +1686,7 @@ export class MazeSceneEngine {
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
     this.machineryController?.reset?.()
+    this.wallAlcoveController?.reset?.()
     this.hidingSpotManager?.clear()
     this.cameraRig?.clearHidingState?.()
     this._notifyStealthChange(true)
@@ -1718,7 +1723,8 @@ export class MazeSceneEngine {
       !this.metalCupboardController?.isActive?.() &&
       !this.elevatedPlatformController?.isActive?.() &&
       !this.pipeCrawlspaceController?.isActive?.() &&
-      !this.machineryController?.isActive?.()
+      !this.machineryController?.isActive?.() &&
+      !this.wallAlcoveController?.isActive?.()
     ) {
       const pushRes = resolveSafePushOut(
         this._playerWorldPos.x,
@@ -3727,6 +3733,15 @@ export class MazeSceneEngine {
             spottedEntering,
           })
         }
+        if (
+          nearestSpot.type === HIDING_SPOT_TYPES.WALL_ALCOVE &&
+          this.wallAlcoveController
+        ) {
+          const alcoveAgent = this.hidingSpotManager.getHidingSpot(nearestSpot.id)
+          return this.wallAlcoveController.startEntry(alcoveAgent, {
+            spottedEntering,
+          })
+        }
         const hidingRes = this.hidingSpotManager.enterSpot(nearestSpot.id, {
           spottedEntering,
         })
@@ -3817,6 +3832,9 @@ export class MazeSceneEngine {
     }
     if (this.machineryController?.isActive?.()) {
       return this.machineryController.startExit({ forced: false })
+    }
+    if (this.wallAlcoveController?.isActive?.()) {
+      return this.wallAlcoveController.startExit({ forced: false })
     }
     if (this.hidingSpotManager?.isPlayerHiding?.()) {
       const exitRes = this.hidingSpotManager.exitActiveSpot({ forced: false })
@@ -4590,6 +4608,9 @@ export class MazeSceneEngine {
     if (!isGameOver && this.machineryController?.isActive?.()) {
       this.machineryController.handleDamage({ lethal: false })
     }
+    if (!isGameOver && this.wallAlcoveController?.isActive?.()) {
+      this.wallAlcoveController.handleDamage({ lethal: false })
+    }
     if (isGameOver) {
       this.isGameOver = true
       this.furnitureController?.reset?.()
@@ -4605,6 +4626,7 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.reset?.()
       this.pipeCrawlspaceController?.reset?.()
       this.machineryController?.reset?.()
+      this.wallAlcoveController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
@@ -7015,6 +7037,14 @@ export class MazeSceneEngine {
       ) {
         this.machineryController.update(safeDelta)
       }
+      if (
+        this.wallAlcoveController &&
+        !this.isGameOver &&
+        !this.hasWon &&
+        !levelTransitionActive
+      ) {
+        this.wallAlcoveController.update(safeDelta)
+      }
 
       this._motionSample.rubble =
         this.rubbleController?.getAnimatorPayload?.() || null
@@ -7044,6 +7074,8 @@ export class MazeSceneEngine {
         this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
       this._motionSample.machinery =
         this.machineryController?.getAnimatorPayload?.() || null
+      this._motionSample.wallAlcove =
+        this.wallAlcoveController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (this._playerAnimator) {
@@ -7236,6 +7268,11 @@ export class MazeSceneEngine {
             this.machineryController?.isConcealed?.()
           ) {
             this.machineryController.startExit({ forced: true })
+          } else if (
+            hidingUpdate.ejected.spotType === HIDING_SPOT_TYPES.WALL_ALCOVE &&
+            this.wallAlcoveController?.isConcealed?.()
+          ) {
+            this.wallAlcoveController.startExit({ forced: true })
           } else {
             this._applyHidingExitTransition(hidingUpdate.ejected, { forced: true })
           }
@@ -7694,6 +7731,11 @@ export class MazeSceneEngine {
     if (this.machineryController) {
       this.machineryController.dispose()
       this.machineryController = null
+    }
+
+    if (this.wallAlcoveController) {
+      this.wallAlcoveController.dispose()
+      this.wallAlcoveController = null
     }
 
     if (this._playerAnimator) {

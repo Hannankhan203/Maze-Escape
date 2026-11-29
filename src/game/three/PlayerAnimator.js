@@ -137,6 +137,21 @@ export const MACHINERY_ANIM_MODES = {
   EXIT_CLOSE_STAND_CAUTIOUS: 'exit_close_stand_cautious',
 }
 
+export const WALL_ALCOVE_ANIM_MODES = {
+  NONE: 'none',
+  ENTER_APPROACH: 'enter_approach',
+  ENTER_ENTER: 'enter_enter',
+  ENTER_TURN_ADJUST: 'enter_turn_adjust',
+  ENTER_SETTLE: 'enter_settle',
+  CONCEALED: 'concealed',
+  EXIT_PREPARE_FAST: 'exit_prepare_fast',
+  EXIT_STEP_OUT_FAST: 'exit_step_out_fast',
+  EXIT_STAND_FAST: 'exit_stand_fast',
+  EXIT_PREPARE_CAUTIOUS: 'exit_prepare_cautious',
+  EXIT_STEP_OUT_CAUTIOUS: 'exit_step_out_cautious',
+  EXIT_STAND_CAUTIOUS: 'exit_stand_cautious',
+}
+
 export const DEFAULT_PLAYER_ANIM_CONFIG = {
   idleFrequency: 2.1,
   idleBobAmplitude: 0.008,
@@ -926,6 +941,31 @@ export class PlayerAnimator {
       rs.position.x = this._restRightShoulderX
       rs.position.z = 0
     }
+  }
+
+  getWallAlcoveState() {
+    return {
+      mode: this._waMode,
+      wallAlcoveMode: this._waMode,
+      wallAlcoveProgress: this._waProgress,
+      wallAlcoveBlend: this._waBlend,
+      wallAlcoveCrouch: this._waCrouch,
+      wallAlcoveTurn: this._waTurn,
+      wallAlcoveSettle: this._waSettle,
+      wallAlcoveHeadScan: this._waHeadScan,
+    }
+  }
+
+  clearWallAlcoveState() {
+    this._waMode = WALL_ALCOVE_ANIM_MODES.NONE
+    this._waProgress = 0
+    this._waBlend = 0
+    this._waCrouch = 0
+    this._waTurn = 0
+    this._waSettle = 0
+    this._waHeadScan = 0
+    this._waBreathPhase = 0
+    this._waApproachMove = 0
   }
 
   _applyNeutralPose() {
