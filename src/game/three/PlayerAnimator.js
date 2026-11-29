@@ -63,6 +63,21 @@ export const VENTILATION_DUCT_ANIM_MODES = {
   CLEAR: 'clear',
 }
 
+export const METAL_CUPBOARD_ANIM_MODES = {
+  NONE: 'none',
+  ENTER_OPEN: 'enter_open',
+  ENTER_STEP_IN: 'enter_step_in',
+  ENTER_SETTLE: 'enter_settle',
+  ENTER_CLOSE: 'enter_close',
+  CONCEALED: 'concealed',
+  EXIT_OPEN_FAST: 'exit_open_fast',
+  EXIT_EMERGE_FAST: 'exit_emerge_fast',
+  EXIT_STAND_FAST: 'exit_stand_fast',
+  EXIT_OPEN_CAUTIOUS: 'exit_open_cautious',
+  EXIT_EMERGE_CAUTIOUS: 'exit_emerge_cautious',
+  EXIT_STAND_CAUTIOUS: 'exit_stand_cautious',
+}
+
 export const DEFAULT_PLAYER_ANIM_CONFIG = {
   idleFrequency: 2.1,
   idleBobAmplitude: 0.008,
@@ -326,6 +341,22 @@ export class PlayerAnimator {
     this._ductGazeDown = 0
     this._ductRelease = 0
 
+    // Procedural Metal Cupboard hiding channels (fast entry, crouched interior tuck, fast & cautious exits)
+    this._cupboardMode = METAL_CUPBOARD_ANIM_MODES.NONE
+    this._cupboardProgress = 0
+    this._cupboardBlend = 0
+    this._cupboardCrouch = 0
+    this._cupboardRightReach = 0
+    this._cupboardRightPull = 0
+    this._cupboardTuck = 0
+    this._cupboardStepWave = 0
+    this._cupboardHeadScan = 0
+    this._cupboardLookOutYaw = 0
+    this._cupboardBreathPhase = 0
+    this._cupboardUrgency = 0
+    this._restLeftShoulderX = -0.205
+    this._restRightShoulderX = 0.205
+
     if (playerGroup) {
       this.setPlayerGroup(playerGroup)
     }
@@ -340,6 +371,10 @@ export class PlayerAnimator {
       playerGroup && !playerGroup.userData?.isDisposed ? playerGroup : null
     this.playerGroup = validGroup
     this.rig = validGroup?.userData?.rig || null
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    this._restLeftShoulderX = Number.isFinite(ls?.position?.x) ? ls.position.x : -0.205
+    this._restRightShoulderX = Number.isFinite(rs?.position?.x) ? rs.position.x : 0.205
     this.reset()
   }
 
@@ -609,6 +644,35 @@ export class PlayerAnimator {
     this._ductRelease = 0
   }
 
+  getMetalCupboardState() {
+    return {
+      metalCupboardMode: this._cupboardMode,
+      metalCupboardProgress: this._cupboardProgress,
+      metalCupboardBlend: this._cupboardBlend,
+      metalCupboardCrouch: this._cupboardCrouch,
+      metalCupboardRightReach: this._cupboardRightReach,
+      metalCupboardRightPull: this._cupboardRightPull,
+      metalCupboardTuck: this._cupboardTuck,
+      metalCupboardHeadScan: this._cupboardHeadScan,
+      metalCupboardLookOutYaw: this._cupboardLookOutYaw,
+    }
+  }
+
+  clearMetalCupboardState() {
+    this._cupboardMode = METAL_CUPBOARD_ANIM_MODES.NONE
+    this._cupboardProgress = 0
+    this._cupboardBlend = 0
+    this._cupboardCrouch = 0
+    this._cupboardRightReach = 0
+    this._cupboardRightPull = 0
+    this._cupboardTuck = 0
+    this._cupboardStepWave = 0
+    this._cupboardHeadScan = 0
+    this._cupboardLookOutYaw = 0
+    this._cupboardBreathPhase = 0
+    this._cupboardUrgency = 0
+  }
+
   _applyNeutralPose() {
     const rig = this.rig
     if (!rig) return
@@ -670,6 +734,7 @@ export class PlayerAnimator {
       : 0.36
 
     if (leftShoulder?.position) {
+      leftShoulder.position.x = this._restLeftShoulderX
       leftShoulder.position.y = restLeftShoulderY
       leftShoulder.position.z = 0
     }
@@ -681,6 +746,7 @@ export class PlayerAnimator {
     resetPivotRotation(rig.leftWristPivot)
 
     if (rightShoulder?.position) {
+      rightShoulder.position.x = this._restRightShoulderX
       rightShoulder.position.y = restRightShoulderY
       rightShoulder.position.z = 0
     }
@@ -840,6 +906,18 @@ export class PlayerAnimator {
     this._ductEffort = 0
     this._ductGazeDown = 0
     this._ductRelease = 0
+    this._cupboardMode = METAL_CUPBOARD_ANIM_MODES.NONE
+    this._cupboardProgress = 0
+    this._cupboardBlend = 0
+    this._cupboardCrouch = 0
+    this._cupboardRightReach = 0
+    this._cupboardRightPull = 0
+    this._cupboardTuck = 0
+    this._cupboardStepWave = 0
+    this._cupboardHeadScan = 0
+    this._cupboardLookOutYaw = 0
+    this._cupboardBreathPhase = 0
+    this._cupboardUrgency = 0
     this._applyNeutralPose()
   }
 
@@ -2349,6 +2427,184 @@ export class PlayerAnimator {
     const ductRelease = this._ductRelease
     const ductArmWeight = clamp(Math.max(ductReach, ductBlend * 0.92), 0, 1)
 
+    // --- Metal Cupboard Hiding Channels (Panicked Entry, Compact Interior Crouch, Fast/Cautious Exits) ---
+    const cbInput = motion?.metalCupboard || null
+    const nextCbMode =
+      cbInput && typeof cbInput.mode === 'string'
+        ? cbInput.mode
+        : METAL_CUPBOARD_ANIM_MODES.NONE
+    const nextCbProgress = Number.isFinite(cbInput?.progress)
+      ? clamp(cbInput.progress, 0, 1)
+      : 0
+    const cbBreathPhase = Number.isFinite(cbInput?.breathPhase)
+      ? cbInput.breathPhase
+      : this.idlePhase
+    const cbConcealedYawOffset = Number.isFinite(cbInput?.concealedYawOffset)
+      ? cbInput.concealedYawOffset
+      : -1.52
+
+    let targetCbBlend = 0
+    let targetCbCrouch = 0
+    let targetCbRightReach = 0
+    let targetCbRightPull = 0
+    let targetCbTuck = 0
+    let targetCbStepWave = 0
+    let targetCbHeadScan = 0
+    let targetCbLookOutYaw = 0
+    let targetCbUrgency = 0
+
+    if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_OPEN) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = 0.14 * smoothstep01(p)
+      // Right hand reaches forward-right toward handle and briskly pulls open
+      targetCbRightReach = smoothstep01(Math.min(1, p / 0.45))
+      targetCbRightPull = smoothstep01(clamp((p - 0.22) / 0.78, 0, 1))
+      targetCbTuck = 0.12 * p
+      targetCbUrgency = 1
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_STEP_IN) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = lerp(0.14, 0.56, smoothstep01(p))
+      targetCbRightReach = lerp(0.85, 0.32, smoothstep01(p))
+      targetCbRightPull = lerp(0.9, 0.15, smoothstep01(p))
+      targetCbTuck = lerp(0.25, 0.68, smoothstep01(p))
+      targetCbStepWave = Math.sin(p * Math.PI * 1.5)
+      targetCbLookOutYaw = -cbConcealedYawOffset * 0.45 * smoothstep01(p)
+      targetCbUrgency = 1
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_SETTLE) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = lerp(0.56, 1.0, smoothstep01(p))
+      // Reach right arm toward open door rim to grab it while knees/torso drop low
+      targetCbRightReach = lerp(0.32, 0.92, smoothstep01(p))
+      targetCbRightPull = 0.15 * p
+      targetCbTuck = lerp(0.68, 0.92, smoothstep01(p))
+      targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.45, 0.88, smoothstep01(p))
+      targetCbUrgency = 1
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.ENTER_CLOSE) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = 1.0
+      // Pull door sharply closed then snap right arm cleanly into tight concealed tuck
+      targetCbRightReach = lerp(0.92, 0, smoothstep01(clamp((p - 0.35) / 0.65, 0, 1)))
+      targetCbRightPull = Math.sin(clamp(p / 0.78, 0, 1) * Math.PI)
+      targetCbTuck = lerp(0.85, 1.0, smoothstep01(clamp((p - 0.3) / 0.7, 0, 1)))
+      targetCbLookOutYaw = -cbConcealedYawOffset * 0.92
+      targetCbUrgency = 1
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.CONCEALED) {
+      targetCbBlend = 1
+      targetCbCrouch = 1.0
+      targetCbRightReach = 0
+      targetCbRightPull = 0
+      targetCbTuck = 1.0
+      targetCbLookOutYaw = -cbConcealedYawOffset * 0.92
+      targetCbUrgency = 0.72
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_OPEN_FAST) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = lerp(1.0, 0.56, smoothstep01(p))
+      // Decisive forward shove of the door
+      targetCbRightReach = smoothstep01(Math.min(1, p / 0.55))
+      targetCbRightPull = -0.75 * smoothstep01(p)
+      targetCbTuck = lerp(1.0, 0.28, smoothstep01(p))
+      targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.92, 0.32, smoothstep01(p))
+      targetCbUrgency = 1
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_EMERGE_FAST) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = lerp(0.56, 0.12, smoothstep01(p))
+      targetCbRightReach = lerp(0.82, 0.15, smoothstep01(p))
+      targetCbRightPull = lerp(-0.55, 0, smoothstep01(p))
+      targetCbTuck = lerp(0.28, 0.04, smoothstep01(p))
+      targetCbStepWave = Math.sin(p * Math.PI * 1.4)
+      targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.32, 0, smoothstep01(p))
+      targetCbUrgency = 1
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_STAND_FAST) {
+      const p = nextCbProgress
+      targetCbBlend = lerp(1, 0.05, smoothstep01(p))
+      targetCbCrouch = lerp(0.12, 0, smoothstep01(p))
+      targetCbUrgency = 0.4 * (1 - p)
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_OPEN_CAUTIOUS) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = lerp(1.0, 0.78, smoothstep01(p))
+      targetCbRightReach = 0.76 * smoothstep01(p)
+      targetCbRightPull = -0.32 * smoothstep01(p)
+      targetCbTuck = lerp(1.0, 0.62, smoothstep01(p))
+      targetCbHeadScan = Number.isFinite(cbInput?.headScan) ? cbInput.headScan : 0
+      targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.92, 0.52, smoothstep01(p))
+      targetCbUrgency = 0.25
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_EMERGE_CAUTIOUS) {
+      const p = nextCbProgress
+      targetCbBlend = 1
+      targetCbCrouch = lerp(0.78, 0.14, smoothstep01(p))
+      targetCbRightReach = lerp(0.68, 0.12, smoothstep01(p))
+      targetCbTuck = lerp(0.62, 0.1, smoothstep01(p))
+      targetCbStepWave = Math.sin(p * Math.PI * 1.6) * 0.72
+      targetCbHeadScan = Number.isFinite(cbInput?.headScan) ? cbInput.headScan : 0
+      targetCbLookOutYaw = -cbConcealedYawOffset * lerp(0.52, 0, smoothstep01(p))
+      targetCbUrgency = 0.2
+    } else if (nextCbMode === METAL_CUPBOARD_ANIM_MODES.EXIT_STAND_CAUTIOUS) {
+      const p = nextCbProgress
+      targetCbBlend = lerp(1, 0.05, smoothstep01(p))
+      targetCbCrouch = lerp(0.14, 0, smoothstep01(p))
+      targetCbHeadScan = 0
+      targetCbUrgency = 0.1 * (1 - p)
+    }
+
+    const cbRate =
+      nextCbMode === METAL_CUPBOARD_ANIM_MODES.NONE
+        ? 16
+        : nextCbMode === METAL_CUPBOARD_ANIM_MODES.CONCEALED
+          ? 20
+          : 24
+    const cbAlpha = dt > 0 ? 1 - Math.exp(-cbRate * dt) : 1
+    this._cupboardMode = nextCbMode
+    this._cupboardProgress = nextCbProgress
+    this._cupboardBreathPhase = cbBreathPhase
+    this._cupboardBlend += (targetCbBlend - this._cupboardBlend) * cbAlpha
+    this._cupboardCrouch += (targetCbCrouch - this._cupboardCrouch) * cbAlpha
+    this._cupboardRightReach +=
+      (targetCbRightReach - this._cupboardRightReach) * cbAlpha
+    this._cupboardRightPull +=
+      (targetCbRightPull - this._cupboardRightPull) * cbAlpha
+    this._cupboardTuck += (targetCbTuck - this._cupboardTuck) * cbAlpha
+    this._cupboardStepWave +=
+      (targetCbStepWave - this._cupboardStepWave) * cbAlpha
+    this._cupboardHeadScan +=
+      (targetCbHeadScan - this._cupboardHeadScan) * cbAlpha
+    this._cupboardLookOutYaw +=
+      (targetCbLookOutYaw - this._cupboardLookOutYaw) * cbAlpha
+    this._cupboardUrgency += (targetCbUrgency - this._cupboardUrgency) * cbAlpha
+
+    if (
+      nextCbMode === METAL_CUPBOARD_ANIM_MODES.NONE &&
+      this._cupboardBlend < 0.002
+    ) {
+      this._cupboardBlend = 0
+      this._cupboardCrouch = 0
+      this._cupboardRightReach = 0
+      this._cupboardRightPull = 0
+      this._cupboardTuck = 0
+      this._cupboardStepWave = 0
+      this._cupboardHeadScan = 0
+      this._cupboardLookOutYaw = 0
+      this._cupboardUrgency = 0
+    }
+
+    const cbBlend = this._cupboardBlend
+    const cbCrouch = this._cupboardCrouch
+    const cbRightReach = this._cupboardRightReach
+    const cbRightPull = this._cupboardRightPull
+    const cbTuck = this._cupboardTuck
+    const cbStepWave = this._cupboardStepWave
+    const cbHeadScan = this._cupboardHeadScan
+    const cbLookOutYaw = this._cupboardLookOutYaw
+    const cbUrgency = this._cupboardUrgency
+    const cbBreath = Math.sin(this._cupboardBreathPhase) * (0.012 + 0.01 * cbUrgency)
+    const cbArmWeight = clamp(cbBlend, 0, 1)
+
     const loco = clamp(this.walkWeight + this.sprintWeight, 0, 1)
     const sprintRatio = loco > 1e-5 ? this.sprintWeight / loco : 0
     const idleWeight = 1 - loco
@@ -2907,6 +3163,36 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, ductAnkleR, stanceW)
     }
 
+    // --- Metal Cupboard Compact Interior Crouch & Stepping Kinematics ---
+    // Drops crown cleanly below the 1.60m coat bar while keeping boots flush on the 0.08m plinth
+    // and knees tucked safely inside the 0.4675m interior depth.
+    if (cbBlend > 1e-4) {
+      const stanceW = clamp(cbBlend, 0, 1)
+      const stepStride = cbStepWave * 0.46
+      const cbHipL = 1.04 * cbCrouch + stepStride
+      const cbHipR = 0.92 * cbCrouch - stepStride
+      const cbKneeL = -1.78 * cbCrouch - Math.max(0, stepStride) * 0.72
+      const cbKneeR = -1.66 * cbCrouch - Math.max(0, -stepStride) * 0.72
+      const cbPelvisPitch = -0.22 * cbCrouch
+      const cbPelvisShiftZ = -0.02 * cbCrouch
+
+      effPelvisX = lerp(effPelvisX, cbPelvisPitch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.06 * cbTuck, stanceW)
+      effPelvisZ = lerp(effPelvisZ, -0.02 * cbCrouch + cbBreath * 0.18, stanceW)
+      effPelvisShiftX = lerp(effPelvisShiftX, 0, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, cbPelvisShiftZ, stanceW)
+
+      effLeftHipX = lerp(effLeftHipX, cbHipL, stanceW)
+      effRightHipX = lerp(effRightHipX, cbHipR, stanceW)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, cbKneeL, stanceW), -1.98, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, cbKneeR, stanceW), -1.98, 0)
+
+      const cbAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.58, 0.88)
+      const cbAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 0.88)
+      effLeftAnkleX = lerp(effLeftAnkleX, cbAnkleL, stanceW)
+      effRightAnkleX = lerp(effRightAnkleX, cbAnkleR, stanceW)
+    }
+
     // --- Grounding & Pelvis Height ---
     const leftBootMinY = computeBootMinRelY(
       effPelvisX,
@@ -2941,7 +3227,8 @@ export class PlayerAnimator {
           wcBlend,
           wtBlend,
           smBlend,
-          ductBlend
+          ductBlend,
+          cbBlend
         ))
 
     if (pelvis) {
@@ -2965,7 +3252,8 @@ export class PlayerAnimator {
       wcCrouch,
       wtCrouch,
       smCrouch,
-      ductCrouch
+      ductCrouch,
+      cbCrouch
     )
     const hipTurnout = lerp(0.036, 0.02, sprintRatio) + 0.055 * activeCrouch
     const ankleTurnout = lerp(0.038, 0.022, sprintRatio) + 0.04 * activeCrouch
@@ -3438,6 +3726,39 @@ export class PlayerAnimator {
       lerp(0, -0.44, ductReach) - 0.12 * ductHeave - 0.08 * ductGrip + 0.16 * ductRelease
     const ductRightWristZ = -0.26 - 0.1 * ductGrip
 
+    // --- Metal Cupboard Arm Targets (Handle Reach, Door Pull/Push & Tight Concealed Chest Tuck) ---
+    // Left arm hugs tightly across chest/ribs when concealed so elbow and forearm never clip the closed door.
+    const cbLeftShoulderX =
+      lerp(0.18, 0.34, cbTuck) + 0.05 * cbCrouch + cbBreath * 0.35
+    const cbLeftShoulderYaw = lerp(-0.08, -0.26, cbTuck)
+    const cbLeftShoulderAbduct = lerp(0.06, -0.14, cbTuck)
+    const cbLeftElbowX = lerp(0.45, 1.62, cbTuck)
+    const cbLeftElbowYaw = lerp(-0.14, -0.64, cbTuck)
+    const cbLeftWristX = lerp(-0.04, 0.14, cbTuck)
+    const cbLeftWristZ = 0.22 * cbTuck
+
+    // Right arm reaches to door handle / open door edge, pulls shut or shoves open,
+    // and tucks tightly against torso once concealed.
+    const cbRightShoulderX =
+      lerp(0.22, 0.38, cbTuck) * (1 - cbRightReach * 0.85) +
+      (1.06 + 0.24 * Math.max(0, -cbRightPull) - 0.28 * Math.max(0, cbRightPull)) *
+        cbRightReach +
+      cbBreath * 0.35
+    const cbRightShoulderYaw =
+      lerp(0.08, 0.28, cbTuck) * (1 - cbRightReach) +
+      (-0.18 + 0.48 * cbRightPull) * cbRightReach
+    const cbRightShoulderAbduct =
+      lerp(0.06, -0.14, cbTuck) * (1 - cbRightReach) +
+      (0.12 + 0.08 * Math.abs(cbRightPull)) * cbRightReach
+    const cbRightElbowX =
+      lerp(0.45, 1.64, cbTuck) * (1 - cbRightReach) +
+      lerp(0.32, 1.05, Math.max(0, cbRightPull)) * cbRightReach
+    const cbRightElbowYaw =
+      lerp(0.14, 0.64, cbTuck) * (1 - cbRightReach) +
+      (0.24 * Math.max(0, cbRightPull)) * cbRightReach
+    const cbRightWristX = lerp(0.12, -0.18, cbRightReach)
+    const cbRightWristZ = -0.22 * cbTuck * (1 - cbRightReach)
+
     const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
       ? restPose.leftShoulderY
       : 0.36
@@ -3467,10 +3788,14 @@ export class PlayerAnimator {
         0.04 * ductBlend
       : 0
 
+    const cbShoulderTuckInX = 0.036 * cbTuck
+    const cbShoulderTuckFwdZ = -0.024 * cbTuck
+
     if (leftShoulder) {
       if (leftShoulder.position) {
+        leftShoulder.position.x = this._restLeftShoulderX + cbShoulderTuckInX
         leftShoulder.position.y = restLeftShoulderY + fpArmLiftY
-        leftShoulder.position.z = fpArmForwardZ
+        leftShoulder.position.z = fpArmForwardZ + cbShoulderTuckFwdZ
       }
       const baseLX =
         (leftArmSwing * armAmp * 1.02 +
@@ -3531,9 +3856,13 @@ export class PlayerAnimator {
       const smLY = lerp(wtLY, -smLeftShoulderYaw, smArmWeight) || 0
       const smLZ = lerp(wtLZ, -smLeftShoulderAbduct, smArmWeight) || 0
 
-      leftShoulder.rotation.x = lerp(smLX, ductLeftShoulderX, ductArmWeight) || 0
-      leftShoulder.rotation.y = lerp(smLY, -ductLeftShoulderYaw, ductArmWeight) || 0
-      leftShoulder.rotation.z = lerp(smLZ, -ductLeftShoulderAbduct, ductArmWeight) || 0
+      const ductLX = lerp(smLX, ductLeftShoulderX, ductArmWeight) || 0
+      const ductLY = lerp(smLY, -ductLeftShoulderYaw, ductArmWeight) || 0
+      const ductLZ = lerp(smLZ, -ductLeftShoulderAbduct, ductArmWeight) || 0
+
+      leftShoulder.rotation.x = lerp(ductLX, cbLeftShoulderX, cbArmWeight) || 0
+      leftShoulder.rotation.y = lerp(ductLY, cbLeftShoulderYaw, cbArmWeight) || 0
+      leftShoulder.rotation.z = lerp(ductLZ, -cbLeftShoulderAbduct, cbArmWeight) || 0
     }
     if (leftElbow) {
       const leftIdleElbow = cfg.idleElbowBend + 0.024 + idleBreathChest * 0.017
@@ -3561,8 +3890,10 @@ export class PlayerAnimator {
       const wtLElbowY = lerp(wcLElbowY, -wtLeftElbowYaw, wtArmWeight) || 0
       const smLElbowX = lerp(wtLElbowX, smLeftElbowX, smArmWeight) || 0
       const smLElbowY = lerp(wtLElbowY, -smLeftElbowYaw, smArmWeight) || 0
-      leftElbow.rotation.x = lerp(smLElbowX, ductLeftElbowX, ductArmWeight) || 0
-      leftElbow.rotation.y = lerp(smLElbowY, -ductLeftElbowYaw, ductArmWeight) || 0
+      const ductLElbowX = lerp(smLElbowX, ductLeftElbowX, ductArmWeight) || 0
+      const ductLElbowY = lerp(smLElbowY, -ductLeftElbowYaw, ductArmWeight) || 0
+      leftElbow.rotation.x = lerp(ductLElbowX, cbLeftElbowX, cbArmWeight) || 0
+      leftElbow.rotation.y = lerp(ductLElbowY, cbLeftElbowYaw, cbArmWeight) || 0
     }
     if (leftWrist) {
       const leftIdleWrist = -0.044 + idleBreathChest * 0.015
@@ -3602,15 +3933,19 @@ export class PlayerAnimator {
       const smLWristX = lerp(wtLWristX, smLeftWristX, smArmWeight) || 0
       const smLWristY = lerp(wtLWristY, -0.1 * smGrip, smArmWeight) || 0
       const smLWristZ = lerp(wtLWristZ, smLeftWristZ, smArmWeight) || 0
-      leftWrist.rotation.x = lerp(smLWristX, ductLeftWristX, ductArmWeight) || 0
-      leftWrist.rotation.y = lerp(smLWristY, -0.1 * ductGrip, ductArmWeight) || 0
-      leftWrist.rotation.z = lerp(smLWristZ, ductLeftWristZ, ductArmWeight) || 0
+      const ductLWristX = lerp(smLWristX, ductLeftWristX, ductArmWeight) || 0
+      const ductLWristY = lerp(smLWristY, -0.1 * ductGrip, ductArmWeight) || 0
+      const ductLWristZ = lerp(smLWristZ, ductLeftWristZ, ductArmWeight) || 0
+      leftWrist.rotation.x = lerp(ductLWristX, cbLeftWristX, cbArmWeight) || 0
+      leftWrist.rotation.y = lerp(ductLWristY, -0.06 * cbTuck, cbArmWeight) || 0
+      leftWrist.rotation.z = lerp(ductLWristZ, cbLeftWristZ, cbArmWeight) || 0
     }
 
     if (rightShoulder) {
       if (rightShoulder.position) {
+        rightShoulder.position.x = this._restRightShoulderX - cbShoulderTuckInX
         rightShoulder.position.y = restRightShoulderY + fpArmLiftY
-        rightShoulder.position.z = fpArmForwardZ
+        rightShoulder.position.z = fpArmForwardZ + cbShoulderTuckFwdZ
       }
       const baseRX =
         (rightArmSwing * armAmp * 0.97 +
@@ -3671,9 +4006,13 @@ export class PlayerAnimator {
       const smRY = lerp(wtRY, smRightShoulderYaw, smArmWeight) || 0
       const smRZ = lerp(wtRZ, smRightShoulderAbduct, smArmWeight) || 0
 
-      rightShoulder.rotation.x = lerp(smRX, ductRightShoulderX, ductArmWeight) || 0
-      rightShoulder.rotation.y = lerp(smRY, ductRightShoulderYaw, ductArmWeight) || 0
-      rightShoulder.rotation.z = lerp(smRZ, ductRightShoulderAbduct, ductArmWeight) || 0
+      const ductRX = lerp(smRX, ductRightShoulderX, ductArmWeight) || 0
+      const ductRY = lerp(smRY, ductRightShoulderYaw, ductArmWeight) || 0
+      const ductRZ = lerp(smRZ, ductRightShoulderAbduct, ductArmWeight) || 0
+
+      rightShoulder.rotation.x = lerp(ductRX, cbRightShoulderX, cbArmWeight) || 0
+      rightShoulder.rotation.y = lerp(ductRY, cbRightShoulderYaw, cbArmWeight) || 0
+      rightShoulder.rotation.z = lerp(ductRZ, cbRightShoulderAbduct, cbArmWeight) || 0
     }
     if (rightElbow) {
       const rightIdleElbow = cfg.idleElbowBend - 0.016 - idleBreathChest * 0.013
@@ -3701,8 +4040,10 @@ export class PlayerAnimator {
       const wtRElbowY = lerp(wcRElbowY, wtRightElbowYaw, wtArmWeight) || 0
       const smRElbowX = lerp(wtRElbowX, smRightElbowX, smArmWeight) || 0
       const smRElbowY = lerp(wtRElbowY, smRightElbowYaw, smArmWeight) || 0
-      rightElbow.rotation.x = lerp(smRElbowX, ductRightElbowX, ductArmWeight) || 0
-      rightElbow.rotation.y = lerp(smRElbowY, ductRightElbowYaw, ductArmWeight) || 0
+      const ductRElbowX = lerp(smRElbowX, ductRightElbowX, ductArmWeight) || 0
+      const ductRElbowY = lerp(smRElbowY, ductRightElbowYaw, ductArmWeight) || 0
+      rightElbow.rotation.x = lerp(ductRElbowX, cbRightElbowX, cbArmWeight) || 0
+      rightElbow.rotation.y = lerp(ductRElbowY, cbRightElbowYaw, cbArmWeight) || 0
     }
     if (rightWrist) {
       const rightIdleWrist = -0.036 - idleBreathChest * 0.013
@@ -3742,9 +4083,12 @@ export class PlayerAnimator {
       const smRWristX = lerp(wtRWristX, smRightWristX, smArmWeight) || 0
       const smRWristY = lerp(wtRWristY, 0.1 * smGrip, smArmWeight) || 0
       const smRWristZ = lerp(wtRWristZ, smRightWristZ, smArmWeight) || 0
-      rightWrist.rotation.x = lerp(smRWristX, ductRightWristX, ductArmWeight) || 0
-      rightWrist.rotation.y = lerp(smRWristY, 0.1 * ductGrip, ductArmWeight) || 0
-      rightWrist.rotation.z = lerp(smRWristZ, ductRightWristZ, ductArmWeight) || 0
+      const ductRWristX = lerp(smRWristX, ductRightWristX, ductArmWeight) || 0
+      const ductRWristY = lerp(smRWristY, 0.1 * ductGrip, ductArmWeight) || 0
+      const ductRWristZ = lerp(smRWristZ, ductRightWristZ, ductArmWeight) || 0
+      rightWrist.rotation.x = lerp(ductRWristX, cbRightWristX, cbArmWeight) || 0
+      rightWrist.rotation.y = lerp(ductRWristY, 0.06 * cbTuck, cbArmWeight) || 0
+      rightWrist.rotation.z = lerp(ductRWristZ, cbRightWristZ, cbArmWeight) || 0
     }
 
     // --- Spine / Upper Body & Head Stabilization (with Heavy-Load Counterbalance & Target Gaze) ---
@@ -3877,6 +4221,17 @@ export class PlayerAnimator {
         ductBlend
       )
     }
+    if (cbBlend > 1e-4) {
+      // Compact forward torso crouch keeps crown well under the 1.60m coat rail and keeps
+      // shoulders aligned along the wide 1.04m locker axis while subtle breathing conveys tension.
+      const cbSpineLean = -0.34 * cbCrouch - 0.06 * cbRightReach + cbBreath
+      const cbSpineTwist =
+        clamp(cbLookOutYaw, -1.5, 1.5) * 0.06 + cbHeadScan * 0.2 - 0.1 * cbRightPull
+      const cbSpineRoll = 0.035 * cbRightPull - 0.015 * cbTuck
+      effSpineLean = lerp(effSpineLean, cbSpineLean, cbBlend)
+      effSpineTwist = lerp(effSpineTwist, cbSpineTwist, cbBlend)
+      effSpineRoll = lerp(effSpineRoll, cbSpineRoll, cbBlend)
+    }
 
     if (spine) {
       if (spine.position) {
@@ -3923,10 +4278,14 @@ export class PlayerAnimator {
       wcBlend,
       wtBlend,
       smBlend,
-      ductBlend
+      ductBlend,
+      cbBlend
     )
-    const gazeDownNeck = -0.18 * activeGazeDown
-    const gazeDownHead = -0.26 * activeGazeDown
+    const gazeDownNeck = -0.18 * activeGazeDown - 0.08 * cbCrouch
+    const gazeDownHead = -0.26 * activeGazeDown - 0.1 * cbCrouch
+    const cbClampedLookOut = clamp(cbLookOutYaw, -1.5, 1.5)
+    const cbNeckYaw = (cbClampedLookOut * 0.32 + cbHeadScan * 0.42) * cbBlend
+    const cbHeadYaw = (cbClampedLookOut * 0.48 + cbHeadScan * 0.68) * cbBlend
 
     if (neck) {
       neck.rotation.x =
@@ -3935,7 +4294,7 @@ export class PlayerAnimator {
           stepNod * 0.4 +
           gazeDownNeck) ||
         0
-      neck.rotation.y = (-totalYaw * 0.46) || 0
+      neck.rotation.y = (-totalYaw * 0.46 + cbNeckYaw) || 0
       neck.rotation.z = (-totalRoll * 0.46) || 0
 
       if (head) {
@@ -3946,7 +4305,10 @@ export class PlayerAnimator {
             gazeDownHead) ||
           0
         head.rotation.y =
-          (-totalYaw * 0.46 + idleHeadScan * (1 - activeBlend * 0.8)) || 0
+          (-totalYaw * 0.46 +
+            cbHeadYaw +
+            idleHeadScan * (1 - activeBlend * 0.8)) ||
+          0
         head.rotation.z =
           (-totalRoll * 0.46 + idleHeadTilt * (1 - activeBlend * 0.8)) || 0
       }
@@ -3958,7 +4320,10 @@ export class PlayerAnimator {
           gazeDownHead) ||
         0
       head.rotation.y =
-        (-totalYaw * 0.46 + idleHeadScan * (1 - activeBlend * 0.8)) || 0
+        (-totalYaw * 0.46 +
+          cbHeadYaw +
+          idleHeadScan * (1 - activeBlend * 0.8)) ||
+        0
       head.rotation.z = (-totalRoll * 0.46) || 0
     }
   }

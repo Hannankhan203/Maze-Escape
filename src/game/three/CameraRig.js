@@ -489,7 +489,7 @@ export class CameraRig {
 
   _clampHidingAngles() {
     const hs = this._hidingState
-    if (!hs?.active) return
+    if (!hs?.active || hs.transitionOnly) return
     const minPitch = Number.isFinite(hs.minPitch) ? hs.minPitch : this.config.minPitch
     const maxPitch = Number.isFinite(hs.maxPitch) ? hs.maxPitch : this.config.maxPitch
     this._pitch = clamp(this._pitch, minPitch, maxPitch)
@@ -506,12 +506,20 @@ export class CameraRig {
       this._yaw = hs.centerYaw + clamp(yawDiff, -hs.yawHalfArc, hs.yawHalfArc)
 
       if (this.isFreeLookActive()) {
+        // When tpInteriorFrontView is active (metal_cupboard), orbit camera sits in the
+        // corridor looking inward toward the cupboard (inward yaw = wallYaw).
+        const orbitCenter =
+          hs.tpInteriorFrontView && Number.isFinite(hs.wallYaw)
+            ? hs.wallYaw
+            : hs.centerYaw
         const orbitDiff = Math.atan2(
-          Math.sin(this._orbitYaw - hs.centerYaw),
-          Math.cos(this._orbitYaw - hs.centerYaw)
+          Math.sin(this._orbitYaw - orbitCenter),
+          Math.cos(this._orbitYaw - orbitCenter)
         )
-        const orbitArc = Math.min(Math.PI * 0.92, hs.yawHalfArc + 0.35)
-        this._orbitYaw = hs.centerYaw + clamp(orbitDiff, -orbitArc, orbitArc)
+        const orbitArc = hs.tpInteriorFrontView
+          ? Math.PI * 0.42
+          : Math.min(Math.PI * 0.92, hs.yawHalfArc + 0.35)
+        this._orbitYaw = orbitCenter + clamp(orbitDiff, -orbitArc, orbitArc)
       } else {
         this._orbitYaw = this._yaw
       }
@@ -1048,8 +1056,37 @@ export class CameraRig {
 
         const candX = px + rayX * safeDist
         const candZ = pz + rayZ * safeDist
-        const wallFrac = this._sweepClearFraction(px, pz, candX, candZ, camRadius)
-        safeDist *= wallFrac
+        let sweepOriginX = px
+        let sweepOriginZ = pz
+        if (
+          hidingPose?.tpInteriorFrontView &&
+          Number.isFinite(hidingPose.wallYaw)
+        ) {
+          const outX = Math.sin(hidingPose.wallYaw)
+          const outZ = Math.cos(hidingPose.wallYaw)
+          if (rayX * outX + rayZ * outZ > 0.05) {
+            sweepOriginX = px + outX * 0.34
+            sweepOriginZ = pz + outZ * 0.34
+          }
+        }
+        const wallFrac = this._sweepClearFraction(
+          sweepOriginX,
+          sweepOriginZ,
+          candX,
+          candZ,
+          camRadius
+        )
+        const originDx = sweepOriginX - px
+        const originDz = sweepOriginZ - pz
+        const resolvedX = sweepOriginX + (candX - sweepOriginX) * wallFrac
+        const resolvedZ = sweepOriginZ + (candZ - sweepOriginZ) * wallFrac
+        const horizRayLen = Math.hypot(rayX, rayZ)
+        if (wallFrac < 1 && horizRayLen > 1e-4) {
+          const resolvedDist = Math.hypot(resolvedX - px, resolvedZ - pz)
+          safeDist = Math.min(safeDist, resolvedDist / horizRayLen)
+        } else if (wallFrac < 1 && Math.hypot(originDx, originDz) < 1e-4) {
+          safeDist *= wallFrac
+        }
       }
       if (py > 2.15) {
         const horizLen = Math.hypot(rayX, rayZ) * safeDist
@@ -1088,15 +1125,39 @@ export class CameraRig {
           if (activeDist > tCeil) activeDist = tCeil
         }
 
+        let armOriginX = px
+        let armOriginZ = pz
+        if (
+          hidingPose?.tpInteriorFrontView &&
+          Number.isFinite(hidingPose.wallYaw)
+        ) {
+          const outX = Math.sin(hidingPose.wallYaw)
+          const outZ = Math.cos(hidingPose.wallYaw)
+          if (rayX * outX + rayZ * outZ > 0.05) {
+            armOriginX = px + outX * 0.34
+            armOriginZ = pz + outZ * 0.34
+          }
+        }
+        const armEndX = px + rayX * activeDist
+        const armEndZ = pz + rayZ * activeDist
         const armClear = this._sweepClearFraction(
-          px,
-          pz,
-          px + rayX * activeDist,
-          pz + rayZ * activeDist,
+          armOriginX,
+          armOriginZ,
+          armEndX,
+          armEndZ,
           camRadius
         )
         if (armClear < 1) {
-          activeDist *= armClear
+          const horizRayLen = Math.hypot(rayX, rayZ)
+          if (armOriginX !== px || armOriginZ !== pz) {
+            const rx = armOriginX + (armEndX - armOriginX) * armClear
+            const rz = armOriginZ + (armEndZ - armOriginZ) * armClear
+            if (horizRayLen > 1e-4) {
+              activeDist = Math.min(activeDist, Math.hypot(rx - px, rz - pz) / horizRayLen)
+            }
+          } else {
+            activeDist *= armClear
+          }
         }
       }
       if (py > 2.15) {
@@ -1118,6 +1179,142 @@ export class CameraRig {
       // Pole-safe YXZ Euler orientation pointing directly along fwd at character center
       this._targetEuler.set(this._orbitPitch, this._orbitYaw, 0, 'YXZ')
       this._targetQuat.setFromEuler(this._targetEuler)
+    } else if (
+      this._mode === CAMERA_MODES.THIRD_PERSON &&
+      hidingPose?.tpInteriorFrontView &&
+      Number.isFinite(hidingPose.wallYaw)
+    ) {
+      // Metal cupboard third-person front-corridor vantage: keeps the camera cleanly
+      // in the open corridor looking into the cupboard interior at the visible character
+      // without clipping behind the backing wall or forcing through the door.
+      const wallYaw = hidingPose.wallYaw
+      const outX = Math.sin(wallYaw)
+      const outZ = Math.cos(wallYaw)
+      const tanX = Math.cos(wallYaw)
+      const tanZ = -Math.sin(wallYaw)
+
+      const camRadius = this._getCameraCollisionRadius()
+      const maxHeight = this._getMaxThirdPersonHeight()
+      const minFollowFloorY = 0.42
+      const idealDist = Number.isFinite(hidingPose.tpViewDistance)
+        ? hidingPose.tpViewDistance
+        : 1.52
+      const baseSide = Number.isFinite(hidingPose.tpViewSideOffset)
+        ? hidingPose.tpViewSideOffset
+        : 0.36
+      const yawDiff = hidingPose.transitionOnly
+        ? 0
+        : clamp(
+            Math.atan2(
+              Math.sin(this._yaw - (hidingPose.centerYaw ?? 0)),
+              Math.cos(this._yaw - (hidingPose.centerYaw ?? 0))
+            ),
+            -0.45,
+            0.45
+          )
+      const idealSide = baseSide - yawDiff * 0.42
+
+      // Sweep from just outside the cupboard doorway into the open corridor so the
+      // backing wall behind the cupboard does not erroneously clamp the camera arm.
+      const doorOriginX =
+        (Number.isFinite(hidingPose.spotCenterX) ? hidingPose.spotCenterX : px) +
+        outX * 0.34
+      const doorOriginZ =
+        (Number.isFinite(hidingPose.spotCenterZ) ? hidingPose.spotCenterZ : pz) +
+        outZ * 0.34
+      const idealCamX = px + outX * idealDist + tanX * idealSide
+      const idealCamZ = pz + outZ * idealDist + tanZ * idealSide
+
+      let safeDist = idealDist
+      let safeSide = idealSide
+      if (this._maze?.grid) {
+        const fullFrac = this._sweepClearFraction(
+          doorOriginX,
+          doorOriginZ,
+          idealCamX,
+          idealCamZ,
+          camRadius
+        )
+        if (fullFrac < 0.999) {
+          const centerCamX = px + outX * idealDist
+          const centerCamZ = pz + outZ * idealDist
+          const centerFrac = this._sweepClearFraction(
+            doorOriginX,
+            doorOriginZ,
+            centerCamX,
+            centerCamZ,
+            camRadius
+          )
+          if (centerFrac > fullFrac) {
+            const rx = doorOriginX + (centerCamX - doorOriginX) * centerFrac
+            const rz = doorOriginZ + (centerCamZ - doorOriginZ) * centerFrac
+            safeDist = Math.max(0.45, (rx - px) * outX + (rz - pz) * outZ)
+            safeSide = idealSide * Math.max(0, fullFrac * 0.65)
+          } else {
+            const rx = doorOriginX + (idealCamX - doorOriginX) * fullFrac
+            const rz = doorOriginZ + (idealCamZ - doorOriginZ) * fullFrac
+            safeDist = Math.max(0.45, (rx - px) * outX + (rz - pz) * outZ)
+            safeSide = (rx - px) * tanX + (rz - pz) * tanZ
+          }
+        }
+      }
+
+      if (delta <= 0) {
+        this._currentFollowDistance = safeDist
+        this._currentShoulderOffset = safeSide
+        this._distanceTransitionActive = false
+      } else {
+        const dampAlpha = 1 - Math.exp(-12.0 * delta)
+        this._currentFollowDistance +=
+          (safeDist - this._currentFollowDistance) * dampAlpha
+        this._currentShoulderOffset +=
+          (safeSide - this._currentShoulderOffset) * dampAlpha
+      }
+
+      let camX =
+        px +
+        outX * this._currentFollowDistance +
+        tanX * this._currentShoulderOffset
+      let camZ =
+        pz +
+        outZ * this._currentFollowDistance +
+        tanZ * this._currentShoulderOffset
+
+      if (this._maze?.grid) {
+        const verifyFrac = this._sweepClearFraction(
+          doorOriginX,
+          doorOriginZ,
+          camX,
+          camZ,
+          camRadius
+        )
+        if (verifyFrac < 1) {
+          camX = doorOriginX + (camX - doorOriginX) * verifyFrac
+          camZ = doorOriginZ + (camZ - doorOriginZ) * verifyFrac
+        }
+      }
+
+      const viewHeight = Number.isFinite(hidingPose.tpViewHeight)
+        ? hidingPose.tpViewHeight
+        : 1.32
+      const camY = clamp(
+        py + viewHeight - Math.sin(this._pitch) * 0.25,
+        minFollowFloorY,
+        maxHeight
+      )
+      this._targetPos.set(camX, camY, camZ)
+
+      const targetY = clamp(
+        py +
+          (Number.isFinite(hidingPose.tpViewTargetHeight)
+            ? hidingPose.tpViewTargetHeight
+            : 0.88),
+        0.35,
+        maxHeight
+      )
+      this._targetLookAt.set(px, targetY, pz)
+      this._lookMatrix.lookAt(this._targetPos, this._targetLookAt, this._up)
+      this._targetQuat.setFromRotationMatrix(this._lookMatrix)
     } else if (this._mode === CAMERA_MODES.THIRD_PERSON) {
       const forwardX = -Math.sin(this._yaw)
       const forwardZ = -Math.cos(this._yaw)
@@ -1267,7 +1464,9 @@ export class CameraRig {
       this._currentFollowDistance = effectiveFollowDistance
       this._currentShoulderOffset = this.config.shoulderOffset
       let fpX = px
-      let fpY = py + effectiveEyeHeight
+      let fpY = hidingPose?.tpInteriorFrontView
+        ? effectiveEyeHeight
+        : py + effectiveEyeHeight
       let fpZ = pz
       let fpPitch = this._pitch
       if (arrivalPose) {

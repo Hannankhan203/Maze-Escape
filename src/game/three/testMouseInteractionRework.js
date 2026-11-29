@@ -719,6 +719,10 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
 
     const enter = engine.handlePrimaryAction()
     assert.equal(enter.handled, true, `Left-Click enters ${spotType}`)
+    if (spotType === 'metal_cupboard') {
+      assert.equal(engine.metalCupboardController?.isEntering(), true)
+      for (let i = 0; i < 70; i += 1) engine.stepFrame(1 / 60, { render: false })
+    }
     assert.equal(engine.hidingSpotManager.isPlayerHiding(), true)
 
     const leftInside = engine.handlePrimaryAction()
@@ -728,6 +732,9 @@ function aimAtPoint(engine, tx, ty, tz, px, pz) {
 
     const exit = engine.handleSecondaryAction()
     assert.equal(exit.handled, true, `Right-Click exits ${spotType}`)
+    if (spotType === 'metal_cupboard') {
+      for (let i = 0; i < 90; i += 1) engine.stepFrame(1 / 60, { render: false })
+    }
     assert.equal(engine.hidingSpotManager.isPlayerHiding(), false)
   }
   engine.hidingSpotManager.clear()

@@ -213,31 +213,47 @@ function buildMetalCupboard(root, userData) {
     rz: Math.PI / 2,
   })
 
-  // Hinged louvered steel door
+  // Hinged louvered steel door (dedicated per-instance materials enable third-person cutaway reveal
+  // without affecting cabinet walls, plinth, shelf, or any other cupboard instances)
+  const doorBodyMat = createMetalMat(PALETTE.lockerBlue, 0.68, 0.56)
+  const doorTrimMat = createMetalMat(PALETTE.darkSteel, 0.74, 0.62)
+  const doorLatchMat = createMetalMat(PALETTE.ochreStripe, 0.52, 0.65)
+
   const doorPivot = new THREE.Group()
   doorPivot.name = 'locker-door-pivot'
   doorPivot.position.set(-0.52, 1.01, 0.27)
   root.add(doorPivot)
 
-  addBoxPart(doorPivot, 1.04, 1.88, 0.045, 0.52, 0, 0, bodyMat, { name: 'locker-door-leaf' })
-  addBoxPart(doorPivot, 0.28, 0.14, 0.015, 0.52, 0.42, 0.028, latchMat, { name: 'locker-stencil-plate' })
+  addBoxPart(doorPivot, 1.04, 1.88, 0.045, 0.52, 0, 0, doorBodyMat, { name: 'locker-door-leaf' })
+  addBoxPart(doorPivot, 0.28, 0.14, 0.015, 0.52, 0.42, 0.028, doorLatchMat, { name: 'locker-stencil-plate' })
   // Louver vents (peep/breath slits)
   for (let i = 0; i < 4; i += 1) {
-    addBoxPart(doorPivot, 0.52, 0.035, 0.02, 0.52, 0.66 - i * 0.07, 0.024, trimMat, {
+    addBoxPart(doorPivot, 0.52, 0.035, 0.02, 0.52, 0.66 - i * 0.07, 0.024, doorTrimMat, {
       name: `locker-louver-top-${i}`,
       rx: 0.35,
     })
   }
-  addBoxPart(doorPivot, 0.045, 0.24, 0.05, 0.94, 0.02, 0.035, latchMat, { name: 'locker-handle' })
+  addBoxPart(doorPivot, 0.045, 0.24, 0.05, 0.94, 0.02, 0.035, doorLatchMat, { name: 'locker-handle' })
   const indicatorMesh = addBoxPart(doorPivot, 0.05, 0.05, 0.02, 0.94, 0.2, 0.03, indicatorMat, {
     name: 'hiding-indicator',
     castShadow: false,
   })
 
   userData.doorPivot = doorPivot
+  userData.doorCutawayMaterials = [doorBodyMat, doorTrimMat, doorLatchMat]
+  userData.doorCutawayOpacity = 1
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
-  userData.materials = [bodyMat, trimMat, interiorMat, latchMat, indicatorMat]
+  userData.materials = [
+    bodyMat,
+    trimMat,
+    interiorMat,
+    latchMat,
+    doorBodyMat,
+    doorTrimMat,
+    doorLatchMat,
+    indicatorMat,
+  ]
 }
 
 function buildElevatedPlatform(root, userData) {
@@ -698,6 +714,7 @@ export function updateHidingSpotVisualState(
     swayAmp = 0,
     flywheelAngle = 0,
     reducedMotion = false,
+    doorCutawayOpacity = 1,
   } = {}
 ) {
   if (!root?.userData) return
@@ -713,6 +730,28 @@ export function updateHidingSpotVisualState(
       ud.doorPivot.rotation.y = openProgress * 1.38
     } else if (type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
       ud.doorPivot.rotation.x = -openProgress * 0.92
+    }
+  }
+
+  if (
+    type === HIDING_SPOT_TYPES.METAL_CUPBOARD &&
+    Array.isArray(ud.doorCutawayMaterials)
+  ) {
+    const clampedOpacity = Number.isFinite(doorCutawayOpacity)
+      ? Math.max(0.12, Math.min(1, doorCutawayOpacity))
+      : 1
+    const nextTransparent = clampedOpacity < 0.995
+    ud.doorCutawayOpacity = clampedOpacity
+    for (let i = 0; i < ud.doorCutawayMaterials.length; i += 1) {
+      const mat = ud.doorCutawayMaterials[i]
+      if (!mat) continue
+      const transparencyChanged = mat.transparent !== nextTransparent
+      mat.transparent = nextTransparent
+      mat.opacity = nextTransparent ? clampedOpacity : 1
+      mat.depthWrite = !nextTransparent
+      if (transparencyChanged) {
+        mat.needsUpdate = true
+      }
     }
   }
 
