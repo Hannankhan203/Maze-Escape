@@ -1103,12 +1103,16 @@ export class CameraRig {
         py > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
           : hidingPose && py > 0.45
-            ? Math.max(this._getMaxThirdPersonHeight(), py + 1.5)
+            ? Math.min(2.84, Math.max(this._getMaxThirdPersonHeight(), py + 0.92))
             : this._getMaxThirdPersonHeight() + Math.max(0, shaftElevOffset)
       const minFloorY =
         py < -0.15
           ? py + 0.16
-          : this._getFreeLookMinY() + (py > 0.25 ? Math.max(0, py - 0.06) : 0)
+          : py > 2.15
+            ? this._getFreeLookMinY() + Math.max(0, py - 0.06)
+            : hidingPose && py > 0.25
+              ? this._getFreeLookMinY() + Math.min(1.05, Math.max(0, py * 0.48))
+              : this._getFreeLookMinY() + (py > 0.25 ? Math.max(0, py - 0.06) : 0)
 
       let safeDist = idealDist
       if (this._maze?.grid) {
@@ -1392,12 +1396,19 @@ export class CameraRig {
       const eyeHeight = effectiveEyeHeight
 
       const camRadius = this._getCameraCollisionRadius()
-      const shaftElevOffset = py > 0.25 ? Math.max(0, py - 0.06) : 0
+      const shaftElevOffset =
+        py > 2.15
+          ? Math.max(0, py - 0.06)
+          : hidingPose && py > 0.25
+            ? Math.min(1.05, Math.max(0, py * 0.48))
+            : py > 0.25
+              ? Math.max(0, py - 0.06)
+              : 0
       const maxHeight =
         py > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
           : hidingPose && py > 0.45
-            ? Math.max(this._getMaxThirdPersonHeight(), py + 1.5)
+            ? Math.min(2.84, Math.max(this._getMaxThirdPersonHeight(), py + 0.92))
             : this._getMaxThirdPersonHeight() + shaftElevOffset
       const minFollowFloorY = py < -0.15 ? py + 0.2 : 0.35 + shaftElevOffset
       const minLookFloorY = py < -0.15 ? py + 0.15 : 0.2 + shaftElevOffset
@@ -1617,14 +1628,20 @@ export class CameraRig {
     this.camera.position.lerp(this._targetPos, posAlpha)
     if (this._mode === CAMERA_MODES.THIRD_PERSON) {
       const py = this._playerPos.y
-      const shaftElevOffset =
-        py > 0.25 ? Math.max(0, py - 0.06) : 0
       const hidingPose = this._hidingState?.active ? this._hidingState : null
+      const shaftElevOffset =
+        py > 2.15
+          ? Math.max(0, py - 0.06)
+          : hidingPose && py > 0.25
+            ? Math.min(1.05, Math.max(0, py * 0.48))
+            : py > 0.25
+              ? Math.max(0, py - 0.06)
+              : 0
       const maxHeight =
         py > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
           : hidingPose && py > 0.45
-            ? Math.max(this._getMaxThirdPersonHeight(), py + 1.5)
+            ? Math.min(2.84, Math.max(this._getMaxThirdPersonHeight(), py + 0.92))
             : this._getMaxThirdPersonHeight() + shaftElevOffset
       if (this.isFreeLookActive()) {
         if (this._maze?.grid) {

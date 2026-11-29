@@ -598,13 +598,21 @@ export class EnemyAgent {
     )
     const hidingSpot = playerContext.hidingSpot
     const px = playerContext.playerWorldPos.x
+    const py = Number.isFinite(playerContext.playerWorldPos.y)
+      ? playerContext.playerWorldPos.y
+      : 0
     const pz = playerContext.playerWorldPos.z
     const ex = this.worldPos.x
+    const ey = Number.isFinite(this.worldPos.y) ? this.worldPos.y : 0
     const ez = this.worldPos.z
 
     const dx = px - ex
     const dz = pz - ez
     const dist = Math.hypot(dx, dz)
+    const verticalDelta = py - ey
+    const isElevatedAboveEnemy =
+      verticalDelta >= 1.45 ||
+      (Boolean(hidingSpot?.active) && (hidingSpot.verticalElevation || 0) >= 1.45)
 
     const noiseDamping =
       !isPhantomVeil &&
@@ -663,8 +671,11 @@ export class EnemyAgent {
           dist <= (hidingSpot.flashlightDetectRange ?? 8.0) &&
           checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
       )
+      // Ground-level enemies standing below a high elevated platform (y = 1.88m) cannot
+      // discover the crouched player through the solid steel deck via ground proximity alone.
       const closeDiscoveryDetected = Boolean(
-        (hidingSpot.closeDiscoveryRadius || 0) > 0 &&
+        !isElevatedAboveEnemy &&
+          (hidingSpot.closeDiscoveryRadius || 0) > 0 &&
           dist <= hidingSpot.closeDiscoveryRadius &&
           checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
       )
@@ -684,10 +695,14 @@ export class EnemyAgent {
     // Check vision (blocked when player is concealed by Phantom Veil, protected sequence, or intact hiding spot)
     let canSee = false
     if (!isHidden) {
-      if (dist <= this.config.closeProximityRange || spotCompromised) {
-        // Omnidirectional sensing at extremely close proximity or when spot is blown
+      // Ground-level close-proximity omnidirectional sense does not pierce a 1.88m overhead deck
+      // unless the hiding spot was compromised (e.g. player spotted climbing or flashlight leak).
+      const canOmniSenseClose =
+        (dist <= this.config.closeProximityRange && !isElevatedAboveEnemy) ||
+        spotCompromised
+      if (canOmniSenseClose) {
         canSee = checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
-      } else if (dist <= this.config.visionRange) {
+      } else if (dist <= this.config.visionRange && !isElevatedAboveEnemy) {
         // Vision cone FOV check
         const forwardX = -Math.sin(this.yaw)
         const forwardZ = -Math.cos(this.yaw)
@@ -702,7 +717,16 @@ export class EnemyAgent {
       }
     }
 
-    return { canSee, canHear, heardCell, isHidden, isHidingSpotConcealed, dist }
+    return {
+      canSee,
+      canHear,
+      heardCell,
+      isHidden,
+      isHidingSpotConcealed,
+      isElevatedAboveEnemy,
+      verticalDelta,
+      dist,
+    }
   }
 
   /**

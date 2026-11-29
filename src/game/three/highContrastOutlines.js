@@ -715,7 +715,7 @@ export function syncHidingSpotHighContrast(spotRoot, enabled) {
       spotType === 'floor_hatch'
         ? 0.28
         : spotType === 'elevated_platform'
-          ? 2.05
+          ? 2.38
           : spotType === 'pipe_crawlspace'
             ? 1.85
             : 2.15

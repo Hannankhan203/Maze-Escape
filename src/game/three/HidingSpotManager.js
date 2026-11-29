@@ -386,6 +386,7 @@ export class HidingSpotManager {
       flashlightDetectRange: status.flashlightDetectRange,
       noiseDamping: status.noiseDamping,
       closeDiscoveryRadius: status.closeDiscoveryRadius,
+      verticalElevation: status.verticalElevation || 0,
     }
   }
 

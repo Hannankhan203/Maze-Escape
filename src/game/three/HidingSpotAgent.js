@@ -146,7 +146,12 @@ export class HidingSpotAgent {
   }
 
   setCollidersSuppressed(suppressed) {
-    if (this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD) return false
+    if (
+      this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
+      this.type !== HIDING_SPOT_TYPES.ELEVATED_PLATFORM
+    ) {
+      return false
+    }
     const next = Boolean(suppressed)
     if (this._colliderSuppressed === next) return false
     this._colliderSuppressed = next
@@ -554,6 +559,9 @@ export class HidingSpotAgent {
       concealment: this.config.concealment,
       noiseDamping: this.config.noiseDamping,
       closeDiscoveryRadius: this.config.closeDiscoveryRadius,
+      verticalElevation: Number.isFinite(this.config.verticalElevation)
+        ? this.config.verticalElevation
+        : this.interiorAnchor.y || 0,
       flashlightDetectRange: this.config.flashlightDetectRange,
     }
   }

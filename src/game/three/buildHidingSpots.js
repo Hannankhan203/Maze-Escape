@@ -45,7 +45,9 @@ const NO_SHADOW_PART_PREFIXES = [
   'platform-foot-',
   'platform-deck-pad',
   'platform-edge-stripe',
-  'ladder-rung-',
+  'platform-grab-bracket-',
+  'platform-gusset-',
+  'platform-wall-flange-',
   'crawl-flange-',
   'crawl-pressure-gauge',
   'crawl-flap-stripe',
@@ -319,59 +321,114 @@ function buildElevatedPlatform(root, userData) {
   const rubberMat = createMatteMat(PALETTE.rubberPad, 0.92, 0.05)
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.85)
 
-  const deckY = 1.32
-  // 4 angle-iron legs with bolted base plates
-  const legCoords = [
-    [-0.72, -0.44],
-    [0.72, -0.44],
-    [-0.72, 0.44],
-    [0.72, 0.44],
-  ]
-  for (let i = 0; i < legCoords.length; i += 1) {
-    const [lx, lz] = legCoords[i]
-    addBoxPart(root, 0.08, deckY, 0.08, lx, deckY * 0.5, lz, frameMat, { name: `platform-leg-${i}` })
-    addBoxPart(root, 0.18, 0.03, 0.18, lx, 0.015, lz, frameMat, { name: `platform-foot-${i}` })
-  }
+  // Elevated deck height: 1.84m steel deck center -> 1.88m top pad surface
+  const deckY = 1.84
 
-  // Structural cross-beams
-  addBoxPart(root, 1.54, 0.09, 0.08, 0, deckY - 0.05, -0.44, frameMat, { name: 'platform-beam-back' })
-  addBoxPart(root, 1.54, 0.09, 0.08, 0, deckY - 0.05, 0.44, frameMat, { name: 'platform-beam-front' })
-  addBoxPart(root, 0.08, 0.09, 0.92, -0.72, deckY - 0.05, 0, frameMat, { name: 'platform-beam-left' })
-  addBoxPart(root, 0.08, 0.09, 0.92, 0.72, deckY - 0.05, 0, frameMat, { name: 'platform-beam-right' })
-
-  // Main deck + non-slip top mat + safety front lip
-  addBoxPart(root, 1.58, 0.07, 0.98, 0, deckY, 0, deckMat, { name: 'platform-deck' })
-  addBoxPart(root, 1.32, 0.02, 0.76, 0, deckY + 0.04, -0.02, rubberMat, { name: 'platform-deck-pad' })
-  addBoxPart(root, 1.58, 0.06, 0.04, 0, deckY + 0.03, 0.49, railMat, { name: 'platform-edge-stripe' })
-
-  // Guardrails (back & sides + partial left front guard)
-  addBoxPart(root, 1.54, 0.04, 0.04, 0, deckY + 0.72, -0.46, railMat, { name: 'platform-rail-back' })
-  addBoxPart(root, 0.04, 0.04, 0.92, -0.74, deckY + 0.72, 0, railMat, { name: 'platform-rail-left' })
-  addBoxPart(root, 0.04, 0.04, 0.92, 0.74, deckY + 0.72, 0, railMat, { name: 'platform-rail-right' })
-  addBoxPart(root, 0.05, 0.74, 0.05, -0.74, deckY + 0.37, 0.44, frameMat, { name: 'platform-post-fl' })
-  addBoxPart(root, 0.05, 0.74, 0.05, 0.74, deckY + 0.37, 0.44, frameMat, { name: 'platform-post-fr' })
-
-  // Angled front access ladder
-  const ladderGroup = new THREE.Group()
-  ladderGroup.name = 'platform-ladder'
-  ladderGroup.position.set(0.32, 0, 0.56)
-  ladderGroup.rotation.x = -0.18
-  root.add(ladderGroup)
-  addBoxPart(ladderGroup, 0.045, 1.42, 0.045, -0.22, 0.71, 0, frameMat, { name: 'ladder-rail-l' })
-  addBoxPart(ladderGroup, 0.045, 1.42, 0.045, 0.22, 0.71, 0, frameMat, { name: 'ladder-rail-r' })
-  for (let i = 0; i < 4; i += 1) {
-    addCylPart(ladderGroup, 0.018, 0.018, 0.44, 8, 0, 0.26 + i * 0.3, 0, railMat, {
-      name: `ladder-rung-${i}`,
-      rz: Math.PI / 2,
+  // Rear wall-anchored heavy structural columns + floor base plates + wall flanges (NO ladder)
+  const rearColumnX = [-0.72, 0.72]
+  for (let i = 0; i < rearColumnX.length; i += 1) {
+    const lx = rearColumnX[i]
+    const sideSuffix = i === 0 ? 'l' : 'r'
+    addBoxPart(root, 0.1, deckY, 0.1, lx, deckY * 0.5, -0.44, frameMat, {
+      name: `platform-leg-${i}`,
+    })
+    addBoxPart(root, 0.2, 0.035, 0.2, lx, 0.0175, -0.44, frameMat, {
+      name: `platform-foot-${i}`,
+    })
+    addBoxPart(root, 0.16, 0.16, 0.04, lx, 1.12, -0.48, frameMat, {
+      name: `platform-wall-flange-${sideSuffix}`,
+    })
+    // Diagonal cantilevered knee-brace from rear column up to front perimeter beam
+    addBoxPart(root, 0.075, 1.32, 0.075, lx, 1.24, -0.03, frameMat, {
+      name: `platform-brace-${sideSuffix}`,
+      rx: 0.66,
+    })
+    // Heavy steel reinforcement gusset at rear cantilever junction
+    addBoxPart(root, 0.05, 0.28, 0.28, lx, deckY - 0.18, -0.32, frameMat, {
+      name: `platform-gusset-${sideSuffix}`,
     })
   }
 
-  const indicatorMesh = addBoxPart(root, 0.08, 0.05, 0.04, -0.58, deckY - 0.05, 0.49, indicatorMat, {
+  // Center wall-mount cantilever rib for torsional rigidity
+  addBoxPart(root, 0.08, 0.56, 0.08, 0, deckY - 0.32, -0.45, frameMat, {
+    name: 'platform-wall-spine',
+  })
+  addBoxPart(root, 0.06, 0.92, 0.06, 0, deckY - 0.24, -0.14, frameMat, {
+    name: 'platform-center-strut',
+    rx: 1.12,
+  })
+
+  // Structural perimeter I-beams
+  addBoxPart(root, 1.56, 0.1, 0.09, 0, deckY - 0.05, -0.44, frameMat, {
+    name: 'platform-beam-back',
+  })
+  addBoxPart(root, 1.56, 0.1, 0.09, 0, deckY - 0.05, 0.44, frameMat, {
+    name: 'platform-beam-front',
+  })
+  addBoxPart(root, 0.09, 0.1, 0.94, -0.72, deckY - 0.05, 0, frameMat, {
+    name: 'platform-beam-left',
+  })
+  addBoxPart(root, 0.09, 0.1, 0.94, 0.72, deckY - 0.05, 0, frameMat, {
+    name: 'platform-beam-right',
+  })
+
+  // Main elevated steel deck + non-slip top pad + high-visibility front bullnose lip
+  addBoxPart(root, 1.58, 0.07, 0.98, 0, deckY, 0, deckMat, { name: 'platform-deck' })
+  addBoxPart(root, 1.36, 0.015, 0.78, 0, deckY + 0.0375, -0.03, rubberMat, {
+    name: 'platform-deck-pad',
+  })
+  addBoxPart(root, 1.58, 0.055, 0.035, 0, deckY + 0.015, 0.49, railMat, {
+    name: 'platform-edge-stripe',
+  })
+
+  // Climbable front horizontal hand-grip bar + side mounting brackets at y = 1.86m, z = 0.505m
+  addCylPart(root, 0.022, 0.022, 1.12, 12, 0, 1.86, 0.505, railMat, {
+    name: 'platform-grab-bar',
+    rz: Math.PI / 2,
+  })
+  addBoxPart(root, 0.045, 0.055, 0.06, -0.56, 1.86, 0.49, frameMat, {
+    name: 'platform-grab-bracket-l',
+  })
+  addBoxPart(root, 0.045, 0.055, 0.06, 0.56, 1.86, 0.49, frameMat, {
+    name: 'platform-grab-bracket-r',
+  })
+
+  // Low perimeter concealment coaming baffles & compact top guardrails (fits cleanly under 3.0m ceiling)
+  addBoxPart(root, 1.54, 0.04, 0.04, 0, deckY + 0.44, -0.46, railMat, {
+    name: 'platform-rail-back',
+  })
+  addBoxPart(root, 0.035, 0.24, 0.88, -0.74, deckY + 0.16, -0.02, deckMat, {
+    name: 'platform-baffle-left',
+  })
+  addBoxPart(root, 0.035, 0.24, 0.88, 0.74, deckY + 0.16, -0.02, deckMat, {
+    name: 'platform-baffle-right',
+  })
+  addBoxPart(root, 0.04, 0.04, 0.92, -0.74, deckY + 0.44, 0, railMat, {
+    name: 'platform-rail-left',
+  })
+  addBoxPart(root, 0.04, 0.04, 0.92, 0.74, deckY + 0.44, 0, railMat, {
+    name: 'platform-rail-right',
+  })
+  addBoxPart(root, 0.05, 0.46, 0.05, -0.74, deckY + 0.23, 0.44, frameMat, {
+    name: 'platform-post-fl',
+  })
+  addBoxPart(root, 0.05, 0.46, 0.05, 0.74, deckY + 0.23, 0.44, frameMat, {
+    name: 'platform-post-fr',
+  })
+  addBoxPart(root, 0.05, 0.46, 0.05, -0.74, deckY + 0.23, -0.46, frameMat, {
+    name: 'platform-post-bl',
+  })
+  addBoxPart(root, 0.05, 0.46, 0.05, 0.74, deckY + 0.23, -0.46, frameMat, {
+    name: 'platform-post-br',
+  })
+
+  const indicatorMesh = addBoxPart(root, 0.08, 0.05, 0.04, -0.64, deckY - 0.05, 0.49, indicatorMat, {
     name: 'hiding-indicator',
     castShadow: false,
   })
 
-  userData.ladderGroup = ladderGroup
+  userData.platformDeckY = 1.88
+  userData.grabEdgeLocal = { x: 0, y: 1.86, z: 0.505 }
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
   userData.materials = [frameMat, deckMat, railMat, rubberMat, indicatorMat]
@@ -740,7 +797,6 @@ export function buildHidingSpotMesh(spec = {}, options = {}) {
     hatchLidPivot: null,
     flywheelPivot: null,
     curtainStrips: null,
-    ladderGroup: null,
     indicatorMesh: null,
     indicatorMat: null,
   }
