@@ -2159,6 +2159,9 @@ export class HazardAgent {
           if (!collapsed || agent.isAftermathCleared) {
             return false
           }
+          if (!ctx?.playerWorldPos || agent.pipesHandlingState !== 'idle') {
+            return false
+          }
           return true
         },
         getPrompt: () => ({
@@ -2166,7 +2169,7 @@ export class HazardAgent {
           label: 'Move Fallen Pipe',
           shortLabel: 'Move',
         }),
-        onInteract: (agent, ctx) => {
+        onInteract: () => {
           return {
             handled: true,
             action: 'clear_pipe',
@@ -2283,7 +2286,7 @@ export class HazardAgent {
     }
     if (this.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
       return {
-        range: 2.35,
+        range: 3.05,
         canInteract: (agent, ctx) => {
           if (agent.state !== HAZARD_STATES.ACTIVE || agent.isAftermathCleared) {
             return false

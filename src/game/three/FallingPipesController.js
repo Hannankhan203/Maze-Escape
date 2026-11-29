@@ -561,7 +561,7 @@ export class FallingPipesController {
               toAnchorY * this._tmpCamDir.y +
               toAnchorZ * this._tmpCamDir.z) /
             len
-          if (dot >= 0.82) {
+          if (dot >= 0.94) {
             matchedDot = true
           }
         }

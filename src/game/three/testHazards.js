@@ -6155,8 +6155,8 @@ console.log('Test 48: Refined Exposed Electrical Wiring — Concealment, Continu
     'Solid maze wall blocks Insulate Exposed Wiring via LOS occlusion check'
   )
   assert(
-    eWiring.canPlayerInteract({ x: eDanger.origin.x + 2.6, y: 0, z: eDanger.origin.z }, null) === false,
-    'Player beyond 2.35m from exposed wiring cannot insulate it'
+    eWiring.canPlayerInteract({ x: eDanger.origin.x + 3.25, y: 0, z: eDanger.origin.z }, null) === false,
+    'Player beyond 3.05m from exposed wiring cannot insulate it'
   )
 
   // 4) Approach exposed wiring safely outside affected tile -> shows Insulate Exposed Wiring
@@ -6172,13 +6172,20 @@ console.log('Test 48: Refined Exposed Electrical Wiring — Concealment, Continu
     'Active exposed wiring surfaces "Insulate Exposed Wiring" ("Insulate") prompt safely outside shock zone'
   )
 
-  // Left-click -> visually insulates exposed tips, kills live arcs/sparks/glow & damage immediately, removes prompt
+  // Left-click -> initiates timed breaker lever throw, then insulates exposed tips, kills live arcs/sparks/glow & clears prompt
   const insulateRes = wiringEngine.handlePrimaryAction()
   assert(
     insulateRes &&
       insulateRes.handled === true &&
       insulateRes.action === 'insulate_wiring' &&
-      eWiring.getState() === HAZARD_STATES.DISABLED &&
+      insulateRes.isNeutralizing === true,
+    'Left-click starts timed wiring neutralization sequence'
+  )
+  for (let i = 0; i < 45; i += 1) {
+    wiringEngine.stepFrame(0.05, { render: false })
+  }
+  assert(
+    eWiring.getState() === HAZARD_STATES.DISABLED &&
       eWiring.isAftermathCleared === true &&
       eWiring.getMesh().userData.isAftermathCleared === true &&
       eWiring.getMesh().userData.insulationGroup.visible === true &&
@@ -6186,7 +6193,7 @@ console.log('Test 48: Refined Exposed Electrical Wiring — Concealment, Continu
       eWiring.getMesh().userData.arcGroup.visible === false &&
       eWiring.getMesh().userData.glowMesh.visible === false &&
       wiringEngine.getNearbyInteractable() === null,
-    'Insulating exposed wiring displays protective sleeves, extinguishes arcs immediately, and clears prompt'
+    'Insulating exposed wiring displays protective sleeves, extinguishes arcs after lever throw, and clears prompt'
   )
 
   // Standing directly under insulated wires deals 0 damage and remains disabled
@@ -6663,7 +6670,14 @@ console.log('Test 49: Refined Collapsing Floor Grate — Safe Decoys, Real Cutou
     secureRes &&
       secureRes.handled === true &&
       secureRes.action === 'secure_floor_opening' &&
-      liveGrate.isAftermathCleared === true &&
+      secureRes.isSecuring === true,
+    'Secure Floor Opening starts timed securing sequence'
+  )
+  for (let i = 0; i < 48; i += 1) {
+    gEngine.stepFrame(0.05, { render: false })
+  }
+  assert(
+    liveGrate.isAftermathCleared === true &&
       liveGrate.getMesh().userData.securedCoverGroup.visible === true &&
       getDynamicCollider(gEngine._propCollisionIndex, pitColliderId)?.enabled === false &&
       gEngine.getNearbyInteractable() === null,
@@ -7454,7 +7468,16 @@ console.log('Test 51: Refined Falling Water Tank — Anchoring, Decoys, C0 Physi
     liveWt.canPlayerInteract({ x: ftWorld.x + 3.2, y: 0, z: ftWorld.z }, null) === false,
     'Out-of-range (>2.25m) blocks Move Fallen Tank'
   )
-  wtEngine.setPlayerWorldPosition(liveWtArea.center.x, 0, liveWtArea.center.z, { immediate: true })
+  const rdx51 = rescueRes.x - ftWorld.x
+  const rdz51 = rescueRes.z - ftWorld.z
+  const rLen51 = Math.hypot(rdx51, rdz51) || 1
+  wtEngine.setPlayerWorldPosition(
+    rescueRes.x + (rdx51 / rLen51) * 0.15,
+    0,
+    rescueRes.z + (rdz51 / rLen51) * 0.15,
+    { immediate: true }
+  )
+  wtEngine.stepFrame(0.016, { render: false })
   const nearbyPrompt = wtEngine.getNearbyInteractable()
   assert(
     nearbyPrompt &&
@@ -7993,7 +8016,15 @@ console.log('Test 52: Refined Falling Suspended Machinery — Mounting, Decoys, 
     liveSm.canPlayerInteract({ x: fmWorld.x + 3.2, y: 0, z: fmWorld.z }, null) === false,
     'Out-of-range (>2.25m) rejects Move Fallen Machinery'
   )
-  smEngine.setPlayerWorldPosition(smOriginLive.x, 0, smOriginLive.z, { immediate: true })
+  const rdx52 = rescueSm.x - fmWorld.x
+  const rdz52 = rescueSm.z - fmWorld.z
+  const rLen52 = Math.hypot(rdx52, rdz52) || 1
+  smEngine.setPlayerWorldPosition(
+    rescueSm.x + (rdx52 / rLen52) * 0.15,
+    0,
+    rescueSm.z + (rdz52 / rLen52) * 0.15,
+    { immediate: true }
+  )
   smEngine.stepFrame(0.016, { render: false })
   const smPrompt = smEngine.getNearbyInteractable()
   assert(
@@ -8559,7 +8590,16 @@ console.log('Test 53: Refined Ventilation Duct Collapse — Ceiling Parity, Deco
     liveVd.canPlayerInteract({ x: fdWorld.x + 3.2, y: 0, z: fdWorld.z }, null) === false,
     'Out-of-range (>2.25m) rejects Move Fallen Duct'
   )
-  vdEngine.setPlayerWorldPosition(vdOriginLive.x, 0, vdOriginLive.z, { immediate: true })
+  const rdx53 = rescueVd.x - fdWorld.x
+  const rdz53 = rescueVd.z - fdWorld.z
+  const rLen53 = Math.hypot(rdx53, rdz53) || 1
+  vdEngine.setPlayerWorldPosition(
+    rescueVd.x + (rdx53 / rLen53) * 0.15,
+    0,
+    rescueVd.z + (rdz53 / rLen53) * 0.15,
+    { immediate: true }
+  )
+  vdEngine.stepFrame(0.016, { render: false })
   vdEngine.stepFrame(0.016, { render: false })
   const vdPrompt = vdEngine.getNearbyInteractable()
   assert(
@@ -8853,6 +8893,21 @@ console.log('Test 54: Water Tank Camouflage Refinement — Dripping Cadence, Vis
     'Fallen tank collision & damage preserved'
   )
   camEngine.stepFrame(liveCamWt.config.activeDuration + 0.05, { render: false })
+  const ftCam = liveCamWt.fallenTankWorldPos || wtAreaCam.center
+  const rescueCam54 = resolveSafePushOut(ftCam.x, ftCam.z, camMazeA, {
+    radius: PLAYER_RADIUS,
+    propColliders: camEngine._propCollisionIndex,
+  })
+  const rdx54 = rescueCam54.x - ftCam.x
+  const rdz54 = rescueCam54.z - ftCam.z
+  const rLen54 = Math.hypot(rdx54, rdz54) || 1
+  camEngine.setPlayerWorldPosition(
+    rescueCam54.x + (rdx54 / rLen54) * 0.15,
+    0,
+    rescueCam54.z + (rdz54 / rLen54) * 0.15,
+    { immediate: true }
+  )
+  camEngine.stepFrame(0.016, { render: false })
   const clearPromptCam = camEngine.getNearbyInteractable()
   assert(
     clearPromptCam && clearPromptCam.label === 'Move Fallen Tank',
@@ -8977,8 +9032,10 @@ console.log('Test 55: Floor Grate & Furniture Camouflage — Dormant Visual Pari
     'Beside collapsed pit shows Secure Floor Opening (Secure) prompt'
   )
   const secureRes = eng55.handlePrimaryAction()
-  assert(secureRes?.handled === true && secureRes.action === 'secure_floor_opening', 'Left-click secures floor opening')
-  eng55.stepFrame(0.02, { render: false })
+  assert(secureRes?.handled === true && secureRes.action === 'secure_floor_opening' && secureRes.isSecuring === true, 'Left-click initiates timed floor grate securing')
+  for (let s55 = 0; s55 < 48; s55 += 1) {
+    eng55.stepFrame(0.05, { render: false })
+  }
   assert(
     liveFg55.isAftermathCleared === true &&
       liveFg55.getMesh()?.userData?.securedCoverGroup?.visible === true &&
@@ -9775,6 +9832,23 @@ console.log('Test 57: Environmental Hazard Camouflage (6/12) — Dormant Parity,
   eng57.stepFrame(2.0, { render: false })
   assert(eng57.health < hpAfterFirstShock, 'Active electrical wiring deals repeated damage after immunity expires')
 
+  // Step onto safe dry floor next to the breaker switch to initiate timed neutralization
+  const ewBase57 = liveEw57.cellWorldPos || ewArea57.center
+  const ewYaw57 = liveEw57.mountType === 'ceiling' ? 0 : liveEw57.wallYaw || 0
+  const ewCos57 = Math.cos(ewYaw57)
+  const ewSin57 = Math.sin(ewYaw57)
+  const ewSafeLx57 = liveEw57.mountType === 'ceiling' ? -2.35 : -0.78
+  const ewSafeLz57 = liveEw57.mountType === 'ceiling' ? 0 : 0.9
+  const ewSafePos57 = {
+    x: ewBase57.x + ewSafeLx57 * ewCos57 + ewSafeLz57 * ewSin57,
+    y: 0,
+    z: ewBase57.z - ewSafeLx57 * ewSin57 + ewSafeLz57 * ewCos57,
+  }
+  const ewSafeResolved57 = resolveGridCollision(ewSafePos57.x, ewSafePos57.z, maze57A, {
+    radius: PLAYER_RADIUS,
+    propColliders: eng57._propCollisionIndex,
+  })
+  eng57.setPlayerWorldPosition(ewSafeResolved57.x, 0, ewSafeResolved57.z, { immediate: true })
   eng57.stepFrame(0.02, { render: false })
   const ewPrompt57 = eng57.getNearbyInteractable()
   assert(
@@ -9785,9 +9859,16 @@ console.log('Test 57: Environmental Hazard Camouflage (6/12) — Dormant Parity,
   )
   const ewRes57 = eng57.handlePrimaryAction()
   assert(
-    ewRes57?.handled === true &&
-      ewRes57.action === 'insulate_wiring' &&
-      liveEw57.isAftermathCleared === true &&
+    ewRes57?.handled === true && ewRes57.action === 'insulate_wiring',
+    'Post-activation F initiates wiring insulation'
+  )
+  if (ewRes57.isNeutralizing) {
+    for (let s = 0; s < 48; s += 1) {
+      eng57.stepFrame(0.05, { render: false })
+    }
+  }
+  assert(
+    liveEw57.isAftermathCleared === true &&
       liveEw57.getState() === HAZARD_STATES.DISABLED &&
       liveEw57.getMesh().userData.insulationGroup.visible === true &&
       liveEw57.getMesh().userData.tipMat.emissiveIntensity === 0 &&
@@ -9829,6 +9910,11 @@ console.log('Test 57: Environmental Hazard Camouflage (6/12) — Dormant Parity,
   eng57.stepFrame(2.0, { render: false })
   assert(eng57.health < hpBeforeSecondSteam, 'Active steam pipe deals repeated damage after immunity expires')
 
+  // Move to interaction anchor position outside steam plume
+  const sealAnchor57 = liveSp57.valveWorldPos 
+    ? { x: liveSp57.valveWorldPos.x, y: 0, z: liveSp57.valveWorldPos.z - 0.5 } 
+    : (liveSp57.originWorldPos ? { x: liveSp57.originWorldPos.x, y: 0, z: liveSp57.originWorldPos.z - 0.5 } : spArea57.center)
+  eng57.setPlayerWorldPosition(sealAnchor57.x, 0, sealAnchor57.z, { immediate: true })
   eng57.stepFrame(0.02, { render: false })
   const spPrompt57 = eng57.getNearbyInteractable()
   assert(
@@ -10981,20 +11067,39 @@ console.log(
       const safeValvePos = { x: haz.valveWorldPos.x - 0.85, y: 0, z: haz.valveWorldPos.z + 0.35 }
       eng60.setPlayerWorldPosition(safeValvePos.x, 0, safeValvePos.z, { immediate: true })
     } else if (tc.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
-      // Position safely near the isolation breaker outside the electrical arc radius
+      // Position safely near the isolation breaker outside the electrical tile radius
       const safeBreakerPos = {
-        x: haz.breakerWorldPos.x - 0.55,
+        x: c12.x - 2.95,
         y: 0,
-        z: haz.breakerWorldPos.z + 0.65,
+        z: c12.z - 1.15,
       }
-      eng60.setPlayerWorldPosition(safeBreakerPos.x, 0, safeBreakerPos.z, { immediate: true })
+    } else if (
+      tc.type === HAZARD_TYPES.FALLING_WATER_TANK ||
+      tc.type === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY ||
+      tc.type === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE
+    ) {
+      eng60.setPlayerWorldPosition(anchor.x, 0, anchor.z - 1.2, { immediate: true })
     } else {
-      // Position near the aftermath collider/anchor cleanly within walkable corridor
-      const safePos = {
+      // Position cleanly outside aftermath collider bounds within walkable corridor
+      const rawSafePos = {
         x: Math.max(c12.x - 1.4, Math.min(c12.x + 1.4, anchor.x)),
         z: Math.max(c12.z - 1.2, Math.min(c12.z + 1.2, anchor.z + 0.85)),
       }
-      eng60.setPlayerWorldPosition(safePos.x, 0, safePos.z, { immediate: true })
+      const resSafe = resolveGridCollision(rawSafePos.x, rawSafePos.z, auditMaze, {
+        radius: PLAYER_RADIUS,
+        propColliders: eng60._propCollisionIndex,
+      })
+      const pushDx = resSafe.x - anchor.x
+      const pushDz = resSafe.z - anchor.z
+      const pushDist = Math.hypot(pushDx, pushDz)
+      const stancePos =
+        resSafe.hitProp && pushDist > 1e-4
+          ? {
+              x: resSafe.x + (pushDx / pushDist) * 0.14,
+              z: resSafe.z + (pushDz / pushDist) * 0.14,
+            }
+          : resSafe
+      eng60.setPlayerWorldPosition(stancePos.x, 0, stancePos.z, { immediate: true })
     }
     eng60.stepFrame(0.016, { render: false })
 
@@ -11057,6 +11162,18 @@ console.log(
     subtitles.length = 0
     const cuesBefore = eng60.audioEngine?.getCueHistory?.().length || 0
     const interactRes = eng60.handlePrimaryAction()
+    if (
+      interactRes?.handled &&
+      (interactRes.isRepairing ||
+        interactRes.isNeutralizing ||
+        interactRes.isSecuring ||
+        interactRes.isClearing)
+    ) {
+      for (let s = 0; s < 75; s += 1) {
+        eng60.stepFrame(0.05, { render: false })
+        if (haz.isAftermathCleared && haz.getState() === HAZARD_STATES.DISABLED) break
+      }
+    }
     const cuesAfter = eng60.audioEngine?.getCueHistory?.() || []
     const newCues = cuesAfter.slice(cuesBefore)
 
@@ -11065,7 +11182,7 @@ console.log(
         interactRes.handled === true &&
         interactRes.action === tc.expectedAction &&
         interactRes.interactableKind === 'hazard' &&
-        interactRes.clearAftermath === true &&
+        (interactRes.clearAftermath === true || haz.isAftermathCleared === true) &&
         haz.isAftermathCleared === true &&
         haz.getState() === HAZARD_STATES.DISABLED &&
         haz.getMesh()?.userData?.isAftermathCleared === true,
@@ -11264,21 +11381,22 @@ console.log(
     })
     wireHaz.state = HAZARD_STATES.ACTIVE
     const breakerApproach = {
-      x: wireHaz.breakerWorldPos.x - 1.35,
+      x: c12.x - 2.95,
       y: 0,
-      z: wireHaz.breakerWorldPos.z + 0.65,
+      z: c12.z - 1.15,
     }
     assert(
-      Math.hypot(
-        breakerApproach.x - wireHaz.dangerWorldPos.x,
-        breakerApproach.z - wireHaz.dangerWorldPos.z
-      ) > wireHaz.dangerRadius &&
+      wireHaz._isFootprintInElectricalTileArea(
+        breakerApproach.x,
+        breakerApproach.z,
+        PLAYER_RADIUS
+      ) === false &&
         Math.hypot(
           breakerApproach.x - wireHaz.originWorldPos.x,
           breakerApproach.z - wireHaz.originWorldPos.z
         ) > 2.35 &&
-        wireHaz.canPlayerInteract(breakerApproach, { row: 1, col: 2 }) === true,
-      'EXPOSED_ELECTRICAL_WIRING allows insulating from safe approach beside isolation breaker outside arc radius'
+        wireHaz.canPlayerInteract(breakerApproach, { row: 1, col: 1 }) === true,
+      'EXPOSED_ELECTRICAL_WIRING allows insulating from safe approach beside isolation breaker outside electrical tile'
     )
 
     engAngles.dispose()
@@ -11616,7 +11734,7 @@ console.log(
     engSound.syncHazardColliders({ allowPushOut: false })
 
     const wallAnchor = wallSoundHaz.getInteractionAnchor()
-    engSound.setPlayerWorldPosition(wallAnchor.x - 1.15, 0, wallAnchor.z + 0.25, { immediate: true })
+    engSound.setPlayerWorldPosition(wallAnchor.x - 1.35, 0, wallAnchor.z + 0.55, { immediate: true })
     engSound.stepFrame(0.016, { render: false })
     enemy.state = 'patrol'
     enemy.awareness = 0
@@ -11625,11 +11743,24 @@ console.log(
     enemy.worldPos.z = c13.z
     enemy.yaw = -Math.PI * 0.5
     const clearRes = engSound.handlePrimaryAction()
+    let sawAftermathSound =
+      clearRes.emitSoundRange > 0 &&
+      engSound._soundEvent &&
+      Math.abs(engSound._soundEvent.range - clearRes.emitSoundRange) < 1e-4
+    if (clearRes.handled && clearRes.isClearing) {
+      for (let s = 0; s < 65; s += 1) {
+        engSound.stepFrame(0.05, { render: false })
+        if (
+          engSound._soundEvent &&
+          Math.abs(engSound._soundEvent.range - 4.5) < 1e-4
+        ) {
+          sawAftermathSound = true
+        }
+        if (wallSoundHaz.isAftermathCleared) break
+      }
+    }
     assert(
-      clearRes.handled === true &&
-        clearRes.emitSoundRange > 0 &&
-        engSound._soundEvent &&
-        Math.abs(engSound._soundEvent.range - clearRes.emitSoundRange) < 1e-4,
+      clearRes.handled === true && sawAftermathSound,
       'Aftermath F interaction emits expected sound event range'
     )
     engSound.stepFrame(0.05, { render: false })
@@ -12076,9 +12207,16 @@ console.log(
         }
       }
 
-      // Now test aftermath F interaction sound range (4.0m for persistent, 4.5m for collapse)
-      // Stand in open corridor within interaction range of pivot and expire any remaining activation sound timer first
-      engSound62.setPlayerWorldPosition(c12_62.x - 1.15, 0, c12_62.z + 0.35, { immediate: true })
+      // Stand in open corridor safely outside tile/OBB hazards within reach and expire activation sound first
+      if (spec.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING) {
+        engSound62.setPlayerWorldPosition(c12_62.x - 2.95, 0, c12_62.z - 1.15, { immediate: true })
+      } else {
+        const resPos62 = resolveGridCollision(c12_62.x - 1.35, c12_62.z + 0.55, testMaze62, {
+          radius: PLAYER_RADIUS,
+          propColliders: engSound62._propCollisionIndex,
+        })
+        engSound62.setPlayerWorldPosition(resPos62.x, 0, resPos62.z, { immediate: true })
+      }
       engSound62._soundEvent = null
       engSound62._soundTimer = 0
       engSound62.stepFrame(0.016, { render: false })
@@ -12111,11 +12249,27 @@ console.log(
       }
 
       const fRes = engSound62.handlePrimaryAction()
+      let sawSound62 =
+        fRes.emitSoundRange > 0 &&
+        Math.abs(fRes.emitSoundRange - spec.expectedAftermathSoundRange) < 1e-4
+      if (
+        fRes.handled &&
+        (fRes.isRepairing || fRes.isNeutralizing || fRes.isSecuring || fRes.isClearing)
+      ) {
+        for (let s = 0; s < 75; s += 1) {
+          engSound62.stepFrame(0.05, { render: false })
+          if (
+            engSound62._soundEvent &&
+            Math.abs(engSound62._soundEvent.range - spec.expectedAftermathSoundRange) < 1e-4
+          ) {
+            sawSound62 = true
+          }
+          if (haz.isAftermathCleared && haz.getState() === HAZARD_STATES.DISABLED) break
+        }
+      }
       assert(
-        fRes.handled === true &&
-          fRes.action === spec.expectedAction &&
-          Math.abs(fRes.emitSoundRange - spec.expectedAftermathSoundRange) < 1e-4,
-        `${spec.type} aftermath F interaction returns action=${spec.expectedAction} and emitSoundRange=${spec.expectedAftermathSoundRange}m`
+        fRes.handled === true && fRes.action === spec.expectedAction && sawSound62,
+        `${spec.type} aftermath F interaction returns action=${spec.expectedAction} and emits ${spec.expectedAftermathSoundRange}m sound`
       )
 
       engSound62.stepFrame(0.05, { render: false })

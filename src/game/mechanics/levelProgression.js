@@ -661,7 +661,7 @@ export function selectHazardsForLevel(params = {}) {
       ? Math.max(cfg.maxInstancesPerType, desired)
       : cfg.maxInstancesPerType
     const clamped = hasExplicitOverride
-      ? Math.max(0, desired)
+      ? Math.max(cfg.minInstancesPerType, Math.min(upperBound, desired))
       : Math.max(cfg.minInstancesPerType, Math.min(upperBound, desired))
     typeQuantities[type] = clamped
     plannedTotal += clamped
