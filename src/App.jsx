@@ -1225,12 +1225,38 @@ export default function App({
       position: cell,
       battery: meta?.battery,
       maxBattery: meta?.maxBattery,
+      skipCollectibles: Boolean(meta?.skipCollectibles),
     })
   }, [])
 
-  const handleCollectItem = useCallback((item) => {
+  const handleCollectItem = useCallback((item, meta) => {
     if (levelTransitionRef.current.active || arrivalLockedRef.current) return
-    dispatch({ type: 'COLLECT_ITEM', position: { row: item.row, col: item.col } })
+    if (!item) return
+    if (item.type === 'resonance_keycard' || item.collectibleKind === 'keycard') {
+      dispatch({
+        type: 'COLLECT_KEYCARD',
+        keycardId: item.id,
+        position: { row: item.row, col: item.col },
+      })
+      return
+    }
+    dispatch({
+      type: 'COLLECT_ITEM',
+      itemId: item.id,
+      position: { row: item.row, col: item.col },
+      battery: meta?.battery,
+      maxBattery: meta?.maxBattery,
+    })
+  }, [])
+
+  const handleCollectKeycard = useCallback((keycard) => {
+    if (levelTransitionRef.current.active || arrivalLockedRef.current) return
+    if (!keycard) return
+    dispatch({
+      type: 'COLLECT_KEYCARD',
+      keycardId: keycard.id,
+      position: { row: keycard.row, col: keycard.col },
+    })
   }, [])
 
   const handleActivateAbility = useCallback((abilityType) => {
@@ -1576,6 +1602,7 @@ export default function App({
                 engineConfig={engineConfig}
                 onPlayerCellChange={handlePlayerCellChange}
                 onCollectItem={handleCollectItem}
+                onCollectKeycard={handleCollectKeycard}
                 onActivateAbility={handleActivateAbility}
                 onPlayerDamage={handlePlayerDamage}
                 onGameOver={handleEngineGameOver}

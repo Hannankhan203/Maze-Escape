@@ -1053,9 +1053,12 @@ export function collectItemAtPosition(
     }
   }
 
-  const steppedItem = items.find(
-    (item) => item.row === position.row && item.col === position.col
-  )
+  const steppedItem =
+    position.id !== undefined && position.id !== null
+      ? items.find((item) => item.id === position.id)
+      : items.find(
+          (item) => item.row === position.row && item.col === position.col
+        )
 
   if (!steppedItem) {
     return {
@@ -1373,9 +1376,12 @@ export function collectKeycardAtPosition(keycards, position, eventCounter = 0) {
     }
   }
 
-  const targetKeycard = keycards.find(
-    (keycard) => keycard.row === position.row && keycard.col === position.col
-  )
+  const targetKeycard =
+    position.id !== undefined && position.id !== null
+      ? keycards.find((keycard) => keycard.id === position.id)
+      : keycards.find(
+          (keycard) => keycard.row === position.row && keycard.col === position.col
+        )
 
   if (!targetKeycard) {
     return {
@@ -1487,19 +1493,37 @@ export function syncPlayerCell(state, position, options = {}) {
     )
   )
 
-  // 1. Collectible Item check
-  const itemResult = collectItemAtPosition(
-    state.items,
-    nextInventory,
-    nextPos,
-    nextCounter,
-    {
-      health: resolvedHealth,
-      maxHealth: resolvedMaxHealth,
-      battery: resolvedBattery,
-      maxBattery: resolvedMaxBattery,
-    }
-  )
+  const skipCollectibles = Boolean(options?.skipCollectibles)
+
+  // 1. Collectible Item check (skipped when 3D physical contact owns pickups)
+  const itemResult = skipCollectibles
+    ? {
+        items: state.items,
+        inventory: nextInventory,
+        collectedItem: null,
+        rejectedItem: null,
+        rejectionReason: null,
+        health: resolvedHealth,
+        healthRestored: 0,
+        battery: resolvedBattery,
+        batteryRestored: 0,
+        shardsDelta: 0,
+        scoreDelta: 0,
+        visualEffects: [],
+        eventCounter: nextCounter,
+      }
+    : collectItemAtPosition(
+        state.items,
+        nextInventory,
+        nextPos,
+        nextCounter,
+        {
+          health: resolvedHealth,
+          maxHealth: resolvedMaxHealth,
+          battery: resolvedBattery,
+          maxBattery: resolvedMaxBattery,
+        }
+      )
   if (itemResult.visualEffects.length > 0) {
     newVisualEffects.push(...itemResult.visualEffects)
   }
@@ -1536,18 +1560,19 @@ export function syncPlayerCell(state, position, options = {}) {
 
   // 2. Resonance Keycard objective check & gate unlock resolution
   const objectivesActive = state.objectivesEnabled !== false
-  const keycardResult = objectivesActive
-    ? collectKeycardAtPosition(
-        state.keycards,
-        nextPos,
-        itemResult.eventCounter
-      )
-    : {
-        keycards: state.keycards || [],
-        collectedKeycard: null,
-        visualEffects: [],
-        eventCounter: itemResult.eventCounter,
-      }
+  const keycardResult =
+    objectivesActive && !skipCollectibles
+      ? collectKeycardAtPosition(
+          state.keycards,
+          nextPos,
+          itemResult.eventCounter
+        )
+      : {
+          keycards: state.keycards || [],
+          collectedKeycard: null,
+          visualEffects: [],
+          eventCounter: itemResult.eventCounter,
+        }
 
   if (keycardResult.visualEffects.length > 0) {
     newVisualEffects.push(...keycardResult.visualEffects)
@@ -1937,35 +1962,96 @@ export function gameReducer(state, action) {
         direction: action.direction ?? state.lastDirection,
         battery: action.battery,
         maxBattery: action.maxBattery,
+        skipCollectibles: Boolean(action.skipCollectibles),
       })
     }
 
     case 'COLLECT_ITEM': {
       if (state.hasWon || state.isGameOver) return state
       const targetPosition = normalizePositionInput(action)
-      const targetItem = state.items.find(
-        (item) =>
-          (action.itemId && item.id === action.itemId) ||
-          (targetPosition &&
-            item.row === targetPosition.row &&
-            item.col === targetPosition.col)
-      )
+      const hasExplicitId =
+        action.itemId !== undefined && action.itemId !== null && action.itemId !== ''
+      const targetItem = hasExplicitId
+        ? state.items.find((item) => item.id === action.itemId)
+        : targetPosition
+          ? state.items.find(
+              (item) =>
+                item.row === targetPosition.row &&
+                item.col === targetPosition.col
+            )
+          : null
       if (!targetItem) return state
+
+      const resolvedMaxHealth = Math.max(1, Number(state.maxHealth) || 100)
+      const resolvedHealth = Math.max(
+        0,
+        Math.min(
+          resolvedMaxHealth,
+          Number.isFinite(state.health) ? state.health : resolvedMaxHealth
+        )
+      )
+      const resolvedMaxBattery = Math.max(
+        1,
+        Number.isFinite(Number(action?.maxBattery)) && Number(action.maxBattery) > 0
+          ? Number(action.maxBattery)
+          : Number(state.maxBattery) || 100
+      )
+      const resolvedBattery = Math.max(
+        0,
+        Math.min(
+          resolvedMaxBattery,
+          Number.isFinite(Number(action?.battery))
+            ? Number(action.battery)
+            : Number.isFinite(state.battery)
+              ? state.battery
+              : resolvedMaxBattery
+        )
+      )
 
       const nextCounter = state.eventCounter + 1
       const itemResult = collectItemAtPosition(
         state.items,
         state.inventory,
-        { row: targetItem.row, col: targetItem.col },
+        { id: targetItem.id, row: targetItem.row, col: targetItem.col },
         nextCounter,
         {
-          health: state.health,
-          maxHealth: state.maxHealth,
-          battery: state.battery,
-          maxBattery: state.maxBattery,
+          health: resolvedHealth,
+          maxHealth: resolvedMaxHealth,
+          battery: resolvedBattery,
+          maxBattery: resolvedMaxBattery,
         }
       )
-      if (!itemResult.collectedItem) return state
+
+      if (!itemResult.collectedItem) {
+        if (!itemResult.rejectedItem) return state
+        const rejectedEventId = itemResult.eventCounter + 1
+        let rejectedMessage = null
+        if (itemResult.rejectionReason === 'health_full') {
+          rejectedMessage = 'Health Full — Health Capsule Left'
+        } else if (itemResult.rejectionReason === 'battery_full') {
+          rejectedMessage = 'Battery Full — Energy Cell Left'
+        }
+        return {
+          ...state,
+          battery: resolvedBattery,
+          maxBattery: resolvedMaxBattery,
+          eventCounter: rejectedEventId,
+          lastEvent: {
+            id: rejectedEventId,
+            type: 'item_pickup_rejected',
+            item: itemResult.rejectedItem,
+            rejected: true,
+            reason: itemResult.rejectionReason || null,
+            healthRestored: 0,
+            health: resolvedHealth,
+            maxHealth: resolvedMaxHealth,
+            batteryRestored: 0,
+            battery: resolvedBattery,
+            maxBattery: resolvedMaxBattery,
+            message: rejectedMessage,
+          },
+        }
+      }
 
       const collectedItem = itemResult.collectedItem
       const nextShardsCollected =
@@ -2023,7 +2109,7 @@ export function gameReducer(state, action) {
       if (collectedItem.type === COLLECTIBLE_TYPES.HEALTH_CAPSULE) {
         eventMessage = `Health Capsule +${itemResult.healthRestored} HP`
       } else if (collectedItem.type === COLLECTIBLE_TYPES.ENERGY_CELL) {
-        const pctGain = Math.round((itemResult.batteryRestored / (state.maxBattery || 100)) * 100)
+        const pctGain = Math.round((itemResult.batteryRestored / resolvedMaxBattery) * 100)
         eventMessage = `Energy Cell +${pctGain}% Battery`
       } else if (collectedItem.type === COLLECTIBLE_TYPES.SOUL_SHARDS) {
         eventMessage = `Soul Shard +${itemResult.scoreDelta} Score (${nextShardsCollected}/${Math.max(1, totalShards)})`
@@ -2049,6 +2135,7 @@ export function gameReducer(state, action) {
         ...state,
         health: itemResult.health,
         battery: itemResult.battery,
+        maxBattery: resolvedMaxBattery,
         items: itemResult.items,
         itemsCollected: state.itemsCollected + 1,
         shardsCollected: nextShardsCollected,
@@ -2069,17 +2156,94 @@ export function gameReducer(state, action) {
           reason: null,
           healthRestored: itemResult.healthRestored || 0,
           health: itemResult.health,
-          maxHealth: state.maxHealth,
+          maxHealth: resolvedMaxHealth,
           batteryRestored: itemResult.batteryRestored || 0,
           battery: itemResult.battery,
-          maxBattery: state.maxBattery,
+          maxBattery: resolvedMaxBattery,
           shardsCollected: nextShardsCollected,
           totalShards,
           shardBonus: nextShardBonus,
           nonShardCollectiblesCollected: nextNonShardCollectibles,
           collectibleBonus: nextCollectibleBonus,
           scoreDelta: itemResult.scoreDelta || 0,
+          echoPulse: null,
           message: eventMessage,
+        },
+      }
+    }
+
+    case 'COLLECT_KEYCARD': {
+      if (state.hasWon || state.isGameOver || state.objectivesEnabled === false) {
+        return state
+      }
+      const targetPosition = normalizePositionInput(action)
+      const hasExplicitId =
+        action.keycardId !== undefined &&
+        action.keycardId !== null &&
+        action.keycardId !== ''
+      const targetKeycard = hasExplicitId
+        ? state.keycards.find((kc) => kc.id === action.keycardId)
+        : targetPosition
+          ? state.keycards.find(
+              (kc) =>
+                kc.row === targetPosition.row &&
+                kc.col === targetPosition.col
+            )
+          : null
+      if (!targetKeycard) return state
+
+      const keycardResult = collectKeycardAtPosition(
+        state.keycards,
+        {
+          id: targetKeycard.id,
+          row: targetKeycard.row,
+          col: targetKeycard.col,
+        },
+        state.eventCounter + 1
+      )
+      if (!keycardResult.collectedKeycard) return state
+
+      const newVisualEffects = [...keycardResult.visualEffects]
+      const totalKeys = Math.max(0, Number(state.totalKeys) || 0)
+      const nextKeysCollected = (state.keysCollected || 0) + 1
+      const wasExitLocked = Boolean(state.isExitLocked)
+      const nextIsExitLocked =
+        totalKeys > 0
+          ? nextKeysCollected < totalKeys && keycardResult.keycards.length > 0
+          : false
+      const gateJustUnlocked = wasExitLocked && !nextIsExitLocked
+
+      let runningCounter = keycardResult.eventCounter
+      if (gateJustUnlocked && state.maze?.exit) {
+        runningCounter += 1
+        newVisualEffects.push({
+          id: `fx-gate-unlock-${runningCounter}`,
+          kind: 'gate_unlock',
+          row: state.maze.exit.row,
+          col: state.maze.exit.col,
+        })
+      }
+
+      const eventId = runningCounter + 1
+      return {
+        ...state,
+        keycards: keycardResult.keycards,
+        keysCollected: nextKeysCollected,
+        isExitLocked: nextIsExitLocked,
+        effects: appendEffects(state.effects, newVisualEffects),
+        eventCounter: eventId,
+        lastEvent: {
+          id: eventId,
+          type: gateJustUnlocked ? 'gate_unlocked' : 'keycard_collected',
+          item: null,
+          rejected: false,
+          reason: null,
+          keycard: keycardResult.collectedKeycard,
+          keysCollected: nextKeysCollected,
+          totalKeys,
+          gateUnlocked: gateJustUnlocked,
+          isExitLocked: nextIsExitLocked,
+          message: gateJustUnlocked ? 'Resonance Exit Gate Unlocked!' : null,
         },
       }
     }

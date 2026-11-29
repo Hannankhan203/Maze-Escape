@@ -9,6 +9,11 @@ import {
   resetCollectionBurst,
   updateCollectionBurst,
 } from './buildCollectibles.js'
+import {
+  getCollectibleColliderSpec,
+  getCollectibleWorldCollider,
+  testSweptPlayerCollectibleOverlap,
+} from './collectiblePickup.js'
 
 const MAX_ACTIVE_BURSTS = 24
 
@@ -61,6 +66,7 @@ export class CollectibleManager {
     this.burstReusedCount = 0
     this.echoPulseCreatedCount = 0
     this.echoPulseReusedCount = 0
+    this._scratchPrevItemPos = { x: 0, y: 0, z: 0 }
   }
 
   setMaze(maze) {
@@ -207,18 +213,25 @@ export class CollectibleManager {
       if (!worldPos) continue
 
       const mesh = buildCollectibleItemMesh({ ...item, id })
+      const elevation = Number.isFinite(item.elevation) ? item.elevation : 0
+      if (elevation !== 0) {
+        mesh.userData.baseY = (mesh.userData.baseY || 0.9) + elevation
+        mesh.position.y = mesh.userData.baseY
+      }
       mesh.position.x = worldPos.x
       mesh.position.z = worldPos.z
       this.rootGroup.add(mesh)
 
       this.items.set(id, {
         id,
+        collectibleKind: 'item',
         type: item.type,
         category: item.category || item.type,
         label: item.label || item.type,
         row: item.row,
         col: item.col,
-        worldPos: { x: worldPos.x, y: mesh.userData.baseY, z: worldPos.z },
+        worldPos: { x: worldPos.x, y: mesh.position.y, z: worldPos.z },
+        collider: getCollectibleColliderSpec(item.type),
         isManual: Boolean(item.isManual || item.placementOrigin === 'manual'),
         placementOrigin: item.placementOrigin || (item.isManual ? 'manual' : 'automatic'),
         manualId: item.manualId || null,
@@ -373,17 +386,24 @@ export class CollectibleManager {
       if (!worldPos) continue
 
       const mesh = buildKeycardMesh({ ...keycard, id })
+      const elevation = Number.isFinite(keycard.elevation) ? keycard.elevation : 0
+      if (elevation !== 0) {
+        mesh.userData.baseY = (mesh.userData.baseY || 1.02) + elevation
+        mesh.position.y = mesh.userData.baseY
+      }
       mesh.position.x = worldPos.x
       mesh.position.z = worldPos.z
       this.rootGroup.add(mesh)
 
       this.keycards.set(id, {
         id,
+        collectibleKind: 'keycard',
         type: 'resonance_keycard',
         label: keycard.label || 'Resonance Keycard',
         row: keycard.row,
         col: keycard.col,
-        worldPos: { x: worldPos.x, y: mesh.userData.baseY, z: worldPos.z },
+        worldPos: { x: worldPos.x, y: mesh.position.y, z: worldPos.z },
+        collider: getCollectibleColliderSpec('resonance_keycard'),
         isManual: Boolean(keycard.isManual || keycard.placementOrigin === 'manual'),
         placementOrigin: keycard.placementOrigin || (keycard.isManual ? 'manual' : 'automatic'),
         manualId: keycard.manualId || null,
@@ -391,6 +411,52 @@ export class CollectibleManager {
         mesh,
       })
     }
+  }
+
+  /**
+   * Returns the live world-space compact 3D pickup collider for an item or keycard entry.
+   */
+  getEntryPickupCollider(entry) {
+    return getCollectibleWorldCollider(entry)
+  }
+
+  /**
+   * Evaluates swept 3D physical capsule-vs-collider overlap against all active
+   * collectible items and keycards without mutating animation state.
+   */
+  findPhysicalPickups(prevPlayerPos, currPlayerPos, options = {}) {
+    if (this.isDisposed || !currPlayerPos) {
+      return { items: [], keycards: [] }
+    }
+    const overlapOptions = {
+      playerRadius: options.playerRadius,
+      playerHeight: options.playerHeight,
+    }
+    const items = []
+    for (const entry of this.items.values()) {
+      const contact = testSweptPlayerCollectibleOverlap(
+        prevPlayerPos,
+        currPlayerPos,
+        entry,
+        overlapOptions
+      )
+      if (contact.overlapping) {
+        items.push({ entry, contact })
+      }
+    }
+    const keycards = []
+    for (const entry of this.keycards.values()) {
+      const contact = testSweptPlayerCollectibleOverlap(
+        prevPlayerPos,
+        currPlayerPos,
+        entry,
+        overlapOptions
+      )
+      if (contact.overlapping) {
+        keycards.push({ entry, contact })
+      }
+    }
+    return { items, keycards }
   }
 
   syncState({
@@ -568,35 +634,59 @@ export class CollectibleManager {
     return pulse
   }
 
-  update(delta = 0.016, playerWorldPos = null, activeEffects = null, onCollectItem = null) {
+  update(
+    delta = 0.016,
+    playerWorldPos = null,
+    activeEffects = null,
+    onCollectItem = null,
+    options = null
+  ) {
     if (this.isDisposed || !Number.isFinite(delta) || delta <= 0) return
 
     this._elapsedSec += delta
 
     const compassActive = (activeEffects?.spectralCompassRemainingMs || 0) > 0
+    const evaluatePickups = options?.evaluatePickups !== false
+    const onCollectKeycard =
+      typeof options?.onCollectKeycard === 'function'
+        ? options.onCollectKeycard
+        : null
+    const playerRadius = options?.playerRadius
+    const playerHeight = options?.playerHeight
 
     const hasPlayerPos = Boolean(
       playerWorldPos &&
         Number.isFinite(playerWorldPos.x) &&
         Number.isFinite(playerWorldPos.z)
     )
+    const sweepStartPos =
+      options?.prevPlayerWorldPos &&
+      Number.isFinite(options.prevPlayerWorldPos.x) &&
+      Number.isFinite(options.prevPlayerWorldPos.z)
+        ? options.prevPlayerWorldPos
+        : playerWorldPos
     const px = hasPlayerPos ? playerWorldPos.x : 0
     const pz = hasPlayerPos ? playerWorldPos.z : 0
     const maxAnimDistSq = 36 * 36
+    const prevItemPos = this._scratchPrevItemPos
 
-    // Animate items
+    // Animate items & evaluate swept 3D physical capsule-vs-collider pickups
     for (const entry of this.items.values()) {
       const { mesh } = entry
       const data = mesh.userData
+      prevItemPos.x = mesh.position.x
+      prevItemPos.y = mesh.position.y
+      prevItemPos.z = mesh.position.z
+
       const dx = hasPlayerPos ? px - mesh.position.x : 0
       const dz = hasPlayerPos ? pz - mesh.position.z : 0
       const distSq = hasPlayerPos ? dx * dx + dz * dz : 0
 
+      // Spectral Compass magnetizes nearby Soul Shards smoothly toward the player,
+      // but collection STILL strictly requires genuine 3D physical capsule contact below.
       if (compassActive && hasPlayerPos && data.type === 'soul_shards' && distSq <= 36.0) {
         const dist = Math.sqrt(distSq)
-        if (dist < 0.85) {
-          onCollectItem?.(entry)
-        } else if (dist > 0.01) {
+        if (dist > 0.01) {
           const step = Math.min(dist, 6.5 * delta)
           mesh.position.x += (dx / dist) * step
           mesh.position.z += (dz / dist) * step
@@ -605,46 +695,94 @@ export class CollectibleManager {
         }
       }
 
-      if (hasPlayerPos && distSq > maxAnimDistSq) continue
+      const shouldAnimate = !hasPlayerPos || distSq <= maxAnimDistSq
+      if (shouldAnimate) {
+        const t = this._elapsedSec + (data.phaseOffset || 0)
+        mesh.rotation.y += (data.spinSpeed || 1.8) * delta
+        mesh.position.y =
+          (data.baseY || 0.9) + Math.sin(t * (data.bobFreq || 2.2)) * (data.bobAmp || 0.12)
+        entry.worldPos.y = mesh.position.y
 
-      const t = this._elapsedSec + (data.phaseOffset || 0)
-      mesh.rotation.y += (data.spinSpeed || 1.8) * delta
-      mesh.position.y =
-        (data.baseY || 0.9) + Math.sin(t * (data.bobFreq || 2.2)) * (data.bobAmp || 0.12)
-
-      if (Array.isArray(data.orbitRings)) {
-        for (let i = 0; i < data.orbitRings.length; i += 1) {
-          const ring = data.orbitRings[i]
-          ring.rotation.z += delta * (i % 2 === 0 ? 1.8 : -1.4)
+        if (Array.isArray(data.orbitRings)) {
+          for (let i = 0; i < data.orbitRings.length; i += 1) {
+            const ring = data.orbitRings[i]
+            ring.rotation.z += delta * (i % 2 === 0 ? 1.8 : -1.4)
+          }
+        }
+        if (data.coreMat) {
+          data.coreMat.emissiveIntensity = 0.72 + 0.35 * Math.sin(t * 3.4)
         }
       }
-      if (data.coreMat) {
-        data.coreMat.emissiveIntensity = 0.72 + 0.35 * Math.sin(t * 3.4)
+
+      if (evaluatePickups && hasPlayerPos && typeof onCollectItem === 'function') {
+        const contact = testSweptPlayerCollectibleOverlap(
+          sweepStartPos,
+          playerWorldPos,
+          entry,
+          {
+            playerRadius,
+            playerHeight,
+            prevItemPos,
+          }
+        )
+        if (contact.overlapping) {
+          onCollectItem(entry, contact)
+        }
       }
     }
 
-    // Animate Resonance Keycards
+    // Animate Resonance Keycards & evaluate swept 3D physical capsule-vs-collider pickups
     for (const entry of this.keycards.values()) {
       const { mesh } = entry
-      if (hasPlayerPos) {
-        const dx = px - mesh.position.x
-        const dz = pz - mesh.position.z
-        if (dx * dx + dz * dz > maxAnimDistSq) continue
-      }
       const data = mesh.userData
-      const t = this._elapsedSec + (data.phaseOffset || 0)
-      mesh.rotation.y += (data.spinSpeed || 1.5) * delta
-      mesh.position.y =
-        (data.baseY || 1.02) + Math.sin(t * (data.bobFreq || 2.2)) * (data.bobAmp || 0.15)
+      prevItemPos.x = mesh.position.x
+      prevItemPos.y = mesh.position.y
+      prevItemPos.z = mesh.position.z
 
-      if (Array.isArray(data.orbitRings)) {
-        for (let i = 0; i < data.orbitRings.length; i += 1) {
-          const ring = data.orbitRings[i]
-          ring.rotation.z += delta * 2.0
+      const dx = hasPlayerPos ? px - mesh.position.x : 0
+      const dz = hasPlayerPos ? pz - mesh.position.z : 0
+      const distSq = hasPlayerPos ? dx * dx + dz * dz : 0
+
+      if (!hasPlayerPos || distSq <= maxAnimDistSq) {
+        const t = this._elapsedSec + (data.phaseOffset || 0)
+        mesh.rotation.y += (data.spinSpeed || 1.5) * delta
+        mesh.position.y =
+          (data.baseY || 1.02) + Math.sin(t * (data.bobFreq || 2.2)) * (data.bobAmp || 0.15)
+        entry.worldPos.y = mesh.position.y
+
+        if (Array.isArray(data.orbitRings)) {
+          for (let i = 0; i < data.orbitRings.length; i += 1) {
+            const ring = data.orbitRings[i]
+            ring.rotation.z += delta * 2.0
+          }
+        }
+        if (data.coreMat) {
+          data.coreMat.emissiveIntensity = 0.8 + 0.35 * Math.sin(t * 3.5)
         }
       }
-      if (data.coreMat) {
-        data.coreMat.emissiveIntensity = 0.8 + 0.35 * Math.sin(t * 3.5)
+
+      if (
+        evaluatePickups &&
+        hasPlayerPos &&
+        (onCollectKeycard || typeof onCollectItem === 'function')
+      ) {
+        const contact = testSweptPlayerCollectibleOverlap(
+          sweepStartPos,
+          playerWorldPos,
+          entry,
+          {
+            playerRadius,
+            playerHeight,
+            prevItemPos,
+          }
+        )
+        if (contact.overlapping) {
+          if (onCollectKeycard) {
+            onCollectKeycard(entry, contact)
+          } else {
+            onCollectItem(entry, contact)
+          }
+        }
       }
     }
 

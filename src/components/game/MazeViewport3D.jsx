@@ -73,6 +73,7 @@ function MazeViewport3D({
   engineConfig = null,
   onPlayerCellChange = null,
   onCollectItem = null,
+  onCollectKeycard = null,
   onActivateAbility = null,
   onInteract = null,
   onPlayerDamage = null,
@@ -490,6 +491,7 @@ function MazeViewport3D({
     engineConfig,
     onPlayerCellChange,
     onCollectItem,
+    onCollectKeycard,
     onInteract,
     onPlayerDamage,
     onGameOver,
@@ -628,6 +630,7 @@ function MazeViewport3D({
       engineConfig,
       onPlayerCellChange,
       onCollectItem,
+      onCollectKeycard,
       onInteract,
       onPlayerDamage,
       onGameOver,
@@ -667,6 +670,7 @@ function MazeViewport3D({
     engineConfig,
     onPlayerCellChange,
     onCollectItem,
+    onCollectKeycard,
     onInteract,
     onPlayerDamage,
     onGameOver,
@@ -771,8 +775,23 @@ function MazeViewport3D({
               }
               latestPropsRef.current.onPlayerDamage?.(event)
             },
-            onCollectItem: (entry) => {
-              latestPropsRef.current.onCollectItem?.(entry)
+            onCollectItem: (entry, meta) => {
+              latestPropsRef.current.onCollectItem?.(entry, {
+                ...(meta || {}),
+                battery: Number.isFinite(meta?.battery)
+                  ? meta.battery
+                  : engineRef.current?.battery,
+                maxBattery: Number.isFinite(meta?.maxBattery)
+                  ? meta.maxBattery
+                  : engineRef.current?.maxBattery,
+              })
+            },
+            onCollectKeycard: (entry) => {
+              if (typeof latestPropsRef.current.onCollectKeycard === 'function') {
+                latestPropsRef.current.onCollectKeycard(entry)
+              } else {
+                latestPropsRef.current.onCollectItem?.(entry)
+              }
             },
             onGameOver: (event) => {
               latestPropsRef.current.onGameOver?.(event)

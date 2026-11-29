@@ -64,6 +64,10 @@ import {
   positionPlayerAtWorld,
   syncPlayerQuality,
 } from './buildPlayer.js'
+import {
+  PLAYER_CAPSULE_HEIGHT,
+  getPlayerCollisionCapsule,
+} from './collectiblePickup.js'
 import { pruneUnusedPlayerTexturePools } from './playerTextures.js'
 import { CAMERA_MODES, CameraRig } from './CameraRig.js'
 import { CollectibleManager } from './CollectibleManager.js'
@@ -606,7 +610,15 @@ export class MazeSceneEngine {
       typeof this.config.onCollectItem === 'function'
         ? this.config.onCollectItem
         : null
+    this._onCollectKeycard =
+      typeof this.config.onCollectKeycard === 'function'
+        ? this.config.onCollectKeycard
+        : null
     this._collectedAttractedIds = new Set()
+    this._activeRejectedContactIds = new Set()
+    this._frameRejectedContactIds = new Set()
+    this._pickupPrevWorldPos = { x: 0, y: 0, z: 0 }
+    this._hasPickupPrevWorldPos = false
     this._onGameOver =
       typeof this.config.onGameOver === 'function' ? this.config.onGameOver : null
 
@@ -1728,6 +1740,103 @@ export class MazeSceneEngine {
     this.collectibleManager?.clear({ disposeBursts: true })
   }
 
+  getPlayerCollisionCapsule() {
+    return getPlayerCollisionCapsule(this._playerWorldPos, {
+      playerRadius: this.movementConfig?.radius ?? PLAYER_RADIUS,
+      playerHeight: PLAYER_CAPSULE_HEIGHT,
+    })
+  }
+
+  _syncPickupPrevWorldPos(pos = this._playerWorldPos) {
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return
+    this._pickupPrevWorldPos.x = pos.x
+    this._pickupPrevWorldPos.y = Number.isFinite(pos.y) ? pos.y : 0
+    this._pickupPrevWorldPos.z = pos.z
+    this._hasPickupPrevWorldPos = true
+  }
+
+  _handlePhysicalCollectibleContact(entry, kind = 'item') {
+    if (!entry?.id || this.isGameOver || this.hasWon) return
+    if (this._collectedAttractedIds.has(entry.id)) return
+
+    if (kind === 'item') {
+      const isHealthFull =
+        entry.type === 'health_capsule' && this.health >= this.maxHealth
+      const isBatteryFull =
+        entry.type === 'energy_cell' && this.battery >= this.maxBattery
+      if (isHealthFull || isBatteryFull) {
+        this._frameRejectedContactIds.add(entry.id)
+        if (!this._activeRejectedContactIds.has(entry.id)) {
+          this._onCollectItem?.(entry, {
+            battery: this.battery,
+            maxBattery: this.maxBattery,
+          })
+        }
+        return
+      }
+    }
+
+    this._collectedAttractedIds.add(entry.id)
+    if (kind === 'keycard') {
+      if (this._onCollectKeycard) {
+        this._onCollectKeycard(entry)
+      } else {
+        this._onCollectItem?.(entry)
+      }
+      return
+    }
+    this._onCollectItem?.(entry, {
+      battery: this.battery,
+      maxBattery: this.maxBattery,
+    })
+  }
+
+  _finalizePhysicalPickupRejectionTracking() {
+    this._activeRejectedContactIds.clear()
+    for (const id of this._frameRejectedContactIds) {
+      this._activeRejectedContactIds.add(id)
+    }
+    this._frameRejectedContactIds.clear()
+  }
+
+  _evaluatePhysicalCollectiblePickups() {
+    if (
+      this.isDisposed ||
+      !this.collectibleManager ||
+      this.isGameOver ||
+      this.hasWon ||
+      this.isSpawnSequenceActive() ||
+      this.isExtractionSequenceActive() ||
+      this.isLevelTransitionActive() ||
+      this._arrivalActive
+    ) {
+      this._syncPickupPrevWorldPos()
+      return
+    }
+
+    const prevPos = this._hasPickupPrevWorldPos
+      ? this._pickupPrevWorldPos
+      : this._playerWorldPos
+    const contacts = this.collectibleManager.findPhysicalPickups(
+      prevPos,
+      this._playerWorldPos,
+      {
+        playerRadius: this.movementConfig?.radius ?? PLAYER_RADIUS,
+        playerHeight: PLAYER_CAPSULE_HEIGHT,
+      }
+    )
+
+    this._frameRejectedContactIds.clear()
+    for (let i = 0; i < contacts.items.length; i += 1) {
+      this._handlePhysicalCollectibleContact(contacts.items[i].entry, 'item')
+    }
+    for (let i = 0; i < contacts.keycards.length; i += 1) {
+      this._handlePhysicalCollectibleContact(contacts.keycards[i].entry, 'keycard')
+    }
+    this._finalizePhysicalPickupRejectionTracking()
+    this._syncPickupPrevWorldPos()
+  }
+
   syncCollectibles({
     items,
     keycards,
@@ -1736,10 +1845,12 @@ export class MazeSceneEngine {
     isReset = false,
   } = {}) {
     if (this.isDisposed || !this.collectibleManager) return
+    if (isReset) {
+      this._collectedAttractedIds.clear()
+      this._activeRejectedContactIds.clear()
+      this._frameRejectedContactIds.clear()
+    }
     if (items !== undefined) {
-      if (isReset) {
-        this._collectedAttractedIds.clear()
-      }
       this.collectibleManager.syncItems(items, this._currentMaze, {
         spawnBursts,
         isReset,
@@ -1750,6 +1861,21 @@ export class MazeSceneEngine {
         spawnBursts,
         isReset,
       })
+    }
+    if (!isReset && (items !== undefined || keycards !== undefined)) {
+      for (const id of Array.from(this._collectedAttractedIds)) {
+        if (
+          !this.collectibleManager.items.has(id) &&
+          !this.collectibleManager.keycards.has(id)
+        ) {
+          this._collectedAttractedIds.delete(id)
+        }
+      }
+      for (const id of Array.from(this._activeRejectedContactIds)) {
+        if (!this.collectibleManager.items.has(id)) {
+          this._activeRejectedContactIds.delete(id)
+        }
+      }
     }
     if (echoPath !== undefined) {
       this.collectibleManager.syncEchoPath(echoPath, this._currentMaze)
@@ -3731,6 +3857,8 @@ export class MazeSceneEngine {
     this._activeEffects = null
     this._handledEchoPulseIds.clear()
     this._collectedAttractedIds.clear()
+    this._activeRejectedContactIds.clear()
+    this._frameRejectedContactIds.clear()
     this._syncSpiritLanternLighting()
     this._soundEvent = null
     this._soundTimer = 0
@@ -4557,6 +4685,9 @@ export class MazeSceneEngine {
     this._playerWorldPos.x = nextX
     this._playerWorldPos.y = nextY
     this._playerWorldPos.z = nextZ
+    if (!options?.preservePickupSweep) {
+      this._syncPickupPrevWorldPos()
+    }
     this._playerFrameVelocity.x = 0
     this._playerFrameVelocity.z = 0
 
@@ -5211,6 +5342,7 @@ export class MazeSceneEngine {
       this._playerWorldPos.x = nextX
       this._playerWorldPos.y = nextY
       this._playerWorldPos.z = nextZ
+      this._syncPickupPrevWorldPos()
 
       if (this._playerGroup) {
         this._playerGroup.position.set(nextX, nextY, nextZ)
@@ -5336,6 +5468,7 @@ export class MazeSceneEngine {
             passedWall,
             battery: this.battery,
             maxBattery: this.maxBattery,
+            skipCollectibles: true,
           },
           onCellChange,
         }
@@ -5350,6 +5483,7 @@ export class MazeSceneEngine {
               passedWall,
               battery: this.battery,
               maxBattery: this.maxBattery,
+              skipCollectibles: true,
             }
           )
         }
@@ -5362,9 +5496,14 @@ export class MazeSceneEngine {
             passedWall,
             battery: this.battery,
             maxBattery: this.maxBattery,
+            skipCollectibles: true,
           }
         )
       }
+    }
+
+    if (!this._steppingInFrame) {
+      this._evaluatePhysicalCollectiblePickups()
     }
 
     return {
@@ -5674,6 +5813,8 @@ export class MazeSceneEngine {
 
     if (this.collectibleManager) {
       this._collectedAttractedIds.clear()
+      this._activeRejectedContactIds.clear()
+      this._frameRejectedContactIds.clear()
       this.collectibleManager.setMaze(maze)
       if (maze.collectibles || maze.keycards) {
         this.collectibleManager.syncState({
@@ -5756,6 +5897,7 @@ export class MazeSceneEngine {
     this._playerWorldPos.x = resolvedSpawn.x
     this._playerWorldPos.y = spawnY
     this._playerWorldPos.z = resolvedSpawn.z
+    this._syncPickupPrevWorldPos()
     this._lastGridCell = maze.start
       ? { row: maze.start.row, col: maze.start.col }
       : worldToGrid(resolvedSpawn.x, resolvedSpawn.z, maze)
@@ -6603,18 +6745,42 @@ export class MazeSceneEngine {
         : null
 
     if (this.collectibleManager) {
+      const allowPhysicalPickups =
+        !sequenceProtected && !this.isGameOver && !this.hasWon
+      const prevPickupPos = this._hasPickupPrevWorldPos
+        ? this._pickupPrevWorldPos
+        : this._playerWorldPos
+      this._frameRejectedContactIds.clear()
       this.collectibleManager.update(
         safeDelta,
         sequenceProtected ? null : this._playerWorldPos,
         sequenceProtected ? null : effectiveActiveEffects,
-        sequenceProtected
-          ? null
-          : (entry) => {
-              if (!entry?.id || this._collectedAttractedIds.has(entry.id)) return
-              this._collectedAttractedIds.add(entry.id)
-              this._onCollectItem?.(entry)
+        allowPhysicalPickups
+          ? (entry) => {
+              this._handlePhysicalCollectibleContact(entry, 'item')
             }
+          : null,
+        {
+          prevPlayerWorldPos: sequenceProtected ? null : prevPickupPos,
+          playerRadius: this.movementConfig?.radius ?? PLAYER_RADIUS,
+          playerHeight: PLAYER_CAPSULE_HEIGHT,
+          evaluatePickups: allowPhysicalPickups,
+          onCollectKeycard: allowPhysicalPickups
+            ? (entry) => {
+                this._handlePhysicalCollectibleContact(entry, 'keycard')
+              }
+            : null,
+        }
       )
+      if (allowPhysicalPickups) {
+        this._finalizePhysicalPickupRejectionTracking()
+      } else {
+        this._activeRejectedContactIds.clear()
+        this._frameRejectedContactIds.clear()
+      }
+      this._syncPickupPrevWorldPos()
+    } else {
+      this._syncPickupPrevWorldPos()
     }
 
     if (!spawnActive && this._startElevatorGroup?.userData?.dustTimer > 0) {
@@ -7014,7 +7180,10 @@ export class MazeSceneEngine {
     this._onHorrorEvent = null
     this._onPlayerDamage = null
     this._onCollectItem = null
+    this._onCollectKeycard = null
     this._collectedAttractedIds.clear()
+    this._activeRejectedContactIds.clear()
+    this._frameRejectedContactIds.clear()
     this._onGameOver = null
     this._onFlashlightChange = null
     this._onSpawnSequenceChange = null
