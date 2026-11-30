@@ -196,9 +196,11 @@ export const STORAGE_SHELVES_ANIM_MODES = {
   ENTER_TUCK: 'enter_tuck',
   ENTER_SETTLE: 'enter_settle',
   CONCEALED: 'concealed',
+  EXIT_PREPARE_FAST: 'exit_prepare_fast',
   EXIT_SWEEP_FAST: 'exit_sweep_fast',
   EXIT_EMERGE_FAST: 'exit_emerge_fast',
   EXIT_STAND_FAST: 'exit_stand_fast',
+  EXIT_PREPARE_CAUTIOUS: 'exit_prepare_cautious',
   EXIT_SWEEP_CAUTIOUS: 'exit_sweep_cautious',
   EXIT_EMERGE_CAUTIOUS: 'exit_emerge_cautious',
   EXIT_STAND_CAUTIOUS: 'exit_stand_cautious',
@@ -553,17 +555,27 @@ export class PlayerAnimator {
     this._fhUrgency = 0
     this._fhApproachMove = 0
 
-    // Procedural Storage Shelves physical walk-in, crouching, tarp sweep & low tuck channels
+    // Procedural Storage Shelves physical walk-in, crouching, tarp sweep, balance brace & low tuck channels
     this._ssMode = STORAGE_SHELVES_ANIM_MODES.NONE
     this._ssProgress = 0
     this._ssBlend = 0
     this._ssCrouch = 0
+    this._ssReach = 0
     this._ssSweep = 0
+    this._ssBrace = 0
     this._ssStepIn = 0
+    this._ssStepPhase = 0
+    this._ssStepDrive = 0
+    this._ssStepWave = 0
     this._ssTuck = 0
     this._ssSettle = 0
     this._ssTarpOpen = 0
+    this._ssShoulderAngle = 0
+    this._ssHeadScan = 0
+    this._ssGazePitch = 0
+    this._ssLookOutYaw = 0
     this._ssBreathPhase = 0
+    this._ssApproachMove = 0
     this._ssUrgency = 0
 
     this._restLeftShoulderX = -0.205
@@ -955,11 +967,19 @@ export class PlayerAnimator {
       storageShelvesProgress: this._ssProgress,
       storageShelvesBlend: this._ssBlend,
       storageShelvesCrouch: this._ssCrouch,
+      storageShelvesReach: this._ssReach,
       storageShelvesSweep: this._ssSweep,
+      storageShelvesBrace: this._ssBrace,
       storageShelvesStepIn: this._ssStepIn,
+      storageShelvesStepDrive: this._ssStepDrive,
+      storageShelvesStepWave: this._ssStepWave,
       storageShelvesTuck: this._ssTuck,
       storageShelvesSettle: this._ssSettle,
       storageShelvesTarpOpen: this._ssTarpOpen,
+      storageShelvesShoulderAngle: this._ssShoulderAngle,
+      storageShelvesHeadScan: this._ssHeadScan,
+      storageShelvesGazePitch: this._ssGazePitch,
+      storageShelvesLookOutYaw: this._ssLookOutYaw,
     }
   }
 
@@ -968,13 +988,33 @@ export class PlayerAnimator {
     this._ssProgress = 0
     this._ssBlend = 0
     this._ssCrouch = 0
+    this._ssReach = 0
     this._ssSweep = 0
+    this._ssBrace = 0
     this._ssStepIn = 0
+    this._ssStepPhase = 0
+    this._ssStepDrive = 0
+    this._ssStepWave = 0
     this._ssTuck = 0
     this._ssSettle = 0
     this._ssTarpOpen = 0
+    this._ssShoulderAngle = 0
+    this._ssHeadScan = 0
+    this._ssGazePitch = 0
+    this._ssLookOutYaw = 0
     this._ssBreathPhase = 0
+    this._ssApproachMove = 0
     this._ssUrgency = 0
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    if (ls?.position) {
+      ls.position.x = this._restLeftShoulderX
+      ls.position.z = 0
+    }
+    if (rs?.position) {
+      rs.position.x = this._restRightShoulderX
+      rs.position.z = 0
+    }
   }
 
   getElevatedPlatformState() {
@@ -4011,46 +4051,141 @@ export class PlayerAnimator {
 
     const ssInput = motion?.storageShelves || null
     const nextSsMode = ssInput?.mode || STORAGE_SHELVES_ANIM_MODES.NONE
-    const nextSsProgress = Number.isFinite(ssInput?.progress) ? ssInput.progress : 0
+    const nextSsProgress = Number.isFinite(ssInput?.progress)
+      ? clamp(ssInput.progress, 0, 1)
+      : 0
     const ssBreathPhase = Number.isFinite(ssInput?.breathPhase) ? ssInput.breathPhase : 0
+    const ssApproachMove = Number.isFinite(ssInput?.approachMove)
+      ? clamp(ssInput.approachMove, 0, 1)
+      : 0
+    const ssStepPhase = Number.isFinite(ssInput?.stepPhase) ? ssInput.stepPhase : 0
+    const ssStepDrive = Number.isFinite(ssInput?.stepDrive)
+      ? clamp(ssInput.stepDrive, 0, 1)
+      : 0
 
     let targetSsBlend = nextSsMode !== STORAGE_SHELVES_ANIM_MODES.NONE ? 1.0 : 0
-    let targetSsCrouch = Number.isFinite(ssInput?.crouch) ? ssInput.crouch : 0
-    let targetSsSweep = Number.isFinite(ssInput?.sweep) ? ssInput.sweep : 0
-    let targetSsStepIn = Number.isFinite(ssInput?.stepIn) ? ssInput.stepIn : 0
-    let targetSsTuck = Number.isFinite(ssInput?.tuck) ? ssInput.tuck : 0
-    let targetSsSettle = Number.isFinite(ssInput?.settle) ? ssInput.settle : 0
-    let targetSsTarpOpen = Number.isFinite(ssInput?.tarpOpen) ? ssInput.tarpOpen : 0
+    if (
+      (nextSsMode === STORAGE_SHELVES_ANIM_MODES.EXIT_STAND_CAUTIOUS ||
+        nextSsMode === STORAGE_SHELVES_ANIM_MODES.EXIT_STAND_FAST) &&
+      nextSsProgress > 0.35
+    ) {
+      targetSsBlend = 1 - smoothUnitBell(clamp((nextSsProgress - 0.35) / 0.65, 0, 1))
+    }
 
-    const ssRate = nextSsMode === STORAGE_SHELVES_ANIM_MODES.NONE ? 16 : 26
+    const targetSsCrouch = Number.isFinite(ssInput?.crouch)
+      ? clamp(ssInput.crouch, 0, 1)
+      : 0
+    const targetSsReach = Number.isFinite(ssInput?.reach)
+      ? clamp(ssInput.reach, 0, 1)
+      : 0
+    const targetSsSweep = Number.isFinite(ssInput?.sweep)
+      ? clamp(ssInput.sweep, 0, 1)
+      : 0
+    const targetSsBrace = Number.isFinite(ssInput?.brace)
+      ? clamp(ssInput.brace, 0, 1)
+      : 0
+    const targetSsStepIn = Number.isFinite(ssInput?.stepIn)
+      ? clamp(ssInput.stepIn, 0, 1)
+      : 0
+    const targetSsTuck = Number.isFinite(ssInput?.tuck)
+      ? clamp(ssInput.tuck, 0, 1)
+      : 0
+    const targetSsSettle = Number.isFinite(ssInput?.settle)
+      ? clamp(ssInput.settle, 0, 1)
+      : 0
+    const targetSsTarpOpen = Number.isFinite(ssInput?.tarpOpen)
+      ? clamp(ssInput.tarpOpen, 0, 1)
+      : 0
+    const targetSsShoulderAngle = Number.isFinite(ssInput?.shoulderAngle)
+      ? ssInput.shoulderAngle
+      : 0
+    const targetSsHeadScan = Number.isFinite(ssInput?.headScan)
+      ? ssInput.headScan
+      : 0
+    const targetSsGazePitch = Number.isFinite(ssInput?.gazePitch)
+      ? ssInput.gazePitch
+      : 0
+    const targetSsLookOutYaw = Number.isFinite(ssInput?.lookOutYaw)
+      ? ssInput.lookOutYaw
+      : 0
+    const targetSsUrgency = ssInput?.urgency === 'fast' ? 1 : 0
+
+    // Leg step wave ONLY fires while actively translating in approach, step-in, or emerge
+    const isSsTranslating =
+      (nextSsMode === STORAGE_SHELVES_ANIM_MODES.ENTER_APPROACH &&
+        ssApproachMove > 0.04) ||
+      nextSsMode === STORAGE_SHELVES_ANIM_MODES.ENTER_STEP_IN ||
+      nextSsMode === STORAGE_SHELVES_ANIM_MODES.EXIT_EMERGE_CAUTIOUS ||
+      nextSsMode === STORAGE_SHELVES_ANIM_MODES.EXIT_EMERGE_FAST
+    const targetSsStepWave = isSsTranslating
+      ? Math.sin(ssStepPhase) * ssStepDrive
+      : 0
+
+    const ssRate =
+      nextSsMode === STORAGE_SHELVES_ANIM_MODES.NONE
+        ? 16
+        : nextSsMode === STORAGE_SHELVES_ANIM_MODES.CONCEALED
+          ? 24
+          : 30
     const ssAlpha = dt > 0 ? 1 - Math.exp(-ssRate * dt) : 1
     this._ssMode = nextSsMode
     this._ssProgress = nextSsProgress
     this._ssBreathPhase = ssBreathPhase
+    this._ssApproachMove = ssApproachMove
+    this._ssStepPhase = ssStepPhase
+    this._ssStepDrive = ssStepDrive
     this._ssBlend += (targetSsBlend - this._ssBlend) * ssAlpha
     this._ssCrouch += (targetSsCrouch - this._ssCrouch) * ssAlpha
+    this._ssReach += (targetSsReach - this._ssReach) * ssAlpha
     this._ssSweep += (targetSsSweep - this._ssSweep) * ssAlpha
+    this._ssBrace += (targetSsBrace - this._ssBrace) * ssAlpha
     this._ssStepIn += (targetSsStepIn - this._ssStepIn) * ssAlpha
+    this._ssStepWave += (targetSsStepWave - this._ssStepWave) * ssAlpha
     this._ssTuck += (targetSsTuck - this._ssTuck) * ssAlpha
     this._ssSettle += (targetSsSettle - this._ssSettle) * ssAlpha
     this._ssTarpOpen += (targetSsTarpOpen - this._ssTarpOpen) * ssAlpha
+    this._ssShoulderAngle += (targetSsShoulderAngle - this._ssShoulderAngle) * ssAlpha
+    this._ssHeadScan += (targetSsHeadScan - this._ssHeadScan) * ssAlpha
+    this._ssGazePitch += (targetSsGazePitch - this._ssGazePitch) * ssAlpha
+    this._ssLookOutYaw += (targetSsLookOutYaw - this._ssLookOutYaw) * ssAlpha
+    this._ssUrgency += (targetSsUrgency - this._ssUrgency) * ssAlpha
 
     if (nextSsMode === STORAGE_SHELVES_ANIM_MODES.NONE && this._ssBlend < 0.002) {
       this._ssBlend = 0
       this._ssCrouch = 0
+      this._ssReach = 0
       this._ssSweep = 0
+      this._ssBrace = 0
       this._ssStepIn = 0
+      this._ssStepPhase = 0
+      this._ssStepDrive = 0
+      this._ssStepWave = 0
       this._ssTuck = 0
       this._ssSettle = 0
       this._ssTarpOpen = 0
+      this._ssShoulderAngle = 0
+      this._ssHeadScan = 0
+      this._ssGazePitch = 0
+      this._ssLookOutYaw = 0
+      this._ssApproachMove = 0
+      this._ssUrgency = 0
     }
 
     const ssBlend = this._ssBlend
     const ssCrouch = this._ssCrouch
+    const ssReach = this._ssReach
     const ssSweep = this._ssSweep
+    const ssBrace = this._ssBrace
     const ssStepIn = this._ssStepIn
+    const ssStepWave = this._ssStepWave
     const ssTuck = this._ssTuck
-    const ssSettle = this._ssSettle
+    const ssShoulderAngle = this._ssShoulderAngle
+    const ssHeadScan = this._ssHeadScan
+    const ssGazePitch = this._ssGazePitch
+    const ssLookOutYaw = this._ssLookOutYaw
+    const ssUrgency = this._ssUrgency
+    const ssBreath = Math.sin(this._ssBreathPhase) * (0.011 + 0.008 * ssUrgency)
+    const ssArmWeight = clamp(ssBlend, 0, 1)
     const fhUrgency = this._fhUrgency
     const fhBreath = Math.sin(this._fhBreathPhase) * (0.011 + 0.009 * fhUrgency)
     const fhArmWeight = clamp(fhBlend, 0, 1)
@@ -4738,24 +4873,34 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, pcAnkleR, stanceW)
     }
 
-    // --- Storage Shelves Physical Crouching, Tarp Sweep & Low Tuck Kinematics ---
+    // --- Storage Shelves Physical Walk-In, Crouching, Tarp Sweep & Low Tuck Kinematics ---
     if (ssBlend > 1e-4) {
       const stanceW = clamp(ssBlend, 0, 1)
       const tuckK = clamp(ssTuck, 0, 1)
-      const ssHipL = lerp(1.28, 1.48, tuckK) * (0.6 + 0.4 * ssCrouch)
-      const ssHipR = lerp(1.24, 1.44, tuckK) * (0.6 + 0.4 * ssCrouch)
-      const ssKneeL = lerp(-2.14, -2.48, tuckK) * (0.6 + 0.4 * ssCrouch)
-      const ssKneeR = lerp(-2.08, -2.42, tuckK) * (0.6 + 0.4 * ssCrouch)
-      const ssPelvisPitch = lerp(-0.16, -0.12, tuckK) * ssCrouch
+      const stepStride = ssStepWave * 0.28
+      const ssHipL = lerp(1.22, 1.16, tuckK) * ssCrouch + stepStride
+      const ssHipR = lerp(1.18, 1.12, tuckK) * ssCrouch - stepStride
+      const ssKneeL =
+        lerp(-2.2, -2.32, tuckK) * ssCrouch - Math.max(0, stepStride) * 0.5
+      const ssKneeR =
+        lerp(-2.14, -2.26, tuckK) * ssCrouch - Math.max(0, -stepStride) * 0.5
+      const ssPelvisPitch = lerp(-0.16, -0.14, tuckK) * ssCrouch
+      const ssPelvisShiftZ = 0.03 * ssCrouch + 0.035 * tuckK
 
       effPelvisX = lerp(effPelvisX, ssPelvisPitch, stanceW)
-      effPelvisY = lerp(effPelvisY, 0.12 * (1 - ssCrouch), stanceW)
-      effPelvisZ = lerp(effPelvisZ, -0.01 * ssCrouch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.04 * ssShoulderAngle, stanceW)
+      effPelvisZ = lerp(
+        effPelvisZ,
+        -0.012 * ssCrouch + ssBreath * 0.14,
+        stanceW
+      )
+      effPelvisShiftX = lerp(effPelvisShiftX, 0, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, ssPelvisShiftZ, stanceW)
 
       effLeftHipX = lerp(effLeftHipX, ssHipL, stanceW)
       effRightHipX = lerp(effRightHipX, ssHipR, stanceW)
-      effLeftKneeX = clamp(lerp(effLeftKneeX, ssKneeL, stanceW), -2.6, 0)
-      effRightKneeX = clamp(lerp(effRightKneeX, ssKneeR, stanceW), -2.6, 0)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, ssKneeL, stanceW), -2.56, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, ssKneeR, stanceW), -2.56, 0)
 
       const ssAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.58, 1.28)
       const ssAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 1.28)
@@ -4878,7 +5023,8 @@ export class PlayerAnimator {
           epBlend,
           pcBlend,
           machBlend,
-          fhBlend
+          fhBlend,
+          ssBlend
         ))
 
     if (pelvis) {
@@ -4906,7 +5052,8 @@ export class PlayerAnimator {
       cbCrouch,
       epCrouch,
       pcCrouch,
-      machCrouch
+      machCrouch,
+      ssCrouch
     )
     const hipTurnout = lerp(0.036, 0.02, sprintRatio) + 0.055 * activeCrouch
     const ankleTurnout = lerp(0.038, 0.022, sprintRatio) + 0.04 * activeCrouch
@@ -5665,6 +5812,56 @@ export class PlayerAnimator {
     const machRightWristZ =
       -0.22 * machTuck * (1 - machRightReach) - 0.32 * machLatchTurn * machRightReach
 
+    // --- Storage Shelves Balance Brace, Tarpaulin Sweep & Tight Shoulder/Tricep Tuck ---
+    const ssFpReachLift = isFirstPersonView
+      ? 0.14 * Math.max(ssReach, ssSweep)
+      : 0
+    const ssLeftBraceBlend = clamp(ssBrace * (1 - ssTuck * 0.85), 0, 1)
+    const ssLeftShoulderX =
+      lerp(0.18 * ssCrouch, -0.06, ssTuck) * (1 - ssLeftBraceBlend * 0.85) +
+      0.74 * ssLeftBraceBlend +
+      ssBreath * 0.25
+    const ssLeftShoulderYaw =
+      lerp(-0.14 * ssCrouch, -0.46, ssTuck) * (1 - ssLeftBraceBlend * 0.7) -
+      0.24 * ssLeftBraceBlend
+    const ssLeftShoulderAbduct =
+      lerp(0.04 * ssCrouch, -0.18, ssTuck) * (1 - ssLeftBraceBlend * 0.7) -
+      0.04 * ssLeftBraceBlend
+    const ssLeftElbowX =
+      lerp(0.38 + 0.3 * ssCrouch, 1.56, ssTuck) * (1 - ssLeftBraceBlend * 0.65) +
+      0.86 * ssLeftBraceBlend
+    const ssLeftElbowYaw =
+      lerp(-0.22 * ssCrouch, -0.82, ssTuck) * (1 - ssLeftBraceBlend * 0.75) -
+      0.32 * ssLeftBraceBlend
+    const ssLeftWristX = lerp(0.06 * ssCrouch, 0.12, ssTuck) - 0.18 * ssLeftBraceBlend
+    const ssLeftWristZ = 0.24 * ssTuck * (1 - ssLeftBraceBlend * 0.7) + 0.08 * ssLeftBraceBlend
+
+    const ssRightSweepBlend = clamp(Math.max(ssReach, ssSweep * 0.9) * (1 - ssTuck * 0.85), 0, 1)
+    const ssRightSweepPitch =
+      lerp(0.95, 1.38, ssReach) - 0.16 * ssSweep + ssFpReachLift
+    const ssRightShoulderX =
+      lerp(0.18 * ssCrouch, -0.06, ssTuck) * (1 - ssRightSweepBlend * 0.9) +
+      ssRightSweepPitch * ssRightSweepBlend +
+      ssBreath * 0.25
+    const ssRightShoulderYaw =
+      lerp(0.1 * ssCrouch, 0.46, ssTuck) * (1 - ssRightSweepBlend) +
+      (0.2 * ssReach - 0.54 * ssSweep) * ssRightSweepBlend
+    const ssRightShoulderAbduct =
+      lerp(0.06 * ssCrouch, -0.18, ssTuck) * (1 - ssRightSweepBlend) +
+      (0.1 * ssReach + 0.16 * ssSweep) * ssRightSweepBlend
+    const ssRightElbowX =
+      lerp(0.38 + 0.3 * ssCrouch, 1.58, ssTuck) * (1 - ssRightSweepBlend * 0.85) +
+      lerp(0.66, 0.54, ssSweep) * ssRightSweepBlend
+    const ssRightElbowYaw =
+      lerp(0.14 * ssCrouch, 0.82, ssTuck) * (1 - ssRightSweepBlend) +
+      (0.22 * ssReach - 0.28 * ssSweep) * ssRightSweepBlend
+    const ssRightWristX =
+      lerp(0.06 * ssCrouch, 0.12, ssTuck) * (1 - ssRightSweepBlend) -
+      0.16 * ssRightSweepBlend
+    const ssRightWristZ =
+      -0.24 * ssTuck * (1 - ssRightSweepBlend) +
+      (-0.14 * ssReach - 0.24 * ssSweep) * ssRightSweepBlend
+
     const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
       ? restPose.leftShoulderY
       : 0.36
@@ -5684,7 +5881,8 @@ export class PlayerAnimator {
         0.05 * epBlend * epReach +
         0.04 * pcBlend * Math.max(pcReach, pcSweep) +
         0.04 * machBlend * machRightReach +
-        0.04 * fhBlend * fhReach
+        0.04 * fhBlend * fhReach +
+        0.04 * ssBlend * Math.max(ssReach, ssSweep, ssBrace)
       : 0
     const fpArmForwardZ = isFirstPersonView
       ? -0.1 * fBlend -
@@ -5699,11 +5897,14 @@ export class PlayerAnimator {
         0.14 * epBlend * epReach -
         0.14 * pcBlend * Math.max(pcReach, pcSweep) -
         0.12 * machBlend * machRightReach -
-        0.12 * fhBlend * fhReach
+        0.12 * fhBlend * fhReach -
+        0.13 * ssBlend * Math.max(ssReach, ssSweep, ssBrace)
       : 0
 
-    const cbShoulderTuckInX = 0.036 * Math.max(cbTuck, machTuck, fhTuck * 0.85)
-    const cbShoulderTuckFwdZ = -0.024 * Math.max(cbTuck, machTuck, fhTuck * 0.85)
+    const cbShoulderTuckInX =
+      0.036 * Math.max(cbTuck, machTuck, fhTuck * 0.85, ssTuck * 1.18, ssStepIn * 0.75)
+    const cbShoulderTuckFwdZ =
+      -0.024 * Math.max(cbTuck, machTuck, fhTuck * 0.85, ssTuck, ssStepIn * 0.6)
 
     if (leftShoulder) {
       if (leftShoulder.position) {
@@ -5802,9 +6003,12 @@ export class PlayerAnimator {
       const fhLeftShoulderAbduct =
         lerp(0.08 * fhCrouch, -0.14, fhTuck) * (1 - fhReach * 0.7) +
         (0.04 + 0.04 * fhLadderClimb) * fhReach
-      leftShoulder.rotation.x = lerp(machLX, fhLeftShoulderX, fhArmWeight) || 0
-      leftShoulder.rotation.y = lerp(machLY, fhLeftShoulderYaw, fhArmWeight) || 0
-      leftShoulder.rotation.z = lerp(machLZ, -fhLeftShoulderAbduct, fhArmWeight) || 0
+      const fhLX = lerp(machLX, fhLeftShoulderX, fhArmWeight) || 0
+      const fhLY = lerp(machLY, fhLeftShoulderYaw, fhArmWeight) || 0
+      const fhLZ = lerp(machLZ, -fhLeftShoulderAbduct, fhArmWeight) || 0
+      leftShoulder.rotation.x = lerp(fhLX, ssLeftShoulderX, ssArmWeight) || 0
+      leftShoulder.rotation.y = lerp(fhLY, ssLeftShoulderYaw, ssArmWeight) || 0
+      leftShoulder.rotation.z = lerp(fhLZ, -ssLeftShoulderAbduct, ssArmWeight) || 0
     }
     if (leftElbow) {
       const leftIdleElbow = cfg.idleElbowBend + 0.024 + idleBreathChest * 0.017
@@ -5848,8 +6052,10 @@ export class PlayerAnimator {
         lerp(0.12 + 0.34 * fhPull, 1.38 - 0.24 * fhClimbAltL, fhLadderClimb) *
           Math.max(fhReach, fhLadderClimb)
       const fhLeftElbowY = lerp(-0.12, -0.78, fhTuck) * (1 - fhReach * 0.7)
-      leftElbow.rotation.x = lerp(machLElbowX, fhLeftElbowX, fhArmWeight) || 0
-      leftElbow.rotation.y = lerp(machLElbowY, fhLeftElbowY, fhArmWeight) || 0
+      const fhLElbowX = lerp(machLElbowX, fhLeftElbowX, fhArmWeight) || 0
+      const fhLElbowY = lerp(machLElbowY, fhLeftElbowY, fhArmWeight) || 0
+      leftElbow.rotation.x = lerp(fhLElbowX, ssLeftElbowX, ssArmWeight) || 0
+      leftElbow.rotation.y = lerp(fhLElbowY, ssLeftElbowYaw, ssArmWeight) || 0
     }
     if (leftWrist) {
       const leftIdleWrist = -0.044 + idleBreathChest * 0.015
@@ -5907,9 +6113,12 @@ export class PlayerAnimator {
       const fhLeftWristX = lerp(0.06, -0.16, fhReach) - 0.12 * fhLadderClimb
       const fhLeftWristY = -0.06 * fhTuck
       const fhLeftWristZ = 0.2 * fhTuck * (1 - fhReach) - 0.08 * fhReach
-      leftWrist.rotation.x = lerp(machLWristX, fhLeftWristX, fhArmWeight) || 0
-      leftWrist.rotation.y = lerp(machLWristY, fhLeftWristY, fhArmWeight) || 0
-      leftWrist.rotation.z = lerp(machLWristZ, fhLeftWristZ, fhArmWeight) || 0
+      const fhLWristX = lerp(machLWristX, fhLeftWristX, fhArmWeight) || 0
+      const fhLWristY = lerp(machLWristY, fhLeftWristY, fhArmWeight) || 0
+      const fhLWristZ = lerp(machLWristZ, fhLeftWristZ, fhArmWeight) || 0
+      leftWrist.rotation.x = lerp(fhLWristX, ssLeftWristX, ssArmWeight) || 0
+      leftWrist.rotation.y = lerp(fhLWristY, -0.05 * ssTuck, ssArmWeight) || 0
+      leftWrist.rotation.z = lerp(fhLWristZ, ssLeftWristZ, ssArmWeight) || 0
     }
 
     if (rightShoulder) {
@@ -6012,9 +6221,12 @@ export class PlayerAnimator {
       const fhRightShoulderAbduct =
         lerp(0.08 * fhCrouch, -0.14, fhTuck) * (1 - fhReach * 0.7) +
         (0.04 + 0.04 * fhLadderClimb) * fhReach
-      rightShoulder.rotation.x = lerp(machRX, fhRightShoulderX, fhArmWeight) || 0
-      rightShoulder.rotation.y = lerp(machRY, fhRightShoulderYaw, fhArmWeight) || 0
-      rightShoulder.rotation.z = lerp(machRZ, fhRightShoulderAbduct, fhArmWeight) || 0
+      const fhRX = lerp(machRX, fhRightShoulderX, fhArmWeight) || 0
+      const fhRY = lerp(machRY, fhRightShoulderYaw, fhArmWeight) || 0
+      const fhRZ = lerp(machRZ, fhRightShoulderAbduct, fhArmWeight) || 0
+      rightShoulder.rotation.x = lerp(fhRX, ssRightShoulderX, ssArmWeight) || 0
+      rightShoulder.rotation.y = lerp(fhRY, ssRightShoulderYaw, ssArmWeight) || 0
+      rightShoulder.rotation.z = lerp(fhRZ, ssRightShoulderAbduct, ssArmWeight) || 0
     }
     if (rightElbow) {
       const rightIdleElbow = cfg.idleElbowBend - 0.016 - idleBreathChest * 0.013
@@ -6058,8 +6270,10 @@ export class PlayerAnimator {
         lerp(0.12 + 0.36 * fhPull, 1.38 - 0.24 * fhClimbAltR, fhLadderClimb) *
           Math.max(fhReach, fhLadderClimb)
       const fhRightElbowY = lerp(0.12, 0.78, fhTuck) * (1 - fhReach * 0.7)
-      rightElbow.rotation.x = lerp(machRElbowX, fhRightElbowX, fhArmWeight) || 0
-      rightElbow.rotation.y = lerp(machRElbowY, fhRightElbowY, fhArmWeight) || 0
+      const fhRElbowX = lerp(machRElbowX, fhRightElbowX, fhArmWeight) || 0
+      const fhRElbowY = lerp(machRElbowY, fhRightElbowY, fhArmWeight) || 0
+      rightElbow.rotation.x = lerp(fhRElbowX, ssRightElbowX, ssArmWeight) || 0
+      rightElbow.rotation.y = lerp(fhRElbowY, ssRightElbowYaw, ssArmWeight) || 0
     }
     if (rightWrist) {
       const rightIdleWrist = -0.036 - idleBreathChest * 0.013
@@ -6118,9 +6332,13 @@ export class PlayerAnimator {
       const fhRightWristX = lerp(0.08, -0.18, fhReach) + 0.12 * fhPull - 0.12 * fhLadderClimb
       const fhRightWristY = 0.06 * fhTuck - 0.08 * fhPull * fhReach
       const fhRightWristZ = -0.2 * fhTuck * (1 - fhReach) - 0.12 * fhReach
-      rightWrist.rotation.x = lerp(machRWristX, fhRightWristX, fhArmWeight) || 0
-      rightWrist.rotation.y = lerp(machRWristY, fhRightWristY, fhArmWeight) || 0
-      rightWrist.rotation.z = lerp(machRWristZ, fhRightWristZ, fhArmWeight) || 0
+      const fhRWristX = lerp(machRWristX, fhRightWristX, fhArmWeight) || 0
+      const fhRWristY = lerp(machRWristY, fhRightWristY, fhArmWeight) || 0
+      const fhRWristZ = lerp(machRWristZ, fhRightWristZ, fhArmWeight) || 0
+      rightWrist.rotation.x = lerp(fhRWristX, ssRightWristX, ssArmWeight) || 0
+      rightWrist.rotation.y =
+        lerp(fhRWristY, 0.05 * ssTuck + 0.08 * ssSweep * ssRightSweepBlend, ssArmWeight) || 0
+      rightWrist.rotation.z = lerp(fhRWristZ, ssRightWristZ, ssArmWeight) || 0
     }
 
     // --- Spine / Upper Body & Head Stabilization (with Heavy-Load Counterbalance & Target Gaze) ---
@@ -6333,6 +6551,25 @@ export class PlayerAnimator {
       effSpineTwist = lerp(effSpineTwist, fhSpineTwist, fhBlend)
       effSpineRoll = lerp(effSpineRoll, fhSpineRoll, fhBlend)
     }
+    if (ssBlend > 1e-4) {
+      // Compact forward crouch keeps head/backpack clear of 1.355m mid-shelf deck and inside
+      // Z ∈ [-0.44, +0.3675], while shoulderAngle conveys angling the shoulders into the rack.
+      const tuckK = clamp(ssTuck, 0, 1)
+      const ssSpineLean =
+        lerp(-0.48, -0.34, tuckK) * ssCrouch -
+        0.07 * Math.max(ssSweep, ssBrace) * (1 - tuckK * 0.7) +
+        ssBreath
+      const ssClampedLookOut = clamp(ssLookOutYaw, -1.35, 1.35)
+      const ssSpineTwist =
+        ssShoulderAngle +
+        ssClampedLookOut * 0.08 +
+        ssHeadScan * 0.22 -
+        0.1 * ssSweep * ssReach
+      const ssSpineRoll = 0.045 * ssShoulderAngle - 0.025 * ssSweep * ssReach
+      effSpineLean = lerp(effSpineLean, ssSpineLean, ssBlend)
+      effSpineTwist = lerp(effSpineTwist, ssSpineTwist, ssBlend)
+      effSpineRoll = lerp(effSpineRoll, ssSpineRoll, ssBlend)
+    }
 
     if (spine) {
       if (spine.position) {
@@ -6384,7 +6621,8 @@ export class PlayerAnimator {
       epBlend,
       pcBlend,
       machBlend,
-      fhBlend
+      fhBlend,
+      ssBlend
     )
     const gazeDownNeck =
       -0.18 * activeGazeDown -
@@ -6392,28 +6630,33 @@ export class PlayerAnimator {
       0.24 * epGazePitch * epBlend +
       0.22 * pcGazePitch * pcBlend +
       0.2 * machGazePitch * machBlend +
-      0.22 * fhGazePitch * fhBlend
+      0.22 * fhGazePitch * fhBlend +
+      (0.2 * ssGazePitch - 0.06 * ssCrouch) * ssBlend
     const gazeDownHead =
       -0.26 * activeGazeDown -
       0.1 * cbCrouch +
       0.34 * epGazePitch * epBlend +
       0.32 * pcGazePitch * pcBlend +
       0.28 * machGazePitch * machBlend +
-      0.3 * fhGazePitch * fhBlend
+      0.3 * fhGazePitch * fhBlend +
+      (0.28 * ssGazePitch - 0.08 * ssCrouch) * ssBlend
     const cbClampedLookOut = clamp(cbLookOutYaw, -1.5, 1.5)
     const machClampedLookOut = clamp(machLookOutYaw, -1.5, 1.5)
+    const ssClampedLookOut = clamp(ssLookOutYaw, -1.35, 1.35)
     const cbNeckYaw =
       (cbClampedLookOut * 0.32 + cbHeadScan * 0.42) * cbBlend +
       epHeadScan * 0.42 * epBlend +
       pcHeadScan * 0.42 * pcBlend +
       (machClampedLookOut * 0.34 + machHeadScan * 0.42) * machBlend +
-      fhHeadScan * 0.42 * fhBlend
+      fhHeadScan * 0.42 * fhBlend +
+      (ssClampedLookOut * 0.34 + ssHeadScan * 0.42) * ssBlend
     const cbHeadYaw =
       (cbClampedLookOut * 0.48 + cbHeadScan * 0.68) * cbBlend +
       epHeadScan * 0.68 * epBlend +
       pcHeadScan * 0.68 * pcBlend +
       (machClampedLookOut * 0.52 + machHeadScan * 0.68) * machBlend +
-      fhHeadScan * 0.68 * fhBlend
+      fhHeadScan * 0.68 * fhBlend +
+      (ssClampedLookOut * 0.52 + ssHeadScan * 0.68) * ssBlend
 
     if (neck) {
       neck.rotation.x =

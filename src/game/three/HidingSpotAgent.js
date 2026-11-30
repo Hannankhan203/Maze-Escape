@@ -669,18 +669,10 @@ export class HidingSpotAgent {
               ? 0.92
               : 0
           : this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
-            ? this.isOccupied
-              ? 0.22
-              : this._doorPulseTimer > 0
-                ? 0.85
-                : 0
-            : this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
-              ? this.isOccupied
-                ? 0.22
-                : this._doorPulseTimer > 0
-                  ? 0.85
-                  : 0
-              : this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
+            ? this._doorPulseTimer > 0
+              ? 0.85
+              : 0
+            : this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
               ? this._doorPulseTimer > 0
                 ? 0.85
                 : 0

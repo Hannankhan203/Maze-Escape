@@ -499,7 +499,7 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
       halfDepthBack: 0.4,
       halfDepthFront: 0.4,
       wallGap: 0.04,
-      interiorLocal: { x: -0.11, y: 0, z: 0.0 },
+      interiorLocal: { x: -0.02, y: 0, z: -0.06 },
       entryLocal: { x: 0, z: 0.94 },
       colliderSpec: {
         kind: 'obb',

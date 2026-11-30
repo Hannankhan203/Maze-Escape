@@ -506,6 +506,8 @@ export class MazeSceneEngine {
       elevatedPlatform: null,
       pipeCrawlspace: null,
       machinery: null,
+      floorHatch: null,
+      storageShelves: null,
       isFirstPerson: false,
     }
     this._playerFrameVelocity = { x: 0, z: 0 }
@@ -2773,7 +2775,8 @@ export class MazeSceneEngine {
         (this.elevatedPlatformController?.isEntering?.() ||
           this.pipeCrawlspaceController?.isEntering?.() ||
           this.machineryController?.isEntering?.() ||
-          this.floorHatchController?.isEntering?.()) &&
+          this.floorHatchController?.isEntering?.() ||
+          this.storageShelvesController?.isEntering?.()) &&
         enemy._checkPerception?.({
           playerWorldPos: this._playerWorldPos,
           maze: this._currentMaze,
@@ -3394,6 +3397,12 @@ export class MazeSceneEngine {
           reason: 'level_transition',
         })
       }
+      if (this.storageShelvesController?.isActive?.()) {
+        this.storageShelvesController.cancel({
+          immediate: true,
+          reason: 'level_transition',
+        })
+      }
       if (this.hidingSpotManager?.isPlayerHiding?.()) {
         this.hidingSpotManager.exitActiveSpot({ forced: true })
       }
@@ -3594,7 +3603,8 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.isTransitioning?.() ||
       this.pipeCrawlspaceController?.isTransitioning?.() ||
       this.machineryController?.isTransitioning?.() ||
-      this.floorHatchController?.isTransitioning?.()
+      this.floorHatchController?.isTransitioning?.() ||
+      this.storageShelvesController?.isTransitioning?.()
     ) {
       return { handled: false, action: null, reason: 'already_handling' }
     }
@@ -3606,7 +3616,8 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.isActive?.() ||
       this.pipeCrawlspaceController?.isActive?.() ||
       this.machineryController?.isActive?.() ||
-      this.floorHatchController?.isActive?.()
+      this.floorHatchController?.isActive?.() ||
+      this.storageShelvesController?.isActive?.()
     ) {
       return { handled: false, action: null, reason: 'hiding_requires_secondary' }
     }
@@ -4005,7 +4016,8 @@ export class MazeSceneEngine {
           this.elevatedPlatformController?.isTransitioning?.() ||
           this.pipeCrawlspaceController?.isTransitioning?.() ||
           this.machineryController?.isTransitioning?.() ||
-          this.floorHatchController?.isTransitioning?.()
+          this.floorHatchController?.isTransitioning?.() ||
+          this.storageShelvesController?.isTransitioning?.()
       )
 
     if (
@@ -4111,28 +4123,32 @@ export class MazeSceneEngine {
       }
     }
 
-    if (
-      this.storageShelvesController?.isConcealed?.() ||
-      this.storageShelvesController?.getState?.() === 'entering_settle' ||
-      this.storageShelvesController?.getState?.() === 'exiting_sweep_tarp'
-    ) {
+    if (this.storageShelvesController?.isActive?.()) {
       const activeShelves = this.storageShelvesController.getActiveSpot()
       if (activeShelves) {
         const ssState = this.storageShelvesController.getState()
-        const isTransitionCutaway =
-          ssState === 'entering_settle' || ssState === 'exiting_sweep_tarp'
-        const targetOpacity = isThirdPerson
-          ? isTransitionCutaway
-            ? Math.min(1, this.storageShelvesController.getDoorCutawayOpacity())
-            : STORAGE_SHELVES_TP_CUTAWAY_OPACITY
-          : 1
+        const needsCutaway =
+          ssState === 'entering_step_in' ||
+          ssState === 'entering_tuck' ||
+          ssState === 'entering_settle' ||
+          ssState === 'concealed' ||
+          ssState === 'exiting_prepare' ||
+          ssState === 'exiting_sweep_tarp' ||
+          ssState === 'exiting_emerge'
+        const targetOpacity =
+          isThirdPerson && needsCutaway
+            ? ssState === 'concealed' ||
+              ssState === 'entering_tuck' ||
+              ssState === 'entering_settle' ||
+              ssState === 'exiting_prepare'
+              ? STORAGE_SHELVES_TP_CUTAWAY_OPACITY
+              : Math.min(1, this.storageShelvesController.getDoorCutawayOpacity())
+            : 1
         this.storageShelvesController._cutawayOpacity = targetOpacity
         activeShelves.setDoorCutawayOpacity(targetOpacity)
-        updateHidingSpotVisualState(activeShelves, {
-          openProgress: this.storageShelvesController.getTarpOpenProgress(),
-          occupied: this.storageShelvesController.isConcealed(),
-          doorCutawayOpacity: targetOpacity,
-        })
+        activeShelves.setExternalDoorOpenProgress(
+          this.storageShelvesController.getTarpOpenProgress()
+        )
       }
     }
 
@@ -4195,6 +4211,7 @@ export class MazeSceneEngine {
       this.pipeCrawlspaceController?.reset?.()
       this.machineryController?.reset?.()
       this.floorHatchController?.reset?.()
+      this.storageShelvesController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
@@ -4207,6 +4224,7 @@ export class MazeSceneEngine {
         this._motionSample.pipeCrawlspace = null
         this._motionSample.machinery = null
         this._motionSample.floorHatch = null
+        this._motionSample.storageShelves = null
       }
       this._playerAnimator?.reset?.()
       this._activeHorrorEventType = null
@@ -4289,6 +4307,7 @@ export class MazeSceneEngine {
     this.pipeCrawlspaceController?.reset?.()
     this.machineryController?.reset?.()
     this.floorHatchController?.reset?.()
+    this.storageShelvesController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
@@ -4301,6 +4320,7 @@ export class MazeSceneEngine {
       this._motionSample.pipeCrawlspace = null
       this._motionSample.machinery = null
       this._motionSample.floorHatch = null
+      this._motionSample.storageShelves = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
@@ -4313,6 +4333,7 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearElevatedPlatformState?.()
     this._playerAnimator?.clearPipeCrawlspaceState?.()
     this._playerAnimator?.clearMachineryState?.()
+    this._playerAnimator?.clearStorageShelvesState?.()
     this.enemyManager?.resetEnemyStates()
     this.hazardManager?.resetHazardStates()
     this.hidingSpotManager?.resetStates()
@@ -5111,6 +5132,7 @@ export class MazeSceneEngine {
       !options?.preserveSpawnSequence &&
       !options?.preserveExtractionSequence &&
       !this.floorHatchController?.isActive?.() &&
+      !this.storageShelvesController?.isActive?.() &&
       this._currentMaze
     ) {
       const floorY = getElevatorFloorHeightAtWorld(nextX, nextZ, this._currentMaze)
@@ -5246,7 +5268,8 @@ export class MazeSceneEngine {
       !this.elevatedPlatformController?.isActive?.() &&
       !this.pipeCrawlspaceController?.isActive?.() &&
       !this.machineryController?.isActive?.() &&
-      !this.floorHatchController?.isActive?.()
+      !this.floorHatchController?.isActive?.() &&
+      !this.storageShelvesController?.isActive?.()
     ) {
       const yawOffset = this.isSpawnSequenceActive()
         ? this._elevatorExitSequence._currentYawOffset || 0
@@ -5301,7 +5324,8 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.isActive?.() ||
       this.pipeCrawlspaceController?.isActive?.() ||
       this.machineryController?.isActive?.() ||
-      this.floorHatchController?.isActive?.()
+      this.floorHatchController?.isActive?.() ||
+      this.storageShelvesController?.isActive?.()
     ) {
       return false
     }
@@ -5418,6 +5442,7 @@ export class MazeSceneEngine {
       this.pipeCrawlspaceController?.isBlockingMovement?.() ||
       this.machineryController?.isBlockingMovement?.() ||
       this.floorHatchController?.isBlockingMovement?.() ||
+      this.storageShelvesController?.isBlockingMovement?.() ||
       !this._currentMaze?.grid ||
       !inputState ||
       !Number.isFinite(delta) ||
@@ -6138,6 +6163,7 @@ export class MazeSceneEngine {
     this.pipeCrawlspaceController?.reset?.()
     this.machineryController?.reset?.()
     this.floorHatchController?.reset?.()
+    this.storageShelvesController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
@@ -6150,6 +6176,7 @@ export class MazeSceneEngine {
       this._motionSample.pipeCrawlspace = null
       this._motionSample.machinery = null
       this._motionSample.floorHatch = null
+      this._motionSample.storageShelves = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
@@ -6160,6 +6187,7 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearPipeCrawlspaceState?.()
     this._playerAnimator?.clearMachineryState?.()
     this._playerAnimator?.clearFloorHatchState?.()
+    this._playerAnimator?.clearStorageShelvesState?.()
     this._playerAnimator?.clearSuspendedMachineryState?.()
     this._soundEvent = null
     this._soundTimer = 0
@@ -7504,6 +7532,11 @@ export class MazeSceneEngine {
             this.floorHatchController?.isConcealed?.()
           ) {
             this.floorHatchController.startExit({ forced: true })
+          } else if (
+            hidingUpdate.ejected.spotType === HIDING_SPOT_TYPES.STORAGE_SHELVES &&
+            this.storageShelvesController?.isConcealed?.()
+          ) {
+            this.storageShelvesController.startExit({ forced: true })
           } else {
             this._applyHidingExitTransition(hidingUpdate.ejected, { forced: true })
           }
@@ -7977,6 +8010,11 @@ export class MazeSceneEngine {
     if (this.floorHatchController) {
       this.floorHatchController.dispose()
       this.floorHatchController = null
+    }
+
+    if (this.storageShelvesController) {
+      this.storageShelvesController.dispose()
+      this.storageShelvesController = null
     }
 
     if (this._playerAnimator) {
