@@ -176,6 +176,10 @@ export class EnemyAgent {
     this._needsImmediateRepath = false
     this._deferredRepathFrames = 0
     this._chaseStuckCount = 0
+    this._stuckTimer = 0
+    this._stuckRecoveryTimer = 0
+    this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._failedNavAttempts = 0
 
     // Perception & AI state timers
     this.awareness = 0
@@ -376,6 +380,10 @@ export class EnemyAgent {
     this._needsImmediateRepath = false
     this._deferredRepathFrames = 0
     this._chaseStuckCount = 0
+    this._stuckTimer = 0
+    this._stuckRecoveryTimer = 0
+    this._failedNavAttempts = 0
+    this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
     this._spectralTime = 0
     if (this.state === ENEMY_STATES.ATTACK) {
       this.state = ENEMY_STATES.PATROL
@@ -556,10 +564,31 @@ export class EnemyAgent {
       return true
     }
 
-    const pathResult = findShortestPath(this.maze.grid, currentCell, targetCell)
+    let pathResult = findShortestPath(this.maze.grid, currentCell, targetCell)
     if (!pathResult.found || pathResult.path.length <= 1) {
-      return false
+      const neighbors = [
+        { row: targetCell.row - 1, col: targetCell.col },
+        { row: targetCell.row + 1, col: targetCell.col },
+        { row: targetCell.row, col: targetCell.col - 1 },
+        { row: targetCell.row, col: targetCell.col + 1 },
+      ]
+      let foundFallback = false
+      for (const n of neighbors) {
+        if (isCellWalkable(n.row, n.col, this.maze)) {
+          const subRes = findShortestPath(this.maze.grid, currentCell, n)
+          if (subRes.found && subRes.path.length > 1) {
+            pathResult = subRes
+            foundFallback = true
+            break
+          }
+        }
+      }
+      if (!foundFallback || !pathResult.found || pathResult.path.length <= 1) {
+        this._failedNavAttempts += 1
+        return false
+      }
     }
+    this._failedNavAttempts = 0
 
     // Convert cell path (skipping current starting cell) to world coordinates
     const waypoints = []
@@ -763,18 +792,36 @@ export class EnemyAgent {
    */
   _moveAlongPath(speed, delta) {
     if (this.currentPathIndex >= this.currentPathWaypoints.length) {
+      this._needsImmediateRepath = true
       return { arrived: true, moved: false }
     }
 
-    const targetWp = this.currentPathWaypoints[this.currentPathIndex]
-    const dx = targetWp.x - this.worldPos.x
-    const dz = targetWp.z - this.worldPos.z
-    const dist = Math.hypot(dx, dz)
+    let targetWp = this.currentPathWaypoints[this.currentPathIndex]
+    let dx = targetWp.x - this.worldPos.x
+    let dz = targetWp.z - this.worldPos.z
+    let dist = Math.hypot(dx, dz)
 
-    if (dist < 0.28) {
+    const isIntermediateWp = this.currentPathIndex < this.currentPathWaypoints.length - 1
+    const wpThreshold = isIntermediateWp ? 0.45 : 0.32
+
+    if (dist < wpThreshold) {
       this.currentPathIndex += 1
       if (this.currentPathIndex >= this.currentPathWaypoints.length) {
+        this._needsImmediateRepath = true
         return { arrived: true, moved: false }
+      }
+      targetWp = this.currentPathWaypoints[this.currentPathIndex]
+      dx = targetWp.x - this.worldPos.x
+      dz = targetWp.z - this.worldPos.z
+      dist = Math.hypot(dx, dz)
+    } else if (isIntermediateWp && dist < 0.85) {
+      const nextWp = this.currentPathWaypoints[this.currentPathIndex + 1]
+      if (nextWp && checkLineOfSight(this.worldPos, nextWp, this.maze)) {
+        this.currentPathIndex += 1
+        targetWp = nextWp
+        dx = targetWp.x - this.worldPos.x
+        dz = targetWp.z - this.worldPos.z
+        dist = Math.hypot(dx, dz)
       }
     }
 
@@ -791,14 +838,38 @@ export class EnemyAgent {
     this.yaw += diff * turnAlpha
 
     // Move forward with authoritative grid collision check
-    const rawNextX = this.worldPos.x + dirX * stepDist
-    const rawNextZ = this.worldPos.z + dirZ * stepDist
+    let rawNextX = this.worldPos.x + dirX * stepDist
+    let rawNextZ = this.worldPos.z + dirZ * stepDist
 
-    const col = resolveGridCollision(rawNextX, rawNextZ, this.maze, {
+    let col = resolveGridCollision(rawNextX, rawNextZ, this.maze, {
       radius: this.config.radius,
     })
 
-    const actualMoveDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z)
+    let actualMoveDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z)
+
+    // Tangential sliding assistance when blocked by corner or obstacle
+    if (actualMoveDist < stepDist * 0.25 && stepDist > 0.01) {
+      const tanX1 = -dirZ
+      const tanZ1 = dirX
+      const tanX2 = dirZ
+      const tanZ2 = -dirX
+
+      const dot1 = tanX1 * (targetWp.x - this.worldPos.x) + tanZ1 * (targetWp.z - this.worldPos.z)
+      const dot2 = tanX2 * (targetWp.x - this.worldPos.x) + tanZ2 * (targetWp.z - this.worldPos.z)
+      const [bestTanX, bestTanZ] = dot1 >= dot2 ? [tanX1, tanZ1] : [tanX2, tanZ2]
+
+      const slideNextX = this.worldPos.x + bestTanX * (stepDist * 0.75)
+      const slideNextZ = this.worldPos.z + bestTanZ * (stepDist * 0.75)
+      const slideCol = resolveGridCollision(slideNextX, slideNextZ, this.maze, {
+        radius: this.config.radius,
+      })
+      const slideDist = Math.hypot(slideCol.x - this.worldPos.x, slideCol.z - this.worldPos.z)
+      if (slideDist > actualMoveDist) {
+        col = slideCol
+        actualMoveDist = slideDist
+      }
+    }
+
     this.worldPos.x = col.x
     this.worldPos.z = col.z
 
@@ -2015,6 +2086,61 @@ export class EnemyAgent {
     this.hoverPhase = (this.hoverPhase + delta * 2.1 * motionScale) % (Math.PI * 2)
     this.repathCooldown -= delta
     this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - delta)
+    this._stuckRecoveryTimer = Math.max(0, this._stuckRecoveryTimer - delta)
+
+    const disp = Math.hypot(this.worldPos.x - this._lastWorldPos.x, this.worldPos.z - this._lastWorldPos.z)
+    const isMovingState =
+      (this.state === ENEMY_STATES.CHASE ||
+        this.state === ENEMY_STATES.INVESTIGATE ||
+        this.state === ENEMY_STATES.PATROL) &&
+      !this.isStunned &&
+      this.stunTimer <= 0 &&
+      this.state !== ENEMY_STATES.ATTACK &&
+      this.state !== ENEMY_STATES.IDLE &&
+      this.state !== ENEMY_STATES.SEARCH
+
+    if (isMovingState) {
+      if (disp < 0.04 * delta) {
+        this._stuckTimer += delta
+        // Stage 1 (0.5s): Reassess target & request immediate repath
+        if (this._stuckTimer >= 0.5 && this._stuckTimer < 1.0) {
+          this._needsImmediateRepath = true
+          this.repathCooldown = 0
+        }
+        // Stage 2 (1.0s): Reorient & clear stale waypoints
+        else if (this._stuckTimer >= 1.0 && this._stuckTimer < 1.8) {
+          this.currentPathWaypoints = []
+          this.currentPathIndex = 0
+          this._needsImmediateRepath = true
+          this.repathCooldown = 0
+        }
+        // Stage 3 (1.8s): Fallback & resume alternative state
+        else if (this._stuckTimer >= 1.8) {
+          this._stuckTimer = 0
+          this.currentPathWaypoints = []
+          this.currentPathIndex = 0
+          this._needsImmediateRepath = true
+          this.repathCooldown = 0
+
+          if (this.state === ENEMY_STATES.CHASE) {
+            this.state = ENEMY_STATES.INVESTIGATE
+            this.investigateTarget = this.lastKnownPlayerCell || this.getGridCell()
+            this._stuckRecoveryTimer = 2.0
+          } else if (this.state === ENEMY_STATES.INVESTIGATE) {
+            this.state = ENEMY_STATES.SEARCH
+            this.searchTimer = this.config.searchDuration
+          } else if (this.state === ENEMY_STATES.PATROL && this.patrolRoute.length > 0) {
+            this.currentPatrolIndex = (this.currentPatrolIndex + 1) % this.patrolRoute.length
+          }
+        }
+      } else {
+        this._stuckTimer = Math.max(0, this._stuckTimer - delta * 1.5)
+      }
+    } else {
+      this._stuckTimer = 0
+    }
+    this._lastWorldPos.x = this.worldPos.x
+    this._lastWorldPos.z = this.worldPos.z
 
     let distToPlayer = Infinity
     if (playerContext?.playerWorldPos) {
@@ -2211,8 +2337,8 @@ export class EnemyAgent {
               this.currentPathIndex < this.currentPathWaypoints.length
             const targetChanged =
               !this.targetGridCell ||
-              this.lastKnownPlayerCell.row !== this.targetGridCell.row ||
-              this.lastKnownPlayerCell.col !== this.targetGridCell.col
+              Math.abs(this.lastKnownPlayerCell.row - this.targetGridCell.row) +
+                Math.abs(this.lastKnownPlayerCell.col - this.targetGridCell.col) >= 1
             const urgentCloseRange =
               distToPlayer <= Math.max(4.5, (this.config.closeProximityRange || 2.0) * 2.0)
 
@@ -2280,7 +2406,7 @@ export class EnemyAgent {
           break
         }
 
-        if (perception.canSee) {
+        if (perception.canSee && this._stuckRecoveryTimer <= 0) {
           this.state = ENEMY_STATES.CHASE
           this.repathCooldown = 0
           this._needsImmediateRepath = true
@@ -2305,6 +2431,18 @@ export class EnemyAgent {
           rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * delta))
         }
 
+        if (this.currentPathWaypoints.length === 0 && this.investigateTarget) {
+          const curCell = this.getGridCell()
+          if (curCell && (curCell.row !== this.investigateTarget.row || curCell.col !== this.investigateTarget.col)) {
+            const planned = this._tryNavigateToCell(this.investigateTarget, { runtimeOptions, urgent: true })
+            if (!planned) {
+              this.state = ENEMY_STATES.SEARCH
+              this.searchTimer = this.config.searchDuration
+              break
+            }
+          }
+        }
+
         const moveRes = this._moveAlongPath(
           this.config.investigateSpeed * this.speedMultiplier,
           delta
@@ -2323,7 +2461,7 @@ export class EnemyAgent {
           break
         }
 
-        if (perception.canSee) {
+        if (perception.canSee && this._stuckRecoveryTimer <= 0) {
           this.state = ENEMY_STATES.CHASE
           this.repathCooldown = 0
           this._needsImmediateRepath = true
@@ -2441,19 +2579,32 @@ export class EnemyAgent {
         let awaitingDeferredPatrolPath = false
         if (this.currentPathWaypoints.length === 0 && this.patrolRoute.length > 0) {
           const targetPatrol = this.patrolRoute[this.currentPatrolIndex]
-          const curCell = this.getGridCell()
-          const alreadyAtTarget =
-            curCell &&
-            targetPatrol &&
-            curCell.row === targetPatrol.row &&
-            curCell.col === targetPatrol.col
-          if (!alreadyAtTarget) {
-            const planned = this._tryNavigateToCell(targetPatrol, {
-              runtimeOptions,
-              urgent: false,
-            })
-            if (!planned && this.currentPathWaypoints.length === 0) {
-              awaitingDeferredPatrolPath = true
+          if (!targetPatrol || !isCellWalkable(targetPatrol.row, targetPatrol.col, this.maze)) {
+            if (this.patrolRoute.length > 1) {
+              this.currentPatrolIndex = (this.currentPatrolIndex + 1) % this.patrolRoute.length
+              this._failedNavAttempts = 0
+            }
+          } else {
+            const curCell = this.getGridCell()
+            const alreadyAtTarget =
+              curCell &&
+              curCell.row === targetPatrol.row &&
+              curCell.col === targetPatrol.col
+            if (!alreadyAtTarget) {
+              const planned = this._tryNavigateToCell(targetPatrol, {
+                runtimeOptions,
+                urgent: false,
+              })
+              if (!planned && this.currentPathWaypoints.length === 0) {
+                if (this._failedNavAttempts >= 2 && this.patrolRoute.length > 1) {
+                  this.currentPatrolIndex = (this.currentPatrolIndex + 1) % this.patrolRoute.length
+                  this._failedNavAttempts = 0
+                } else {
+                  awaitingDeferredPatrolPath = true
+                }
+              }
+            } else {
+              this.currentPatrolIndex = (this.currentPatrolIndex + 1) % this.patrolRoute.length
             }
           }
         }
