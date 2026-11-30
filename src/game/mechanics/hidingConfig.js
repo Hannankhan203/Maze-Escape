@@ -399,7 +399,7 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     interactPrompt: 'Descend Floor Hatch',
     exitPrompt: 'Climb Out of Hatch',
     enclosure: 'enclosed',
-    hidePlayerMesh: true,
+    hidePlayerMesh: false,
     concealment: 1.0,
     maxDurationSec: 21,
     warningRatio: 0.72,

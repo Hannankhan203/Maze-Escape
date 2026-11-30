@@ -1441,7 +1441,7 @@ export class CameraRig {
           (Number.isFinite(hidingPose.tpViewTargetHeight)
             ? hidingPose.tpViewTargetHeight
             : 0.88),
-        0.35,
+        py < -0.15 ? py + 0.15 : 0.35,
         maxHeight
       )
       this._targetLookAt.set(px, targetY, pz)

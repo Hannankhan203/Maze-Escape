@@ -119,6 +119,10 @@ import {
   HeavyCurtainsHidingController,
 } from './HeavyCurtainsHidingController.js'
 import {
+  FLOOR_HATCH_TP_CUTAWAY_OPACITY,
+  FloorHatchHidingController,
+} from './FloorHatchHidingController.js'
+import {
   acquireSharedPools,
   getActiveSharedPoolOwnerCount,
   isSharedResource,
@@ -518,6 +522,7 @@ export class MazeSceneEngine {
     this.machineryController = new MachineryHidingController(this)
     this.wallAlcoveController = new WallAlcoveHidingController(this)
     this.heavyCurtainsController = new HeavyCurtainsHidingController(this)
+    this.floorHatchController = new FloorHatchHidingController(this)
     this._elevatorExitSequence = new ElevatorExitSequence(this.config.spawnSequence)
     this._elevatorExtractionSequence = new ElevatorExtractionSequence(
       this.config.extractionSequence
@@ -1693,6 +1698,7 @@ export class MazeSceneEngine {
     this.machineryController?.reset?.()
     this.wallAlcoveController?.reset?.()
     this.heavyCurtainsController?.reset?.()
+    this.floorHatchController?.reset?.()
     this.hidingSpotManager?.clear()
     this.cameraRig?.clearHidingState?.()
     this._notifyStealthChange(true)
@@ -1731,7 +1737,8 @@ export class MazeSceneEngine {
       !this.pipeCrawlspaceController?.isActive?.() &&
       !this.machineryController?.isActive?.() &&
       !this.wallAlcoveController?.isActive?.() &&
-      !this.heavyCurtainsController?.isActive?.()
+      !this.heavyCurtainsController?.isActive?.() &&
+      !this.floorHatchController?.isActive?.()
     ) {
       const pushRes = resolveSafePushOut(
         this._playerWorldPos.x,
@@ -2758,7 +2765,8 @@ export class MazeSceneEngine {
       } else if (
         (this.elevatedPlatformController?.isEntering?.() ||
           this.pipeCrawlspaceController?.isEntering?.() ||
-          this.machineryController?.isEntering?.()) &&
+          this.machineryController?.isEntering?.() ||
+          this.floorHatchController?.isEntering?.()) &&
         enemy._checkPerception?.({
           playerWorldPos: this._playerWorldPos,
           maze: this._currentMaze,
@@ -3373,6 +3381,12 @@ export class MazeSceneEngine {
           reason: 'level_transition',
         })
       }
+      if (this.floorHatchController?.isActive?.()) {
+        this.floorHatchController.cancel({
+          immediate: true,
+          reason: 'level_transition',
+        })
+      }
       if (this.hidingSpotManager?.isPlayerHiding?.()) {
         this.hidingSpotManager.exitActiveSpot({ forced: true })
       }
@@ -3538,6 +3552,10 @@ export class MazeSceneEngine {
     return this.machineryController || null
   }
 
+  getFloorHatchController() {
+    return this.floorHatchController || null
+  }
+
   handlePrimaryAction(options = null) {
     if (
       this.isDisposed ||
@@ -3564,7 +3582,8 @@ export class MazeSceneEngine {
       this.metalCupboardController?.isTransitioning?.() ||
       this.elevatedPlatformController?.isTransitioning?.() ||
       this.pipeCrawlspaceController?.isTransitioning?.() ||
-      this.machineryController?.isTransitioning?.()
+      this.machineryController?.isTransitioning?.() ||
+      this.floorHatchController?.isTransitioning?.()
     ) {
       return { handled: false, action: null, reason: 'already_handling' }
     }
@@ -3575,7 +3594,8 @@ export class MazeSceneEngine {
       this.metalCupboardController?.isActive?.() ||
       this.elevatedPlatformController?.isActive?.() ||
       this.pipeCrawlspaceController?.isActive?.() ||
-      this.machineryController?.isActive?.()
+      this.machineryController?.isActive?.() ||
+      this.floorHatchController?.isActive?.()
     ) {
       return { handled: false, action: null, reason: 'hiding_requires_secondary' }
     }
@@ -3758,6 +3778,15 @@ export class MazeSceneEngine {
             spottedEntering,
           })
         }
+        if (
+          nearestSpot.type === HIDING_SPOT_TYPES.FLOOR_HATCH &&
+          this.floorHatchController
+        ) {
+          const hatchAgent = this.hidingSpotManager.getHidingSpot(nearestSpot.id)
+          return this.floorHatchController.startEntry(hatchAgent, {
+            spottedEntering,
+          })
+        }
         const hidingRes = this.hidingSpotManager.enterSpot(nearestSpot.id, {
           spottedEntering,
         })
@@ -3855,6 +3884,9 @@ export class MazeSceneEngine {
     if (this.heavyCurtainsController?.isActive?.()) {
       return this.heavyCurtainsController.startExit({ forced: false })
     }
+    if (this.floorHatchController?.isActive?.()) {
+      return this.floorHatchController.startExit({ forced: false })
+    }
     if (this.hidingSpotManager?.isPlayerHiding?.()) {
       const exitRes = this.hidingSpotManager.exitActiveSpot({ forced: false })
       return this._applyHidingExitTransition(exitRes, { forced: false })
@@ -3924,8 +3956,14 @@ export class MazeSceneEngine {
       isThirdPerson &&
       Boolean(this.machineryController?.isConcealed?.()) &&
       !hiddenBehindSealedDoors
+    const isFloorHatchConcealedTP =
+      isThirdPerson &&
+      Boolean(this.floorHatchController?.isConcealed?.()) &&
+      !hiddenBehindSealedDoors
     const blockedByCover =
-      (Boolean(activeSpot?.config?.hidePlayerMesh) && !isMachineryConcealedTP) ||
+      (Boolean(activeSpot?.config?.hidePlayerMesh) &&
+        !isMachineryConcealedTP &&
+        !isFloorHatchConcealedTP) ||
       hiddenBehindSealedDoors
     const showFirstPersonInteractionArms =
       !isThirdPerson &&
@@ -3943,7 +3981,8 @@ export class MazeSceneEngine {
           this.ventilationDuctController?.isActive?.() ||
           this.elevatedPlatformController?.isTransitioning?.() ||
           this.pipeCrawlspaceController?.isTransitioning?.() ||
-          this.machineryController?.isTransitioning?.()
+          this.machineryController?.isTransitioning?.() ||
+          this.floorHatchController?.isTransitioning?.()
       )
 
     if (
@@ -4026,6 +4065,24 @@ export class MazeSceneEngine {
       }
     }
 
+    if (
+      this.floorHatchController?.isConcealed?.() ||
+      this.floorHatchController?.getState?.() === 'entering_close_hatch'
+    ) {
+      const activeHatch = this.floorHatchController.getActiveSpot()
+      if (activeHatch) {
+        const isClosing =
+          this.floorHatchController.getState() === 'entering_close_hatch'
+        const targetOpacity = isThirdPerson
+          ? isClosing
+            ? Math.min(1, this.floorHatchController.getDoorCutawayOpacity())
+            : FLOOR_HATCH_TP_CUTAWAY_OPACITY
+          : 1
+        this.floorHatchController._cutawayOpacity = targetOpacity
+        activeHatch.setDoorCutawayOpacity(targetOpacity)
+      }
+    }
+
     if (showFirstPersonInteractionArms) {
       this._setPlayerFirstPersonArmsOnlyMode(true)
       this._playerGroup.visible = true
@@ -4084,6 +4141,7 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.reset?.()
       this.pipeCrawlspaceController?.reset?.()
       this.machineryController?.reset?.()
+      this.floorHatchController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
@@ -4095,6 +4153,7 @@ export class MazeSceneEngine {
         this._motionSample.elevatedPlatform = null
         this._motionSample.pipeCrawlspace = null
         this._motionSample.machinery = null
+        this._motionSample.floorHatch = null
       }
       this._playerAnimator?.reset?.()
       this._activeHorrorEventType = null
@@ -4176,6 +4235,7 @@ export class MazeSceneEngine {
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
     this.machineryController?.reset?.()
+    this.floorHatchController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
@@ -4187,10 +4247,12 @@ export class MazeSceneEngine {
       this._motionSample.elevatedPlatform = null
       this._motionSample.pipeCrawlspace = null
       this._motionSample.machinery = null
+      this._motionSample.floorHatch = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
     this._playerAnimator?.clearWallCollapseState?.()
+    this._playerAnimator?.clearFloorHatchState?.()
     this._playerAnimator?.clearWaterTankState?.()
     this._playerAnimator?.clearSuspendedMachineryState?.()
     this._playerAnimator?.clearVentilationDuctState?.()
@@ -4659,6 +4721,9 @@ export class MazeSceneEngine {
     if (!isGameOver && this.heavyCurtainsController?.isActive?.()) {
       this.heavyCurtainsController.handleDamage({ lethal: false })
     }
+    if (!isGameOver && this.floorHatchController?.isActive?.()) {
+      this.floorHatchController.handleDamage({ lethal: false })
+    }
     if (isGameOver) {
       this.isGameOver = true
       this.furnitureController?.reset?.()
@@ -4676,6 +4741,7 @@ export class MazeSceneEngine {
       this.machineryController?.reset?.()
       this.wallAlcoveController?.reset?.()
       this.heavyCurtainsController?.reset?.()
+      this.floorHatchController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
@@ -4689,6 +4755,7 @@ export class MazeSceneEngine {
         this._motionSample.machinery = null
         this._motionSample.wallAlcove = null
         this._motionSample.heavyCurtains = null
+        this._motionSample.floorHatch = null
       }
       this._playerAnimator?.reset?.()
       this._activeEffects = null
@@ -4985,6 +5052,7 @@ export class MazeSceneEngine {
       !options?.preserveVerticalState &&
       !options?.preserveSpawnSequence &&
       !options?.preserveExtractionSequence &&
+      !this.floorHatchController?.isActive?.() &&
       this._currentMaze
     ) {
       const floorY = getElevatorFloorHeightAtWorld(nextX, nextZ, this._currentMaze)
@@ -5119,7 +5187,8 @@ export class MazeSceneEngine {
       !this.metalCupboardController?.isActive?.() &&
       !this.elevatedPlatformController?.isActive?.() &&
       !this.pipeCrawlspaceController?.isActive?.() &&
-      !this.machineryController?.isActive?.()
+      !this.machineryController?.isActive?.() &&
+      !this.floorHatchController?.isActive?.()
     ) {
       const yawOffset = this.isSpawnSequenceActive()
         ? this._elevatorExitSequence._currentYawOffset || 0
@@ -5173,7 +5242,8 @@ export class MazeSceneEngine {
       this.hidingSpotManager?.isPlayerHiding?.() ||
       this.elevatedPlatformController?.isActive?.() ||
       this.pipeCrawlspaceController?.isActive?.() ||
-      this.machineryController?.isActive?.()
+      this.machineryController?.isActive?.() ||
+      this.floorHatchController?.isActive?.()
     ) {
       return false
     }
@@ -5289,6 +5359,7 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.isBlockingMovement?.() ||
       this.pipeCrawlspaceController?.isBlockingMovement?.() ||
       this.machineryController?.isBlockingMovement?.() ||
+      this.floorHatchController?.isBlockingMovement?.() ||
       !this._currentMaze?.grid ||
       !inputState ||
       !Number.isFinite(delta) ||
@@ -5363,6 +5434,8 @@ export class MazeSceneEngine {
         this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
       this._motionSample.machinery =
         this.machineryController?.getAnimatorPayload?.() || null
+      this._motionSample.floorHatch =
+        this.floorHatchController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (options?.updateAnimation !== false) {
@@ -5759,6 +5832,8 @@ export class MazeSceneEngine {
       this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
     this._motionSample.machinery =
       this.machineryController?.getAnimatorPayload?.() || null
+    this._motionSample.floorHatch =
+      this.floorHatchController?.getAnimatorPayload?.() || null
     this._motionSample.isFirstPerson =
       this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
     if (options?.updateAnimation !== false) {
@@ -6000,6 +6075,7 @@ export class MazeSceneEngine {
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
     this.machineryController?.reset?.()
+    this.floorHatchController?.reset?.()
     if (this._motionSample) {
       this._motionSample.electricalNeutralize = null
       this._motionSample.floorGrate = null
@@ -6011,6 +6087,7 @@ export class MazeSceneEngine {
       this._motionSample.elevatedPlatform = null
       this._motionSample.pipeCrawlspace = null
       this._motionSample.machinery = null
+      this._motionSample.floorHatch = null
     }
     this._playerAnimator?.clearElectricalNeutralizeState?.()
     this._playerAnimator?.clearFloorGrateState?.()
@@ -7104,6 +7181,14 @@ export class MazeSceneEngine {
       ) {
         this.heavyCurtainsController.update(safeDelta)
       }
+      if (
+        this.floorHatchController &&
+        !this.isGameOver &&
+        !this.hasWon &&
+        !levelTransitionActive
+      ) {
+        this.floorHatchController.update(safeDelta)
+      }
 
       this._motionSample.rubble =
         this.rubbleController?.getAnimatorPayload?.() || null
@@ -7137,6 +7222,8 @@ export class MazeSceneEngine {
         this.wallAlcoveController?.getAnimatorPayload?.() || null
       this._motionSample.heavyCurtains =
         this.heavyCurtainsController?.getAnimatorPayload?.() || null
+      this._motionSample.floorHatch =
+        this.floorHatchController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (this._playerAnimator) {
@@ -7339,6 +7426,11 @@ export class MazeSceneEngine {
             this.heavyCurtainsController?.isConcealed?.()
           ) {
             this.heavyCurtainsController.startExit({ forced: true })
+          } else if (
+            hidingUpdate.ejected.spotType === HIDING_SPOT_TYPES.FLOOR_HATCH &&
+            this.floorHatchController?.isConcealed?.()
+          ) {
+            this.floorHatchController.startExit({ forced: true })
           } else {
             this._applyHidingExitTransition(hidingUpdate.ejected, { forced: true })
           }
@@ -7807,6 +7899,11 @@ export class MazeSceneEngine {
     if (this.heavyCurtainsController) {
       this.heavyCurtainsController.dispose()
       this.heavyCurtainsController = null
+    }
+
+    if (this.floorHatchController) {
+      this.floorHatchController.dispose()
+      this.floorHatchController = null
     }
 
     if (this._playerAnimator) {

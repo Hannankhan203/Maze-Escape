@@ -172,7 +172,8 @@ export class HidingSpotAgent {
   setExternalDoorOpenProgress(progress) {
     if (
       this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
-      this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING
+      this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING &&
+      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH
     ) {
       return false
     }
@@ -198,6 +199,10 @@ export class HidingSpotAgent {
       })
     }
     return true
+  }
+
+  setDoorOpenOverride(progress) {
+    return this.setExternalDoorOpenProgress(progress)
   }
 
   setExternalLatchProgress(progress) {
@@ -248,7 +253,8 @@ export class HidingSpotAgent {
   setDoorCutawayOpacity(opacity = 1) {
     if (
       this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
-      this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING
+      this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING &&
+      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH
     ) {
       return false
     }
@@ -614,7 +620,8 @@ export class HidingSpotAgent {
 
     const hasExternalDoorOverride =
       (this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
-        this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING) &&
+        this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+        this.type === HIDING_SPOT_TYPES.FLOOR_HATCH) &&
       Number.isFinite(this._externalDoorOpenOverride)
     const hasExternalLatchOverride =
       this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING &&

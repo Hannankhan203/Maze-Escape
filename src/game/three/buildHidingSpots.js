@@ -908,9 +908,9 @@ function buildFloorHatch(root, userData) {
   hatchLidPivot.name = 'hatch-lid-pivot'
   hatchLidPivot.position.set(0, 0.12, -0.55)
   root.add(hatchLidPivot)
-  addBoxPart(hatchLidPivot, 1.14, 0.045, 1.14, 0, 0.022, 0.55, lidMat, { name: 'hatch-lid-plate' })
-  addBoxPart(hatchLidPivot, 1.06, 0.015, 0.08, 0, 0.05, 1.04, stripeMat, { name: 'hatch-warning-bar' })
-  addCylPart(hatchLidPivot, 0.12, 0.12, 0.03, 12, 0, 0.07, 0.72, ladderMat, { name: 'hatch-wheel-latch' })
+  const lidPlateMesh = addBoxPart(hatchLidPivot, 1.14, 0.045, 1.14, 0, 0.022, 0.55, lidMat, { name: 'hatch-lid-plate' })
+  const warningBarMesh = addBoxPart(hatchLidPivot, 1.06, 0.015, 0.08, 0, 0.05, 1.04, stripeMat, { name: 'hatch-warning-bar' })
+  const wheelLatchMesh = addCylPart(hatchLidPivot, 0.12, 0.12, 0.03, 12, 0, 0.07, 0.72, ladderMat, { name: 'hatch-wheel-latch' })
 
   const indicatorMesh = addBoxPart(root, 0.09, 0.04, 0.04, 0.45, 0.1, 0.62, indicatorMat, {
     name: 'hiding-indicator',
@@ -921,6 +921,8 @@ function buildFloorHatch(root, userData) {
   userData.ladderGroup = ladderGroup
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
+  userData.doorCutawayMaterials = [lidMat, stripeMat]
+  userData.doorCutawayMeshes = [lidPlateMesh, warningBarMesh, wheelLatchMesh]
   userData.materials = [coamingMat, lidMat, stripeMat, pitMat, ladderMat, indicatorMat]
 }
 
@@ -1079,6 +1081,11 @@ export function updateHidingSpotVisualState(
     }
   }
 
+  if (ud.hatchLidPivot) {
+    const hatchOpen = Number.isFinite(openProgress) ? openProgress : 0
+    ud.hatchLidPivot.rotation.x = hatchOpen > 0 ? -hatchOpen * Math.PI * 0.58 : 0
+  }
+
   if (
     type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
     Array.isArray(ud.crawlCurtainStrips)
@@ -1147,7 +1154,8 @@ export function updateHidingSpotVisualState(
 
   if (
     (type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
-      type === HIDING_SPOT_TYPES.MACHINERY_HIDING) &&
+      type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+      type === HIDING_SPOT_TYPES.FLOOR_HATCH) &&
     Array.isArray(ud.doorCutawayMaterials)
   ) {
     const clampedOpacity = Number.isFinite(doorCutawayOpacity)
@@ -1177,10 +1185,6 @@ export function updateHidingSpotVisualState(
         }
       }
     }
-  }
-
-  if (ud.hatchLidPivot) {
-    ud.hatchLidPivot.rotation.x = -openProgress * 1.42
   }
 
   if (ud.flywheelPivot) {
