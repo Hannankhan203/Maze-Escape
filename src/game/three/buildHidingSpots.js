@@ -949,7 +949,11 @@ function buildStorageShelves(root, userData) {
   const shelfMat = createMetalMat(PALETTE.midSteel, 0.76, 0.5)
   const crateMat = createMatteMat(PALETTE.timberCrate, 0.9, 0.05)
   const drumMat = createMetalMat(PALETTE.rustedIron, 0.78, 0.48)
-  const tarpMat = createMatteMat(PALETTE.canvasTarp, 0.92, 0.06)
+  const tarpMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.canvasTarp,
+    roughness: 0.92,
+    metalness: 0.06,
+  })
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.85)
 
   // 4 slotted angle uprights (height 2.16m)
@@ -963,23 +967,25 @@ function buildStorageShelves(root, userData) {
     }
   }
 
-  // Shelf decks (keeping lower bay y < 1.32 hollow for crouched hiding pocket!)
-  addBoxPart(root, 1.56, 0.05, 0.72, 0, 1.32, 0, shelfMat, { name: 'shelf-deck-mid' })
+  // Shelf decks (keeping lower bay hollow for crouched hiding pocket)
+  addBoxPart(root, 1.56, 0.05, 0.72, 0, 1.38, 0, shelfMat, { name: 'shelf-deck-mid' })
   addBoxPart(root, 1.56, 0.05, 0.72, 0, 2.08, 0, shelfMat, { name: 'shelf-deck-top' })
 
-  // Crates and drums on middle & top shelves + left flanking drum
-  addBoxPart(root, 0.44, 0.44, 0.44, -0.44, 1.56, -0.02, crateMat, { name: 'shelf-crate-mid-l' })
-  addBoxPart(root, 0.38, 0.34, 0.38, 0.48, 1.51, 0.02, crateMat, { name: 'shelf-crate-mid-r', ry: 0.14 })
-  addCylPart(root, 0.16, 0.16, 0.52, 12, -0.58, 0.26, 0.12, drumMat, { name: 'shelf-drum-floor-l' })
-  addBoxPart(root, 0.36, 0.42, 0.38, 0.58, 0.21, 0.1, crateMat, { name: 'shelf-crate-floor-r' })
-  addBoxPart(root, 0.52, 0.32, 0.42, 0.08, 2.26, -0.04, crateMat, { name: 'shelf-crate-top' })
+  // Crates and drums on middle & top shelves + left/right flanking floor cargo
+  addBoxPart(root, 0.44, 0.44, 0.44, -0.44, 1.625, -0.02, crateMat, { name: 'shelf-crate-mid-l' })
+  addBoxPart(root, 0.38, 0.34, 0.38, 0.48, 1.575, 0.02, crateMat, { name: 'shelf-crate-mid-r', ry: 0.14 })
+  addCylPart(root, 0.14, 0.14, 0.52, 12, -0.62, 0.26, 0.10, drumMat, { name: 'shelf-drum-floor-l' })
+  addBoxPart(root, 0.36, 0.42, 0.38, 0.62, 0.21, 0.08, crateMat, { name: 'shelf-crate-floor-r' })
+  addBoxPart(root, 0.52, 0.32, 0.42, 0.08, 2.265, -0.04, crateMat, { name: 'shelf-crate-top' })
 
   // Suspended tarpaulin drop flap covering the front crouch bay
   const tarpPivot = new THREE.Group()
   tarpPivot.name = 'shelf-tarp-pivot'
-  tarpPivot.position.set(0, 1.3, 0.36)
+  tarpPivot.position.set(0, 1.36, 0.38)
   root.add(tarpPivot)
-  addBoxPart(tarpPivot, 0.96, 1.08, 0.025, 0, -0.54, 0, tarpMat, { name: 'shelf-tarp-flap' })
+  const tarpMesh = addBoxPart(tarpPivot, 0.96, 1.06, 0.025, 0, -0.53, 0, tarpMat, {
+    name: 'shelf-tarp-flap',
+  })
 
   const indicatorMesh = addBoxPart(root, 0.06, 0.05, 0.04, -0.76, 1.24, 0.36, indicatorMat, {
     name: 'hiding-indicator',
@@ -989,6 +995,9 @@ function buildStorageShelves(root, userData) {
   userData.doorPivot = tarpPivot
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
+  userData.doorCutawayMaterials = [tarpMat]
+  userData.doorCutawayMeshes = [tarpMesh]
+  userData.doorCutawayOpacity = 1
   userData.materials = [frameMat, shelfMat, crateMat, drumMat, tarpMat, indicatorMat]
 }
 
@@ -1095,7 +1104,7 @@ export function updateHidingSpotVisualState(
         ud.latchPivot.rotation.z = -clampedLatch * 0.92
       }
     } else if (type === HIDING_SPOT_TYPES.STORAGE_SHELVES) {
-      ud.doorPivot.rotation.x = -openProgress * 0.92
+      ud.doorPivot.rotation.x = -openProgress * 1.44
     }
   }
 
@@ -1173,7 +1182,8 @@ export function updateHidingSpotVisualState(
   if (
     (type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
       type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
-      type === HIDING_SPOT_TYPES.FLOOR_HATCH) &&
+      type === HIDING_SPOT_TYPES.FLOOR_HATCH ||
+      type === HIDING_SPOT_TYPES.STORAGE_SHELVES) &&
     Array.isArray(ud.doorCutawayMaterials)
   ) {
     const clampedOpacity = Number.isFinite(doorCutawayOpacity)

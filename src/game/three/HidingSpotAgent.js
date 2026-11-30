@@ -159,7 +159,8 @@ export class HidingSpotAgent {
       this.type !== HIDING_SPOT_TYPES.ELEVATED_PLATFORM &&
       this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
       this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING &&
-      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH
+      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH &&
+      this.type !== HIDING_SPOT_TYPES.STORAGE_SHELVES
     ) {
       return false
     }
@@ -174,7 +175,8 @@ export class HidingSpotAgent {
     if (
       this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
       this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING &&
-      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH
+      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH &&
+      this.type !== HIDING_SPOT_TYPES.STORAGE_SHELVES
     ) {
       return false
     }
@@ -255,7 +257,8 @@ export class HidingSpotAgent {
     if (
       this.type !== HIDING_SPOT_TYPES.METAL_CUPBOARD &&
       this.type !== HIDING_SPOT_TYPES.MACHINERY_HIDING &&
-      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH
+      this.type !== HIDING_SPOT_TYPES.FLOOR_HATCH &&
+      this.type !== HIDING_SPOT_TYPES.STORAGE_SHELVES
     ) {
       return false
     }
@@ -433,7 +436,8 @@ export class HidingSpotAgent {
     if (
       this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
       this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
-      this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING
+      this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+      this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
     ) {
       const outwardLookYaw = Math.atan2(
         Math.sin(this.wallYaw + Math.PI),
@@ -459,7 +463,8 @@ export class HidingSpotAgent {
         tpInteriorFrontView: Boolean(
           pose.tpInteriorFrontView ||
             pose.tpCrawlspaceFrontView ||
-            pose.tpMachineryFrontView
+            pose.tpMachineryFrontView ||
+            pose.tpStorageShelvesFrontView
         ),
         tpViewDistance: pose.tpViewDistance,
         tpViewHeight: pose.tpViewHeight,
@@ -622,7 +627,8 @@ export class HidingSpotAgent {
     const hasExternalDoorOverride =
       (this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
         this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
-        this.type === HIDING_SPOT_TYPES.FLOOR_HATCH) &&
+        this.type === HIDING_SPOT_TYPES.FLOOR_HATCH ||
+        this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES) &&
       Number.isFinite(this._externalDoorOpenOverride)
     const hasExternalLatchOverride =
       this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING &&
@@ -668,7 +674,13 @@ export class HidingSpotAgent {
               : this._doorPulseTimer > 0
                 ? 0.85
                 : 0
-            : this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
+            : this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
+              ? this.isOccupied
+                ? 0.22
+                : this._doorPulseTimer > 0
+                  ? 0.85
+                  : 0
+              : this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE
               ? this._doorPulseTimer > 0
                 ? 0.85
                 : 0

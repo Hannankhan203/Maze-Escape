@@ -123,6 +123,10 @@ import {
   FloorHatchHidingController,
 } from './FloorHatchHidingController.js'
 import {
+  STORAGE_SHELVES_TP_CUTAWAY_OPACITY,
+  StorageShelvesHidingController,
+} from './StorageShelvesHidingController.js'
+import {
   acquireSharedPools,
   getActiveSharedPoolOwnerCount,
   isSharedResource,
@@ -523,6 +527,7 @@ export class MazeSceneEngine {
     this.wallAlcoveController = new WallAlcoveHidingController(this)
     this.heavyCurtainsController = new HeavyCurtainsHidingController(this)
     this.floorHatchController = new FloorHatchHidingController(this)
+    this.storageShelvesController = new StorageShelvesHidingController(this)
     this._elevatorExitSequence = new ElevatorExitSequence(this.config.spawnSequence)
     this._elevatorExtractionSequence = new ElevatorExtractionSequence(
       this.config.extractionSequence
@@ -1699,6 +1704,7 @@ export class MazeSceneEngine {
     this.wallAlcoveController?.reset?.()
     this.heavyCurtainsController?.reset?.()
     this.floorHatchController?.reset?.()
+    this.storageShelvesController?.reset?.()
     this.hidingSpotManager?.clear()
     this.cameraRig?.clearHidingState?.()
     this._notifyStealthChange(true)
@@ -1738,7 +1744,8 @@ export class MazeSceneEngine {
       !this.machineryController?.isActive?.() &&
       !this.wallAlcoveController?.isActive?.() &&
       !this.heavyCurtainsController?.isActive?.() &&
-      !this.floorHatchController?.isActive?.()
+      !this.floorHatchController?.isActive?.() &&
+      !this.storageShelvesController?.isActive?.()
     ) {
       const pushRes = resolveSafePushOut(
         this._playerWorldPos.x,
@@ -3556,6 +3563,10 @@ export class MazeSceneEngine {
     return this.floorHatchController || null
   }
 
+  getStorageShelvesController() {
+    return this.storageShelvesController || null
+  }
+
   handlePrimaryAction(options = null) {
     if (
       this.isDisposed ||
@@ -3779,6 +3790,15 @@ export class MazeSceneEngine {
           })
         }
         if (
+          nearestSpot.type === HIDING_SPOT_TYPES.STORAGE_SHELVES &&
+          this.storageShelvesController
+        ) {
+          const shelvesAgent = this.hidingSpotManager.getHidingSpot(nearestSpot.id)
+          return this.storageShelvesController.startEntry(shelvesAgent, {
+            spottedEntering,
+          })
+        }
+        if (
           nearestSpot.type === HIDING_SPOT_TYPES.FLOOR_HATCH &&
           this.floorHatchController
         ) {
@@ -3886,6 +3906,9 @@ export class MazeSceneEngine {
     }
     if (this.floorHatchController?.isActive?.()) {
       return this.floorHatchController.startExit({ forced: false })
+    }
+    if (this.storageShelvesController?.isActive?.()) {
+      return this.storageShelvesController.startExit({ forced: false })
     }
     if (this.hidingSpotManager?.isPlayerHiding?.()) {
       const exitRes = this.hidingSpotManager.exitActiveSpot({ forced: false })
@@ -4085,6 +4108,31 @@ export class MazeSceneEngine {
           : 1
         this.floorHatchController._cutawayOpacity = targetOpacity
         activeHatch.setDoorCutawayOpacity(targetOpacity)
+      }
+    }
+
+    if (
+      this.storageShelvesController?.isConcealed?.() ||
+      this.storageShelvesController?.getState?.() === 'entering_settle' ||
+      this.storageShelvesController?.getState?.() === 'exiting_sweep_tarp'
+    ) {
+      const activeShelves = this.storageShelvesController.getActiveSpot()
+      if (activeShelves) {
+        const ssState = this.storageShelvesController.getState()
+        const isTransitionCutaway =
+          ssState === 'entering_settle' || ssState === 'exiting_sweep_tarp'
+        const targetOpacity = isThirdPerson
+          ? isTransitionCutaway
+            ? Math.min(1, this.storageShelvesController.getDoorCutawayOpacity())
+            : STORAGE_SHELVES_TP_CUTAWAY_OPACITY
+          : 1
+        this.storageShelvesController._cutawayOpacity = targetOpacity
+        activeShelves.setDoorCutawayOpacity(targetOpacity)
+        updateHidingSpotVisualState(activeShelves, {
+          openProgress: this.storageShelvesController.getTarpOpenProgress(),
+          occupied: this.storageShelvesController.isConcealed(),
+          doorCutawayOpacity: targetOpacity,
+        })
       }
     }
 
@@ -4729,6 +4777,9 @@ export class MazeSceneEngine {
     if (!isGameOver && this.floorHatchController?.isActive?.()) {
       this.floorHatchController.handleDamage({ lethal: false })
     }
+    if (!isGameOver && this.storageShelvesController?.isActive?.()) {
+      this.storageShelvesController.handleDamage({ lethal: false })
+    }
     if (isGameOver) {
       this.isGameOver = true
       this.furnitureController?.reset?.()
@@ -4747,6 +4798,7 @@ export class MazeSceneEngine {
       this.wallAlcoveController?.reset?.()
       this.heavyCurtainsController?.reset?.()
       this.floorHatchController?.reset?.()
+      this.storageShelvesController?.reset?.()
       if (this._motionSample) {
         this._motionSample.electricalNeutralize = null
         this._motionSample.floorGrate = null
@@ -4761,6 +4813,7 @@ export class MazeSceneEngine {
         this._motionSample.wallAlcove = null
         this._motionSample.heavyCurtains = null
         this._motionSample.floorHatch = null
+        this._motionSample.storageShelves = null
       }
       this._playerAnimator?.reset?.()
       this._activeEffects = null
@@ -5441,6 +5494,8 @@ export class MazeSceneEngine {
         this.machineryController?.getAnimatorPayload?.() || null
       this._motionSample.floorHatch =
         this.floorHatchController?.getAnimatorPayload?.() || null
+      this._motionSample.storageShelves =
+        this.storageShelvesController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (options?.updateAnimation !== false) {
@@ -5839,6 +5894,8 @@ export class MazeSceneEngine {
       this.machineryController?.getAnimatorPayload?.() || null
     this._motionSample.floorHatch =
       this.floorHatchController?.getAnimatorPayload?.() || null
+    this._motionSample.storageShelves =
+      this.storageShelvesController?.getAnimatorPayload?.() || null
     this._motionSample.isFirstPerson =
       this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
     if (options?.updateAnimation !== false) {
@@ -7195,6 +7252,14 @@ export class MazeSceneEngine {
       ) {
         this.floorHatchController.update(safeDelta)
       }
+      if (
+        this.storageShelvesController &&
+        !this.isGameOver &&
+        !this.hasWon &&
+        !levelTransitionActive
+      ) {
+        this.storageShelvesController.update(safeDelta)
+      }
 
       this._motionSample.rubble =
         this.rubbleController?.getAnimatorPayload?.() || null
@@ -7230,6 +7295,8 @@ export class MazeSceneEngine {
         this.heavyCurtainsController?.getAnimatorPayload?.() || null
       this._motionSample.floorHatch =
         this.floorHatchController?.getAnimatorPayload?.() || null
+      this._motionSample.storageShelves =
+        this.storageShelvesController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       if (this._playerAnimator) {

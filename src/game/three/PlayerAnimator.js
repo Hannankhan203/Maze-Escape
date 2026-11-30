@@ -187,6 +187,23 @@ export const FLOOR_HATCH_ANIM_MODES = {
   EXIT_CLOSE_STAND_CAUTIOUS: 'exit_close_stand_cautious',
 }
 
+export const STORAGE_SHELVES_ANIM_MODES = {
+  NONE: 'none',
+  ENTER_APPROACH: 'enter_approach',
+  ENTER_CROUCH: 'enter_crouch',
+  ENTER_SWEEP_TARP: 'enter_sweep_tarp',
+  ENTER_STEP_IN: 'enter_step_in',
+  ENTER_TUCK: 'enter_tuck',
+  ENTER_SETTLE: 'enter_settle',
+  CONCEALED: 'concealed',
+  EXIT_SWEEP_FAST: 'exit_sweep_fast',
+  EXIT_EMERGE_FAST: 'exit_emerge_fast',
+  EXIT_STAND_FAST: 'exit_stand_fast',
+  EXIT_SWEEP_CAUTIOUS: 'exit_sweep_cautious',
+  EXIT_EMERGE_CAUTIOUS: 'exit_emerge_cautious',
+  EXIT_STAND_CAUTIOUS: 'exit_stand_cautious',
+}
+
 export const DEFAULT_PLAYER_ANIM_CONFIG = {
   idleFrequency: 2.1,
   idleBobAmplitude: 0.008,
@@ -535,6 +552,19 @@ export class PlayerAnimator {
     this._fhBreathPhase = 0
     this._fhUrgency = 0
     this._fhApproachMove = 0
+
+    // Procedural Storage Shelves physical walk-in, crouching, tarp sweep & low tuck channels
+    this._ssMode = STORAGE_SHELVES_ANIM_MODES.NONE
+    this._ssProgress = 0
+    this._ssBlend = 0
+    this._ssCrouch = 0
+    this._ssSweep = 0
+    this._ssStepIn = 0
+    this._ssTuck = 0
+    this._ssSettle = 0
+    this._ssTarpOpen = 0
+    this._ssBreathPhase = 0
+    this._ssUrgency = 0
 
     this._restLeftShoulderX = -0.205
     this._restRightShoulderX = 0.205
@@ -916,6 +946,35 @@ export class PlayerAnimator {
       rs.position.x = this._restRightShoulderX
       rs.position.z = 0
     }
+  }
+
+  getStorageShelvesState() {
+    return {
+      mode: this._ssMode,
+      storageShelvesMode: this._ssMode,
+      storageShelvesProgress: this._ssProgress,
+      storageShelvesBlend: this._ssBlend,
+      storageShelvesCrouch: this._ssCrouch,
+      storageShelvesSweep: this._ssSweep,
+      storageShelvesStepIn: this._ssStepIn,
+      storageShelvesTuck: this._ssTuck,
+      storageShelvesSettle: this._ssSettle,
+      storageShelvesTarpOpen: this._ssTarpOpen,
+    }
+  }
+
+  clearStorageShelvesState() {
+    this._ssMode = STORAGE_SHELVES_ANIM_MODES.NONE
+    this._ssProgress = 0
+    this._ssBlend = 0
+    this._ssCrouch = 0
+    this._ssSweep = 0
+    this._ssStepIn = 0
+    this._ssTuck = 0
+    this._ssSettle = 0
+    this._ssTarpOpen = 0
+    this._ssBreathPhase = 0
+    this._ssUrgency = 0
   }
 
   getElevatedPlatformState() {
@@ -1399,6 +1458,7 @@ export class PlayerAnimator {
     this._machBreathPhase = 0
     this._machUrgency = 0
     this.clearFloorHatchState()
+    this.clearStorageShelvesState()
     this._applyNeutralPose()
   }
 
@@ -3948,6 +4008,49 @@ export class PlayerAnimator {
     const fhTuck = this._fhTuck
     const fhHeadScan = this._fhHeadScan
     const fhGazePitch = this._fhGazePitch
+
+    const ssInput = motion?.storageShelves || null
+    const nextSsMode = ssInput?.mode || STORAGE_SHELVES_ANIM_MODES.NONE
+    const nextSsProgress = Number.isFinite(ssInput?.progress) ? ssInput.progress : 0
+    const ssBreathPhase = Number.isFinite(ssInput?.breathPhase) ? ssInput.breathPhase : 0
+
+    let targetSsBlend = nextSsMode !== STORAGE_SHELVES_ANIM_MODES.NONE ? 1.0 : 0
+    let targetSsCrouch = Number.isFinite(ssInput?.crouch) ? ssInput.crouch : 0
+    let targetSsSweep = Number.isFinite(ssInput?.sweep) ? ssInput.sweep : 0
+    let targetSsStepIn = Number.isFinite(ssInput?.stepIn) ? ssInput.stepIn : 0
+    let targetSsTuck = Number.isFinite(ssInput?.tuck) ? ssInput.tuck : 0
+    let targetSsSettle = Number.isFinite(ssInput?.settle) ? ssInput.settle : 0
+    let targetSsTarpOpen = Number.isFinite(ssInput?.tarpOpen) ? ssInput.tarpOpen : 0
+
+    const ssRate = nextSsMode === STORAGE_SHELVES_ANIM_MODES.NONE ? 16 : 26
+    const ssAlpha = dt > 0 ? 1 - Math.exp(-ssRate * dt) : 1
+    this._ssMode = nextSsMode
+    this._ssProgress = nextSsProgress
+    this._ssBreathPhase = ssBreathPhase
+    this._ssBlend += (targetSsBlend - this._ssBlend) * ssAlpha
+    this._ssCrouch += (targetSsCrouch - this._ssCrouch) * ssAlpha
+    this._ssSweep += (targetSsSweep - this._ssSweep) * ssAlpha
+    this._ssStepIn += (targetSsStepIn - this._ssStepIn) * ssAlpha
+    this._ssTuck += (targetSsTuck - this._ssTuck) * ssAlpha
+    this._ssSettle += (targetSsSettle - this._ssSettle) * ssAlpha
+    this._ssTarpOpen += (targetSsTarpOpen - this._ssTarpOpen) * ssAlpha
+
+    if (nextSsMode === STORAGE_SHELVES_ANIM_MODES.NONE && this._ssBlend < 0.002) {
+      this._ssBlend = 0
+      this._ssCrouch = 0
+      this._ssSweep = 0
+      this._ssStepIn = 0
+      this._ssTuck = 0
+      this._ssSettle = 0
+      this._ssTarpOpen = 0
+    }
+
+    const ssBlend = this._ssBlend
+    const ssCrouch = this._ssCrouch
+    const ssSweep = this._ssSweep
+    const ssStepIn = this._ssStepIn
+    const ssTuck = this._ssTuck
+    const ssSettle = this._ssSettle
     const fhUrgency = this._fhUrgency
     const fhBreath = Math.sin(this._fhBreathPhase) * (0.011 + 0.009 * fhUrgency)
     const fhArmWeight = clamp(fhBlend, 0, 1)
@@ -4633,6 +4736,31 @@ export class PlayerAnimator {
       const pcAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 1.32)
       effLeftAnkleX = lerp(effLeftAnkleX, pcAnkleL, stanceW)
       effRightAnkleX = lerp(effRightAnkleX, pcAnkleR, stanceW)
+    }
+
+    // --- Storage Shelves Physical Crouching, Tarp Sweep & Low Tuck Kinematics ---
+    if (ssBlend > 1e-4) {
+      const stanceW = clamp(ssBlend, 0, 1)
+      const tuckK = clamp(ssTuck, 0, 1)
+      const ssHipL = lerp(1.28, 1.48, tuckK) * (0.6 + 0.4 * ssCrouch)
+      const ssHipR = lerp(1.24, 1.44, tuckK) * (0.6 + 0.4 * ssCrouch)
+      const ssKneeL = lerp(-2.14, -2.48, tuckK) * (0.6 + 0.4 * ssCrouch)
+      const ssKneeR = lerp(-2.08, -2.42, tuckK) * (0.6 + 0.4 * ssCrouch)
+      const ssPelvisPitch = lerp(-0.16, -0.12, tuckK) * ssCrouch
+
+      effPelvisX = lerp(effPelvisX, ssPelvisPitch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.12 * (1 - ssCrouch), stanceW)
+      effPelvisZ = lerp(effPelvisZ, -0.01 * ssCrouch, stanceW)
+
+      effLeftHipX = lerp(effLeftHipX, ssHipL, stanceW)
+      effRightHipX = lerp(effRightHipX, ssHipR, stanceW)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, ssKneeL, stanceW), -2.6, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, ssKneeR, stanceW), -2.6, 0)
+
+      const ssAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.58, 1.28)
+      const ssAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 1.28)
+      effLeftAnkleX = lerp(effLeftAnkleX, ssAnkleL, stanceW)
+      effRightAnkleX = lerp(effRightAnkleX, ssAnkleR, stanceW)
     }
 
     // --- Machinery Hiding Cramped Bay Crouch & Threshold Step-In Kinematics ---
