@@ -3745,6 +3745,15 @@ export class MazeSceneEngine {
         { propColliders: this._propCollisionIndex }
       )
       if (nearestSpot) {
+        if (this._wasPlayerSpottedEnteringHiding()) {
+          this.audioEngine?.onHidingDenied?.('stalker_spotted', nearestSpot.worldPos || this._playerWorldPos)
+          return {
+            handled: true,
+            action: 'hide_denied',
+            reason: 'stalker_spotted',
+            message: 'STALKER HAS SPOTTED YOU!',
+          }
+        }
         const spottedEntering = this._wasPlayerSpottedEnteringHiding()
         if (
           nearestSpot.type === HIDING_SPOT_TYPES.METAL_CUPBOARD &&

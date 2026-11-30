@@ -2592,6 +2592,26 @@ export class HorrorAudioEngine {
     }
   }
 
+  onHidingDenied(reason = 'stalker_spotted', worldPos = null) {
+    if (this.isDisposed || this.isPaused) return false
+    const maxDistance = 14
+    const { attenuation } = this._createPositionalDestination(
+      worldPos || this._listenerPos,
+      {
+        maxDistance,
+        ttlMs: 1100,
+        targetBus: this.effectsGain,
+      }
+    )
+    this._recordCue(`hiding_denied_${reason}`, {
+      reason,
+      gain: attenuation.gain,
+    })
+    return this._emitSubtitle('STALKER HAS SPOTTED YOU!', 'enemy', attenuation.distance, 15, {
+      maxDistance,
+    })
+  }
+
   onHazardInteraction(action, hazardType = null, worldPos = null) {
     if (this.isDisposed || this.isPaused || !action) return
     const maxDistance = 14
