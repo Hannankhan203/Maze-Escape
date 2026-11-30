@@ -1405,9 +1405,7 @@ export class StorageShelvesHidingController {
       const tarpAmt = lerp(0, 0.96, sT)
 
       this._tarpOpenProgress = tarpAmt
-      this._cutawayOpacity = isThirdPerson
-        ? lerp(1.0, STORAGE_SHELVES_TP_CUTAWAY_OPACITY, sT * 0.35)
-        : 1
+      this._cutawayOpacity = 1
       this._syncSpotTarpAndCutaway()
       this._applyPlayerTransform(
         this._approachPos.x,
@@ -1475,12 +1473,13 @@ export class StorageShelvesHidingController {
         this._stepInBodyYaw,
         angleBell
       )
-      const shoulderAngle = 0.34 * angleBell
+      const shoulderCarryOut = 1 - smoothstep01(clamp(t / 0.35, 0, 1))
+      const shoulderAngle = 0.16 * shoulderCarryOut + 0.34 * angleBell
       const tarpAmt = lerp(0.96, 0.58, smoothstep01(clamp((t - 0.4) / 0.6, 0, 1)))
 
       this._tarpOpenProgress = tarpAmt
       this._cutawayOpacity = isThirdPerson
-        ? lerp(0.75, STORAGE_SHELVES_TP_CUTAWAY_OPACITY, smoothstep01(t))
+        ? lerp(1.0, STORAGE_SHELVES_TP_CUTAWAY_OPACITY, smoothstep01(t))
         : 1
       this._syncSpotTarpAndCutaway()
       this._applyPlayerTransform(
@@ -1499,14 +1498,14 @@ export class StorageShelvesHidingController {
       this._animPayload.progress = t
       this._animPayload.urgency = STORAGE_SHELVES_EXIT_URGENCIES.CAUTIOUS
       this._animPayload.crouch = 1.0
-      this._animPayload.reach = lerp(1.0, 0.15, smoothstep01(clamp(t / 0.7, 0, 1)))
-      this._animPayload.sweep = lerp(1.0, 0.1, smoothstep01(clamp(t / 0.65, 0, 1)))
-      this._animPayload.brace = lerp(0.94, 0, smoothstep01(clamp(t / 0.48, 0, 1)))
+      this._animPayload.reach = lerp(1.0, 0, smoothstep01(clamp(t / 0.72, 0, 1)))
+      this._animPayload.sweep = lerp(1.0, 0, smoothstep01(clamp(t / 0.68, 0, 1)))
+      this._animPayload.brace = lerp(0.94, 0, smoothstep01(clamp(t / 0.52, 0, 1)))
       this._animPayload.stepIn = moveT
       this._animPayload.stepPhase = this._stepPhase
       this._animPayload.stepDrive = stepEnvelope
       this._animPayload.tuck = lerp(
-        0.18,
+        0,
         0.65,
         smoothstep01(clamp((t - 0.12) / 0.88, 0, 1))
       )
@@ -1567,13 +1566,13 @@ export class StorageShelvesHidingController {
       this._animPayload.progress = t
       this._animPayload.urgency = STORAGE_SHELVES_EXIT_URGENCIES.CAUTIOUS
       this._animPayload.crouch = 1.0
-      this._animPayload.reach = lerp(0.25, 0, tT)
-      this._animPayload.sweep = lerp(0.2, 0, tT)
-      this._animPayload.brace = lerp(0.22, 0, tT)
+      this._animPayload.reach = 0
+      this._animPayload.sweep = 0
+      this._animPayload.brace = 0
       this._animPayload.stepIn = 1.0
       this._animPayload.stepPhase = 0
       this._animPayload.stepDrive = 0
-      this._animPayload.tuck = lerp(0.42, 1.0, tT)
+      this._animPayload.tuck = lerp(0.65, 1.0, tT)
       this._animPayload.settle = 0
       this._animPayload.tarpOpen = tarpAmt
       this._animPayload.cutawayOpacity = this._cutawayOpacity
@@ -1807,11 +1806,12 @@ export class StorageShelvesHidingController {
       this._animPayload.stepIn = lerp(0.85, 0, eT)
       this._animPayload.stepPhase = this._stepPhase
       this._animPayload.stepDrive = Math.sin(clamp(t, 0, 1) * Math.PI)
-      this._animPayload.tuck = 0
+      this._animPayload.tuck = lerp(0.1, 0, smoothstep01(clamp(t / 0.25, 0, 1)))
       this._animPayload.settle = 0
       this._animPayload.tarpOpen = tarpAmt
       this._animPayload.cutawayOpacity = this._cutawayOpacity
-      this._animPayload.shoulderAngle = 0.28 * angleBell
+      this._animPayload.shoulderAngle =
+        0.18 * (1 - smoothstep01(clamp(t / 0.35, 0, 1))) + 0.28 * angleBell
       this._animPayload.headScan = 0
       this._animPayload.gazePitch = lerp(-0.1, 0, clearRack)
       this._animPayload.lookOutYaw = 0

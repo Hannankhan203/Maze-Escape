@@ -777,4 +777,268 @@ console.log('Test 4: Verifying fast exit, dynamic escalation, enemy LOS, damage/
   assert.equal(ctrl.isDisposed, true, 'Engine dispose cleanly disposes StorageShelvesHidingController')
 }
 console.log('  -> Fast exit, mid-exit escalation, enemy perception, damage/reset & variable dt parity verified.')
+
+// ============================================================================
+// 5. All-Frame Rack/Wall Clearance, Curve Continuity, Dead-End Camera, Perception & 11-State Recovery
+// ============================================================================
+console.log('Test 5: Auditing all-frame rack/tarp clearance, phase curve continuity, dead-end camera, perception & 11-state recovery...')
+{
+  const deadEndGrid = [
+    [1, 1, 1, 1, 1],
+    [1, 1, 0, 1, 1],
+    [1, 1, 0, 1, 1],
+    [1, 0, 0, 0, 1],
+    [1, 1, 1, 1, 1],
+  ]
+  const row1Center = gridToWorld(1, 2, { grid: deadEndGrid, cellSize: 4 })
+  const deadMaze = {
+    rows: 5,
+    cols: 5,
+    cellSize: 4,
+    grid: deadEndGrid,
+    start: { row: 2, col: 2 },
+    exit: { row: 3, col: 2 },
+    hidingSpots: [
+      {
+        id: 'audit-dead1',
+        type: HIDING_SPOT_TYPES.STORAGE_SHELVES,
+        row: 1,
+        col: 2,
+        wallRow: 0,
+        wallCol: 2,
+        wallSide: 'north',
+        wallYaw: 0,
+        x: row1Center.x,
+        z: row1Center.z - 2 + 0.44,
+      },
+    ],
+  }
+
+  const engine = createTestEngine(deadMaze, { cameraMode: CAMERA_MODES.THIRD_PERSON })
+  const spot = engine.hidingSpotManager.getHidingSpot('audit-dead1')
+  const ctrl = engine.storageShelvesController
+  const pGroup = engine._playerGroup
+  const spotRoot = spot.mesh
+
+  const rackObstacleNames = [
+    'shelf-post-0-0',
+    'shelf-post-0-1',
+    'shelf-post-1-0',
+    'shelf-post-1-1',
+    'shelf-deck-mid',
+    'shelf-deck-top',
+    'shelf-drum-floor-l',
+    'shelf-crate-floor-r',
+    'shelf-crate-mid-l',
+    'shelf-crate-mid-r',
+    'shelf-crate-top',
+  ]
+  const rackMeshes = []
+  spotRoot.traverse((o) => {
+    if (o.isMesh && rackObstacleNames.includes(o.name)) {
+      rackMeshes.push(o)
+    }
+  })
+  const tarpMesh = spotRoot.getObjectByName('shelf-tarp-flap')
+  const pBox = new THREE.Box3()
+  const rBox = new THREE.Box3()
+  const tarpBox = new THREE.Box3()
+
+  function assertNoFrameRackCollision(contextLabel) {
+    spotRoot.updateMatrixWorld(true)
+    pGroup.updateMatrixWorld(true)
+    tarpBox.setFromObject(tarpMesh)
+    const wallZ = spot.worldPos.z - 0.44
+    pGroup.traverse((po) => {
+      if (!po.isMesh || !po.name.startsWith('maze-player-')) return
+      pBox.setFromObject(po)
+      assert.ok(
+        pBox.min.z >= wallZ - 0.005,
+        `${contextLabel}: ${po.name} penetrates backing wall (${pBox.min.z.toFixed(4)} < ${wallZ.toFixed(4)})`
+      )
+      assert.ok(
+        pBox.min.y >= -0.025,
+        `${contextLabel}: ${po.name} penetrates floor (${pBox.min.y.toFixed(4)})`
+      )
+      for (const rm of rackMeshes) {
+        rBox.setFromObject(rm)
+        if (pBox.intersectsBox(rBox)) {
+          const ix = Math.min(pBox.max.x, rBox.max.x) - Math.max(pBox.min.x, rBox.min.x)
+          const iy = Math.min(pBox.max.y, rBox.max.y) - Math.max(pBox.min.y, rBox.min.y)
+          const iz = Math.min(pBox.max.z, rBox.max.z) - Math.max(pBox.min.z, rBox.min.z)
+          assert.ok(
+            Math.min(ix, iy, iz) <= 0.002,
+            `${contextLabel}: ${po.name} overlaps ${rm.name} (${ix.toFixed(3)},${iy.toFixed(3)},${iz.toFixed(3)})`
+          )
+        }
+      }
+      if (ctrl.getTarpOpenProgress() < 0.05 && pBox.intersectsBox(tarpBox)) {
+        const ix = Math.min(pBox.max.x, tarpBox.max.x) - Math.max(pBox.min.x, tarpBox.min.x)
+        const iy = Math.min(pBox.max.y, tarpBox.max.y) - Math.max(pBox.min.y, tarpBox.min.y)
+        const iz = Math.min(pBox.max.z, tarpBox.max.z) - Math.max(pBox.min.z, tarpBox.min.z)
+        assert.ok(
+          Math.min(ix, iy, iz) <= 0.002,
+          `${contextLabel}: ${po.name} overlaps closed tarp (${ix.toFixed(3)},${iy.toFixed(3)},${iz.toFixed(3)})`
+        )
+      }
+    })
+  }
+
+  // Zero-allocation object-reuse check & smooth curve continuity check across all entry & exit frames
+  engine.setPlayerWorldPosition(spot.entryAnchor.x - 0.25, 0, spot.entryAnchor.z + 0.55, {
+    yaw: 0,
+    pitch: 0,
+    immediate: true,
+  })
+  engine.cameraRig.update(0, { immediate: true })
+  ctrl.startEntry(spot)
+
+  const payloadRef = ctrl.getAnimatorPayload()
+  let prevState = ctrl.getState()
+  let prevBoundarySample = { ...payloadRef }
+
+  for (let f = 0; f < 160 && !ctrl.isConcealed(); f += 1) {
+    stepControllerFrame(engine, 1 / 60)
+    const curState = ctrl.getState()
+    const curPayload = ctrl.getAnimatorPayload()
+    if (curPayload) {
+      assert.equal(curPayload, payloadRef, 'getAnimatorPayload reuses preallocated payload object')
+      if (curState !== prevState && prevState === STORAGE_SHELVES_STATES.ENTERING_STEP_IN) {
+        assert.ok(
+          Math.abs(curPayload.tuck - prevBoundarySample.tuck) < 0.08,
+          `Continuous tuck transition across STEP_IN->TUCK (${prevBoundarySample.tuck.toFixed(3)}->${curPayload.tuck.toFixed(3)})`
+        )
+        assert.ok(
+          Math.abs(curPayload.brace - prevBoundarySample.brace) < 0.08,
+          `Zero phantom brace spike across STEP_IN->TUCK (${prevBoundarySample.brace.toFixed(3)}->${curPayload.brace.toFixed(3)})`
+        )
+      }
+      prevBoundarySample = { ...curPayload }
+      prevState = curState
+    }
+    assertNoFrameRackCollision(`deadend_entry_f${f}_${curState}`)
+    const cp = engine.cameraRig.camera.position
+    assert.ok(
+      cp.x >= -1.75 && cp.x <= 1.75 && cp.z >= -5.75,
+      `Dead-end TP Follow camera stays in open corridor (f=${f}, pos=${cp.x.toFixed(2)},${cp.z.toFixed(2)})`
+    )
+  }
+  assert.equal(ctrl.isConcealed(), true)
+
+  // Verify dead-end TP Free Look orbit sweeps cleanly without hitting walls
+  engine.cameraRig.setThirdPersonMode(THIRD_PERSON_CAMERA_MODES.FREE_LOOK)
+  for (const yawOff of [-1.2, -0.6, 0, 0.6, 1.2]) {
+    engine.applyLookDelta(yawOff * 300, 0)
+    for (let i = 0; i < 12; i += 1) stepControllerFrame(engine, 1 / 60)
+    const cp = engine.cameraRig.camera.position
+    assert.ok(
+      cp.x >= -1.75 && cp.x <= 1.75 && cp.z >= -5.75 && cp.y >= 0.35,
+      `Dead-end Free Look stays inside walkable volume at yawOff=${yawOff}`
+    )
+  }
+
+  // Verify flashlight leak, close discovery, spottedEntering, and maxDuration timeout ejection
+  const enemy = engine.enemyManager.spawnEnemy({
+    id: 'audit-e1',
+    type: ENEMY_TYPES.SHADOW_STALKER,
+    spawnCell: { row: 3, col: 2 },
+    position: gridToWorld(3, 2, deadMaze),
+  })
+  enemy.yaw = 0
+  enemy.state = ENEMY_STATES.PATROL
+
+  engine.toggleFlashlight()
+  for (let f = 0; f < 160; f += 1) engine.stepFrame(1 / 60, { render: false })
+  const percFlash = engine.hidingSpotManager.getEnemyPerceptionContext(engine.flashlightActive)
+  const checkFlash = enemy._checkPerception({
+    playerWorldPos: engine._playerWorldPos,
+    maze: deadMaze,
+    hidingSpot: percFlash,
+    flashlightActive: engine.flashlightActive,
+  })
+  assert.equal(percFlash.compromised, true, 'Prolonged flashlight leak compromises Storage Shelves')
+  assert.equal(checkFlash.canSee, true, 'Enemy sees compromised flashlight-leaking player')
+  engine.toggleFlashlight()
+
+  spot.exposure = 0
+  spot.compromised = false
+  spot.spottedEntering = false
+  enemy.worldPos.x = spot.worldPos.x
+  enemy.worldPos.z = spot.worldPos.z + 1.6
+  const checkClose = enemy._checkPerception({
+    playerWorldPos: engine._playerWorldPos,
+    maze: deadMaze,
+    hidingSpot: engine.hidingSpotManager.getEnemyPerceptionContext(false),
+    flashlightActive: false,
+  })
+  assert.equal(checkClose.spotCompromised, true, 'Close-range inspection (<1.95m) compromises concealed player')
+
+  // Max duration warning & auto-ejection
+  enemy.worldPos.z = gridToWorld(3, 2, deadMaze).z
+  spot.exposure = 0
+  spot.compromised = false
+  spot.timeHiddenSec = 18.2
+  engine.stepFrame(1 / 60, { render: false })
+  assert.equal(engine.hidingSpotManager.getStealthStatus().hidingWarning, true, 'Duration warning triggers past 75%')
+  spot.timeHiddenSec = 24.1
+  engine.stepFrame(1 / 60, { render: false })
+  assert.equal(ctrl.isExiting(), true, 'Max duration timeout forces urgent exit')
+  assert.equal(ctrl.getExitUrgency(), STORAGE_SHELVES_EXIT_URGENCIES.FAST)
+
+  // Finish fast exit checking every frame for zero rack overlap
+  for (let f = 0; f < 100 && ctrl.isActive(); f += 1) {
+    stepControllerFrame(engine, 1 / 60)
+    if (ctrl.isActive()) {
+      assertNoFrameRackCollision(`fast_exit_f${f}_${ctrl.getState()}`)
+    }
+  }
+  assert.equal(ctrl.isActive(), false)
+
+  // Verify cautious exit frame-by-frame rack clearance too
+  engine.enemyManager.clear()
+  spot.reenterCooldownSec = 0
+  engine.setPlayerWorldPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z, { yaw: 0, pitch: 0, immediate: true })
+  ctrl.startEntry(spot)
+  for (let f = 0; f < 150 && !ctrl.isConcealed(); f += 1) stepControllerFrame(engine, 1 / 60)
+  assert.equal(ctrl.isConcealed(), true)
+  ctrl.startExit({ forced: false })
+  for (let f = 0; f < 120 && ctrl.isActive(); f += 1) {
+    stepControllerFrame(engine, 1 / 60)
+    if (ctrl.isActive()) {
+      assertNoFrameRackCollision(`cautious_exit_f${f}_${ctrl.getState()}`)
+    }
+  }
+  assert.equal(ctrl.isActive(), false)
+
+  // Verify clean recovery from EVERY one of the 11 active states
+  const allActiveStates = Object.values(STORAGE_SHELVES_STATES).filter(
+    (s) => s !== STORAGE_SHELVES_STATES.IDLE
+  )
+  for (const targetState of allActiveStates) {
+    spot.reenterCooldownSec = 0
+    engine.resetCombat()
+    engine.setPlayerWorldPosition(spot.entryAnchor.x - 0.3, 0, spot.entryAnchor.z + 0.4, {
+      yaw: 0,
+      pitch: 0,
+      immediate: true,
+    })
+    ctrl.startEntry(spot)
+    for (let i = 0; i < 200 && ctrl.getState() !== targetState; i += 1) {
+      if (ctrl.isConcealed() && targetState.startsWith('exiting_')) {
+        ctrl.startExit({ forced: false })
+      }
+      stepControllerFrame(engine, 1 / 60)
+    }
+    assert.equal(ctrl.getState(), targetState, `Reached state ${targetState} for recovery test`)
+    engine.applyDamage(999, { enemyId: 'audit-e1' })
+    assert.equal(ctrl.isActive(), false, `Lethal damage clears controller from ${targetState}`)
+    assert.equal(spot._colliderSuppressed, false, `Colliders restored from ${targetState}`)
+    assert.equal(spot.isOccupied, false, `Occupied flag cleared from ${targetState}`)
+    assert.equal(engine.cameraRig.getHidingState(), null, `Camera hiding state cleared from ${targetState}`)
+    assert.equal(engine._motionSample.storageShelves, null, `Motion sample cleared from ${targetState}`)
+  }
+
+  engine.dispose()
+}
+console.log('  -> All-frame rack/tarp clearance, curve continuity, dead-end camera, perception & 11-state recovery verified.')
 console.log('=== ALL STORAGE SHELVES HIDING TESTS PASSED ===')
