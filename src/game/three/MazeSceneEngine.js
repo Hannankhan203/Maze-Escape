@@ -4067,14 +4067,19 @@ export class MazeSceneEngine {
 
     if (
       this.floorHatchController?.isConcealed?.() ||
-      this.floorHatchController?.getState?.() === 'entering_close_hatch'
+      this.floorHatchController?.getState?.() === 'entering_close_hatch' ||
+      this.floorHatchController?.getState?.() === 'exiting_prepare' ||
+      this.floorHatchController?.getState?.() === 'exiting_open_hatch'
     ) {
       const activeHatch = this.floorHatchController.getActiveSpot()
       if (activeHatch) {
-        const isClosing =
-          this.floorHatchController.getState() === 'entering_close_hatch'
+        const fhState = this.floorHatchController.getState()
+        const isTransitionCutaway =
+          fhState === 'entering_close_hatch' ||
+          fhState === 'exiting_prepare' ||
+          fhState === 'exiting_open_hatch'
         const targetOpacity = isThirdPerson
-          ? isClosing
+          ? isTransitionCutaway
             ? Math.min(1, this.floorHatchController.getDoorCutawayOpacity())
             : FLOOR_HATCH_TP_CUTAWAY_OPACITY
           : 1
@@ -6097,6 +6102,7 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearElevatedPlatformState?.()
     this._playerAnimator?.clearPipeCrawlspaceState?.()
     this._playerAnimator?.clearMachineryState?.()
+    this._playerAnimator?.clearFloorHatchState?.()
     this._playerAnimator?.clearSuspendedMachineryState?.()
     this._soundEvent = null
     this._soundTimer = 0

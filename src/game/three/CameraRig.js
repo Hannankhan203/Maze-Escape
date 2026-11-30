@@ -1298,6 +1298,15 @@ export class CameraRig {
         if (horizLen > maxShaftRadius) {
           activeDist *= maxShaftRadius / horizLen
         }
+      } else if (py < -0.15) {
+        const candCamY = pivotY + rayY * activeDist
+        if (candCamY < 0.12) {
+          const horizLen = Math.hypot(rayX, rayZ) * activeDist
+          const maxPitRadius = 0.46
+          if (horizLen > maxPitRadius) {
+            activeDist *= maxPitRadius / horizLen
+          }
+        }
       }
       this._currentFollowDistance = activeDist
 

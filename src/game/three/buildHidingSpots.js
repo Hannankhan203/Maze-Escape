@@ -870,10 +870,26 @@ function buildHeavyIndustrialCurtains(root, userData) {
 
 function buildFloorHatch(root, userData) {
   const coamingMat = createMetalMat(PALETTE.darkSteel, 0.72, 0.65)
-  const lidMat = createMetalMat(PALETTE.midSteel, 0.64, 0.6)
-  const stripeMat = createMetalMat(PALETTE.ochreStripe, 0.58, 0.42)
+  const lidMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.midSteel,
+    roughness: 0.64,
+    metalness: 0.6,
+    envMapIntensity: 0.45,
+  })
+  const stripeMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.ochreStripe,
+    roughness: 0.58,
+    metalness: 0.42,
+    envMapIntensity: 0.45,
+  })
   const pitMat = createMatteMat(PALETTE.concreteDark, 0.94, 0.08)
   const ladderMat = createMetalMat(PALETTE.copperBrass, 0.55, 0.68)
+  const wheelLatchMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.copperBrass,
+    roughness: 0.55,
+    metalness: 0.68,
+    envMapIntensity: 0.45,
+  })
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.85)
 
   // Raised steel coaming collar frame around cut-out pit (1.12m inner opening)
@@ -889,10 +905,10 @@ function buildFloorHatch(root, userData) {
   addBoxPart(root, 0.06, 1.28, 1.12, 0.56, -0.64, 0, pitMat, { name: 'pit-wall-right' })
   addBoxPart(root, 1.18, 0.08, 1.18, 0, -1.28, 0, pitMat, { name: 'pit-floor', castShadow: false })
 
-  // Sub-floor vertical descent ladder
+  // Sub-floor vertical descent ladder mounted inside the front pit wall (+0.46m)
   const ladderGroup = new THREE.Group()
   ladderGroup.name = 'hatch-ladder'
-  ladderGroup.position.set(0, 0, -0.45)
+  ladderGroup.position.set(0, 0, 0.46)
   root.add(ladderGroup)
   addBoxPart(ladderGroup, 0.04, 1.22, 0.04, -0.19, -0.61, 0, coamingMat, { name: 'hatch-rail-l' })
   addBoxPart(ladderGroup, 0.04, 1.22, 0.04, 0.19, -0.61, 0, coamingMat, { name: 'hatch-rail-r' })
@@ -910,7 +926,7 @@ function buildFloorHatch(root, userData) {
   root.add(hatchLidPivot)
   const lidPlateMesh = addBoxPart(hatchLidPivot, 1.14, 0.045, 1.14, 0, 0.022, 0.55, lidMat, { name: 'hatch-lid-plate' })
   const warningBarMesh = addBoxPart(hatchLidPivot, 1.06, 0.015, 0.08, 0, 0.05, 1.04, stripeMat, { name: 'hatch-warning-bar' })
-  const wheelLatchMesh = addCylPart(hatchLidPivot, 0.12, 0.12, 0.03, 12, 0, 0.07, 0.72, ladderMat, { name: 'hatch-wheel-latch' })
+  const wheelLatchMesh = addCylPart(hatchLidPivot, 0.12, 0.12, 0.03, 12, 0, 0.07, 0.72, wheelLatchMat, { name: 'hatch-wheel-latch' })
 
   const indicatorMesh = addBoxPart(root, 0.09, 0.04, 0.04, 0.45, 0.1, 0.62, indicatorMat, {
     name: 'hiding-indicator',
@@ -919,11 +935,13 @@ function buildFloorHatch(root, userData) {
 
   userData.hatchLidPivot = hatchLidPivot
   userData.ladderGroup = ladderGroup
+  userData.wheelLatchMesh = wheelLatchMesh
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
-  userData.doorCutawayMaterials = [lidMat, stripeMat]
+  userData.doorCutawayMaterials = [lidMat, stripeMat, wheelLatchMat]
   userData.doorCutawayMeshes = [lidPlateMesh, warningBarMesh, wheelLatchMesh]
-  userData.materials = [coamingMat, lidMat, stripeMat, pitMat, ladderMat, indicatorMat]
+  userData.doorCutawayOpacity = 1
+  userData.materials = [coamingMat, lidMat, stripeMat, pitMat, ladderMat, wheelLatchMat, indicatorMat]
 }
 
 function buildStorageShelves(root, userData) {
@@ -1083,7 +1101,7 @@ export function updateHidingSpotVisualState(
 
   if (ud.hatchLidPivot) {
     const hatchOpen = Number.isFinite(openProgress) ? openProgress : 0
-    ud.hatchLidPivot.rotation.x = hatchOpen > 0 ? -hatchOpen * Math.PI * 0.58 : 0
+    ud.hatchLidPivot.rotation.x = hatchOpen > 0 ? -hatchOpen * Math.PI * 0.54 : 0
   }
 
   if (

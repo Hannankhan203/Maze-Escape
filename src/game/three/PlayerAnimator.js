@@ -906,6 +906,16 @@ export class PlayerAnimator {
     this._fhBreathPhase = 0
     this._fhUrgency = 0
     this._fhApproachMove = 0
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    if (ls?.position) {
+      ls.position.x = this._restLeftShoulderX
+      ls.position.z = 0
+    }
+    if (rs?.position) {
+      rs.position.x = this._restRightShoulderX
+      rs.position.z = 0
+    }
   }
 
   getElevatedPlatformState() {
@@ -3735,35 +3745,35 @@ export class PlayerAnimator {
     if (nextFhMode === FLOOR_HATCH_ANIM_MODES.ENTER_APPROACH) {
       const p = nextFhProgress
       targetFhBlend = 1
-      targetFhCrouch = 0.12 * smoothstep01(p)
-      targetFhReach = 0.2 * smoothstep01(clamp((p - 0.4) / 0.6, 0, 1))
+      targetFhCrouch = 0.14 * smoothstep01(p)
+      targetFhReach = 0.22 * smoothstep01(clamp((p - 0.35) / 0.65, 0, 1))
       targetFhStepWave = fhApproachMove > 0.04 ? Math.sin(p * Math.PI * 2) * fhApproachMove : 0
-      targetFhGazePitch = -0.15 * smoothstep01(p)
+      targetFhGazePitch = -0.18 * smoothstep01(p)
       targetFhUrgency = 0.85
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.ENTER_CROUCH_REACH) {
       const p = nextFhProgress
       targetFhBlend = 1
-      targetFhCrouch = lerp(0.12, 0.72, smoothstep01(p))
-      targetFhReach = lerp(0.2, 1.0, smoothstep01(p))
-      targetFhGazePitch = lerp(-0.15, -0.32, smoothstep01(p))
+      targetFhCrouch = lerp(0.14, 0.88, smoothstep01(p))
+      targetFhReach = lerp(0.22, 1.0, smoothstep01(p))
+      targetFhGazePitch = lerp(-0.18, -0.34, smoothstep01(p))
       targetFhUrgency = 0.9
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.ENTER_OPEN_HATCH) {
       const p = nextFhProgress
       targetFhBlend = 1
-      targetFhCrouch = lerp(0.72, 0.45, smoothstep01(p))
-      targetFhReach = lerp(1.0, 0.82, smoothstep01(p))
+      targetFhCrouch = lerp(0.88, 0.38, smoothstep01(p))
+      targetFhReach = lerp(1.0, 0.92, smoothstep01(p))
       targetFhPull = smoothstep01(p)
-      targetFhGazePitch = lerp(-0.32, -0.15, smoothstep01(p))
+      targetFhGazePitch = lerp(-0.34, -0.12, smoothstep01(p))
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.ENTER_TURN_STEP_DOWN) {
       const p = nextFhProgress
       targetFhBlend = 1
-      targetFhCrouch = lerp(0.45, 0.68, smoothstep01(p))
+      targetFhCrouch = lerp(0.38, 0.34, smoothstep01(p))
       targetFhTurn = smoothstep01(p)
-      targetFhReach = lerp(0.82, 0.7, smoothstep01(p))
-      targetFhPull = lerp(1.0, 0.2, smoothstep01(p))
-      targetFhLadderStep = Math.sin(p * Math.PI) * 0.4
-      targetFhGazePitch = -0.2
+      targetFhReach = lerp(0.92, 0.72, smoothstep01(p))
+      targetFhPull = lerp(1.0, 0.15, smoothstep01(p))
+      targetFhLadderStep = Math.sin(p * Math.PI) * 0.65
+      targetFhGazePitch = -0.26
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.ENTER_CLIMB_DOWN) {
       const p = nextFhProgress
@@ -3771,30 +3781,30 @@ export class PlayerAnimator {
       targetFhTurn = 1.0
       targetFhLadderClimb = 1.0
       targetFhLadderStep = Math.sin(p * Math.PI * 3)
-      targetFhReach = 0.6 + 0.3 * Math.sin(p * Math.PI * 3)
-      targetFhPull = 0.5 - 0.2 * Math.sin(p * Math.PI * 3)
-      targetFhCrouch = lerp(0.68, 0.85, smoothstep01(p))
-      targetFhGazePitch = -0.15
+      targetFhReach = 0.68 + 0.24 * Math.sin(p * Math.PI * 3)
+      targetFhPull = 0.32 - 0.18 * Math.sin(p * Math.PI * 3)
+      targetFhCrouch = lerp(0.34, 0.44, smoothstep01(p))
+      targetFhGazePitch = -0.18
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.ENTER_SETTLE) {
       const p = nextFhProgress
       targetFhBlend = 1
       targetFhTurn = 1.0
-      targetFhCrouch = lerp(0.85, 1.0, smoothstep01(p))
-      targetFhTuck = lerp(0.3, 0.85, smoothstep01(p))
-      targetFhReach = lerp(0.6, 0.85, smoothstep01(p))
+      targetFhCrouch = lerp(0.44, 1.0, smoothstep01(p))
+      targetFhTuck = lerp(0.25, 0.88, smoothstep01(p))
+      targetFhReach = lerp(0.68, 0.78, smoothstep01(p))
       targetFhPull = 0.2 * (1 - p)
-      targetFhGazePitch = lerp(-0.15, 0.2, smoothstep01(p))
+      targetFhGazePitch = lerp(-0.18, 0.18, smoothstep01(p))
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.ENTER_CLOSE_HATCH) {
       const p = nextFhProgress
       targetFhBlend = 1
       targetFhTurn = 1.0
       targetFhCrouch = 1.0
-      targetFhTuck = 1.0
-      targetFhReach = lerp(0.85, 0.2, smoothstep01(clamp((p - 0.4) / 0.6, 0, 1)))
-      targetFhPull = Math.sin(clamp(p / 0.8, 0, 1) * Math.PI)
-      targetFhGazePitch = lerp(0.2, -0.06, smoothstep01(p))
+      targetFhTuck = lerp(0.88, 1.0, smoothstep01(clamp((p - 0.5) / 0.5, 0, 1)))
+      targetFhReach = lerp(0.82, 0.14, smoothstep01(clamp((p - 0.45) / 0.55, 0, 1)))
+      targetFhPull = Math.sin(clamp(p / 0.85, 0, 1) * Math.PI) * 0.85
+      targetFhGazePitch = lerp(0.18, -0.06, smoothstep01(p))
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.CONCEALED) {
       targetFhBlend = 1
@@ -3807,19 +3817,20 @@ export class PlayerAnimator {
       const p = nextFhProgress
       targetFhBlend = 1
       targetFhTurn = 1.0
-      targetFhCrouch = 0.9
-      targetFhTuck = 0.6
-      targetFhReach = lerp(0.1, 0.9, smoothstep01(p))
-      targetFhGazePitch = 0.25
+      targetFhCrouch = 0.96
+      targetFhTuck = lerp(1.0, 0.65, smoothstep01(p))
+      targetFhReach = lerp(0.1, 0.88, smoothstep01(p))
+      targetFhGazePitch = 0.22
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.EXIT_OPEN_HATCH_FAST) {
       const p = nextFhProgress
       targetFhBlend = 1
       targetFhTurn = 1.0
-      targetFhCrouch = lerp(0.9, 0.65, smoothstep01(p))
-      targetFhReach = 0.85
+      targetFhCrouch = lerp(0.96, 0.82, smoothstep01(p))
+      targetFhTuck = lerp(0.65, 0.35, smoothstep01(p))
+      targetFhReach = 0.9
       targetFhPull = smoothstep01(p)
-      targetFhGazePitch = 0.2
+      targetFhGazePitch = 0.18
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.EXIT_CLIMB_UP_FAST) {
       const p = nextFhProgress
@@ -3827,41 +3838,42 @@ export class PlayerAnimator {
       targetFhTurn = 1.0
       targetFhLadderClimb = 1.0
       targetFhLadderStep = Math.sin(p * Math.PI * 3)
-      targetFhReach = 0.6 - 0.3 * Math.sin(p * Math.PI * 3)
-      targetFhPull = 0.6 + 0.3 * Math.sin(p * Math.PI * 3)
-      targetFhCrouch = lerp(0.65, 0.4, smoothstep01(p))
-      targetFhGazePitch = 0.1
+      targetFhReach = 0.65 - 0.25 * Math.sin(p * Math.PI * 3)
+      targetFhPull = 0.45 + 0.25 * Math.sin(p * Math.PI * 3)
+      targetFhCrouch = lerp(0.46, 0.34, smoothstep01(p))
+      targetFhGazePitch = 0.12
       targetFhUrgency = 1.0
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.EXIT_CLOSE_STAND_FAST) {
       const p = nextFhProgress
-      targetFhBlend = lerp(1, 0, smoothstep01(clamp((p - 0.3) / 0.7, 0, 1)))
+      targetFhBlend = lerp(1, 0, smoothstep01(clamp((p - 0.38) / 0.62, 0, 1)))
       targetFhTurn = lerp(1.0, 0, smoothstep01(p))
-      targetFhReach = lerp(0.7, 0, smoothstep01(p))
-      targetFhPull = Math.sin(clamp(p / 0.6, 0, 1) * Math.PI) * 0.5
-      targetFhCrouch = lerp(0.4, 0, smoothstep01(p))
+      targetFhReach = lerp(0.75, 0, smoothstep01(p))
+      targetFhPull = Math.sin(clamp(p / 0.6, 0, 1) * Math.PI) * 0.55
+      targetFhCrouch = lerp(0.34, 0, smoothstep01(p))
       targetFhTuck = 0
-      targetFhGazePitch = lerp(0.1, 0, smoothstep01(p))
-      targetFhStepWave = Math.sin(p * Math.PI) * 0.3
+      targetFhGazePitch = lerp(0.12, 0, smoothstep01(p))
+      targetFhStepWave = Math.sin(p * Math.PI) * 0.35
       targetFhUrgency = 0.8 * (1 - p)
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.EXIT_PREPARE_CAUTIOUS) {
       const p = nextFhProgress
       targetFhBlend = 1
       targetFhTurn = 1.0
-      targetFhCrouch = 0.92
-      targetFhTuck = 0.7
+      targetFhCrouch = 0.98
+      targetFhTuck = lerp(1.0, 0.72, smoothstep01(p))
       targetFhReach = lerp(0.1, 0.85, smoothstep01(p))
-      targetFhGazePitch = 0.22
+      targetFhGazePitch = 0.2
       targetFhHeadScan = Number.isFinite(fhInput?.headScan) ? fhInput.headScan : 0
       targetFhUrgency = 0.4
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.EXIT_OPEN_HATCH_CAUTIOUS) {
       const p = nextFhProgress
       targetFhBlend = 1
       targetFhTurn = 1.0
-      targetFhCrouch = lerp(0.92, 0.7, smoothstep01(p))
-      targetFhReach = 0.8
-      targetFhPull = smoothstep01(p) * 0.7
-      targetFhGazePitch = 0.18
-      targetFhHeadScan = Number.isFinite(fhInput?.headScan) ? fhInput.headScan : Math.sin(p * Math.PI * 2) * 0.4
+      targetFhCrouch = lerp(0.98, 0.62, smoothstep01(p))
+      targetFhTuck = lerp(0.72, 0.35, smoothstep01(p))
+      targetFhReach = 0.84
+      targetFhPull = smoothstep01(p) * 0.75
+      targetFhGazePitch = 0.16
+      targetFhHeadScan = Number.isFinite(fhInput?.headScan) ? fhInput.headScan : Math.sin(p * Math.PI * 2) * 0.35
       targetFhUrgency = 0.35
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.EXIT_CLIMB_UP_CAUTIOUS) {
       const p = nextFhProgress
@@ -3869,22 +3881,22 @@ export class PlayerAnimator {
       targetFhTurn = 1.0
       targetFhLadderClimb = 1.0
       targetFhLadderStep = Math.sin(p * Math.PI * 2.5)
-      targetFhReach = 0.55 - 0.25 * Math.sin(p * Math.PI * 2.5)
-      targetFhPull = 0.55 + 0.25 * Math.sin(p * Math.PI * 2.5)
-      targetFhCrouch = lerp(0.7, 0.38, smoothstep01(p))
+      targetFhReach = 0.6 - 0.22 * Math.sin(p * Math.PI * 2.5)
+      targetFhPull = 0.45 + 0.22 * Math.sin(p * Math.PI * 2.5)
+      targetFhCrouch = lerp(0.46, 0.34, smoothstep01(p))
       targetFhGazePitch = 0.08
-      targetFhHeadScan = Number.isFinite(fhInput?.headScan) ? fhInput.headScan : Math.sin(p * Math.PI * 1.5) * 0.3
+      targetFhHeadScan = Number.isFinite(fhInput?.headScan) ? fhInput.headScan : Math.sin(p * Math.PI * 1.5) * 0.28
       targetFhUrgency = 0.3
     } else if (nextFhMode === FLOOR_HATCH_ANIM_MODES.EXIT_CLOSE_STAND_CAUTIOUS) {
       const p = nextFhProgress
-      targetFhBlend = lerp(1, 0, smoothstep01(clamp((p - 0.35) / 0.65, 0, 1)))
+      targetFhBlend = lerp(1, 0, smoothstep01(clamp((p - 0.42) / 0.58, 0, 1)))
       targetFhTurn = lerp(1.0, 0, smoothstep01(p))
-      targetFhReach = lerp(0.6, 0, smoothstep01(p))
-      targetFhPull = Math.sin(clamp(p / 0.7, 0, 1) * Math.PI) * 0.4
-      targetFhCrouch = lerp(0.38, 0, smoothstep01(p))
+      targetFhReach = lerp(0.65, 0, smoothstep01(p))
+      targetFhPull = Math.sin(clamp(p / 0.7, 0, 1) * Math.PI) * 0.45
+      targetFhCrouch = lerp(0.36, 0, smoothstep01(p))
       targetFhTuck = 0
       targetFhGazePitch = lerp(0.08, 0, smoothstep01(p))
-      targetFhStepWave = Math.sin(p * Math.PI) * 0.2
+      targetFhStepWave = Math.sin(p * Math.PI) * 0.24
       targetFhUrgency = 0.15 * (1 - p)
     }
 
@@ -3892,29 +3904,24 @@ export class PlayerAnimator {
       nextFhMode === FLOOR_HATCH_ANIM_MODES.NONE
         ? 16
         : nextFhMode === FLOOR_HATCH_ANIM_MODES.CONCEALED
-          ? 24
-          : 46
+          ? 22
+          : 28
     const fhAlpha = dt > 0 ? 1 - Math.exp(-fhRate * dt) : 1
-    const fhTrackAlpha =
-      nextFhMode !== FLOOR_HATCH_ANIM_MODES.NONE &&
-      nextFhMode !== FLOOR_HATCH_ANIM_MODES.CONCEALED
-        ? 1
-        : fhAlpha
     this._fhMode = nextFhMode
     this._fhProgress = nextFhProgress
     this._fhBreathPhase = fhBreathPhase
-    this._fhBlend += (targetFhBlend - this._fhBlend) * fhTrackAlpha
-    this._fhCrouch += (targetFhCrouch - this._fhCrouch) * fhTrackAlpha
-    this._fhReach += (targetFhReach - this._fhReach) * fhTrackAlpha
-    this._fhPull += (targetFhPull - this._fhPull) * fhTrackAlpha
-    this._fhTurn += (targetFhTurn - this._fhTurn) * fhTrackAlpha
-    this._fhLadderClimb += (targetFhLadderClimb - this._fhLadderClimb) * fhTrackAlpha
-    this._fhLadderStep += (targetFhLadderStep - this._fhLadderStep) * fhTrackAlpha
-    this._fhTuck += (targetFhTuck - this._fhTuck) * fhTrackAlpha
-    this._fhStepWave += (targetFhStepWave - this._fhStepWave) * fhTrackAlpha
-    this._fhHeadScan += (targetFhHeadScan - this._fhHeadScan) * fhTrackAlpha
-    this._fhGazePitch += (targetFhGazePitch - this._fhGazePitch) * fhTrackAlpha
-    this._fhUrgency += (targetFhUrgency - this._fhUrgency) * fhTrackAlpha
+    this._fhBlend += (targetFhBlend - this._fhBlend) * fhAlpha
+    this._fhCrouch += (targetFhCrouch - this._fhCrouch) * fhAlpha
+    this._fhReach += (targetFhReach - this._fhReach) * fhAlpha
+    this._fhPull += (targetFhPull - this._fhPull) * fhAlpha
+    this._fhTurn += (targetFhTurn - this._fhTurn) * fhAlpha
+    this._fhLadderClimb += (targetFhLadderClimb - this._fhLadderClimb) * fhAlpha
+    this._fhLadderStep += (targetFhLadderStep - this._fhLadderStep) * fhAlpha
+    this._fhTuck += (targetFhTuck - this._fhTuck) * fhAlpha
+    this._fhStepWave += (targetFhStepWave - this._fhStepWave) * fhAlpha
+    this._fhHeadScan += (targetFhHeadScan - this._fhHeadScan) * fhAlpha
+    this._fhGazePitch += (targetFhGazePitch - this._fhGazePitch) * fhAlpha
+    this._fhUrgency += (targetFhUrgency - this._fhUrgency) * fhAlpha
 
     if (nextFhMode === FLOOR_HATCH_ANIM_MODES.NONE && this._fhBlend < 0.002) {
       this._fhBlend = 0
@@ -4664,37 +4671,42 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, machAnkleR, stanceW)
     }
 
-    // --- Floor Hatch Crouch, Ladder Climb & Pit Tuck Kinematics ---
+    // --- Floor Hatch Crouch, Ladder Climb & Compact Pit Tuck Kinematics ---
     if (fhBlend > 1e-4) {
       const stanceW = clamp(fhBlend, 0, 1)
-      const ladderStepL = Math.max(0, fhLadderStep) * 0.45 * fhLadderClimb
-      const ladderStepR = Math.max(0, -fhLadderStep) * 0.45 * fhLadderClimb
-      const tuckK = fhTuck * 0.9
-      const fhHipL = lerp(1.24, 1.18, tuckK) * fhCrouch + ladderStepL
-      const fhHipR = lerp(1.24, 1.18, tuckK) * fhCrouch + ladderStepR
+      const ladderStepL = Math.max(0, fhLadderStep) * 0.56 * fhLadderClimb
+      const ladderStepR = Math.max(0, -fhLadderStep) * 0.56 * fhLadderClimb
+      const stepStride = this._fhStepWave * 0.34 * (1 - fhLadderClimb)
+      const tuckK = clamp(fhTuck, 0, 1)
+      const fhHipL = lerp(1.38, 1.56, tuckK) * fhCrouch + ladderStepL + stepStride
+      const fhHipR = lerp(1.34, 1.50, tuckK) * fhCrouch + ladderStepR - stepStride
       const fhKneeL =
-        lerp(-2.2, -2.15, tuckK) * fhCrouch - ladderStepL * 0.7
+        lerp(-2.36, -2.62, tuckK) * fhCrouch - ladderStepL * 0.85 - Math.max(0, stepStride) * 0.5
       const fhKneeR =
-        lerp(-2.2, -2.15, tuckK) * fhCrouch - ladderStepR * 0.7
-      const fhPelvisPitch = lerp(-0.2, -0.16, tuckK) * fhCrouch
+        lerp(-2.30, -2.56, tuckK) * fhCrouch - ladderStepR * 0.85 - Math.max(0, -stepStride) * 0.5
+      const fhPelvisPitch = lerp(-0.22, -0.18, tuckK) * fhCrouch
 
       effPelvisX = lerp(effPelvisX, fhPelvisPitch, stanceW)
-      effPelvisY = lerp(effPelvisY, Math.PI * fhTurn, stanceW)
-      effPelvisZ = lerp(
-        effPelvisZ,
-        -0.015 * fhCrouch + fhBreath * 0.16,
+      effPelvisY = lerp(
+        effPelvisY,
+        0.08 * Math.sin(fhTurn * Math.PI) + 0.05 * fhLadderStep * fhLadderClimb,
         stanceW
       )
-      effPelvisShiftX = lerp(effPelvisShiftX, 0, stanceW)
-      effPelvisShiftZ = lerp(effPelvisShiftZ, 0.02 * fhCrouch, stanceW)
+      effPelvisZ = lerp(
+        effPelvisZ,
+        -0.015 * fhCrouch + 0.03 * fhLadderStep * fhLadderClimb + fhBreath * 0.16,
+        stanceW
+      )
+      effPelvisShiftX = lerp(effPelvisShiftX, 0.012 * fhLadderStep * fhLadderClimb, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, 0.03 * fhCrouch + 0.02 * tuckK, stanceW)
 
       effLeftHipX = lerp(effLeftHipX, fhHipL, stanceW)
       effRightHipX = lerp(effRightHipX, fhHipR, stanceW)
-      effLeftKneeX = clamp(lerp(effLeftKneeX, fhKneeL, stanceW), -2.52, 0)
-      effRightKneeX = clamp(lerp(effRightKneeX, fhKneeR, stanceW), -2.52, 0)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, fhKneeL, stanceW), -2.68, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, fhKneeR, stanceW), -2.68, 0)
 
-      const fhAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.58, 1.24)
-      const fhAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 1.24)
+      const fhAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.58, 1.32)
+      const fhAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.58, 1.32)
       effLeftAnkleX = lerp(effLeftAnkleX, fhAnkleL, stanceW)
       effRightAnkleX = lerp(effRightAnkleX, fhAnkleR, stanceW)
     }
@@ -5543,7 +5555,8 @@ export class PlayerAnimator {
         0.01 * ductBlend +
         0.05 * epBlend * epReach +
         0.04 * pcBlend * Math.max(pcReach, pcSweep) +
-        0.04 * machBlend * machRightReach
+        0.04 * machBlend * machRightReach +
+        0.04 * fhBlend * fhReach
       : 0
     const fpArmForwardZ = isFirstPersonView
       ? -0.1 * fBlend -
@@ -5557,11 +5570,12 @@ export class PlayerAnimator {
         0.04 * ductBlend -
         0.14 * epBlend * epReach -
         0.14 * pcBlend * Math.max(pcReach, pcSweep) -
-        0.12 * machBlend * machRightReach
+        0.12 * machBlend * machRightReach -
+        0.12 * fhBlend * fhReach
       : 0
 
-    const cbShoulderTuckInX = 0.036 * Math.max(cbTuck, machTuck)
-    const cbShoulderTuckFwdZ = -0.024 * Math.max(cbTuck, machTuck)
+    const cbShoulderTuckInX = 0.036 * Math.max(cbTuck, machTuck, fhTuck * 0.85)
+    const cbShoulderTuckFwdZ = -0.024 * Math.max(cbTuck, machTuck, fhTuck * 0.85)
 
     if (leftShoulder) {
       if (leftShoulder.position) {
@@ -5647,9 +5661,19 @@ export class PlayerAnimator {
       const machLX = lerp(pcLX, machLeftShoulderX, machArmWeight) || 0
       const machLY = lerp(pcLY, machLeftShoulderYaw, machArmWeight) || 0
       const machLZ = lerp(pcLZ, -machLeftShoulderAbduct, machArmWeight) || 0
-      const fhLeftShoulderX = 0.55 * fhReach + 0.3 * fhLadderClimb
-      const fhLeftShoulderYaw = -0.1 * fhTurn
-      const fhLeftShoulderAbduct = 0.08 * fhCrouch
+      const fhClimbAltL = Math.max(0, fhLadderStep) * fhLadderClimb
+      const fhReachLift = 1.44 * fhReach + 0.42 * fhPull * (1 - fhLadderClimb)
+      const fhClimbShoulderL = 0.22 + 0.22 * fhClimbAltL
+      const fhLeftShoulderX =
+        lerp(0.18 * fhCrouch, -0.06, fhTuck) * (1 - Math.max(fhReach * 0.85, fhLadderClimb)) +
+        lerp(fhReachLift, fhClimbShoulderL, fhLadderClimb) * Math.max(fhReach, fhLadderClimb) +
+        fhBreath * 0.25
+      const fhLeftShoulderYaw =
+        lerp(-0.08 * fhCrouch, -0.4, fhTuck) * (1 - fhReach * 0.7) -
+        0.34 * fhReach * (1 - fhLadderClimb)
+      const fhLeftShoulderAbduct =
+        lerp(0.08 * fhCrouch, -0.14, fhTuck) * (1 - fhReach * 0.7) +
+        (0.04 + 0.04 * fhLadderClimb) * fhReach
       leftShoulder.rotation.x = lerp(machLX, fhLeftShoulderX, fhArmWeight) || 0
       leftShoulder.rotation.y = lerp(machLY, fhLeftShoulderYaw, fhArmWeight) || 0
       leftShoulder.rotation.z = lerp(machLZ, -fhLeftShoulderAbduct, fhArmWeight) || 0
@@ -5690,8 +5714,12 @@ export class PlayerAnimator {
       const pcLElbowY = lerp(epLElbowY, pcLeftElbowYaw, pcArmWeight) || 0
       const machLElbowX = lerp(pcLElbowX, machLeftElbowX, machArmWeight) || 0
       const machLElbowY = lerp(pcLElbowY, -machLeftElbowYaw, machArmWeight) || 0
-      const fhLeftElbowX = -(0.45 + 0.55 * fhReach + 0.35 * fhLadderClimb + 0.25 * fhTuck)
-      const fhLeftElbowY = 0.08 * fhTurn
+      const fhClimbAltL = Math.max(0, fhLadderStep) * fhLadderClimb
+      const fhLeftElbowX =
+        lerp(0.38, 1.46, fhTuck) * (1 - Math.max(fhReach * 0.85, fhLadderClimb)) +
+        lerp(0.12 + 0.34 * fhPull, 1.38 - 0.24 * fhClimbAltL, fhLadderClimb) *
+          Math.max(fhReach, fhLadderClimb)
+      const fhLeftElbowY = lerp(-0.12, -0.78, fhTuck) * (1 - fhReach * 0.7)
       leftElbow.rotation.x = lerp(machLElbowX, fhLeftElbowX, fhArmWeight) || 0
       leftElbow.rotation.y = lerp(machLElbowY, fhLeftElbowY, fhArmWeight) || 0
     }
@@ -5745,9 +5773,15 @@ export class PlayerAnimator {
       const pcLWristX = lerp(epLWristX, pcLeftWristX, pcArmWeight) || 0
       const pcLWristY = lerp(epLWristY, -0.04 * pcCrawlArmL, pcArmWeight) || 0
       const pcLWristZ = lerp(epLWristZ, pcLeftWristZ, pcArmWeight) || 0
-      leftWrist.rotation.x = lerp(pcLWristX, machLeftWristX, machArmWeight) || 0
-      leftWrist.rotation.y = lerp(pcLWristY, -0.04 * machTuck, machArmWeight) || 0
-      leftWrist.rotation.z = lerp(pcLWristZ, machLeftWristZ, machArmWeight) || 0
+      const machLWristX = lerp(pcLWristX, machLeftWristX, machArmWeight) || 0
+      const machLWristY = lerp(pcLWristY, -0.04 * machTuck, machArmWeight) || 0
+      const machLWristZ = lerp(pcLWristZ, machLeftWristZ, machArmWeight) || 0
+      const fhLeftWristX = lerp(0.06, -0.16, fhReach) - 0.12 * fhLadderClimb
+      const fhLeftWristY = -0.06 * fhTuck
+      const fhLeftWristZ = 0.2 * fhTuck * (1 - fhReach) - 0.08 * fhReach
+      leftWrist.rotation.x = lerp(machLWristX, fhLeftWristX, fhArmWeight) || 0
+      leftWrist.rotation.y = lerp(machLWristY, fhLeftWristY, fhArmWeight) || 0
+      leftWrist.rotation.z = lerp(machLWristZ, fhLeftWristZ, fhArmWeight) || 0
     }
 
     if (rightShoulder) {
@@ -5834,9 +5868,22 @@ export class PlayerAnimator {
       const machRX = lerp(pcRX, machRightShoulderX, machArmWeight) || 0
       const machRY = lerp(pcRY, machRightShoulderYaw, machArmWeight) || 0
       const machRZ = lerp(pcRZ, machRightShoulderAbduct, machArmWeight) || 0
-      const fhRightShoulderX = 0.75 * fhReach - 0.4 * fhPull + 0.3 * fhLadderClimb
-      const fhRightShoulderYaw = 0.12 * fhTurn
-      const fhRightShoulderAbduct = 0.08 * fhCrouch
+      const fhClimbAltR = Math.max(0, -fhLadderStep) * fhLadderClimb
+      const fhRightReachPitch =
+        1.48 * fhReach +
+        0.44 * fhPull * (1 - fhLadderClimb) +
+        (isFirstPersonView ? 0.1 * fhReach : 0)
+      const fhClimbShoulderR = 0.22 + 0.22 * fhClimbAltR
+      const fhRightShoulderX =
+        lerp(0.2 * fhCrouch, -0.06, fhTuck) * (1 - Math.max(fhReach * 0.9, fhLadderClimb)) +
+        lerp(fhRightReachPitch, fhClimbShoulderR, fhLadderClimb) * Math.max(fhReach, fhLadderClimb) +
+        fhBreath * 0.25
+      const fhRightShoulderYaw =
+        lerp(0.08 * fhCrouch, 0.4, fhTuck) * (1 - fhReach * 0.7) +
+        (0.34 * fhReach + 0.08 * fhPull) * (1 - fhLadderClimb)
+      const fhRightShoulderAbduct =
+        lerp(0.08 * fhCrouch, -0.14, fhTuck) * (1 - fhReach * 0.7) +
+        (0.04 + 0.04 * fhLadderClimb) * fhReach
       rightShoulder.rotation.x = lerp(machRX, fhRightShoulderX, fhArmWeight) || 0
       rightShoulder.rotation.y = lerp(machRY, fhRightShoulderYaw, fhArmWeight) || 0
       rightShoulder.rotation.z = lerp(machRZ, fhRightShoulderAbduct, fhArmWeight) || 0
@@ -5877,8 +5924,12 @@ export class PlayerAnimator {
       const pcRElbowY = lerp(epRElbowY, pcRightElbowYaw, pcArmWeight) || 0
       const machRElbowX = lerp(pcRElbowX, machRightElbowX, machArmWeight) || 0
       const machRElbowY = lerp(pcRElbowY, machRightElbowYaw, machArmWeight) || 0
-      const fhRightElbowX = -(0.45 + 0.55 * fhReach - 0.25 * fhPull + 0.35 * fhLadderClimb + 0.25 * fhTuck)
-      const fhRightElbowY = -0.08 * fhTurn
+      const fhClimbAltR = Math.max(0, -fhLadderStep) * fhLadderClimb
+      const fhRightElbowX =
+        lerp(0.4, 1.46, fhTuck) * (1 - Math.max(fhReach * 0.9, fhLadderClimb)) +
+        lerp(0.12 + 0.36 * fhPull, 1.38 - 0.24 * fhClimbAltR, fhLadderClimb) *
+          Math.max(fhReach, fhLadderClimb)
+      const fhRightElbowY = lerp(0.12, 0.78, fhTuck) * (1 - fhReach * 0.7)
       rightElbow.rotation.x = lerp(machRElbowX, fhRightElbowX, fhArmWeight) || 0
       rightElbow.rotation.y = lerp(machRElbowY, fhRightElbowY, fhArmWeight) || 0
     }
@@ -5936,9 +5987,9 @@ export class PlayerAnimator {
       const machRWristY =
         lerp(pcRWristY, 0.06 * machTuck - 0.1 * machLatchTurn * machRightReach, machArmWeight) || 0
       const machRWristZ = lerp(pcRWristZ, machRightWristZ, machArmWeight) || 0
-      const fhRightWristX = 0.35 * fhReach + 0.2 * fhPull
-      const fhRightWristY = -0.06 * fhTurn
-      const fhRightWristZ = 0.15 * fhReach
+      const fhRightWristX = lerp(0.08, -0.18, fhReach) + 0.12 * fhPull - 0.12 * fhLadderClimb
+      const fhRightWristY = 0.06 * fhTuck - 0.08 * fhPull * fhReach
+      const fhRightWristZ = -0.2 * fhTuck * (1 - fhReach) - 0.12 * fhReach
       rightWrist.rotation.x = lerp(machRWristX, fhRightWristX, fhArmWeight) || 0
       rightWrist.rotation.y = lerp(machRWristY, fhRightWristY, fhArmWeight) || 0
       rightWrist.rotation.z = lerp(machRWristZ, fhRightWristZ, fhArmWeight) || 0
@@ -6143,12 +6194,13 @@ export class PlayerAnimator {
       effSpineRoll = lerp(effSpineRoll, machSpineRoll, machBlend)
     }
     if (fhBlend > 1e-4) {
+      const fhSpineBase = lerp(-0.58 * fhCrouch, -0.18 * fhCrouch, fhLadderClimb)
       const fhSpineLean =
-        -0.45 * (1 - 0.35 * fhTuck) * fhCrouch -
-        0.15 * fhReach * (1 - fhCrouch * 0.5) +
+        fhSpineBase -
+        0.24 * fhReach * (1 - fhTuck * 0.78) * (1 - fhLadderClimb) +
         fhBreath
-      const fhSpineTwist = fhHeadScan * 0.22 - 0.08 * fhPull
-      const fhSpineRoll = 0.02 * fhPull - 0.01 * fhTuck
+      const fhSpineTwist = fhHeadScan * 0.22 - 0.08 * fhPull * (1 - fhLadderClimb)
+      const fhSpineRoll = 0.025 * fhPull - 0.01 * fhTuck + 0.03 * fhLadderStep * fhLadderClimb
       effSpineLean = lerp(effSpineLean, fhSpineLean, fhBlend)
       effSpineTwist = lerp(effSpineTwist, fhSpineTwist, fhBlend)
       effSpineRoll = lerp(effSpineRoll, fhSpineRoll, fhBlend)
