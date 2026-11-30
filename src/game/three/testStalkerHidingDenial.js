@@ -135,8 +135,9 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
   assert.equal(engine._playerWorldPos.x, startX, 'Player X position did not change')
   assert.equal(engine._playerWorldPos.z, startZ, 'Player Z position did not change (no teleportation/entry side effects)')
   assert.ok(
+    subtitles.includes("WRATH IS NEARBY — YOU CAN'T HIDE!") ||
     subtitles.includes('STALKER HAS SPOTTED YOU!'),
-    `Emits "STALKER HAS SPOTTED YOU!" subtitle (got [${subtitles.join(', ')}])`
+    `Emits denial subtitle (got [${subtitles.join(', ')}])`
   )
   console.log('  -> Stalker chase hiding denial & HUD message verified.')
   engine.dispose()
@@ -173,7 +174,11 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
   const res = engine.handlePrimaryAction()
   assert.equal(res.action, 'hide_denied', 'Attack state denies hiding')
   assert.equal(engine.hidingSpotManager.isPlayerHiding(), false, 'Player remains unhidden')
-  assert.ok(subtitles.includes('STALKER HAS SPOTTED YOU!'), 'Emits required HUD message on attack denial')
+  assert.ok(
+    subtitles.includes("WRATH IS NEARBY — YOU CAN'T HIDE!") ||
+    subtitles.includes('STALKER HAS SPOTTED YOU!'),
+    'Emits required HUD message on attack denial'
+  )
   console.log('  -> Stalker attack hiding denial verified.')
   engine.dispose()
 }

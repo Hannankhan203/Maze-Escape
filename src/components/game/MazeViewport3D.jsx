@@ -169,6 +169,8 @@ function MazeViewport3D({
   const immunityTimeoutRef = useRef(null)
   const floatingDamageTimeoutRef = useRef(null)
   const horrorPulseTimeoutRef = useRef(null)
+  const [hidingDeniedNotice, setHidingDeniedNotice] = useState(null)
+  const hidingDeniedNoticeTimeoutRef = useRef(null)
 
   const damageFlash = damageFlashState.runId === runId && damageFlashState.active
   const floatingDamage =
@@ -835,6 +837,20 @@ function MazeViewport3D({
                 }, Math.min(2600, Math.round((event.duration || 1.6) * 850)))
               }
             },
+            onHidingDenied: (denial) => {
+              if (!denial?.message) return
+              if (hidingDeniedNoticeTimeoutRef.current) {
+                clearTimeout(hidingDeniedNoticeTimeoutRef.current)
+              }
+              setHidingDeniedNotice({
+                id: Date.now() + Math.random(),
+                text: denial.message,
+              })
+              hidingDeniedNoticeTimeoutRef.current = setTimeout(() => {
+                setHidingDeniedNotice(null)
+                hidingDeniedNoticeTimeoutRef.current = null
+              }, 2600)
+            },
           }
           engine = new MazeSceneEngine(canvasHost, initialConfig)
           if (isCancelled) {
@@ -1040,6 +1056,10 @@ function MazeViewport3D({
       }
       resetContinuousInput()
       wallPassLockRef.current = false
+      if (hidingDeniedNoticeTimeoutRef.current) {
+        clearTimeout(hidingDeniedNoticeTimeoutRef.current)
+        hidingDeniedNoticeTimeoutRef.current = null
+      }
       if (typeof userCleanup === 'function') {
         userCleanup()
       }
@@ -1312,6 +1332,11 @@ function MazeViewport3D({
         clearTimeout(horrorPulseTimeoutRef.current)
         horrorPulseTimeoutRef.current = null
       }
+      if (hidingDeniedNoticeTimeoutRef.current) {
+        clearTimeout(hidingDeniedNoticeTimeoutRef.current)
+        hidingDeniedNoticeTimeoutRef.current = null
+      }
+      setHidingDeniedNotice(null)
       if (!isMazeChange && isRunChange) {
         engine.resetCombat({
           preserveSpawnSequence: true,
@@ -2209,7 +2234,19 @@ function MazeViewport3D({
           </div>
         ) : null}
 
-        {gateNotice && !isGameOver && !hasWon ? (
+        {hidingDeniedNotice && !isGameOver && !hasWon ? (
+          <div
+            key={hidingDeniedNotice.id}
+            className="maze-hiding-denied-notice"
+            role="alert"
+            aria-live="assertive"
+            data-hiding-denied-notice="true"
+          >
+            {hidingDeniedNotice.text}
+          </div>
+        ) : null}
+
+        {gateNotice && !hidingDeniedNotice && !isGameOver && !hasWon ? (
           <div
             key={gateNotice.id}
             className={[

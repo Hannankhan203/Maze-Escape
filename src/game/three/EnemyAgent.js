@@ -519,7 +519,19 @@ export class EnemyAgent {
 
     if (currentCell.row === targetCell.row && currentCell.col === targetCell.col) {
       this._deferredRepathFrames = 0
-      this.currentPathWaypoints = []
+      const targetWp =
+        options?.targetWorldPos ||
+        (this.state === ENEMY_STATES.CHASE ? this.lastKnownPlayerPos : null)
+      if (
+        this.type === ENEMY_TYPES.STALKER &&
+        targetWp &&
+        Number.isFinite(targetWp.x) &&
+        Number.isFinite(targetWp.z)
+      ) {
+        this.currentPathWaypoints = [{ x: targetWp.x, z: targetWp.z }]
+      } else {
+        this.currentPathWaypoints = []
+      }
       this.currentPathIndex = 0
       this.targetGridCell = targetCell
       return true
@@ -558,7 +570,18 @@ export class EnemyAgent {
     if (!currentCell) return false
 
     if (currentCell.row === targetCell.row && currentCell.col === targetCell.col) {
-      this.currentPathWaypoints = []
+      const targetWp =
+        this.state === ENEMY_STATES.CHASE ? this.lastKnownPlayerPos : null
+      if (
+        this.type === ENEMY_TYPES.STALKER &&
+        targetWp &&
+        Number.isFinite(targetWp.x) &&
+        Number.isFinite(targetWp.z)
+      ) {
+        this.currentPathWaypoints = [{ x: targetWp.x, z: targetWp.z }]
+      } else {
+        this.currentPathWaypoints = []
+      }
       this.currentPathIndex = 0
       this.targetGridCell = targetCell
       return true
@@ -857,6 +880,7 @@ export class EnemyAgent {
       const dot1 = tanX1 * (targetWp.x - this.worldPos.x) + tanZ1 * (targetWp.z - this.worldPos.z)
       const dot2 = tanX2 * (targetWp.x - this.worldPos.x) + tanZ2 * (targetWp.z - this.worldPos.z)
       const [bestTanX, bestTanZ] = dot1 >= dot2 ? [tanX1, tanZ1] : [tanX2, tanZ2]
+      const [altTanX, altTanZ] = dot1 >= dot2 ? [tanX2, tanZ2] : [tanX1, tanZ1]
 
       const slideNextX = this.worldPos.x + bestTanX * (stepDist * 0.75)
       const slideNextZ = this.worldPos.z + bestTanZ * (stepDist * 0.75)
@@ -867,6 +891,17 @@ export class EnemyAgent {
       if (slideDist > actualMoveDist) {
         col = slideCol
         actualMoveDist = slideDist
+      } else {
+        const altNextX = this.worldPos.x + altTanX * (stepDist * 0.75)
+        const altNextZ = this.worldPos.z + altTanZ * (stepDist * 0.75)
+        const altCol = resolveGridCollision(altNextX, altNextZ, this.maze, {
+          radius: this.config.radius,
+        })
+        const altDist = Math.hypot(altCol.x - this.worldPos.x, altCol.z - this.worldPos.z)
+        if (altDist > actualMoveDist) {
+          col = altCol
+          actualMoveDist = altDist
+        }
       }
     }
 
@@ -1684,6 +1719,9 @@ export class EnemyAgent {
     this.state = ENEMY_STATES.ATTACK
     this.attackTimer = 0
     this.hasDealtDamageInAttack = false
+    this.currentPathWaypoints = []
+    this.currentPathIndex = 0
+    this._stuckTimer = 0
     this._captureAttackStartPose()
   }
 
@@ -2088,6 +2126,13 @@ export class EnemyAgent {
     this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - delta)
     this._stuckRecoveryTimer = Math.max(0, this._stuckRecoveryTimer - delta)
 
+    let distToPlayer = Infinity
+    if (playerContext?.playerWorldPos) {
+      const dx = playerContext.playerWorldPos.x - this.worldPos.x
+      const dz = playerContext.playerWorldPos.z - this.worldPos.z
+      distToPlayer = Math.hypot(dx, dz)
+    }
+
     const disp = Math.hypot(this.worldPos.x - this._lastWorldPos.x, this.worldPos.z - this._lastWorldPos.z)
     const isMovingState =
       (this.state === ENEMY_STATES.CHASE ||
@@ -2099,7 +2144,17 @@ export class EnemyAgent {
       this.state !== ENEMY_STATES.IDLE &&
       this.state !== ENEMY_STATES.SEARCH
 
-    if (isMovingState) {
+    // When Wrath is actively engaged in close-quarters combat during CHASE
+    // (within 1.5x attack range or close proximity), holding combat stance during attack cooldown
+    // is expected combat behaviour, not being navigationally stuck.
+    const isCloseCombatEngagement =
+      this.type === ENEMY_TYPES.STALKER &&
+      this.state === ENEMY_STATES.CHASE &&
+      distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0))
+
+    if (isCloseCombatEngagement) {
+      this._stuckTimer = 0
+    } else if (isMovingState) {
       if (disp < 0.04 * delta) {
         this._stuckTimer += delta
         // Stage 1 (0.5s): Reassess target & request immediate repath
@@ -2141,13 +2196,6 @@ export class EnemyAgent {
     }
     this._lastWorldPos.x = this.worldPos.x
     this._lastWorldPos.z = this.worldPos.z
-
-    let distToPlayer = Infinity
-    if (playerContext?.playerWorldPos) {
-      const dx = playerContext.playerWorldPos.x - this.worldPos.x
-      const dz = playerContext.playerWorldPos.z - this.worldPos.z
-      distToPlayer = Math.hypot(dx, dz)
-    }
 
     this._skipFarVisualArticulation =
       Boolean(playerContext?.playerWorldPos) &&
@@ -2296,6 +2344,10 @@ export class EnemyAgent {
           this.attackCooldownTimer = this.config.attackCooldown
           this.attackTimer = 0
           this.hasDealtDamageInAttack = false
+          this.currentPathWaypoints = []
+          this.currentPathIndex = 0
+          this._stuckTimer = 0
+          this._stuckRecoveryTimer = 0
 
           if (!isHidden && (perception.canSee || distToPlayer <= this.config.closeProximityRange)) {
             this.state = ENEMY_STATES.CHASE
@@ -2316,9 +2368,38 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.CHASE: {
-        // Close-range attack check
+        // Wrath smoothly faces the player whenever visible or in close combat proximity
+        if (
+          this.type === ENEMY_TYPES.STALKER &&
+          !isHidden &&
+          playerContext?.playerWorldPos &&
+          (perception.canSee || distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0)))
+        ) {
+          const dx = playerContext.playerWorldPos.x - this.worldPos.x
+          const dz = playerContext.playerWorldPos.z - this.worldPos.z
+          const targetYaw = Math.atan2(-dx, -dz)
+          let diff = targetYaw - this.yaw
+          while (diff > Math.PI) diff -= Math.PI * 2
+          while (diff < -Math.PI) diff += Math.PI * 2
+          const turnAlpha = 1 - Math.exp(-this.config.turnSpeed * delta)
+          this.yaw += diff * turnAlpha
+          if (this.mesh) {
+            this.mesh.rotation.y = this.yaw
+          }
+        }
+
+        // Close-range attack check: if in attack range and cooldown ready, strike immediately
         if (!isHidden && distToPlayer <= this.config.attackRange && this.attackCooldownTimer <= 0) {
           this._enterAttackState()
+          break
+        }
+
+        // If in attack range but cooldown still active: hold combat stance without charging forward into player or obstacle
+        if (!isHidden && distToPlayer <= this.config.attackRange) {
+          this._dampLimbs(delta)
+          this.currentPathWaypoints = []
+          this.currentPathIndex = 0
+          this._stuckTimer = 0
           break
         }
 
@@ -2330,8 +2411,28 @@ export class EnemyAgent {
             ? { ...playerContext.playerGridCell }
             : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
 
-          // Re-path immediately on transition/danger/stuck, or staggered when target cell changes
-          if (this.lastKnownPlayerCell && (this._needsImmediateRepath || this.repathCooldown <= 0)) {
+          // Wrath-specific close-range direct pursuit in same cell or direct LOS
+          const curCell = this.getGridCell()
+          const pCell = this.lastKnownPlayerCell
+          const inSameCell = Boolean(curCell && pCell && curCell.row === pCell.row && curCell.col === pCell.col)
+          const hasDirectSight = Boolean(
+            playerContext?.playerWorldPos &&
+              checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+          )
+
+          if (this.type === ENEMY_TYPES.STALKER && (inSameCell || (hasDirectSight && distToPlayer <= 7.0))) {
+            if (distToPlayer > this.config.attackRange) {
+              this.currentPathWaypoints = [{
+                x: playerContext.playerWorldPos.x,
+                z: playerContext.playerWorldPos.z,
+              }]
+              this.currentPathIndex = 0
+              this.targetGridCell = pCell
+              this._needsImmediateRepath = false
+              this._chaseStuckCount = 0
+              this.repathCooldown = this._getChaseRepathInterval()
+            }
+          } else if (this.lastKnownPlayerCell && (this._needsImmediateRepath || this.repathCooldown <= 0)) {
             const hasRemainingPath =
               this.currentPathWaypoints.length > 0 &&
               this.currentPathIndex < this.currentPathWaypoints.length
@@ -2359,6 +2460,7 @@ export class EnemyAgent {
               const planned = this._tryNavigateToCell(this.lastKnownPlayerCell, {
                 runtimeOptions,
                 urgent,
+                targetWorldPos: playerContext?.playerWorldPos || this.lastKnownPlayerPos,
               })
               if (planned) {
                 this._needsImmediateRepath = false
@@ -2406,7 +2508,12 @@ export class EnemyAgent {
           break
         }
 
-        if (perception.canSee && this._stuckRecoveryTimer <= 0) {
+        const isCloseCombatInvestigate =
+          this.type === ENEMY_TYPES.STALKER &&
+          distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0))
+
+        if (perception.canSee && !isHidden && (this._stuckRecoveryTimer <= 0 || isCloseCombatInvestigate)) {
+          this._stuckRecoveryTimer = 0
           this.state = ENEMY_STATES.CHASE
           this.repathCooldown = 0
           this._needsImmediateRepath = true
@@ -2461,7 +2568,12 @@ export class EnemyAgent {
           break
         }
 
-        if (perception.canSee && this._stuckRecoveryTimer <= 0) {
+        const isCloseCombatSearch =
+          this.type === ENEMY_TYPES.STALKER &&
+          distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0))
+
+        if (perception.canSee && !isHidden && (this._stuckRecoveryTimer <= 0 || isCloseCombatSearch)) {
+          this._stuckRecoveryTimer = 0
           this.state = ENEMY_STATES.CHASE
           this.repathCooldown = 0
           this._needsImmediateRepath = true

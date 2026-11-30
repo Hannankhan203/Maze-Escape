@@ -2607,7 +2607,7 @@ export class HorrorAudioEngine {
       reason,
       gain: attenuation.gain,
     })
-    return this._emitSubtitle('STALKER HAS SPOTTED YOU!', 'enemy', attenuation.distance, 15, {
+    return this._emitSubtitle("WRATH IS NEARBY — YOU CAN'T HIDE!", 'enemy', attenuation.distance, 15, {
       maxDistance,
     })
   }

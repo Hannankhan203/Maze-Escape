@@ -150,6 +150,8 @@ export const LUMEN_VAULT_SCENE_COLORS = {
   chamberSurface: 0x1c283d,
 }
 
+export const WRATH_HIDING_DENIAL_MESSAGE = "WRATH IS NEARBY — YOU CAN'T HIDE!"
+
 export const ACTIVE_FLASHLIGHT_INTENSITY = 11.5
 
 export const DEFAULT_MOVEMENT_CONFIG = {
@@ -576,6 +578,11 @@ export class MazeSceneEngine {
       typeof this.config.onExtractionComplete === 'function'
         ? this.config.onExtractionComplete
         : null
+    this._onHidingDenied =
+      typeof this.config.onHidingDenied === 'function'
+        ? this.config.onHidingDenied
+        : null
+    this._lastHidingDenialNoticeTime = 0
     this._onFrame =
       typeof this.config.onFrame === 'function' ? this.config.onFrame : null
     this._framePayload = {
@@ -3049,6 +3056,11 @@ export class MazeSceneEngine {
       typeof callback === 'function' ? callback : null
   }
 
+  setOnHidingDenied(callback) {
+    this._onHidingDenied =
+      typeof callback === 'function' ? callback : null
+  }
+
   isExtractionSequenceActive() {
     return Boolean(!this.isDisposed && this._elevatorExtractionSequence?.isActive?.())
   }
@@ -3746,13 +3758,19 @@ export class MazeSceneEngine {
       )
       if (nearestSpot) {
         if (this._wasPlayerSpottedEnteringHiding()) {
-          this.audioEngine?.onHidingDenied?.('stalker_spotted', nearestSpot.worldPos || this._playerWorldPos)
-          return {
+          const denialResult = {
             handled: true,
             action: 'hide_denied',
             reason: 'stalker_spotted',
-            message: 'STALKER HAS SPOTTED YOU!',
+            message: WRATH_HIDING_DENIAL_MESSAGE,
           }
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+          if (now - this._lastHidingDenialNoticeTime > 1200) {
+            this._lastHidingDenialNoticeTime = now
+            this.audioEngine?.onHidingDenied?.('stalker_spotted', nearestSpot.worldPos || this._playerWorldPos)
+            this._onHidingDenied?.(denialResult)
+          }
+          return denialResult
         }
         const spottedEntering = this._wasPlayerSpottedEnteringHiding()
         if (
