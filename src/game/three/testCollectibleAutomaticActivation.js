@@ -1,3 +1,4 @@
+// Collectible pickup and automatic activation verification suite
 import { strict as assert } from 'node:assert'
 import { createInitialGameState, gameReducer } from '../engine/gameReducer.js'
 import { CELL_TYPES } from '../generation/mazeConfig.js'

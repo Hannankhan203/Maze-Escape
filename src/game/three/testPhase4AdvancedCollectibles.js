@@ -1,3 +1,4 @@
+// Phase 4 advanced collectibles (including Phantom Veil) and enemy interaction verification suite
 import { strict as assert } from 'node:assert'
 import { generateMaze } from '../generation/mazeGenerator.js'
 import { placeCollectibles, STANDARD_COLLECTIBLE_SPAWN_COUNTS } from '../generation/collectiblePlacement.js'

@@ -1,3 +1,4 @@
+// Hiding spots placement, concealment, and enemy detection verification suite
 import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'

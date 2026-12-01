@@ -1,3 +1,4 @@
+// Horror director pacing, tension curve, and enemy encounter verification suite
 import * as THREE from 'three'
 import { CELL_TYPES } from '../generation/mazeConfig.js'
 import { generateMaze } from '../generation/mazeGenerator.js'
@@ -162,7 +163,7 @@ const dirDiff = new HorrorDirector({
 
 const startWorld = gridToWorld(mazeA.start.row, mazeA.start.col, mazeA)
 const simEnemy = {
-  id: 'stalker-1',
+  id: 'wraith-1',
   state: ENEMY_STATES.PATROL,
   worldPos: { x: startWorld.x + 6.5, y: 0, z: startWorld.z },
   isDisposed: false,
@@ -274,7 +275,7 @@ const baselineDirectional = env.config.directionalIntensity
 
 // Spawn an enemy 7m away and check hidden player protection during horror events
 const enemy = engine.enemyManager.spawnEnemy({
-  id: 'stalker-safe',
+  id: 'wraith-safe',
   spawnCell: mazeA.exit,
 })
 const playerPos = engine.getPlayerWorldPosition()

@@ -1,3 +1,4 @@
+// Autonomous 3D enemy agent (Wraith, Phantom, Revenant) AI, navigation, perception, and combat.
 import {
   ENEMY_ARCHETYPES,
   ENEMY_TYPES,

@@ -1,5 +1,5 @@
 /**
- * Automated Verification Suite for MAZE-HAZARD-MACHINERY-001:
+ * Automated Verification Suite for MAZE-HAZARD-MACHINERY-001 (standardized enemy identities):
  * Physical Collapse Animation, Player Clearing & Debris Handling
  *
  * Covers:

@@ -1,3 +1,4 @@
+// Primary 3D Maze Viewport component and HUD controller.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createFullscreenController,

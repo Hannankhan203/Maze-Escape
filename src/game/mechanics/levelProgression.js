@@ -1,5 +1,5 @@
 /**
- * Infinite Level Progression Architecture.
+ * Infinite Level Progression Architecture (Wraith, Phantom, Revenant enemy progression).
  *
  * Centralized configuration and calculation module for level-based settings,
  * unbounded positive integer levels, deterministic reproducible seed derivation,

@@ -1,3 +1,4 @@
+// Core enemy AI state machine, navigation, and combat verification suite
 import * as THREE from 'three'
 import { createInitialGameState, gameReducer } from '../engine/gameReducer.js'
 import { isCellWalkable } from '../world/gridCollision.js'

@@ -1,3 +1,4 @@
+// Phase 6A dynamic shadows and enemy shadow caster verification suite
 import assert from 'node:assert/strict'
 import { generateMaze } from '../generation/mazeGenerator.js'
 import { CELL_TYPES } from '../generation/mazeConfig.js'

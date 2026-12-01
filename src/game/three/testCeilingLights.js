@@ -1,3 +1,4 @@
+// Ceiling fluorescent and cage light fixture verification suite
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { CELL_TYPES } from '../generation/mazeConfig.js'

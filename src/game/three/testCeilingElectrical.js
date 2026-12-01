@@ -1,3 +1,4 @@
+// Ceiling electrical conduit and junction box verification suite
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { generateMaze } from '../generation/mazeGenerator.js'

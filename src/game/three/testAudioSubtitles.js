@@ -1,3 +1,4 @@
+// Directional audio subtitle verification suite for Wraith, Phantom, and Revenant cues
 import * as THREE from 'three'
 import {
   HorrorAudioEngine,

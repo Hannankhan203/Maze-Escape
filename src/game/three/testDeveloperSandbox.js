@@ -1,3 +1,4 @@
+// Developer sandbox verification suite for Wraith, Phantom, and Revenant inspection
 import assert from 'node:assert/strict'
 import { act, createElement } from 'react'
 import { createServer } from 'vite'

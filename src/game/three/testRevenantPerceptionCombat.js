@@ -1,3 +1,4 @@
+// Verification suite for Revenant perception, charge windup, and melee combat
 import assert from 'node:assert/strict'
 import { gridToWorld } from '../world/worldCoords.js'
 import { MazeSceneEngine, REVENANT_HIDING_DENIAL_MESSAGE } from './MazeSceneEngine.js'

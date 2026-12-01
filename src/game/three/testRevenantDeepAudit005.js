@@ -1,3 +1,4 @@
+// Verification suite for Revenant deep audit 005 collision and recovery invariants
 import assert from 'node:assert/strict'
 import { generateMaze } from '../generation/mazeGenerator.js'
 import { ENEMY_ARCHETYPES, ENEMY_TYPES } from '../generation/enemyPlacement.js'
@@ -19,7 +20,7 @@ import { createViewportPointerController } from './viewportPointerCapture.js'
 import { createContinuousInputController } from '../../hooks/useContinuousInput.js'
 
 console.log('==================================================================')
-console.log('MAZE-PHANTOM-DEEP-AUDIT-005 — RUNTIME REGRESSION SUITE')
+console.log('MAZE-REVENANT-DEEP-AUDIT-005 — RUNTIME REGRESSION SUITE')
 console.log('==================================================================\n')
 
 function createMockHost() {
@@ -160,7 +161,7 @@ runTest('05-COM-01', '1st, 2nd, and 10+ consecutive attacks execute cleanly in l
   const revenant = engine.spawnEnemy({ type: ENEMY_TYPES.REVENANT, spawnCell: { row: 1, col: 4 } })
   revenant.setPosition(p0.x + 3.2, 0, p0.z, Math.PI / 2)
 
-  // Verify preserved Phantom base identity specs
+  // Verify preserved Revenant base identity specs
   assert.equal(ENEMY_ARCHETYPES[ENEMY_TYPES.REVENANT].attackDamage, 40)
   assert.equal(ENEMY_ARCHETYPES[ENEMY_TYPES.REVENANT].attackRange, 2.05)
   assert.equal(ENEMY_ARCHETYPES[ENEMY_TYPES.REVENANT].chaseSpeed, 3.65)
@@ -180,7 +181,7 @@ runTest('05-COM-01', '1st, 2nd, and 10+ consecutive attacks execute cleanly in l
 
   assert.ok(hits.length >= 10, `Expected >= 10 consecutive hits in live engine loop, got ${hits.length}`)
   for (let i = 0; i < hits.length; i += 1) {
-    assert.equal(hits[i].damage, 40, `Hit ${i + 1} deals exact Phantom damage 40`)
+    assert.equal(hits[i].damage, 40, `Hit ${i + 1} deals exact Revenant damage 40`)
     if (i > 0) {
       const gap = hits[i].t - hits[i - 1].t
       assert.ok(gap >= 2.8, `Attack cooldown enforced between hit ${i} and ${i + 1} (gap=${gap.toFixed(2)}s)`)
@@ -241,7 +242,7 @@ runTest('05-COM-02', 'Attack entered directly from PATROL seeds pursuit memory a
     engine.stepFrame(1 / 60, { render: false })
   }
 
-  assert.ok(hits.length >= 2, `Expected Phantom to chase around corner and deliver Attack #2+, got ${hits.length}`)
+  assert.ok(hits.length >= 2, `Expected Revenant to chase around corner and deliver Attack #2+, got ${hits.length}`)
   engine.dispose()
 })
 
@@ -295,7 +296,7 @@ runTest('05-COM-03', 'Moving / kiting player via real engine.stepMovement receiv
   engine.dispose()
 })
 
-runTest('05-COM-04', 'Circling behind Phantom after Hit #1 stays tracked and delivers repeated follow-up attacks', () => {
+runTest('05-COM-04', 'Circling behind Revenant after Hit #1 stays tracked and delivers repeated follow-up attacks', () => {
   const grid = [
     [1, 1, 1, 1, 1, 1, 1],
     [1, 0, 0, 0, 0, 0, 1],
@@ -732,7 +733,7 @@ runTest('05-NAV-06', 'Patrol and Chase on live generated Level 11 maze use full 
   const maze = generateMaze({ level: 11, seed: 50011 })
   const engine = createRealEngine(maze)
   const revenant = engine.enemyManager.getEnemies().find((e) => e.type === ENEMY_TYPES.REVENANT)
-  assert.ok(revenant, 'Level 11 spawns a Phantom (REVENANT)')
+  assert.ok(revenant, 'Level 11 spawns a Revenant (REVENANT)')
 
   // Put player far away so Revenant patrols cleanly for 8s
   engine.setPlayerWorldPosition(999, 0, 999, { immediate: true })
@@ -915,7 +916,7 @@ runTest('05-HID-02', 'All 8 hiding spots block CHASE (including 11.5m hall), ATT
   }
 })
 
-runTest('05-HID-03', 'Mid-entry Phantom arrival aborts concealment cleanly across ALL 8 hiding controllers', () => {
+runTest('05-HID-03', 'Mid-entry Revenant arrival aborts concealment cleanly across ALL 8 hiding controllers', () => {
   for (const info of ALL_EIGHT_SPOTS) {
     const grid = [
       [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
@@ -986,14 +987,14 @@ runTest('05-HID-03', 'Mid-entry Phantom arrival aborts concealment cleanly acros
       }
     }
 
-    assert.equal(everConcealed, false, `${info.type}: never committed concealed state while Phantom watched`)
+    assert.equal(everConcealed, false, `${info.type}: never committed concealed state while Revenant watched`)
     assert.equal(ctrl.isActive(), false, `${info.type}: controller aborted cleanly to idle`)
     assert.equal(deniedMsg, REVENANT_HIDING_DENIAL_MESSAGE, `${info.type}: dispatched Revenant denial message on mid-entry abort`)
     engine.dispose()
   }
 })
 
-runTest('05-HID-04', 'Legitimate hiding still succeeds when Phantom is unaware/occluded/stunned; Wraith & Phantom preserved', () => {
+runTest('05-HID-04', 'Legitimate hiding still succeeds when Revenant is unaware/occluded/stunned; Wraith & Phantom preserved', () => {
   const maze = createSpotMaze(HIDING_SPOT_TYPES.METAL_CUPBOARD)
   const engine = createRealEngine(maze, { enemies: { autoSpawn: false } })
   const spot = engine.hidingSpotManager.getHidingSpot('spot-metal_cupboard')
@@ -1037,5 +1038,5 @@ runTest('05-HID-04', 'Legitimate hiding still succeeds when Phantom is unaware/o
 })
 
 console.log('\n==================================================================')
-console.log(`ALL MAZE-PHANTOM-DEEP-AUDIT-005 TESTS PASSED (${passed}/${passed + failed})`)
+console.log(`ALL MAZE-REVENANT-DEEP-AUDIT-005 TESTS PASSED (${passed}/${passed + failed})`)
 console.log('==================================================================')

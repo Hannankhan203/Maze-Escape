@@ -1,3 +1,4 @@
+// Procedural maze ceiling and environmental fixture builder
 import * as THREE from 'three'
 import { CELL_TYPES } from '../generation/mazeConfig.js'
 import {

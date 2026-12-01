@@ -1,5 +1,5 @@
 /**
- * MAZE-PHANTOM-NAVIGATION-001 — Phase 1 Verification Suite
+ * MAZE-REVENANT-NAVIGATION-001 — Phase 1 Verification Suite
  * Collision-Correct Pathfinding, Prop-Aware Routing & Natural Lane Movement
  *
  * Exercises the REAL production runtime:
@@ -1055,11 +1055,11 @@ async function runTests() {
 
   console.log('\n================================================================================')
   console.log(
-    `MAZE-PHANTOM-NAVIGATION-001 SUMMARY: ${passed} passed, ${failed} failed (Total: ${passed + failed})`
+    `MAZE-REVENANT-NAVIGATION-001 SUMMARY: ${passed} passed, ${failed} failed (Total: ${passed + failed})`
   )
   console.log('================================================================================')
 
-  assert.equal(failed, 0, `Expected 0 failed tests in testPhantomNavigation001, got ${failed}`)
+  assert.equal(failed, 0, `Expected 0 failed tests in testRevenantNavigation001, got ${failed}`)
 }
 
 runTests()

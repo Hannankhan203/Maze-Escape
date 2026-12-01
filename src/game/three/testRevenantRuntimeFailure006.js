@@ -1,3 +1,4 @@
+// Verification suite for Revenant runtime failure 006 recovery and pathfinding
 import assert from 'node:assert/strict'
 import { generateMaze } from '../generation/mazeGenerator.js'
 import { gridToWorld } from '../world/worldCoords.js'
@@ -14,7 +15,7 @@ import {
 import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent.js'
 
 console.log('=================================================================')
-console.log('MAZE-PHANTOM-RUNTIME-FAILURE-006 — RUNTIME REGRESSION TEST SUITE')
+console.log('MAZE-REVENANT-RUNTIME-FAILURE-006 — RUNTIME REGRESSION TEST SUITE')
 console.log('=================================================================')
 
 function createMockHost() {
@@ -138,7 +139,7 @@ function runTest(id, name, fn) {
 // CATEGORY 1: COMBAT TRACKING (DEFECT 01)
 // =========================================================================
 
-runTest('06-COM-01', 'Circling clockwise at r=2.1m keeps Phantom continuously tracking, repositioning, and delivering repeated attacks', () => {
+runTest('06-COM-01', 'Circling clockwise at r=2.1m keeps Revenant continuously tracking, repositioning, and delivering repeated attacks', () => {
   const maze = createOpenArenaMaze(9)
   let hits = 0
   const engine = createEngine(maze, {
@@ -186,7 +187,7 @@ runTest('06-COM-01', 'Circling clockwise at r=2.1m keeps Phantom continuously tr
   )
   assert.ok(
     totalChaseFrames > 0 && movingChaseFrames / totalChaseFrames >= 0.7,
-    `Expected Phantom to actively reposition during chase/cooldown (>=70% moving frames), got ${movingChaseFrames}/${totalChaseFrames}`
+    `Expected Revenant to actively reposition during chase/cooldown (>=70% moving frames), got ${movingChaseFrames}/${totalChaseFrames}`
   )
   engine.dispose()
 })
@@ -260,7 +261,7 @@ runTest('06-COM-03', 'Close circling from PATROL acquires and attacks smoothly w
 
   for (let i = 0; i < 360; i += 1) {
     const t = i / 60
-    const ang = Math.PI + t * 1.6 // starts behind Phantom at r=1.8m and circles
+    const ang = Math.PI + t * 1.6 // starts behind Revenant at r=1.8m and circles
     engine.setPlayerWorldPosition(
       center.x + Math.cos(ang) * 1.8,
       0,
@@ -272,7 +273,7 @@ runTest('06-COM-03', 'Close circling from PATROL acquires and attacks smoothly w
     engine.stepFrame(1 / 60)
   }
 
-  assert.ok(hits >= 2, `Expected >= 2 hits when player closely circles PATROL Phantom, got ${hits}`)
+  assert.ok(hits >= 2, `Expected >= 2 hits when player closely circles PATROL Revenant, got ${hits}`)
   assert.ok(
     revenant.state === ENEMY_STATES.CHASE || revenant.state === ENEMY_STATES.ATTACK,
     `Expected active combat state, got ${revenant.state}`
@@ -325,7 +326,7 @@ runTest('06-COM-04', 'Attack wind-up smoothly rotates (no instant snap) and soli
   for (let i = 0; i < 90; i += 1) {
     engine.stepFrame(1 / 60)
   }
-  assert.equal(hits, 0, 'Phantom must NEVER deal damage through a solid wall')
+  assert.equal(hits, 0, 'Revenant must NEVER deal damage through a solid wall')
   engine.dispose()
 })
 
@@ -423,7 +424,7 @@ runTest('06-NAV-01', '90-degree corner pursuit rounds smoothly with zero sideway
   assert.ok(chaseStops <= 2, `Expected <= 2 stalled frames during corner chase, got ${chaseStops}`)
   assert.ok(
     finalDist <= 2.35 || hits >= 1,
-    `Expected Phantom to round 90-deg corner and close on player (finalDist=${finalDist.toFixed(2)}, hits=${hits}, endW=${endW.z})`
+    `Expected Revenant to round 90-deg corner and close on player (finalDist=${finalDist.toFixed(2)}, hits=${hits}, endW=${endW.z})`
   )
   engine.dispose()
 })
@@ -432,7 +433,7 @@ runTest('06-NAV-01', '90-degree corner pursuit rounds smoothly with zero sideway
 // CATEGORY 3: OFF-CENTER NAVIGATION & PROP AVOIDANCE (DEFECT 03)
 // =========================================================================
 
-runTest('06-NAV-02', 'Phantom navigates off-center floor space and cleanly circumvents crates, machinery, and shelves props', () => {
+runTest('06-NAV-02', 'Revenant navigates off-center floor space and cleanly circumvents crates, machinery, and shelves props', () => {
   const grid = [
     [1, 1, 1, 1, 1, 1, 1, 1],
     [1, 0, 0, 0, 0, 0, 0, 1],
@@ -568,7 +569,7 @@ runTest('06-NAV-02', 'Phantom navigates off-center floor space and cleanly circu
     revenant.worldPos.x - playerTargetX,
     revenant.worldPos.z - playerTargetZ
   )
-  assert.ok(finalDist <= 2.2, `Expected Phantom to bypass all 3 props and reach player, finalDist=${finalDist.toFixed(2)}`)
+  assert.ok(finalDist <= 2.2, `Expected Revenant to bypass all 3 props and reach player, finalDist=${finalDist.toFixed(2)}`)
   assert.equal(propClipViolations, 0, `Expected 0 prop/wall clip violations, got ${propClipViolations}`)
   assert.ok(sharpOsc <= 2, `Expected <= 2 oscillation reversals around props, got ${sharpOsc}`)
   assert.ok(
@@ -604,7 +605,7 @@ runTest('06-HID-BESIDE', 'Player standing beside hiding spot touching wall (WITH
     engine.setPlayerWorldPosition(safeBeside.x, 0, safeBeside.z, { immediate: true })
     assert.equal(engine.hidingSpotManager.isPlayerHiding(), false, `${spotType}: player is NOT hiding`)
 
-    // Spawn Phantom on the opposite side of the hiding spot so it must skirt around the hiding spot collider!
+    // Spawn Revenant on the opposite side of the hiding spot so it must skirt around the hiding spot collider!
     const revenant = engine.spawnEnemy({ type: ENEMY_TYPES.REVENANT, spawnCell: { row: 2, col: 2 } })
     revenant.worldPos.x = spot.worldPos.x - 1.8
     revenant.worldPos.z = spot.worldPos.z + 1.5
@@ -626,7 +627,7 @@ runTest('06-HID-BESIDE', 'Player standing beside hiding spot touching wall (WITH
     assert.equal(
       confusedIdleOrSearchFrames,
       0,
-      `${spotType}: Phantom must never drop to IDLE/SEARCH while player stands visibly beside spot`
+      `${spotType}: Revenant must never drop to IDLE/SEARCH while player stands visibly beside spot`
     )
     assert.ok(
       hits >= 2,
@@ -847,7 +848,7 @@ runTest('06-LIFE-03', 'Compromised (COVER BLOWN) hiding spot allows Revenant to 
     )
     assert.ok(
       hitsAfterExit >= 1,
-      `${spotType}: Phantom must NOT stand watching after exit; expected >= 1 post-exit follow-up attack, got ${hitsAfterExit}`
+      `${spotType}: Revenant must NOT stand watching after exit; expected >= 1 post-exit follow-up attack, got ${hitsAfterExit}`
     )
     engine.dispose()
   }
@@ -894,7 +895,7 @@ runTest('06-LIFE-04', 'Voluntary exit in front of PATROL/IDLE/SEARCH Revenant im
 
   assert.ok(
     hitsAfterExit >= 1,
-    `Expected Phantom to immediately reacquire & attack after voluntary exit, got ${hitsAfterExit} hits`
+    `Expected Revenant to immediately reacquire & attack after voluntary exit, got ${hitsAfterExit} hits`
   )
   assert.ok(
     revenant.state === ENEMY_STATES.CHASE || revenant.state === ENEMY_STATES.ATTACK,
@@ -903,8 +904,8 @@ runTest('06-LIFE-04', 'Voluntary exit in front of PATROL/IDLE/SEARCH Revenant im
   engine.dispose()
 })
 
-runTest('06-COM-05', 'Phantom cannot strike genuinely concealed player or punch through blocking crate prop, and routes around prop to strike', () => {
-  // Part A: Genuinely concealed (non-compromised) player cannot be struck by Phantom
+runTest('06-COM-05', 'Revenant cannot strike genuinely concealed player or punch through blocking crate prop, and routes around prop to strike', () => {
+  // Part A: Genuinely concealed (non-compromised) player cannot be struck by Revenant
   const hideMaze = createSpotArenaMaze(HIDING_SPOT_TYPES.METAL_CUPBOARD)
   let concealedHits = 0
   const hideEngine = createEngine(hideMaze, {
@@ -932,10 +933,10 @@ runTest('06-COM-05', 'Phantom cannot strike genuinely concealed player or punch 
   for (let i = 0; i < 120; i += 1) {
     hideEngine.stepFrame(1 / 60)
   }
-  assert.equal(concealedHits, 0, `Phantom MUST NOT damage a genuinely concealed player, got ${concealedHits} hits`)
+  assert.equal(concealedHits, 0, `Revenant MUST NOT damage a genuinely concealed player, got ${concealedHits} hits`)
   hideEngine.dispose()
 
-  // Part B: Solid crate prop directly between Phantom and player at 1.85m (< attackRange)
+  // Part B: Solid crate prop directly between Revenant and player at 1.85m (< attackRange)
   const crateMaze = createOpenArenaMaze(7)
   const center = gridToWorld(3, 3, crateMaze)
   let crateHits = 0
@@ -985,15 +986,15 @@ runTest('06-COM-05', 'Phantom cannot strike genuinely concealed player or punch 
   assert.equal(
     hitWhileDirectlyBlocked,
     false,
-    'Phantom MUST NOT strike directly through a solid blocking crate prop'
+    'Revenant MUST NOT strike directly through a solid blocking crate prop'
   )
   assert.ok(
     maxSideDetourX >= 0.48,
-    `Expected Phantom to steer around the blocking crate (maxSideDetourX=${maxSideDetourX.toFixed(2)}m)`
+    `Expected Revenant to steer around the blocking crate (maxSideDetourX=${maxSideDetourX.toFixed(2)}m)`
   )
   assert.ok(
     crateHits >= 1,
-    `Expected Phantom to route around the blocking crate and deliver a clean unobstructed strike, got ${crateHits} hits`
+    `Expected Revenant to route around the blocking crate and deliver a clean unobstructed strike, got ${crateHits} hits`
   )
   crateEngine.dispose()
 })
@@ -1037,7 +1038,7 @@ runTest('06-NAV-03', 'Diagonal open-room traversal, wall-occluded legitimate hid
     simultaneousDiagFrames >= 45,
     `Expected smooth diagonal open-room traversal (simultaneousDiagFrames=${simultaneousDiagFrames})`
   )
-  assert.ok(diagHits >= 1, `Expected Phantom to reach and strike diagonal target, got ${diagHits} hits`)
+  assert.ok(diagHits >= 1, `Expected Revenant to reach and strike diagonal target, got ${diagHits} hits`)
   diagEngine.dispose()
 
   // Part B: Wall-occluded Revenant allows legitimate hiding; rapid repeated clicks when visible stay denied & throttled
@@ -1080,7 +1081,7 @@ runTest('06-NAV-03', 'Diagonal open-room traversal, wall-occluded legitimate hid
   assert.notEqual(
     occludedRes?.action,
     'hide_denied',
-    'Phantom behind a solid wall with awareness=0 MUST allow legitimate hiding'
+    'Revenant behind a solid wall with awareness=0 MUST allow legitimate hiding'
   )
   wallEngine._abortAnyEnteringHidingController('test_reset')
 
@@ -1106,12 +1107,12 @@ runTest('06-NAV-03', 'Diagonal open-room traversal, wall-occluded legitimate hid
 // CATEGORY 7: FULL REAL-MAZE INTEGRATION (LEVEL 11 GENERATED MAZE)
 // =========================================================================
 
-runTest('06-INT-L11', 'Real Level 11 generated maze: Phantom patrols off-center, navigates around generated props, and enforces hiding denial cleanly', () => {
+runTest('06-INT-L11', 'Real Level 11 generated maze: Revenant patrols off-center, navigates around generated props, and enforces hiding denial cleanly', () => {
   const maze = generateMaze({ level: 11, seed: 42 })
   const engine = createEngine(maze, { enemies: { autoSpawn: true } })
   const revenant = engine.enemyManager.getEnemies().find((e) => e.type === ENEMY_TYPES.REVENANT)
-  assert.ok(revenant, 'Level 11 must auto-spawn a real Phantom (REVENANT)')
-  assert.ok(Array.isArray(revenant.patrolRoute) && revenant.patrolRoute.length >= 2, 'Level 11 Phantom must have a generated patrolRoute')
+  assert.ok(revenant, 'Level 11 must auto-spawn a real Revenant (REVENANT)')
+  assert.ok(Array.isArray(revenant.patrolRoute) && revenant.patrolRoute.length >= 2, 'Level 11 Revenant must have a generated patrolRoute')
 
   let offCenter = 0
   let total = 0
@@ -1160,5 +1161,5 @@ runTest('06-INT-L11', 'Real Level 11 generated maze: Phantom patrols off-center,
 })
 
 console.log('\n=================================================================')
-console.log(`ALL MAZE-PHANTOM-RUNTIME-FAILURE-006 TESTS PASSED (${passed}/${passed})`)
+console.log(`ALL MAZE-REVENANT-RUNTIME-FAILURE-006 TESTS PASSED (${passed}/${passed})`)
 console.log('=================================================================\n')

@@ -1,3 +1,4 @@
+// Wall alcove hiding spot controller for Wraith, Phantom, and Revenant encounters
 import { HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
 import { hasLineOfSightInMaze } from '../world/gridCollision.js'
 import { CAMERA_MODES } from './CameraRig.js'

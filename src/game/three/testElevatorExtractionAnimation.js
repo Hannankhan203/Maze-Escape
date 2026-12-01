@@ -1,3 +1,4 @@
+// Elevator extraction animation and enemy freeze state verification suite
 import assert from 'node:assert/strict'
 import { CELL_TYPES } from '../generation/mazeConfig.js'
 import { generateMaze } from '../generation/mazeGenerator.js'

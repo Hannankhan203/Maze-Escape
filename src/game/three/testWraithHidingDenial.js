@@ -1,3 +1,4 @@
+// Verification suite for Wraith hiding spot denial and flush mechanics
 import assert from 'node:assert/strict'
 import { gridToWorld } from '../world/worldCoords.js'
 import { MazeSceneEngine } from './MazeSceneEngine.js'

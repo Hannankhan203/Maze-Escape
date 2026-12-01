@@ -1,3 +1,4 @@
+// Centralized user settings categories, defaults, and control descriptions.
 import {
   DEFAULT_AUDIO_VOLUMES,
   DEFAULT_KEY_BINDINGS,

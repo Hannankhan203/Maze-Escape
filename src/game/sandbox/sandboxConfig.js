@@ -1,3 +1,4 @@
+// Developer Testing Sandbox catalog and configuration for enemies, hazards, props, and collectibles.
 import { HAZARD_TYPES, STANDARD_HAZARD_TYPES } from '../generation/hazardTypes.js'
 import { PROP_TYPES } from '../generation/environmentalPropPlacement.js'
 import { ENEMY_ARCHETYPES, ENEMY_TYPES } from '../generation/enemyPlacement.js'

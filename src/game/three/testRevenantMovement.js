@@ -1,3 +1,4 @@
+// Verification suite for Revenant movement, stride pacing, and collision avoidance
 import assert from 'node:assert/strict'
 import { gridToWorld } from '../world/worldCoords.js'
 import { MazeSceneEngine } from './MazeSceneEngine.js'

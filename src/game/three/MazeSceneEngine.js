@@ -1,3 +1,4 @@
+// Core Three.js 3D Maze Scene Engine coordinating rendering, physics, hiding, hazards, and enemies.
 import * as THREE from 'three'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { CELL_TYPES } from '../generation/mazeConfig.js'

@@ -1,5 +1,5 @@
 /**
- * End-to-End Automated Verification Suite for MAZE-HAZARD-FURNITURE-ANIM-001
+ * End-to-End Automated Verification Suite for MAZE-HAZARD-FURNITURE-ANIM-001 (standardized enemy identities)
  * Physical Rotten Furniture Collapse Clearing, Coupled Player-Furniture Movement,
  * Multi-Phase Procedural Character Animation & Camera Perspective Parity.
  */

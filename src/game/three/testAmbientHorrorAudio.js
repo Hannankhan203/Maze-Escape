@@ -1,3 +1,4 @@
+// Ambient horror audio and Wraith/Phantom/Revenant enemy soundscape verification suite
 import { generateMaze } from '../generation/mazeGenerator.js'
 import { gridToWorld } from '../world/worldCoords.js'
 import { ENEMY_STATES } from './EnemyAgent.js'

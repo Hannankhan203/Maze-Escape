@@ -1,3 +1,4 @@
+// Level AI difficulty scaling verification suite for Wraith, Phantom, and Revenant
 import assert from 'node:assert/strict'
 import {
   createInitialGameState,

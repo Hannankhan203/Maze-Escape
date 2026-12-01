@@ -1,3 +1,4 @@
+// Maze ceiling architecture, clearance, and collision verification suite
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { CELL_TYPES } from '../generation/mazeConfig.js'
@@ -196,12 +197,12 @@ disposeAllSharedPools()
   console.log('Test 2: Ceiling coverage, wall connection, headroom & corridor clearance across all 4 difficulties')
 
   // Actor & camera vertical bounds that ceiling beams/capitals must clear cleanly
-  const BRUTE_MAX_HEIGHT = 2.15 * 1.24 // 2.666m
+  const REVENANT_MAX_HEIGHT = 2.15 * 1.24 // 2.666m
   const EXIT_GATE_TOP_Y = 2.91
   const WALL_OUTLINE_TOP_Y = WALL_HEIGHT + 0.012
   const MIN_REQUIRED_CLEARANCE = Math.max(
     1.8,
-    BRUTE_MAX_HEIGHT,
+    REVENANT_MAX_HEIGHT,
     MAX_THIRD_PERSON_HEIGHT,
     EXIT_GATE_TOP_Y,
     WALL_OUTLINE_TOP_Y
@@ -298,7 +299,7 @@ disposeAllSharedPools()
       }
     }
 
-    // 2c. Primary beams & coffer ribs strictly clear Player, Brute enemy, 3rd-person camera, Exit Gate & wall outlines
+    // 2c. Primary beams & coffer ribs strictly clear Player, Revenant enemy, 3rd-person camera, Exit Gate & wall outlines
     const beamBox = new THREE.Box3()
     for (const bm of beamsMeshes) {
       bm.geometry.computeBoundingBox()
@@ -306,7 +307,7 @@ disposeAllSharedPools()
     }
     assert.ok(
       beamBox.min.y > MIN_REQUIRED_CLEARANCE,
-      `Ceiling beam soffit (${beamBox.min.y.toFixed(2)}m) clears Brute/ExitGate/Camera (${MIN_REQUIRED_CLEARANCE.toFixed(2)}m) on ${difficulty}`
+      `Ceiling beam soffit (${beamBox.min.y.toFixed(2)}m) clears Revenant/ExitGate/Camera (${MIN_REQUIRED_CLEARANCE.toFixed(2)}m) on ${difficulty}`
     )
     assert.ok(
       beamBox.max.y >= MAZE_CEILING_CONFIG.soffitY - 0.01,

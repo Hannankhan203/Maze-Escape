@@ -1,3 +1,4 @@
+// Verification suite for Wraith movement, pathfinding, and pursuit behavior
 import assert from 'node:assert/strict'
 import { gridToWorld } from '../world/worldCoords.js'
 import { MazeSceneEngine } from './MazeSceneEngine.js'

@@ -1,3 +1,4 @@
+// Canonical enemy archetypes (Wraith, Phantom, Revenant) and deterministic placement engine.
 import { createRng, shuffleWithRng } from '../../utils/rng.js'
 import { CELL_TYPES } from './mazeConfig.js'
 import { exploreReachableCells } from './pathfinder.js'

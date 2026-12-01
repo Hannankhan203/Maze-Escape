@@ -1,3 +1,4 @@
+// Metal cupboard hiding spot interaction and threat denial controller.
 import { HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
 import { CAMERA_MODES } from './CameraRig.js'
 import { ENEMY_STATES } from './EnemyAgent.js'

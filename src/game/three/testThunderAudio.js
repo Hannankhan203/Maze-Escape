@@ -1,3 +1,4 @@
+// Thunder audio synthesis, spatial reverberation, and enemy alert verification suite
 import { generateMaze } from '../generation/mazeGenerator.js'
 import { gridToWorld } from '../world/worldCoords.js'
 import { ENEMY_STATES } from './EnemyAgent.js'

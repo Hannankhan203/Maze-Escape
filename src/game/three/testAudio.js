@@ -1,3 +1,4 @@
+// Spatial and procedural horror audio engine verification suite
 import * as THREE from 'three'
 import { HAZARD_TYPES } from '../generation/hazardPlacement.js'
 import { gridToWorld } from '../world/worldCoords.js'
@@ -396,7 +397,7 @@ const audio = engine.getAudioEngine()
 audio.clearCueHistory()
 
 const enemy = engine.spawnEnemy({
-  id: 'stalker-audio-test',
+  id: 'wraith-audio-test',
   spawnCell: { row: 1, col: 3 },
   config: {
     visionRange: 25,
@@ -1140,7 +1141,7 @@ console.log('Test 6: Player Vocal Synthesis Removal & Disabled Runtime Vocal Tri
   vAudio.clearCueHistory()
 
   // Enemy damage reduces HP and notifies HUD without playing player damage vocal or ducking enemy attack audio
-  assert(vocEngine.applyDamage(20, { enemyId: 'stalker-1', enemyType: 'stalker' }) === true)
+  assert(vocEngine.applyDamage(20, { enemyId: 'wraith-1', enemyType: 'wraith' }) === true)
   assert(vocEngine.getHealth().health === 80 && hudDamageEvents === 1, 'Enemy damage reduces HP to 80 and fires HUD damage callback')
   assert(
     vAudio.getCueHistory().filter((c) => c.type === 'player_damage').length === 0 &&
@@ -1158,7 +1159,7 @@ console.log('Test 6: Player Vocal Synthesis Removal & Disabled Runtime Vocal Tri
   // Invulnerability blocks damage -> HP stays 80 -> NO vocal reaction
   const oscDuringImmune = vocEngineMock.stats.oscillatorsStarted
   const bufDuringImmune = vocEngineMock.stats.bufferSourcesStarted
-  assert(vocEngine.applyDamage(20, { enemyId: 'stalker-1' }) === false)
+  assert(vocEngine.applyDamage(20, { enemyId: 'wraith-1' }) === false)
   assert(
     vAudio.getCueHistory().filter((c) => c.type === 'player_damage').length === 0 &&
       vocEngineMock.stats.oscillatorsStarted === oscDuringImmune &&
@@ -1195,7 +1196,7 @@ console.log('Test 6: Player Vocal Synthesis Removal & Disabled Runtime Vocal Tri
   vocEngine.startExtractionSequence()
   const oscDuringExtract = vocEngineMock.stats.oscillatorsStarted
   const bufDuringExtract = vocEngineMock.stats.bufferSourcesStarted
-  assert(vocEngine.applyDamage(25, { enemyId: 'stalker-1' }) === false)
+  assert(vocEngine.applyDamage(25, { enemyId: 'wraith-1' }) === false)
   assert(
     vAudio.getCueHistory().filter((c) => c.type === 'player_damage').length === 0 &&
       vocEngineMock.stats.oscillatorsStarted === oscDuringExtract &&
@@ -1500,7 +1501,7 @@ console.log('Test 9: Combat Damage Audio Bus Integrity & Delayed Event Dedup')
   // Hit 1 (enemy damage): HP drops, centralized damage_light vocal plays on playerVoiceGain, enemyAttackGain and hazardAudioGain remain at 1.0
   const srcCountBeforeHit1 = deferredSources.length
   const hpBefore1 = combatEngine.getHealth().health
-  assert(combatEngine.applyDamage(20, { enemyId: 'stalker-9', enemyType: 'stalker' }) === true)
+  assert(combatEngine.applyDamage(20, { enemyId: 'wraith-9', enemyType: 'wraith' }) === true)
   assert(combatEngine.getHealth().health === hpBefore1 - 20, 'Enemy hit decreases player HP')
   assert(
     !('combatDucked' in cAudio.getAudioState()) &&
@@ -1620,7 +1621,7 @@ console.log('Test 10: End-to-End Gameplay Elevator Impact & Damage Audio Path')
   pathMock.ctx.currentTime += 1.0
   pathEngine.stepFrame(0.5, { render: false })
 
-  const dmgApplied = pathEngine.applyDamage(20, { enemyId: 'stalker-1', enemyType: 'stalker' })
+  const dmgApplied = pathEngine.applyDamage(20, { enemyId: 'wraith-1', enemyType: 'wraith' })
   pathEngine.handleGameEvent({ id: 901, type: 'player_damaged', damage: 20, healthDelta: 20 })
   assert(dmgApplied && pathEngine.getHealth().health === 80, 'applyDamage reduces player HP on actual enemy hit')
 
@@ -1731,7 +1732,7 @@ console.log('Test 11: Player Vocal Audition Removal & Non-Player Audio Audition 
     'Auditioning does not alter player HP'
   )
   assert(
-    audEngine.applyDamage(20, { enemyId: 'stalker-aud' }) === true &&
+    audEngine.applyDamage(20, { enemyId: 'wraith-aud' }) === true &&
       audEngine.getHealth().health === initialHp - 20,
     'Normal gameplay damage reduces HP without triggering runtime player damage vocal after auditioning'
   )
@@ -4079,7 +4080,7 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     dAudio.clearCueHistory()
 
     // Light hit 1 -> damage_light_0
-    assert(dmgEngine.applyDamage(20, { enemyId: 'stalker-1', enemyType: 'stalker' }) === true)
+    assert(dmgEngine.applyDamage(20, { enemyId: 'wraith-1', enemyType: 'wraith' }) === true)
     assert(
       dmgEngine.getHealth().health === 80 &&
         damagePayloads.length === 1 &&
@@ -4092,7 +4093,7 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     stepWithAudioClock(dmgEngine, dmgMock, 0.5)
     const cuesBeforeCooldownHit = dAudio.getCueHistory().filter((c) => c.type === 'player_voice_damage').length
     assert(
-      dmgEngine.applyDamage(20, { enemyId: 'stalker-1' }) === false &&
+      dmgEngine.applyDamage(20, { enemyId: 'wraith-1' }) === false &&
         dmgEngine.getHealth().health === 80 &&
         dAudio.getCueHistory().filter((c) => c.type === 'player_voice_damage').length === cuesBeforeCooldownHit,
       'Damage during immunity cooldown is blocked and triggers zero damage vocals'
@@ -4100,14 +4101,14 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
 
     // Wait for cooldown to expire naturally (total > 1.2s), then hit lightly twice -> damage_light_1, damage_light_2
     stepWithAudioClock(dmgEngine, dmgMock, 0.8)
-    assert(dmgEngine.applyDamage(15, { enemyId: 'hunter-1' }) === true)
+    assert(dmgEngine.applyDamage(15, { enemyId: 'phantom-1' }) === true)
     assert(
       dAudio.getPlayerVocalController().getActiveHandle()?.id === 'damage_light_1',
       'Second light hit after cooldown rotates deterministically to damage_light_1'
     )
 
     stepWithAudioClock(dmgEngine, dmgMock, 1.3)
-    assert(dmgEngine.applyDamage(15, { enemyId: 'hunter-1' }) === true)
+    assert(dmgEngine.applyDamage(15, { enemyId: 'phantom-1' }) === true)
     assert(
       dAudio.getPlayerVocalController().getActiveHandle()?.id === 'damage_light_2',
       'Third light hit rotates deterministically to damage_light_2'
@@ -4124,7 +4125,7 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
 
     // Heavy hit (>= 28) -> damage_heavy_0
     stepWithAudioClock(dmgEngine, dmgMock, 1.3)
-    assert(dmgEngine.applyDamage(35, { enemyId: 'brute-1', enemyType: 'brute' }) === true)
+    assert(dmgEngine.applyDamage(35, { enemyId: 'revenant-1', enemyType: 'revenant' }) === true)
     assert(
       dmgEngine.getHealth().health === 65 &&
         dAudio.getPlayerVocalController().getActiveHandle()?.id === 'damage_heavy_0',
@@ -4136,7 +4137,7 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     dmgEngine._activeEffects = { wardingCharmsCount: 1 }
     const cuesBeforeWarding = dAudio.getCueHistory().filter((c) => c.type === 'player_voice_damage').length
     assert(
-      dmgEngine.applyDamage(40, { enemyId: 'brute-1' }) === false &&
+      dmgEngine.applyDamage(40, { enemyId: 'revenant-1' }) === false &&
         dmgEngine.getHealth().health === 65 &&
         damagePayloads.at(-1)?.absorbedByWardingCharm === true &&
         dAudio.getCueHistory().filter((c) => c.type === 'player_voice_damage').length === cuesBeforeWarding,
@@ -4199,12 +4200,12 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     const deAudio = deathEngine.getAudioEngine()
 
     // Start an active damage vocal first, then apply lethal damage
-    assert(deathEngine.applyDamage(20, { enemyId: 'stalker-d' }) === true)
+    assert(deathEngine.applyDamage(20, { enemyId: 'wraith-d' }) === true)
     const preDeathHandle = deAudio.getPlayerVocalController().getActiveHandle()
     assert(preDeathHandle?.isActive() === true, 'Damage vocal active prior to lethal hit')
 
     deathEngine.damageImmunityTimer = 0
-    assert(deathEngine.applyDamage(120, { enemyId: 'brute-d' }) === true)
+    assert(deathEngine.applyDamage(120, { enemyId: 'revenant-d' }) === true)
     const deathHandle = deAudio.getPlayerVocalController().getActiveHandle()
     assert(
       deathEngine.isGameOver === true &&
@@ -4234,7 +4235,7 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     // Subsequent damage calls after death cannot duplicate death vocal or trigger damage vocal
     deathEngine.damageImmunityTimer = 0
     assert(
-      deathEngine.applyDamage(50, { enemyId: 'brute-d' }) === false &&
+      deathEngine.applyDamage(50, { enemyId: 'revenant-d' }) === false &&
         deAudio.getCueHistory().filter((c) => c.type === 'player_voice_death').length === 1 &&
         deAudio.getAudioState().activePlayerVoiceCount === 0,
       'Damage after death triggers zero duplicate death or damage vocals'
@@ -4350,21 +4351,21 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     // 6. Nearby/chasing enemy -> danger
     brEngine.stamina = 90
     brEngine.isExhausted = false
-    const stalker = brEngine.spawnEnemy({
-      type: ENEMY_TYPES.STALKER,
+    const wraith = brEngine.spawnEnemy({
+      type: ENEMY_TYPES.WRAITH,
       row: 2,
       col: 5,
     })
-    assert(Boolean(stalker), 'Nearby enemy spawned')
+    assert(Boolean(wraith), 'Nearby enemy spawned')
     // Position enemy within 5m and set CHASE
     const playerNow = brEngine.getPlayerWorldPosition()
-    stalker.worldPos.x = playerNow.x + 4.5
-    stalker.worldPos.z = playerNow.z
-    stalker.state = ENEMY_STATES.CHASE
+    wraith.worldPos.x = playerNow.x + 4.5
+    wraith.worldPos.z = playerNow.z
+    wraith.state = ENEMY_STATES.CHASE
     const dangerSighsBefore = bAudio.getCueHistory().filter((c) => c.type === 'player_voice_breath').length
     for (let i = 0; i < 20; i += 1) {
-      stalker.worldPos.x = brEngine.getPlayerWorldPosition().x + 4.5
-      stalker.worldPos.z = brEngine.getPlayerWorldPosition().z
+      wraith.worldPos.x = brEngine.getPlayerWorldPosition().x + 4.5
+      wraith.worldPos.z = brEngine.getPlayerWorldPosition().z
       stepWithAudioClock(brEngine, brMock, 0.25)
     }
     assert(
@@ -4375,10 +4376,10 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     )
 
     // 7. Non-lethal damage in MazeSceneEngine enters ~2.5s strained window with at most 1 recovery sigh
-    stalker.worldPos.x = brEngine.getPlayerWorldPosition().x + 25.0
-    stalker.state = ENEMY_STATES.PATROL
+    wraith.worldPos.x = brEngine.getPlayerWorldPosition().x + 25.0
+    wraith.state = ENEMY_STATES.PATROL
     const sighsBeforeDmg = bAudio.getCueHistory().filter((c) => c.type === 'player_voice_breath').length
-    assert(brEngine.applyDamage(18, { enemyId: stalker.id }) === true)
+    assert(brEngine.applyDamage(18, { enemyId: wraith.id }) === true)
     // Advance past light damage vocal (~0.28s) + hold (~0.38s) -> enters strained
     for (let i = 0; i < 16; i += 1) {
       stepWithAudioClock(brEngine, brMock, 0.05)
@@ -4391,8 +4392,8 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     // Advance past remaining ~2.5s strained window
     const strainedExpirySteps = Math.ceil((STRAINED_BREATHING_DURATION_SEC + 0.5) / 0.05)
     for (let i = 0; i < strainedExpirySteps; i += 1) {
-      stalker.worldPos.x = brEngine.getPlayerWorldPosition().x + 25.0
-      stalker.state = ENEMY_STATES.PATROL
+      wraith.worldPos.x = brEngine.getPlayerWorldPosition().x + 25.0
+      wraith.state = ENEMY_STATES.PATROL
       stepWithAudioClock(brEngine, brMock, 0.05)
     }
     const sighsAfterStrained = bAudio.getCueHistory().filter((c) => c.type === 'player_voice_breath').length

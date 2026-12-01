@@ -1,3 +1,4 @@
+// Multi-agent 3D enemy lifecycle manager for Wraith, Phantom, and Revenant archetypes.
 import { normalizeEnemyType, placeEnemies } from '../generation/enemyPlacement.js'
 import { exploreReachableCells } from '../generation/pathfinder.js'
 import { isCellWalkable } from '../world/gridCollision.js'

@@ -1,3 +1,4 @@
+// Regression verification suite for Wraith navigation, perception, and combat defects
 import assert from 'node:assert/strict'
 import { MazeSceneEngine, WRAITH_HIDING_DENIAL_MESSAGE } from './MazeSceneEngine.js'
 import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent.js'

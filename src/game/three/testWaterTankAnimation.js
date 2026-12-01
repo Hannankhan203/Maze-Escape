@@ -1,5 +1,5 @@
 /**
- * Automated Verification Suite for MAZE-HAZARD-WATER-TANK-001:
+ * Automated Verification Suite for MAZE-HAZARD-WATER-TANK-001 (standardized enemy identities):
  * Physical Collapse Animation, Player Interaction & Debris Handling
  *
  * Covers:

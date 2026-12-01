@@ -1,3 +1,4 @@
+// Procedural maze generation, braiding, and entity placement coordinator.
 import { createRng, normalizeSeed, shuffleWithRng } from '../../utils/rng.js'
 import { placeCollectiblesWithReport } from './collectiblePlacement.js'
 import { KEYCARD_TYPE, placeKeycardsWithReport } from './keycardPlacement.js'

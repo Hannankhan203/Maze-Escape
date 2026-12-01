@@ -1,3 +1,4 @@
+// Visual and geometry verification suite for the Wraith enemy archetype
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { generateMaze } from '../generation/mazeGenerator.js'

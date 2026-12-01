@@ -1,3 +1,4 @@
+// Elevated platform hiding spot interaction and enemy denial verification suite
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import {

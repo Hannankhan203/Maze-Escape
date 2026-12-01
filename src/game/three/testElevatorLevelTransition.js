@@ -1,3 +1,4 @@
+// Elevator level transition and enemy cleanup verification suite
 import assert from 'node:assert/strict'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'

@@ -1,3 +1,4 @@
+// Verification suite for Wraith, Phantom, and Revenant enemy archetype configurations
 import {
   ENEMY_ARCHETYPES,
   ENEMY_TYPES,

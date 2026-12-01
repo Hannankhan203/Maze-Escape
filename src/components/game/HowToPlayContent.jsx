@@ -1,3 +1,4 @@
+// How To Play instructions panel with canonical Wraith, Phantom, and Revenant enemy guidance.
 export default function HowToPlayContent() {
   return (
     <div className="lv-instructions-content lv-start-info-content">

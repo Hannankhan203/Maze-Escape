@@ -1,3 +1,4 @@
+// Metal cupboard hiding spot animation, camera, and enemy denial verification suite
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import { ALL_HIDING_SPOT_TYPES, HIDING_SPOT_CONFIG, HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'

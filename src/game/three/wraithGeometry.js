@@ -1,3 +1,4 @@
+// Procedural 3D geometry and articulated rig builder for the Wraith enemy archetype.
 import * as THREE from 'three'
 import { mergeIndexedGeometries } from './geometryOptimization.js'
 

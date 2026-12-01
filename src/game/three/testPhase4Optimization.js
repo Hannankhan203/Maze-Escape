@@ -1,3 +1,4 @@
+// Phase 4 rendering, instancing, and enemy update optimization verification suite
 import { CELL_TYPES } from '../generation/mazeConfig.js'
 import { generateMaze } from '../generation/mazeGenerator.js'
 import {

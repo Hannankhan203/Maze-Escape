@@ -1,3 +1,4 @@
+// Verification suite for Revenant refinement 004 behavior and navigation
 import assert from 'node:assert/strict'
 import { gridToWorld, worldToGrid, CELL_SIZE } from '../world/worldCoords.js'
 import { buildPropCollisionIndex } from '../world/propCollision.js'
@@ -215,7 +216,7 @@ runTest('04-COM-01', '10+ consecutive full attack cycles without manual timer re
   revenant.dispose()
 })
 
-runTest('04-COM-02', 'Single hit per attack cycle with exact Phantom damage (40)', () => {
+runTest('04-COM-02', 'Single hit per attack cycle with exact Revenant damage (40)', () => {
   const maze = createOpenRoomMaze()
   const revenant = new EnemyAgent('revenant-com-02', {
     maze,
@@ -237,7 +238,7 @@ runTest('04-COM-02', 'Single hit per attack cycle with exact Phantom damage (40)
     if (revenant.state === ENEMY_STATES.ATTACK) enteredAttack = true
     if (res?.attackHit) {
       hitsThisSwing += 1
-      assert.equal(res.attackHit.damage, 40, 'Phantom attack damage preserved at 40')
+      assert.equal(res.attackHit.damage, 40, 'Revenant attack damage preserved at 40')
     }
     if (enteredAttack && revenant.state !== ENEMY_STATES.ATTACK) break
   }
@@ -888,7 +889,7 @@ runTest('04-HID-11', 'Compromised spot re-entry denied when Revenant has LOS', (
   engine.dispose()
 })
 
-runTest('04-HID-12', 'Exiting all 8 hiding spot types triggers immediate Phantom reacquisition & pursuit/attack', () => {
+runTest('04-HID-12', 'Exiting all 8 hiding spot types triggers immediate Revenant reacquisition & pursuit/attack', () => {
   for (const info of ALL_EIGHT_SPOT_TYPES) {
     const maze = createSpotMaze(info.type)
     const engine = new MazeSceneEngine(createMockHost(), {
@@ -935,7 +936,7 @@ runTest('04-HID-12', 'Exiting all 8 hiding spot types triggers immediate Phantom
         break
       }
     }
-    assert.equal(reacquiredChase, true, `Phantom immediately reacquired player after exiting ${info.type}`)
+    assert.equal(reacquiredChase, true, `Revenant immediately reacquired player after exiting ${info.type}`)
     engine.dispose()
   }
 })

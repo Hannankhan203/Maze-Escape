@@ -1,3 +1,4 @@
+// Progressive fog-of-war minimap and canonical enemy marker renderer.
 import { CELL_TYPES } from '../generation/mazeConfig.js'
 import { CELL_SIZE, worldToGrid } from '../world/worldCoords.js'
 

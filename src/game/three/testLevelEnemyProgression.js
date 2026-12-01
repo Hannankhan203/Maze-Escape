@@ -1,3 +1,4 @@
+// Level enemy progression and Wraith/Phantom/Revenant roster verification suite
 import assert from 'node:assert/strict'
 import {
   createInitialGameState,

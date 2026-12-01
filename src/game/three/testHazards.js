@@ -1,3 +1,4 @@
+// Environmental hazards and enemy interaction verification suite
 import * as THREE from 'three'
 import { generateMaze } from '../generation/mazeGenerator.js'
 import {
@@ -364,7 +365,7 @@ engine.setPlayerGridPosition(1, 2, { immediate: true })
 const pPos = engine.getPlayerWorldPosition()
 
 // Case A: Enemy strikes player -> temporary immunity blocks simultaneous hazard damage
-const enemyHitResult = engine.applyDamage(25, { enemyId: 'stalker-1' })
+const enemyHitResult = engine.applyDamage(25, { enemyId: 'wraith-1' })
 assert(enemyHitResult === true, 'Enemy attack applies initial 25 damage')
 assert(engine.health === 75, 'Player HP drops to 75')
 assert(engine.damageImmunityTimer > 0, 'Immunity active after enemy strike')
@@ -387,7 +388,7 @@ assert(hazardHitRes === true, 'Hazard damage applies after immunity expires')
 assert(engine.health === 50, 'Player HP drops to 50')
 assert(combatEvents[combatEvents.length - 1].hazardId === 'wiring-1', 'Damage event records hazardId')
 
-const blockedEnemyRes = engine.applyDamage(25, { enemyId: 'stalker-1' })
+const blockedEnemyRes = engine.applyDamage(25, { enemyId: 'wraith-1' })
 assert(blockedEnemyRes === false, 'Enemy attack blocked by hazard-triggered immunity')
 assert(engine.health === 50, 'Player HP remains 50 during hazard-triggered immunity')
 
@@ -407,7 +408,7 @@ engine.scene.add(simHazard.getMesh())
 engine.hazardManager.hazards.set(simHazard.id, simHazard)
 
 const simEnemy = engine.spawnEnemy({
-  id: 'sim-stalker',
+  id: 'sim-wraith',
   spawnCell: { row: 1, col: 1 },
   config: { attackRange: 5, attackHitDelay: 0.05, attackCooldown: 1.5, attackDamage: 25 },
 })
@@ -908,7 +909,7 @@ console.log('Test 15: Exposed Electrical Wiring Engine Damage & Invulnerability 
   assert(damageLog[damageLog.length - 1].hazardType === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING, 'Damage event records exposed_electrical_wiring')
 
   // Invulnerability blocks simultaneous enemy hit
-  assert(wiringEngine.applyDamage(25, { enemyId: 'stalker-x' }) === false, 'Invulnerability blocks follow-up damage')
+  assert(wiringEngine.applyDamage(25, { enemyId: 'wraith-x' }) === false, 'Invulnerability blocks follow-up damage')
 
   // Lethal hit after immunity expires triggers game over cleanly
   wiringEngine.damageImmunityTimer = 0
@@ -1320,7 +1321,7 @@ console.log('Test 20: Collapsing Floor Grate Engine Damage, Invulnerability & Re
   assert(grateEngine.health === 70, `HP drops from 100 to 70 (got ${grateEngine.health})`)
   assert(grateEngine.damageImmunityTimer > 0, 'Invulnerability activated after grate collapse damage')
   assert(damageEvents[damageEvents.length - 1].hazardType === HAZARD_TYPES.COLLAPSING_FLOOR_GRATE, 'Damage event records collapsing_floor_grate')
-  assert(grateEngine.applyDamage(25, { enemyId: 'stalker-g' }) === false, 'Invulnerability blocks immediate follow-up attack')
+  assert(grateEngine.applyDamage(25, { enemyId: 'wraith-g' }) === false, 'Invulnerability blocks immediate follow-up attack')
 
   grateEngine.damageImmunityTimer = 0
   grateEngine.applyDamage(70, { hazardId: 'engine-grate-1', hazardType: HAZARD_TYPES.COLLAPSING_FLOOR_GRATE })
@@ -1800,7 +1801,7 @@ console.log('Test 26: Wall Collapse Engine Damage Pipeline, Spatial Audio & Subt
     damageEvents[damageEvents.length - 1].hazardType === HAZARD_TYPES.WALL_COLLAPSE,
     'Damage event records wall_collapse'
   )
-  assert(wallEngine.applyDamage(20, { enemyId: 'stalker-w' }) === false, 'Invulnerability blocks follow-up damage')
+  assert(wallEngine.applyDamage(20, { enemyId: 'wraith-w' }) === false, 'Invulnerability blocks follow-up damage')
 
   wallEngine.damageImmunityTimer = 0
   wallEngine.applyDamage(65, { hazardId: 'engine-wall-1', hazardType: HAZARD_TYPES.WALL_COLLAPSE })
@@ -2242,7 +2243,7 @@ console.log('Test 30: Falling Water Tank Engine Damage, Bounded Slowdown Restora
   assert(applied === true && tankEngine.health === 70, `HP drops from 100 to 70 (got ${tankEngine.health})`)
   assert(tankEngine.damageImmunityTimer > 0, 'Invulnerability activated after tank damage')
   assert(damageEvents[damageEvents.length - 1].hazardType === HAZARD_TYPES.FALLING_WATER_TANK, 'Damage event records falling_water_tank')
-  assert(tankEngine.applyDamage(20, { enemyId: 'stalker-t' }) === false, 'Invulnerability blocks follow-up attack')
+  assert(tankEngine.applyDamage(20, { enemyId: 'wraith-t' }) === false, 'Invulnerability blocks follow-up attack')
 
   // Advance into water surge to trigger bounded slowdown via HazardManager -> MazeSceneEngine
   const mgrRes2 = tankEngine.hazardManager.update(tCfg.activeDuration * 0.45, onCtx)
@@ -2742,7 +2743,7 @@ console.log('Test 35: Falling Suspended Machinery Engine Damage, Invulnerability
   assert(applied === true && machEngine.health === 60, `HP drops from 100 to 60 (got ${machEngine.health})`)
   assert(machEngine.damageImmunityTimer > 0, 'Invulnerability activated after machinery crash')
   assert(damageEvents[damageEvents.length - 1].hazardType === HAZARD_TYPES.FALLING_SUSPENDED_MACHINERY, 'Damage event records falling_suspended_machinery')
-  assert(machEngine.applyDamage(20, { enemyId: 'stalker-m' }) === false, 'Invulnerability blocks follow-up attack')
+  assert(machEngine.applyDamage(20, { enemyId: 'wraith-m' }) === false, 'Invulnerability blocks follow-up attack')
 
   // Lethal hit -> game over -> resetCombat restores health and suspended machinery
   machEngine.damageImmunityTimer = 0
@@ -3265,7 +3266,7 @@ console.log('Test 40: Ventilation Duct Collapse Engine Damage, Invulnerability, 
   assert(applied === true && ductEngine.health === 65, `HP drops from 100 to 65 (got ${ductEngine.health})`)
   assert(ductEngine.damageImmunityTimer > 0, 'Invulnerability activated after ventilation duct crash')
   assert(damageEvents[damageEvents.length - 1].hazardType === HAZARD_TYPES.VENTILATION_DUCT_COLLAPSE, 'Damage event records ventilation_duct_collapse')
-  assert(ductEngine.applyDamage(20, { enemyId: 'stalker-d' }) === false, 'Invulnerability blocks follow-up attack')
+  assert(ductEngine.applyDamage(20, { enemyId: 'wraith-d' }) === false, 'Invulnerability blocks follow-up attack')
 
   // Lethal hit -> game over -> resetCombat restores HP and suspended duct
   ductEngine.damageImmunityTimer = 0
@@ -11640,7 +11641,7 @@ console.log(
     // Spawn a patrolling enemy at (1, 3) facing EAST (away from cell (1, 2) so vision is false)
     const enemy = engSound.enemyManager.spawnEnemy({
       id: 'audit61-patrol-enemy',
-      type: 'stalker',
+      type: 'wraith',
       spawnCell: { row: 1, col: 3 },
       yaw: -Math.PI * 0.5,
       patrolRoute: [
@@ -12096,7 +12097,7 @@ console.log(
     // - outRangeEnemy placed outside activationSoundRange
     const inRangeEnemy = engSound62.spawnEnemy({
       id: 'sound62-in-range',
-      type: 'stalker',
+      type: 'wraith',
       spawnCell: { row: 1, col: 4 },
       patrolRoute: [
         { row: 1, col: 4 },
@@ -12106,7 +12107,7 @@ console.log(
     })
     const outRangeEnemy = engSound62.spawnEnemy({
       id: 'sound62-out-range',
-      type: 'stalker',
+      type: 'wraith',
       spawnCell: { row: 1, col: 7 },
       patrolRoute: [
         { row: 1, col: 7 },

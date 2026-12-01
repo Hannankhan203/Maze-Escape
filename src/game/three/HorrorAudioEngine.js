@@ -1,3 +1,4 @@
+// Procedural Web Audio synthesis and spatial 3D audio engine for Wraith, Phantom, and Revenant.
 import { CELL_TYPES } from '../generation/mazeConfig.js'
 import { CELL_SIZE, gridToWorld } from '../world/worldCoords.js'
 import {
@@ -191,56 +192,56 @@ export const MUSIC_MOODS = {
 export const AUDITION_PRESETS = Object.freeze([
   // Category 1: Enemy Breathing (All 3 archetypes)
   Object.freeze({
-    id: 'enemy_breath_stalker',
+    id: 'enemy_breath_wraith',
     category: 'enemy_breath',
-    label: 'Stalker Breath (Quiet / Airy)',
+    label: 'Wraith Breath (Quiet / Airy)',
     kind: 'enemy_breath',
-    enemyType: 'stalker',
-    profile: 'stalker',
+    enemyType: 'wraith',
+    profile: 'wraith',
   }),
   Object.freeze({
-    id: 'enemy_breath_hunter',
+    id: 'enemy_breath_phantom',
     category: 'enemy_breath',
-    label: 'Hunter Breath (Rapid / Raspy)',
+    label: 'Phantom Breath (Rapid / Raspy)',
     kind: 'enemy_breath',
-    enemyType: 'hunter',
-    profile: 'hunter',
+    enemyType: 'phantom',
+    profile: 'phantom',
   }),
   Object.freeze({
-    id: 'enemy_breath_brute',
+    id: 'enemy_breath_revenant',
     category: 'enemy_breath',
-    label: 'Brute Breath (Deep / Heavy Chest)',
+    label: 'Revenant Breath (Deep / Heavy Chest)',
     kind: 'enemy_breath',
-    enemyType: 'brute',
-    profile: 'brute',
+    enemyType: 'revenant',
+    profile: 'revenant',
   }),
   // Category 2: Enemy Vocalizations (All 3 archetypes)
   Object.freeze({
-    id: 'enemy_vocal_stalker',
+    id: 'enemy_vocal_wraith',
     category: 'enemy_vocal',
-    label: 'Stalker Vocal (Whisper Growl)',
+    label: 'Wraith Vocal (Whisper Growl)',
     kind: 'enemy_vocal',
-    enemyType: 'stalker',
+    enemyType: 'wraith',
     variant: 'growl',
-    profile: 'stalker',
+    profile: 'wraith',
   }),
   Object.freeze({
-    id: 'enemy_vocal_hunter',
+    id: 'enemy_vocal_phantom',
     category: 'enemy_vocal',
-    label: 'Hunter Vocal (Predatory Snarl)',
+    label: 'Phantom Vocal (Predatory Snarl)',
     kind: 'enemy_vocal',
-    enemyType: 'hunter',
+    enemyType: 'phantom',
     variant: 'snarl',
-    profile: 'hunter',
+    profile: 'phantom',
   }),
   Object.freeze({
-    id: 'enemy_vocal_brute',
+    id: 'enemy_vocal_revenant',
     category: 'enemy_vocal',
-    label: 'Brute Vocal (Guttural Roar)',
+    label: 'Revenant Vocal (Guttural Roar)',
     kind: 'enemy_vocal',
-    enemyType: 'brute',
+    enemyType: 'revenant',
     variant: 'growl',
-    profile: 'brute',
+    profile: 'revenant',
   }),
   // Category 3: Enemy Alerts & Attacks
   Object.freeze({
@@ -248,7 +249,7 @@ export const AUDITION_PRESETS = Object.freeze([
     category: 'alerts_attacks',
     label: 'Investigate Alert (Subtle)',
     kind: 'enemy_alert',
-    enemyType: 'stalker',
+    enemyType: 'wraith',
     isChase: false,
   }),
   Object.freeze({
@@ -256,7 +257,7 @@ export const AUDITION_PRESETS = Object.freeze([
     category: 'alerts_attacks',
     label: 'Chase Alert (Sharp Warning)',
     kind: 'enemy_alert',
-    enemyType: 'hunter',
+    enemyType: 'phantom',
     isChase: true,
   }),
   Object.freeze({
@@ -264,7 +265,7 @@ export const AUDITION_PRESETS = Object.freeze([
     category: 'alerts_attacks',
     label: 'Attack Windup (Telegraph)',
     kind: 'enemy_attack',
-    enemyType: 'brute',
+    enemyType: 'revenant',
     isHit: false,
   }),
   Object.freeze({
@@ -272,7 +273,7 @@ export const AUDITION_PRESETS = Object.freeze([
     category: 'alerts_attacks',
     label: 'Attack Impact (Heavy Strike)',
     kind: 'enemy_attack',
-    enemyType: 'brute',
+    enemyType: 'revenant',
     isHit: true,
   }),
   // Category 4: Combined Combat Mix
@@ -2592,7 +2593,7 @@ export class HorrorAudioEngine {
     }
   }
 
-  onHidingDenied(reason = 'stalker_spotted', worldPos = null) {
+  onHidingDenied(reason = 'wraith_spotted', worldPos = null) {
     if (this.isDisposed || this.isPaused) return false
     const maxDistance = 14
     const { attenuation } = this._createPositionalDestination(
@@ -2607,7 +2608,10 @@ export class HorrorAudioEngine {
       reason,
       gain: attenuation.gain,
     })
-    return this._emitSubtitle("WRATH IS NEARBY — YOU CAN'T HIDE!", 'enemy', attenuation.distance, 15, {
+    const message = reason === 'revenant_spotted'
+      ? "REVENANT HAS SPOTTED YOU — YOU CAN'T HIDE!"
+      : "WRAITH IS NEARBY — YOU CAN'T HIDE!"
+    return this._emitSubtitle(message, 'enemy', attenuation.distance, 15, {
       maxDistance,
     })
   }
@@ -2750,18 +2754,18 @@ export class HorrorAudioEngine {
     this.stopAudition({ immediate: true })
     const sessionId = ++this._auditionSessionId
 
-    // 1. Initial Hunter chase alert (t = 0)
-    const alertHandle = triggerEnemyAlertCue(this.ctx, this.effectsGain, true, 'hunter')
+    // 1. Initial Phantom chase alert (t = 0)
+    const alertHandle = triggerEnemyAlertCue(this.ctx, this.effectsGain, true, 'phantom')
     if (alertHandle) this._activeAuditionHandles.push(alertHandle)
 
-    // 2. Hunter vocalization snarl (t = 0.35s)
+    // 2. Phantom vocalization snarl (t = 0.35s)
     const t1 = setTimeout(() => {
       if (this.isDisposed || this.isPaused || this._auditionSessionId !== sessionId) return
       const vocalHandle = triggerEnemyVocalCue(
         this.ctx,
         this.enemyVocalGain || this.effectsGain,
         this.noiseBuffer,
-        'hunter',
+        'phantom',
         'snarl'
       )
       if (vocalHandle) this._activeAuditionHandles.push(vocalHandle)
@@ -2776,7 +2780,7 @@ export class HorrorAudioEngine {
         this.enemyAttackGain || this.effectsGain,
         this.noiseBuffer,
         false,
-        'hunter'
+        'phantom'
       )
       if (windupHandle) this._activeAuditionHandles.push(windupHandle)
     }, 700)
@@ -2790,7 +2794,7 @@ export class HorrorAudioEngine {
         this.enemyAttackGain || this.effectsGain,
         this.noiseBuffer,
         true,
-        'hunter'
+        'phantom'
       )
       if (hitHandle) this._activeAuditionHandles.push(hitHandle)
     }, 1050)
@@ -2807,7 +2811,7 @@ export class HorrorAudioEngine {
     }
   }
 
-  auditionCue(presetId = 'enemy_vocal_stalker') {
+  auditionCue(presetId = 'enemy_vocal_wraith') {
     if (this.isDisposed) return null
     const preset = this._resolveAuditionPreset(presetId)
     if (!preset) return null
@@ -2834,7 +2838,7 @@ export class HorrorAudioEngine {
     }
 
     if (preset.category === 'enemy_breath') {
-      const enemyType = preset.enemyType || 'stalker'
+      const enemyType = preset.enemyType || 'wraith'
       const handle = triggerEnemyBreathCue(
         this.ctx,
         this.enemyVocalGain || this.effectsGain,
@@ -2859,7 +2863,7 @@ export class HorrorAudioEngine {
     }
 
     if (preset.category === 'enemy_vocal') {
-      const enemyType = preset.enemyType || 'stalker'
+      const enemyType = preset.enemyType || 'wraith'
       const variant = preset.variant || 'snarl'
       const handle = triggerEnemyVocalCue(
         this.ctx,
@@ -2889,7 +2893,7 @@ export class HorrorAudioEngine {
     if (preset.category === 'alerts_attacks') {
       if (preset.kind === 'enemy_alert') {
         const isChase = Boolean(preset.isChase)
-        const enemyType = preset.enemyType || 'hunter'
+        const enemyType = preset.enemyType || 'phantom'
         const handle = triggerEnemyAlertCue(this.ctx, this.effectsGain, isChase, enemyType)
         if (handle) this._activeAuditionHandles.push(handle)
         this._recordCue(isChase ? 'enemy_detect_chase' : 'enemy_detect_investigate', {
@@ -2909,7 +2913,7 @@ export class HorrorAudioEngine {
       }
       if (preset.kind === 'enemy_attack') {
         const isHit = Boolean(preset.isHit)
-        const enemyType = preset.enemyType || 'brute'
+        const enemyType = preset.enemyType || 'revenant'
         const handle = triggerEnemyAttackCue(
           this.ctx,
           this.enemyAttackGain || this.effectsGain,
@@ -3705,7 +3709,7 @@ export class HorrorAudioEngine {
       for (let ei = 0; ei < this._sortedEnemiesScratch.length; ei += 1) {
         const enemy = this._sortedEnemiesScratch[ei]
         const enemyId = enemy.id
-        const enemyType = enemy.type || 'stalker'
+        const enemyType = enemy.type || 'wraith'
         const state = enemy.state
         const worldPos = enemy.worldPos
 
@@ -3815,17 +3819,23 @@ export class HorrorAudioEngine {
           tracker.lastState = state
         }
 
-        // Positional enemy footsteps while patrolling, investigating, or chasing
-        if (state === 'patrol' || state === 'investigate' || state === 'chase') {
+        // Positional enemy footsteps while patrolling, investigating, or chasing (only when genuinely moving)
+        const isAliveAndActive = !enemy.isStunned && (enemy.stunTimer || 0) <= 0
+        let actuallyMoving = isAliveAndActive
+        if (enemy._hasLiveUpdate && typeof enemy.isMovingThisFrame === 'boolean') {
+          actuallyMoving = isAliveAndActive && enemy.isMovingThisFrame
+        }
+
+        if ((state === 'patrol' || state === 'investigate' || state === 'chase') && actuallyMoving) {
           const isChasing = state === 'chase'
           const stepPeriod =
-            enemyType === 'brute'
+            enemyType === 'revenant'
               ? isChasing
                 ? 0.42
                 : state === 'investigate'
                   ? 0.62
                   : 0.78
-              : enemyType === 'hunter'
+              : enemyType === 'phantom'
                 ? isChasing
                   ? 0.22
                   : state === 'investigate'
@@ -3864,6 +3874,9 @@ export class HorrorAudioEngine {
                 }),
             })
           }
+        } else {
+          // Reset/damp step phase when stationary, stunned, or attacking so footsteps stop immediately
+          tracker.stepTimer = 0
         }
 
         // Occasional enemy vocalizations during investigate, search, chase, or attack states
@@ -3970,7 +3983,7 @@ export class HorrorAudioEngine {
     if (context.attackHits?.length > 0) {
       for (let i = 0; i < context.attackHits.length; i += 1) {
         const hit = context.attackHits[i]
-        const hitType = hit.enemyType || 'stalker'
+        const hitType = hit.enemyType || 'wraith'
         this._dispatchEnemyCue({
           category: ENEMY_AUDIO_CATEGORIES.ATTACK_HIT,
           enemyId: hit.enemyId,
@@ -4312,9 +4325,9 @@ export class HorrorAudioEngine {
     const emitEnemySubtitle = () => {
       if (!spatial.isSpatiallyAudible) return
       const typeLabel =
-        enemyType === 'hunter'
+        enemyType === 'phantom'
           ? 'Phantom'
-          : enemyType === 'brute'
+          : enemyType === 'revenant'
             ? 'Revenant'
             : 'Wraith'
       const safeCueName = typeof cueName === 'string' ? cueName : ''

@@ -1,3 +1,4 @@
+// Procedural 3D enemy builder for Wraith, Phantom, and Revenant archetypes
 import * as THREE from 'three'
 import { gridToWorld } from '../world/worldCoords.js'
 import {

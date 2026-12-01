@@ -1,3 +1,4 @@
+// High-contrast accessibility outline helpers for enemies, collectibles, and interactables
 import * as THREE from 'three'
 import { POWERUP_TYPES } from '../mechanics/powerups.js'
 import { HAZARD_TYPES } from '../generation/hazardPlacement.js'

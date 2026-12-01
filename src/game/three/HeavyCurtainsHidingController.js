@@ -1,3 +1,4 @@
+// Heavy industrial curtains hiding spot interaction and threat denial controller.
 import { HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
 import { hasLineOfSightInMaze } from '../world/gridCollision.js'
 import { CAMERA_MODES } from './CameraRig.js'

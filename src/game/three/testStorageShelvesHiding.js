@@ -1,3 +1,4 @@
+// Storage shelves hiding spot animation, concealment, and enemy denial verification suite
 import assert from 'node:assert/strict'
 import * as THREE from 'three'
 import {

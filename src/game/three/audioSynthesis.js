@@ -1,5 +1,5 @@
 /**
- * Procedural Web Audio synthesis primitives and horror cue recipes for 3D Maze Escape.
+ * Procedural Web Audio synthesis primitives and horror cue recipes for 3D Maze Escape (Wraith, Phantom, Revenant).
  * Zero external audio file dependencies — every sound is synthesized via Web Audio nodes.
  */
 

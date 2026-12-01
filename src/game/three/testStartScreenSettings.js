@@ -1,3 +1,4 @@
+// Start screen settings, How-To-Play enemy guide, and accessibility verification suite
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { act, createElement } from 'react'

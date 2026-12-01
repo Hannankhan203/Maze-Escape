@@ -1,5 +1,5 @@
 /**
- * Automated Verification Suite for MAZE-HAZARD-AIR-DUCT-001 & 002:
+ * Automated Verification Suite for MAZE-HAZARD-AIR-DUCT-001 & 002 (standardized enemy identities):
  * Physical Ventilation Duct Clearing Animation & Controller
  *
  * Covers:
