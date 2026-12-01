@@ -593,6 +593,7 @@ export class HorrorAudioEngine {
     this._activeLightTransientCues = new Set()
     this._activeElevatorCues = new Set()
     this._activeEnemyCues = new Set()
+    this._enemyCueScratch = []
     this._activeDuctClearingCleanups = new Set()
     this._lastDispatchRejectedBySlot = false
     this._pendingFadeCleanups = new Set()
@@ -4007,9 +4008,17 @@ export class HorrorAudioEngine {
             ? ENEMY_AUDIO_LIMITS.breathCooldownSec * 0.65
             : ENEMY_AUDIO_LIMITS.breathCooldownSec * 1.35
           const timeSinceVocal = this._elapsedSec - tracker.lastVocalAt
-          const hasActiveVocal = Array.from(this._activeEnemyCues).some(
-            (e) => e.enemyId === enemyId && e.category === ENEMY_AUDIO_CATEGORIES.VOCAL && e?.handle?.isActive?.()
-          )
+          let hasActiveVocal = false
+          for (const e of this._activeEnemyCues) {
+            if (
+              e.enemyId === enemyId &&
+              e.category === ENEMY_AUDIO_CATEGORIES.VOCAL &&
+              e?.handle?.isActive?.()
+            ) {
+              hasActiveVocal = true
+              break
+            }
+          }
           if (
             timeSinceVocal >= 2.0 &&
             !hasActiveVocal &&
@@ -4208,10 +4217,20 @@ export class HorrorAudioEngine {
 
   _pruneActiveEnemyCues() {
     if (!this._activeEnemyCues || this._activeEnemyCues.size === 0) return
-    for (const entry of Array.from(this._activeEnemyCues)) {
+    const scratch = this._enemyCueScratch
+    const startIdx = scratch.length
+    for (const entry of this._activeEnemyCues) {
       if (!entry?.handle?.isActive?.()) {
-        this._stopEnemyCueEntry(entry, { immediate: true })
+        scratch.push(entry)
       }
+    }
+    if (scratch.length === startIdx) return
+    try {
+      for (let i = startIdx; i < scratch.length; i += 1) {
+        this._stopEnemyCueEntry(scratch[i], { immediate: true })
+      }
+    } finally {
+      scratch.length = startIdx
     }
   }
 
@@ -4225,10 +4244,20 @@ export class HorrorAudioEngine {
     return count
   }
 
-  _evictLowestPriorityEnemyCue(candidates, incomingGain, incomingPriority) {
+  _evictLowestPriorityEnemyCue(
+    candidates,
+    incomingGain,
+    incomingPriority,
+    bucketFilter = null
+  ) {
     let victim = null
-    for (let i = 0; i < candidates.length; i += 1) {
-      const c = candidates[i]
+    for (const c of candidates) {
+      if (
+        bucketFilter !== null &&
+        this._getEnemyConcurrencyBucket(c.category) !== bucketFilter
+      ) {
+        continue
+      }
       if (!victim) {
         victim = c
         continue
@@ -4260,14 +4289,21 @@ export class HorrorAudioEngine {
     const bucket = this._getEnemyConcurrencyBucket(category)
     const bucketLimit = this._getEnemyBucketLimit(bucket)
 
-    const bucketEntries = []
+    let bucketCount = 0
     for (const entry of this._activeEnemyCues) {
       if (this._getEnemyConcurrencyBucket(entry.category) === bucket) {
-        bucketEntries.push(entry)
+        bucketCount += 1
       }
     }
-    if (bucketEntries.length >= bucketLimit) {
-      if (!this._evictLowestPriorityEnemyCue(bucketEntries, gain, priority)) {
+    if (bucketCount >= bucketLimit) {
+      if (
+        !this._evictLowestPriorityEnemyCue(
+          this._activeEnemyCues,
+          gain,
+          priority,
+          bucket
+        )
+      ) {
         return false
       }
     }
@@ -4275,7 +4311,7 @@ export class HorrorAudioEngine {
     if (this._activeEnemyCues.size >= ENEMY_AUDIO_LIMITS.maxActiveEnemyCues) {
       if (
         !this._evictLowestPriorityEnemyCue(
-          Array.from(this._activeEnemyCues),
+          this._activeEnemyCues,
           gain,
           priority
         )
@@ -4320,11 +4356,19 @@ export class HorrorAudioEngine {
 
   _stopActiveEnemyCues({ immediate = false, category = null } = {}) {
     if (!this._activeEnemyCues || this._activeEnemyCues.size === 0) return
-    const entries = Array.from(this._activeEnemyCues)
-    for (let i = 0; i < entries.length; i += 1) {
-      const entry = entries[i]
+    const scratch = this._enemyCueScratch
+    const startIdx = scratch.length
+    for (const entry of this._activeEnemyCues) {
       if (category && entry.category !== category) continue
-      this._stopEnemyCueEntry(entry, { immediate })
+      scratch.push(entry)
+    }
+    if (scratch.length === startIdx) return
+    try {
+      for (let i = startIdx; i < scratch.length; i += 1) {
+        this._stopEnemyCueEntry(scratch[i], { immediate })
+      }
+    } finally {
+      scratch.length = startIdx
     }
   }
 

@@ -1456,6 +1456,10 @@ export function setEnemyWatchersEyeReveal(enemyGroup, revealed, elapsedSec = 0) 
   return true
 }
 
+const _tmpSlowColor = new THREE.Color()
+const _tmpSlowEmissive = new THREE.Color()
+const _tmpTemporalFrostTint = new THREE.Color(0x67e8f9)
+
 /**
  * Updates an enemy's ocular sensor color and illumination based on AI alert state.
  */
@@ -1464,7 +1468,12 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
 
   const resolvedState = state || 'patrol'
   const isStunned = Boolean(statusOptions?.stunned)
-  const cacheKey = isStunned ? `${resolvedState}:stunned` : resolvedState
+  const isSlowed = Boolean(statusOptions?.slowed) && !isStunned
+  const cacheKey = isStunned
+    ? `${resolvedState}:stunned`
+    : isSlowed
+      ? `${resolvedState}:slowed`
+      : resolvedState
   if (enemyGroup.userData._visualState === cacheKey) {
     return
   }
@@ -1530,9 +1539,23 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
     }
   }
 
+  _tmpSlowColor.setHex(color)
+  _tmpSlowEmissive.setHex(emissive)
+  if (isSlowed) {
+    // Subtle temporal-frost shift that preserves each archetype's alert palette
+    // (including Phantom's muted cataract eye aesthetic) and restores cleanly on exit.
+    const slowTintMix = isPhantom ? 0.32 : 0.28
+    _tmpSlowColor.lerp(_tmpTemporalFrostTint, slowTintMix)
+    _tmpSlowEmissive.lerp(_tmpTemporalFrostTint, slowTintMix)
+    intensity *= 0.78
+    eyeEmissiveIntensity *= 0.76
+    deadEyeEmissiveIntensity *= 0.74
+    revenantEyeEmissiveIntensity *= 0.76
+  }
+
   if (sensorMesh.material) {
-    sensorMesh.material.color.setHex(color)
-    sensorMesh.material.emissive.setHex(emissive)
+    sensorMesh.material.color.copy(_tmpSlowColor)
+    sensorMesh.material.emissive.copy(_tmpSlowEmissive)
     if (isWraith) {
       sensorMesh.material.emissiveIntensity = eyeEmissiveIntensity
     } else if (isPhantom) {
@@ -1542,7 +1565,7 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
     }
   }
   if (sensorLight) {
-    sensorLight.color.setHex(color)
+    sensorLight.color.copy(_tmpSlowColor)
     sensorLight.intensity = intensity
   }
   enemyGroup.userData._visualState = cacheKey

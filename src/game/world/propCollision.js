@@ -5,6 +5,91 @@ import { CELL_SIZE, PLAYER_RADIUS, gridToWorld } from './worldCoords.js'
 export const COLLIDER_KIND_OBB = 1
 export const COLLIDER_KIND_CIRCLE = 2
 export const MIN_HAZARD_NAVIGABLE_CLEARANCE = 1.25
+export const VISION_OCCLUSION_MIN_HEIGHT = 1.25
+
+const TALL_VISION_BLOCKING_PROP_TYPES = new Set([
+  'storage_locker',
+  'filing_cabinet',
+  'hiding_metal_cupboard',
+  'hiding_machinery_hiding',
+  'hiding_storage_shelves',
+])
+
+const OPEN_OR_LOW_VISION_PROP_TYPES = new Set([
+  'desk_broken',
+  'chair_broken',
+  'chair_overturned',
+  'filing_cabinet_overturned',
+  'storage_shelf',
+  'industrial_barrel',
+  'wooden_crate',
+  'toolbox',
+  'debris_pile',
+  'electrical_panel',
+  'hiding_pipe_crawlspace',
+  'hiding_elevated_platform',
+])
+
+const DEFAULT_PROP_HEIGHTS = {
+  desk_broken: 0.76,
+  chair_broken: 0.85,
+  chair_overturned: 0.45,
+  filing_cabinet: 1.35,
+  filing_cabinet_overturned: 0.52,
+  storage_locker: 1.9,
+  storage_shelf: 1.44,
+  industrial_barrel: 0.88,
+  wooden_crate: 0.54,
+  toolbox: 0.25,
+  hiding_metal_cupboard: 2.05,
+  hiding_machinery_hiding: 1.85,
+  hiding_storage_shelves: 1.9,
+  hiding_pipe_crawlspace: 0.95,
+  hiding_elevated_platform: 1.88,
+}
+
+function resolveColliderHeight(propType, rawHeight, scale = 1) {
+  if (Number.isFinite(rawHeight) && rawHeight > 0) {
+    return rawHeight
+  }
+  const base = propType ? DEFAULT_PROP_HEIGHTS[propType] : undefined
+  if (Number.isFinite(base) && base > 0) {
+    return base * (Number.isFinite(scale) && scale > 0 ? scale : 1)
+  }
+  return null
+}
+
+function resolveColliderBlocksVision(propType, rawHeight, rawBlocksVision, scale = 1) {
+  if (typeof rawBlocksVision === 'boolean') {
+    return rawBlocksVision
+  }
+  if (Number.isFinite(rawHeight) && rawHeight > 0) {
+    return rawHeight >= VISION_OCCLUSION_MIN_HEIGHT
+  }
+  if (propType && TALL_VISION_BLOCKING_PROP_TYPES.has(propType)) {
+    return true
+  }
+  if (propType && OPEN_OR_LOW_VISION_PROP_TYPES.has(propType)) {
+    return false
+  }
+  const inferredHeight = resolveColliderHeight(propType, null, scale)
+  return inferredHeight !== null && inferredHeight >= VISION_OCCLUSION_MIN_HEIGHT
+}
+
+export function doesColliderBlockVision(col, minVisionHeight = VISION_OCCLUSION_MIN_HEIGHT) {
+  if (!col || !col.enabled || col.traversable) return false
+  if (typeof col.blocksVision === 'boolean') {
+    if (!col.blocksVision) return false
+    if (Number.isFinite(col.height) && col.height < minVisionHeight) {
+      return false
+    }
+    return true
+  }
+  if (Number.isFinite(col.height)) {
+    return col.height >= minVisionHeight
+  }
+  return Boolean(col.propType && TALL_VISION_BLOCKING_PROP_TYPES.has(col.propType))
+}
 
 function clamp(value, min, max) {
   return value < min ? min : value > max ? max : value
@@ -232,6 +317,13 @@ export function buildPropCollisionIndex(maze, placedProps = null, options = null
 
         if (shape.kind === 'circle') {
           const radius = Math.max(0.01, (Number(shape.radius) || 0) * scale)
+          const height = resolveColliderHeight(propType, shape.height ?? desc.height, scale)
+          const blocksVision = resolveColliderBlocksVision(
+            propType,
+            shape.height ?? desc.height,
+            shape.blocksVision ?? desc.blocksVision,
+            scale
+          )
           colliders.push({
             id: propId ? `${propId}:${s}` : null,
             ownerId: propId,
@@ -241,6 +333,8 @@ export function buildPropCollisionIndex(maze, placedProps = null, options = null
             inBuckets: true,
             propId,
             propType,
+            height,
+            blocksVision,
             row: desc.row,
             col: desc.col,
             cx,
@@ -273,6 +367,13 @@ export function buildPropCollisionIndex(maze, placedProps = null, options = null
           const envX = Math.abs(ux) * halfW + Math.abs(vx) * halfD
           const envZ = Math.abs(uz) * halfW + Math.abs(vz) * halfD
 
+          const height = resolveColliderHeight(propType, shape.height ?? desc.height, scale)
+          const blocksVision = resolveColliderBlocksVision(
+            propType,
+            shape.height ?? desc.height,
+            shape.blocksVision ?? desc.blocksVision,
+            scale
+          )
           colliders.push({
             id: propId ? `${propId}:${s}` : null,
             ownerId: propId,
@@ -282,6 +383,8 @@ export function buildPropCollisionIndex(maze, placedProps = null, options = null
             inBuckets: true,
             propId,
             propType,
+            height,
+            blocksVision,
             row: desc.row,
             col: desc.col,
             cx,
@@ -360,6 +463,14 @@ export function registerDynamicCollider(index, spec) {
     return res.collider
   }
 
+  const resolvedPropType = spec.propType ?? spec.type ?? 'hazard_aftermath'
+  const resolvedHeight = resolveColliderHeight(resolvedPropType, spec.height, 1)
+  const resolvedBlocksVision = resolveColliderBlocksVision(
+    resolvedPropType,
+    spec.height,
+    spec.blocksVision,
+    1
+  )
   const record = {
     id: spec.id,
     ownerId: spec.ownerId ?? spec.propId ?? spec.id,
@@ -371,9 +482,11 @@ export function registerDynamicCollider(index, spec) {
     traversable: Boolean(spec.traversable),
     stepHeight:
       Number.isFinite(spec.stepHeight) && spec.stepHeight > 0 ? spec.stepHeight : 0,
+    height: resolvedHeight,
+    blocksVision: resolvedBlocksVision,
     inBuckets: false,
     propId: spec.propId ?? spec.ownerId ?? spec.id,
-    propType: spec.propType ?? spec.type ?? 'hazard_aftermath',
+    propType: resolvedPropType,
     row: Number.isInteger(spec.row) ? spec.row : -1,
     col: Number.isInteger(spec.col) ? spec.col : -1,
     cx: 0,
@@ -483,6 +596,18 @@ export function updateDynamicCollider(index, id, patch = null) {
       : Number.isFinite(col.stepHeight)
         ? col.stepHeight
         : 0
+  const nextHeight =
+    patch.height !== undefined
+      ? Number.isFinite(patch.height) && patch.height > 0
+        ? patch.height
+        : null
+      : col.height ?? null
+  const nextBlocksVision =
+    patch.blocksVision !== undefined
+      ? Boolean(patch.blocksVision)
+      : patch.height !== undefined
+        ? resolveColliderBlocksVision(col.propType, patch.height, undefined, 1)
+        : col.blocksVision
 
   const geomChanged =
     nextKind !== col.kind ||
@@ -495,7 +620,9 @@ export function updateDynamicCollider(index, id, patch = null) {
   const metaChanged =
     nextEnemyOnly !== Boolean(col.enemyOnly) ||
     nextTraversable !== Boolean(col.traversable) ||
-    nextStepHeight !== (col.stepHeight || 0)
+    nextStepHeight !== (col.stepHeight || 0) ||
+    nextHeight !== (col.height ?? null) ||
+    nextBlocksVision !== col.blocksVision
 
   if (!geomChanged && !enabledChanged && !metaChanged) {
     return { updated: false, bucketChanged: false, enabledChanged: false, collider: col }
@@ -522,6 +649,8 @@ export function updateDynamicCollider(index, id, patch = null) {
   col.enemyOnly = nextEnemyOnly
   col.traversable = nextTraversable
   col.stepHeight = nextStepHeight
+  col.height = nextHeight
+  col.blocksVision = nextBlocksVision
   col.enabled = nextEnabled
 
   let bucketChanged = false
@@ -997,6 +1126,10 @@ export function hasUnobstructedPropLineOfSight(
 
   const ignoreOwnerId = options?.ignoreOwnerId ?? null
   const includeEnemyOnly = Boolean(options?.includeEnemyOnly)
+  const visionOnly = Boolean(options?.visionOnly)
+  const minVisionHeight = Number.isFinite(options?.minVisionHeight)
+    ? options.minVisionHeight
+    : VISION_OCCLUSION_MIN_HEIGHT
   const minX = x0 < x1 ? x0 : x1
   const maxX = x0 > x1 ? x0 : x1
   const minZ = z0 < z1 ? z0 : z1
@@ -1033,6 +1166,7 @@ export function hasUnobstructedPropLineOfSight(
         const col = colliders[bucket[i]]
         if (!col || !col.enabled || col.traversable) continue
         if (col.enemyOnly && !includeEnemyOnly) continue
+        if (visionOnly && !doesColliderBlockVision(col, minVisionHeight)) continue
         if (ignoreOwnerId && (col.ownerId === ignoreOwnerId || col.propId === ignoreOwnerId)) {
           continue
         }
@@ -1052,5 +1186,27 @@ export function hasUnobstructedPropLineOfSight(
 
   return true
 }
+
+/**
+ * Checks whether eye-level visual line-of-sight from `(x0, z0)` to `(x1, z1)` is
+ * unobstructed by solid tall props/enclosures in `propColliders`.
+ * Low props (crates, desks, chairs, barrels, toolboxes, traversable debris) and
+ * open-frame racks do not block vision, keeping melee and vision rules separate.
+ */
+export function hasUnobstructedPropVisionLineOfSight(
+  x0,
+  z0,
+  x1,
+  z1,
+  propColliders,
+  options = null
+) {
+  if (!propColliders) return true
+  return hasUnobstructedPropLineOfSight(x0, z0, x1, z1, propColliders, {
+    ...(options || {}),
+    visionOnly: true,
+  })
+}
+
 
 

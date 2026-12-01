@@ -17,7 +17,10 @@ import {
   isSegmentClearInMaze,
   resolveGridCollision,
 } from '../world/gridCollision.js'
-import { hasUnobstructedPropLineOfSight } from '../world/propCollision.js'
+import {
+  hasUnobstructedPropLineOfSight,
+  hasUnobstructedPropVisionLineOfSight,
+} from '../world/propCollision.js'
 import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords.js'
 import {
   buildEnemy,
@@ -1771,6 +1774,24 @@ export class EnemyAgent {
   }
 
   /**
+   * Resolves the enemy's actual visual look yaw.
+   * For Phantom, incorporates the animated headPivot.rotation.y scan offset once
+   * (clamped to physical neck limits) so patrol scanning and rapid SEARCH sweeps
+   * genuinely shift its visual cone without altering Wraith or Revenant behavior.
+   */
+  _getPerceptionLookYaw() {
+    if (this.type !== ENEMY_TYPES.PHANTOM) {
+      return this.yaw
+    }
+    const rawHeadYaw = this.mesh?.userData?.rig?.headPivot?.rotation?.y
+    if (!Number.isFinite(rawHeadYaw)) {
+      return this.yaw
+    }
+    const clampedHeadYaw = Math.max(-1.05, Math.min(1.05, rawHeadYaw))
+    return this.yaw + clampedHeadYaw
+  }
+
+  /**
    * Evaluates vision and hearing perception against the player.
    */
   _checkPerception(playerContext) {
@@ -1816,21 +1837,38 @@ export class EnemyAgent {
     const isElevatedAboveEnemy =
       Boolean(hidingSpot?.active) && effectiveVerticalSeparation >= 1.15
 
-    const isInVisionConeAndLOS = () => {
+    const hasClearVisionLOS = (ignoreHidingSpotId = null) => {
+      if (!checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)) {
+        return false
+      }
+      if (this.type === ENEMY_TYPES.PHANTOM && this.maze?.propColliders) {
+        return hasUnobstructedPropVisionLineOfSight(
+          ex,
+          ez,
+          px,
+          pz,
+          this.maze.propColliders,
+          ignoreHidingSpotId
+            ? { ignoreOwnerId: ignoreHidingSpotId, includeEnemyOnly: true }
+            : { includeEnemyOnly: true }
+        )
+      }
+      return true
+    }
+
+    const lookYaw = this._getPerceptionLookYaw()
+    const isInVisionConeAndLOS = (ignoreHidingSpotId = null) => {
       if (dist > this.config.visionRange) return false
       if (dist <= 1e-5) {
-        return checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+        return hasClearVisionLOS(ignoreHidingSpotId)
       }
-      const forwardX = -Math.sin(this.yaw)
-      const forwardZ = -Math.cos(this.yaw)
+      const forwardX = -Math.sin(lookYaw)
+      const forwardZ = -Math.cos(lookYaw)
       const toPx = dx / dist
       const toPz = dz / dist
       const dot = forwardX * toPx + forwardZ * toPz
       const minDot = Math.cos(this.config.visionFov / 2)
-      return (
-        dot >= minDot &&
-        checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
-      )
+      return dot >= minDot && hasClearVisionLOS(ignoreHidingSpotId)
     }
 
     const noiseDamping =
@@ -1926,14 +1964,18 @@ export class EnemyAgent {
     // Check vision (blocked when player is concealed by Phantom Veil, protected sequence, or intact hiding spot)
     let canSee = false
     if (!isHidden) {
+      const ignoreCompromisedSpotId =
+        spotCompromised && hidingSpot?.active && hidingSpot?.spotId
+          ? hidingSpot.spotId
+          : null
       // Ground-level close-proximity omnidirectional sense does not pierce a 1.88m overhead deck
       // when the enemy's back is turned unless the hiding spot was compromised or the player is at ground level.
       const canOmniSenseClose =
         (dist <= this.config.closeProximityRange && verticalDelta < 1.15) ||
         spotCompromised
       if (canOmniSenseClose) {
-        canSee = checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
-      } else if (isInVisionConeAndLOS()) {
+        canSee = hasClearVisionLOS(ignoreCompromisedSpotId)
+      } else if (isInVisionConeAndLOS(ignoreCompromisedSpotId)) {
         canSee = true
       }
     }
@@ -3428,22 +3470,31 @@ export class EnemyAgent {
       }
     }
 
-    this._hasLiveUpdate = true
-    this.isMovingThisFrame = false
-    const motionScale = this._reducedMotion ? 0.35 : 1.0
-    this.hoverPhase = (this.hoverPhase + delta * 2.1 * motionScale) % (Math.PI * 2)
-    this.repathCooldown -= delta
-    this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - delta)
-    this._stuckRecoveryTimer = Math.max(0, this._stuckRecoveryTimer - delta)
-    this._postAttackThreatTimer = Math.max(0, this._postAttackThreatTimer - delta)
-    this._postExitThreatTimer = Math.max(0, this._postExitThreatTimer - delta)
-
     let distToPlayer = Infinity
     if (playerContext?.playerWorldPos) {
       const dx = playerContext.playerWorldPos.x - this.worldPos.x
       const dz = playerContext.playerWorldPos.z - this.worldPos.z
       distToPlayer = Math.hypot(dx, dz)
     }
+
+    const activeEffects = playerContext?.activeEffects || null
+    const timeFragmentSlowed =
+      Boolean(playerContext?.playerWorldPos) &&
+      (activeEffects?.timeFragmentRemainingMs || 0) > 0 &&
+      distToPlayer <= TIME_FRAGMENT_RADIUS_TILES * CELL_SIZE
+    this.isTimeSlowed = timeFragmentSlowed
+    this.speedMultiplier = timeFragmentSlowed ? TIME_FRAGMENT_SPEED_MULTIPLIER : 1.0
+    const attackTimeScale = this.isTimeSlowed ? Math.max(0.25, this.speedMultiplier) : 1.0
+
+    this._hasLiveUpdate = true
+    this.isMovingThisFrame = false
+    const motionScale = this._reducedMotion ? 0.35 : 1.0
+    this.hoverPhase = (this.hoverPhase + delta * 2.1 * motionScale * attackTimeScale) % (Math.PI * 2)
+    this.repathCooldown -= delta
+    this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - delta * attackTimeScale)
+    this._stuckRecoveryTimer = Math.max(0, this._stuckRecoveryTimer - delta)
+    this._postAttackThreatTimer = Math.max(0, this._postAttackThreatTimer - delta)
+    this._postExitThreatTimer = Math.max(0, this._postExitThreatTimer - delta)
 
     const disp = Math.hypot(this.worldPos.x - this._lastWorldPos.x, this.worldPos.z - this._lastWorldPos.z)
     const isMovingState =
@@ -3596,14 +3647,6 @@ export class EnemyAgent {
     if (this.type !== ENEMY_TYPES.REVENANT || this.state === ENEMY_STATES.ATTACK || this.stunTimer > 0) {
       this._spectralTime = (this._spectralTime + delta) % 1000
     }
-
-    const activeEffects = playerContext?.activeEffects || null
-    const timeFragmentSlowed =
-      Boolean(playerContext?.playerWorldPos) &&
-      (activeEffects?.timeFragmentRemainingMs || 0) > 0 &&
-      distToPlayer <= TIME_FRAGMENT_RADIUS_TILES * CELL_SIZE
-    this.isTimeSlowed = timeFragmentSlowed
-    this.speedMultiplier = timeFragmentSlowed ? TIME_FRAGMENT_SPEED_MULTIPLIER : 1.0
 
     const watchersEyeRevealed =
       Boolean(playerContext?.playerWorldPos) &&
@@ -3764,7 +3807,7 @@ export class EnemyAgent {
               playerContext.playerWorldPos.x,
               playerContext.playerWorldPos.z,
               turnRate,
-              delta
+              delta * attackTimeScale
             )
 
             // Subtle heavy forward lunge during windup if player is circling/backing out of close reach
@@ -3772,7 +3815,7 @@ export class EnemyAgent {
               const ldx = playerContext.playerWorldPos.x - this.worldPos.x
               const ldz = playerContext.playerWorldPos.z - this.worldPos.z
               const ldist = Math.hypot(ldx, ldz) || 1
-              const lungeStep = Math.min(distToPlayer - 1.05, 0.75 * delta)
+              const lungeStep = Math.min(distToPlayer - 1.05, 0.75 * delta * attackTimeScale)
               if (lungeStep > 0) {
                 const lCol = resolveGridCollision(
                   this.worldPos.x + (ldx / ldist) * lungeStep,
@@ -3797,12 +3840,12 @@ export class EnemyAgent {
               playerContext.playerWorldPos.x,
               playerContext.playerWorldPos.z,
               this.type === ENEMY_TYPES.PHANTOM ? this.config.turnSpeed * 1.35 : 14,
-              delta
+              delta * attackTimeScale
             )
           }
         }
 
-        this.attackTimer += delta
+        this.attackTimer += delta * attackTimeScale
         const attackProgress = Math.min(1, this.attackTimer / this.config.attackDuration)
         this._animateAttack(attackProgress)
 

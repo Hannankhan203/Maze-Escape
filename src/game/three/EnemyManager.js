@@ -1,8 +1,8 @@
 // Multi-agent 3D enemy lifecycle manager for Wraith, Phantom, and Revenant archetypes.
 import { normalizeEnemyType, placeEnemies } from '../generation/enemyPlacement.js'
 import { exploreReachableCells } from '../generation/pathfinder.js'
-import { isCellWalkable } from '../world/gridCollision.js'
-import { CELL_SIZE } from '../world/worldCoords.js'
+import { isCellWalkable, isPointClearInMaze } from '../world/gridCollision.js'
+import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords.js'
 import { setEnemySensorLightEnabled } from './buildEnemy.js'
 import {
   ECHO_PULSE_RADIUS_TILES,
@@ -14,6 +14,7 @@ const EMPTY_ENEMY_ATTACK_HITS = Object.freeze([])
 const EMPTY_ENEMY_UPDATE_RESULT = Object.freeze({
   attackHits: EMPTY_ENEMY_ATTACK_HITS,
 })
+const FALLBACK_SPAWN_CLEARANCE_RADIUS = 0.36
 
 /**
  * Manages multiple 3D enemy agents in the Three.js scene.
@@ -57,37 +58,126 @@ export class EnemyManager {
   }
 
   /**
-   * Selects a spawn cell for an enemy that is safely distant from the player start.
+   * Selects a deterministic fallback spawn cell for an enemy that is walkable,
+   * collision-clear, safely distant from the player start, and never on maze.exit.
    */
   _pickSpawnCell(maze, preferredMinDistance = 6) {
-    if (!maze?.grid) return null
+    if (!maze?.grid?.length || !maze.grid[0]?.length) return null
 
     const start = maze.start || { row: 1, col: 1 }
-    const reachable = exploreReachableCells(maze.grid, start)
+    const exit = maze.exit || null
+    const minDist = Number.isFinite(preferredMinDistance)
+      ? Math.max(1, preferredMinDistance)
+      : 6
 
-    if (reachable.valid && reachable.farthestCell) {
-      // If exit exists and is reachable, spawn near exit or farthest cell
-      if (maze.exit && isCellWalkable(maze.exit.row, maze.exit.col, maze)) {
-        return { row: maze.exit.row, col: maze.exit.col }
+    const isForbiddenCell = (row, col) =>
+      (row === start.row && col === start.col) ||
+      (exit !== null && row === exit.row && col === exit.col)
+
+    const occupiedKeys = new Set()
+    for (const existing of this.enemies.values()) {
+      if (!existing || existing.isDisposed) continue
+      const existingPos = existing.getPosition?.()
+      if (existingPos && Number.isFinite(existingPos.x) && Number.isFinite(existingPos.z)) {
+        const cell = worldToGrid(existingPos.x, existingPos.z, maze)
+        occupiedKeys.add(`${cell.row},${cell.col}`)
+      } else if (existing.spawnCell) {
+        occupiedKeys.add(`${existing.spawnCell.row},${existing.spawnCell.col}`)
       }
-      return reachable.farthestCell
     }
 
-    // Fallback: pick any walkable cell with distance >= minDistance
-    const rows = maze.grid.length
-    const cols = maze.grid[0].length
-    for (let r = rows - 2; r >= 1; r -= 1) {
-      for (let c = cols - 2; c >= 1; c -= 1) {
-        if (maze.grid[r][c] === 0) {
-          const d = Math.abs(r - start.row) + Math.abs(c - start.col)
-          if (d >= preferredMinDistance) {
-            return { row: r, col: c }
+    const propOptions =
+      Array.isArray(maze.propColliders) && maze.propColliders.length > 0
+        ? { propColliders: maze.propColliders, ignoreTraversable: true }
+        : null
+
+    const isCollisionClear = (row, col) => {
+      if (!isCellWalkable(row, col, maze)) return false
+      const world = gridToWorld(row, col, maze)
+      return isPointClearInMaze(
+        world.x,
+        world.z,
+        maze,
+        FALLBACK_SPAWN_CLEARANCE_RADIUS,
+        propOptions
+      )
+    }
+
+    const pickBestCandidate = (candidates) => {
+      if (candidates.length === 0) return null
+      // Deterministic ordering: farthest from start first, then bottom-right tie-break.
+      candidates.sort(
+        (a, b) => b.dist - a.dist || b.row - a.row || b.col - a.col
+      )
+
+      const tiers = [
+        (c) => !c.occupied && c.clear && c.dist >= minDist,
+        (c) => !c.occupied && c.clear,
+        (c) => c.clear && c.dist >= minDist,
+        (c) => c.clear,
+        (c) => !c.occupied && c.dist >= minDist,
+        (c) => !c.occupied,
+        () => true,
+      ]
+
+      for (let t = 0; t < tiers.length; t += 1) {
+        const predicate = tiers[t]
+        for (let i = 0; i < candidates.length; i += 1) {
+          if (predicate(candidates[i])) {
+            return { row: candidates[i].row, col: candidates[i].col }
           }
         }
       }
+      return null
     }
 
-    return null
+    const reachable = exploreReachableCells(maze.grid, start)
+    if (reachable.valid && reachable.distances?.size > 0) {
+      const reachableCandidates = []
+      for (const [key, dist] of reachable.distances.entries()) {
+        const commaIdx = key.indexOf(',')
+        if (commaIdx <= 0) continue
+        const row = Number(key.slice(0, commaIdx))
+        const col = Number(key.slice(commaIdx + 1))
+        if (!Number.isInteger(row) || !Number.isInteger(col)) continue
+        if (isForbiddenCell(row, col)) continue
+        if (!isCellWalkable(row, col, maze)) continue
+
+        reachableCandidates.push({
+          row,
+          col,
+          dist,
+          occupied: occupiedKeys.has(key),
+          clear: isCollisionClear(row, col),
+        })
+      }
+
+      const bestReachable = pickBestCandidate(reachableCandidates)
+      if (bestReachable) {
+        return bestReachable
+      }
+    }
+
+    // Disconnected-grid fallback: deterministically scan walkable cells excluding start & exit.
+    const rows = maze.grid.length
+    const cols = maze.grid[0].length
+    const fallbackCandidates = []
+    for (let r = rows - 2; r >= 1; r -= 1) {
+      for (let c = cols - 2; c >= 1; c -= 1) {
+        if (isForbiddenCell(r, c)) continue
+        if (!isCellWalkable(r, c, maze)) continue
+        const dist = Math.abs(r - start.row) + Math.abs(c - start.col)
+        fallbackCandidates.push({
+          row: r,
+          col: c,
+          dist,
+          occupied: occupiedKeys.has(`${r},${c}`),
+          clear: isCollisionClear(r, c),
+        })
+      }
+    }
+
+    return pickBestCandidate(fallbackCandidates)
   }
 
   /**
