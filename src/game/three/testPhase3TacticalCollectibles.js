@@ -79,7 +79,7 @@ export function runPhase3TacticalCollectiblesTests() {
 
   // Test enemy perception suppression
   const maze = state.maze
-  const enemy = new EnemyAgent('test-stalker', { maze, spawnCell: maze.start })
+  const enemy = new EnemyAgent('test-wraith', { maze, spawnCell: maze.start })
   const perception = enemy._checkPerception({
     playerWorldPos: { x: 0, y: 0, z: 0 },
     activeEffects: state.activeEffects,

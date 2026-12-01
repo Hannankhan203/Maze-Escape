@@ -366,8 +366,8 @@ console.log('\nTest 5: Archetype Progression Across Milestones')
 
   // Level 11 introduces Revenant
   const l11 = generateMaze({ level: 11, baseSeed: INITIAL_BASE_SEED })
-  const hasBrute11 = l11.enemies.some((e) => e.type === ENEMY_TYPES.REVENANT)
-  assert.equal(hasBrute11, true, 'Level 11 introduces Revenant')
+  const hasRevenant11 = l11.enemies.some((e) => e.type === ENEMY_TYPES.REVENANT)
+  assert.equal(hasRevenant11, true, 'Level 11 introduces Revenant')
 
   // Level 5000 infinite scaling
   const l5000 = generateMaze({ level: 5000, baseSeed: INITIAL_BASE_SEED })
@@ -375,8 +375,8 @@ console.log('\nTest 5: Archetype Progression Across Milestones')
   assert.ok(l5000.enemies.length <= 24, 'Level 5000 bounded by maxTotalEnemies (24)')
 
   console.log('  ✓ Verified archetype progression across milestones:')
-  console.log('    - Levels 1..10 strictly exclude Brute')
-  console.log('    - Level 11 introduces Brute gradually')
+  console.log('    - Levels 1..10 strictly exclude Revenant')
+  console.log('    - Level 11 introduces Revenant gradually')
   console.log('    - Level 5000 satisfies high-level density and memory cap bounds')
 }
 

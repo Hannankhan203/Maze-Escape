@@ -52,44 +52,44 @@ console.log('--- RUNNING LEVEL-BASED ENEMY AI DIFFICULTY SCALING TESTS ---')
 // ---------------------------------------------------------------------------
 console.log('Test 1: Monotonic AI scaling, per-archetype separation & high-level safety caps')
 {
-  let prevStalkerSpeed = 0
-  let prevHunterSpeed = 0
-  let prevBruteSpeed = 0
+  let prevWraithSpeed = 0
+  let prevPhantomSpeed = 0
+  let prevRevenantSpeed = 0
 
   for (const level of TEST_LEVELS) {
     const levelCfg = getLevelConfig(level, INITIAL_BASE_SEED)
-    const stalkerCfg = getEnemyArchetypeConfig(ENEMY_TYPES.STALKER, level)
-    const hunterCfg = getEnemyArchetypeConfig(ENEMY_TYPES.HUNTER, level)
-    const bruteCfg = getEnemyArchetypeConfig(ENEMY_TYPES.BRUTE, level)
+    const wraithCfg = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH, level)
+    const phantomCfg = getEnemyArchetypeConfig(ENEMY_TYPES.PHANTOM, level)
+    const revenantCfg = getEnemyArchetypeConfig(ENEMY_TYPES.REVENANT, level)
 
-    assert.deepEqual(levelCfg.enemyAiSummary.stalker, stalkerCfg)
-    assert.deepEqual(levelCfg.enemyAiSummary.hunter, hunterCfg)
-    assert.deepEqual(levelCfg.enemyAiSummary.brute, bruteCfg)
+    assert.deepEqual(levelCfg.enemyAiSummary.wraith, wraithCfg)
+    assert.deepEqual(levelCfg.enemyAiSummary.phantom, phantomCfg)
+    assert.deepEqual(levelCfg.enemyAiSummary.revenant, revenantCfg)
 
     // Level 1 baseline equality to base archetype
     if (level === 1) {
-      const baseStalker = getEnemyArchetypeConfig(ENEMY_TYPES.STALKER, 1)
-      assert.equal(stalkerCfg.chaseSpeed, baseStalker.chaseSpeed)
-      assert.equal(stalkerCfg.visionRange, baseStalker.visionRange)
+      const baseWraith = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH, 1)
+      assert.equal(wraithCfg.chaseSpeed, baseWraith.chaseSpeed)
+      assert.equal(wraithCfg.visionRange, baseWraith.visionRange)
     }
 
     // Monotonic scaling across levels
-    assert.ok(stalkerCfg.chaseSpeed >= prevStalkerSpeed, `Stalker speed monotonic at L${level}`)
-    assert.ok(hunterCfg.chaseSpeed >= prevHunterSpeed, `Hunter speed monotonic at L${level}`)
-    assert.ok(bruteCfg.chaseSpeed >= prevBruteSpeed, `Brute speed monotonic at L${level}`)
-    prevStalkerSpeed = stalkerCfg.chaseSpeed
-    prevHunterSpeed = hunterCfg.chaseSpeed
-    prevBruteSpeed = bruteCfg.chaseSpeed
+    assert.ok(wraithCfg.chaseSpeed >= prevWraithSpeed, `Wraith speed monotonic at L${level}`)
+    assert.ok(phantomCfg.chaseSpeed >= prevPhantomSpeed, `Phantom speed monotonic at L${level}`)
+    assert.ok(revenantCfg.chaseSpeed >= prevRevenantSpeed, `Revenant speed monotonic at L${level}`)
+    prevWraithSpeed = wraithCfg.chaseSpeed
+    prevPhantomSpeed = phantomCfg.chaseSpeed
+    prevRevenantSpeed = revenantCfg.chaseSpeed
 
-    // Archetype identity preservation (Hunter is fast/perceptive, Brute is powerful/slower-patrolling, Stalker is balanced)
-    assert.ok(hunterCfg.chaseSpeed > bruteCfg.chaseSpeed, `Hunter chase speed (${hunterCfg.chaseSpeed}) exceeds Brute (${bruteCfg.chaseSpeed})`)
-    assert.ok(bruteCfg.attackDamage > stalkerCfg.attackDamage, 'Brute attack damage remains strongest')
+    // Archetype identity preservation (Phantom is fast/perceptive, Revenant is powerful/slower-patrolling, Wraith is balanced)
+    assert.ok(phantomCfg.chaseSpeed > revenantCfg.chaseSpeed, `Phantom chase speed (${phantomCfg.chaseSpeed}) exceeds Revenant (${revenantCfg.chaseSpeed})`)
+    assert.ok(revenantCfg.attackDamage > wraithCfg.attackDamage, 'Revenant attack damage remains strongest')
 
     // High level safety caps (Level 5000 must remain safely bounded and non-infinite)
     if (level === 5000) {
-      assert.ok(stalkerCfg.chaseSpeed <= ENEMY_TYPES.STALKER ? 7.0 : 10.0, 'Stalker max speed capped')
-      assert.ok(hunterCfg.visionRange <= 20.0, 'Hunter max vision range capped')
-      assert.ok(stalkerCfg.detectionDelay >= 0.2, 'Detection delay has a safe lower bound')
+      assert.ok(wraithCfg.chaseSpeed <= ENEMY_TYPES.WRAITH ? 7.0 : 10.0, 'Wraith max speed capped')
+      assert.ok(phantomCfg.visionRange <= 20.0, 'Phantom max vision range capped')
+      assert.ok(wraithCfg.detectionDelay >= 0.2, 'Detection delay has a safe lower bound')
     }
   }
 }
@@ -103,8 +103,8 @@ console.log('Test 2: EnemyAgent consumes level-aware config & state transition s
   const mazeL1 = generateMaze({ level: 1, baseSeed: 12345 })
   const mazeL50 = generateMaze({ level: 50, baseSeed: 12345 })
 
-  const agentL1 = new EnemyAgent('s-1', { type: ENEMY_TYPES.HUNTER, maze: mazeL1 })
-  const agentL50 = new EnemyAgent('s-50', { type: ENEMY_TYPES.HUNTER, maze: mazeL50 })
+  const agentL1 = new EnemyAgent('s-1', { type: ENEMY_TYPES.PHANTOM, maze: mazeL1 })
+  const agentL50 = new EnemyAgent('s-50', { type: ENEMY_TYPES.PHANTOM, maze: mazeL50 })
 
   assert.ok(
     agentL50.config.chaseSpeed > agentL1.config.chaseSpeed,

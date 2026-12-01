@@ -48,7 +48,7 @@ console.log('--- RUNNING LEVEL-BASED ENEMY PROGRESSION & PLACEMENT TESTS ---')
 // ---------------------------------------------------------------------------
 // 1. Milestone Levels & Milestone Roster/Count Rules
 // ---------------------------------------------------------------------------
-console.log('Test 1: Milestone levels enemy roster, Brute introduction rule & count bounds')
+console.log('Test 1: Milestone levels enemy roster, Revenant introduction rule & count bounds')
 {
   for (const level of TEST_LEVELS) {
     const levelCfg = getLevelConfig(level, INITIAL_BASE_SEED)
@@ -126,7 +126,7 @@ console.log('Test 1: Milestone levels enemy roster, Brute introduction rule & co
     )
   }
 }
-console.log('✓ Milestone roster, Brute timing rules, and quantity bounds verified')
+console.log('✓ Milestone roster, Revenant timing rules, and quantity bounds verified')
 
 // ---------------------------------------------------------------------------
 // 2. Safe Placement, Reachability & Collision Avoidance

@@ -537,7 +537,7 @@ audio4.setMaze(mazeA)
 const chaseEnemy = [
   {
     id: 'e1',
-    type: 'stalker',
+    type: 'wraith',
     state: ENEMY_STATES.CHASE,
     worldPos: { x: playerStartA.x + 6, y: 0, z: playerStartA.z },
   },
@@ -572,7 +572,7 @@ assert(
 const nearbyEnemy = [
   {
     id: 'e2',
-    type: 'stalker',
+    type: 'wraith',
     state: ENEMY_STATES.PATROL,
     worldPos: { x: playerStartA.x + 5.0, y: 0, z: playerStartA.z },
   },
@@ -1189,7 +1189,7 @@ for (let step = 0; step < 850; step += 1) {
       enemies: [
         {
           id: 'chase1',
-          type: 'stalker',
+          type: 'wraith',
           state: ENEMY_STATES.CHASE,
           worldPos: { x: levelStart.x + 5, y: 0, z: levelStart.z },
         },
@@ -1568,7 +1568,7 @@ audioMix.update(0.05, {
   enemies: [
     {
       id: 'patrol-near',
-      type: 'stalker',
+      type: 'wraith',
       state: ENEMY_STATES.PATROL,
       worldPos: { x: playerStartA.x + 2.5, y: 0, z: playerStartA.z },
     },
@@ -1584,7 +1584,7 @@ audioMix.update(0.05, {
   enemies: [
     {
       id: 'investigate-enemy',
-      type: 'stalker',
+      type: 'wraith',
       state: ENEMY_STATES.INVESTIGATE,
       worldPos: { x: playerStartA.x + 8, y: 0, z: playerStartA.z },
     },
@@ -1661,8 +1661,8 @@ for (let i = 0; i < 2; i += 1) {
     playerWorldPos: stepListener,
     enemies: [
       {
-        id: 'walled-stalker',
-        type: 'stalker',
+        id: 'walled-wraith',
+        type: 'wraith',
         state: ENEMY_STATES.PATROL,
         worldPos: stepWalledSource,
       },
@@ -2250,7 +2250,7 @@ for (const mode of ['director', 'chase', 'pause']) {
       enemies: [
         {
           id: 'chase-fade',
-          type: 'stalker',
+          type: 'wraith',
           state: ENEMY_STATES.CHASE,
           worldPos: { x: intPos.x + 4, y: 0, z: intPos.z },
         },
@@ -2694,7 +2694,7 @@ rainEngine.update(0.05, {
   enemies: [
     {
       id: 'rain-chase-enemy',
-      type: 'stalker',
+      type: 'wraith',
       state: ENEMY_STATES.CHASE,
       worldPos: { x: playerStartA.x + 8, y: 0, z: playerStartA.z },
     },

@@ -264,7 +264,7 @@ function computeSafeStandBesideMachinery(haz, engine) {
 function createFakeEnemy(engine, row = 3, col = 6, yaw = Math.PI, patrolRoute = [{ row, col }]) {
   return engine.spawnEnemy({
     id: 'listener-enemy',
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row, col },
     yaw,
     patrolRoute,

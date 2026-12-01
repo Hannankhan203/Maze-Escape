@@ -651,7 +651,7 @@ console.log('Test 3: Physical Hand-Based Climbing Down (Cautious, Urgent & Zero-
   climbUpToConcealed()
   const enemy = engine.enemyManager.spawnEnemy({
     id: 'urgent-exit-enemy',
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     cell: { row: 1, col: 4 },
   })
   enemy.state = ENEMY_STATES.CHASE
@@ -882,7 +882,7 @@ console.log('Test 5: All 12 Enemy Detection & Vertical Separation Scenarios')
   const spotAgent = engine.getHidingSpotManager().getHidingSpot('platform-test-1')
 
   const enemy = new EnemyAgent('platform-perception-enemy', {
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     maze,
     spawnCell: { row: 1, col: 3 },
     patrolRoute: [
@@ -1074,7 +1074,7 @@ console.log('Test 5: All 12 Enemy Detection & Vertical Separation Scenarios')
 
   const liveEnemy = engine.enemyManager.spawnEnemy({
     id: 'watching-patrol-enemy',
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     cell: { row: 1, col: 4 },
     patrolRoute: [
       { row: 1, col: 4 },

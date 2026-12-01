@@ -59,7 +59,7 @@ console.log('--- Running Phase E Prompt 07 Tests: Minimap, Wayfinder & Control S
     objectivesEnabled: true,
     isExitLocked: true,
     // Adversarial extra field must be completely ignored
-    enemies: [{ id: 'stalker-1', row: maze.exit.row, col: maze.exit.col }],
+    enemies: [{ id: 'wraith-1', row: maze.exit.row, col: maze.exit.col }],
   })
 
   assert.ok(startSnapshot.start, 'Start marker should be visible once start cell is discovered')

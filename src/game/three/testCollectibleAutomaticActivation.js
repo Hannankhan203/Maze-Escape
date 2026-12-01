@@ -406,14 +406,14 @@ export function runCollectibleAutomaticActivationTests() {
     )
 
     // First attack: 35 damage -> completely absorbed with 0 health damage, exactly 1 charge consumed
-    state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 35, enemyId: 'stalker-1' })
+    state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 35, enemyId: 'wraith-1' })
     assert.equal(state.health, 100, 'First attack deals 0 health damage (absorbed)')
     assert.equal(state.activeEffects.wardingCharmsCount, 0, 'Exactly 1 charge consumed by attack')
     assert.equal(state.lastEvent?.type, 'warding_charm_absorbed')
     assert.equal(state.lastEvent?.damage, 35)
 
     // Second attack: 35 damage -> causes normal damage
-    state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 35, enemyId: 'stalker-1' })
+    state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 35, enemyId: 'wraith-1' })
     assert.equal(state.health, 65, 'Second attack causes normal damage when no charges remain')
     assert.equal(state.lastEvent?.type, 'player_damaged')
 
@@ -469,7 +469,7 @@ export function runCollectibleAutomaticActivationTests() {
     wardingEngine.setActiveEffects({ wardingCharmsCount: 2 })
 
     // Lethal 35 damage while at 25 HP -> absorbed by Warding Charm #1
-    const applied1 = wardingEngine.applyDamage(35, { enemyId: 'stalker-engine-1' })
+    const applied1 = wardingEngine.applyDamage(35, { enemyId: 'wraith-engine-1' })
     assert.equal(applied1, false, 'Engine applyDamage returns false when Warding Charm absorbs hit')
     assert.equal(wardingEngine.getHealth().health, 25, 'Engine HP preserved during lethal hit absorption')
     assert.equal(wardingEngine.getHealth().isGameOver, false, 'Engine does not trigger game over on absorbed lethal hit')
@@ -478,13 +478,13 @@ export function runCollectibleAutomaticActivationTests() {
     assert.equal(damageEvents[0].absorbedByWardingCharm, true)
 
     // Immediate duplicate hit during immunity window does not consume charge #2
-    const blockedDup = wardingEngine.applyDamage(35, { enemyId: 'stalker-engine-1' })
+    const blockedDup = wardingEngine.applyDamage(35, { enemyId: 'wraith-engine-1' })
     assert.equal(blockedDup, false)
     assert.equal(damageEvents.length, 1, 'Post-absorption immunity window prevents duplicate charge drain')
 
     // Advance past immunity -> hit #2 absorbs with Warding Charm #2
     wardingEngine.stepFrame(0.6, { render: false })
-    const applied2 = wardingEngine.applyDamage(35, { enemyId: 'stalker-engine-1' })
+    const applied2 = wardingEngine.applyDamage(35, { enemyId: 'wraith-engine-1' })
     assert.equal(applied2, false)
     assert.equal(wardingEngine.getHealth().health, 25)
     assert.equal(gameOverCalls, 0)
@@ -493,7 +493,7 @@ export function runCollectibleAutomaticActivationTests() {
 
     // Advance past immunity -> hit #3 has 0 charges and applies real lethal damage
     wardingEngine.stepFrame(0.6, { render: false })
-    const applied3 = wardingEngine.applyDamage(35, { enemyId: 'stalker-engine-1' })
+    const applied3 = wardingEngine.applyDamage(35, { enemyId: 'wraith-engine-1' })
     assert.equal(applied3, true, 'Engine applies normal damage after all Warding Charm charges are consumed')
     assert.equal(wardingEngine.getHealth().health, 0)
     assert.equal(wardingEngine.getHealth().isGameOver, true)

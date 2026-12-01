@@ -159,66 +159,66 @@ const arenaMaze = {
 
 // 1. Archetype Configuration & Override Support
 console.log('Test 1: Archetype Configuration & Custom Overrides')
-const stalkerCfg = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH)
-const hunterCfg = getEnemyArchetypeConfig(ENEMY_TYPES.PHANTOM)
-const bruteCfg = getEnemyArchetypeConfig(ENEMY_TYPES.REVENANT)
+const wraithCfg = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH)
+const phantomCfg = getEnemyArchetypeConfig(ENEMY_TYPES.PHANTOM)
+const revenantCfg = getEnemyArchetypeConfig(ENEMY_TYPES.REVENANT)
 
 assert(
-  stalkerCfg.chaseSpeed > hunterCfg.chaseSpeed &&
-    hunterCfg.chaseSpeed > bruteCfg.chaseSpeed,
+  wraithCfg.chaseSpeed > phantomCfg.chaseSpeed &&
+    phantomCfg.chaseSpeed > revenantCfg.chaseSpeed,
   'Wraith is fastest chaser and Revenant is slowest'
 )
 assert(
-  bruteCfg.attackDamage > stalkerCfg.attackDamage &&
-    stalkerCfg.attackDamage > hunterCfg.attackDamage,
+  revenantCfg.attackDamage > wraithCfg.attackDamage &&
+    wraithCfg.attackDamage > phantomCfg.attackDamage,
   'Revenant deals highest attack damage'
 )
 assert(
-  bruteCfg.attackRange > hunterCfg.attackRange &&
-    bruteCfg.attackRange > stalkerCfg.attackRange,
+  revenantCfg.attackRange > phantomCfg.attackRange &&
+    revenantCfg.attackRange > wraithCfg.attackRange,
   'Revenant has greatest attack range'
 )
 assert(
-  bruteCfg.attackCooldown > stalkerCfg.attackCooldown &&
-    stalkerCfg.attackCooldown > hunterCfg.attackCooldown,
+  revenantCfg.attackCooldown > wraithCfg.attackCooldown &&
+    wraithCfg.attackCooldown > phantomCfg.attackCooldown,
   'Attack cooldowns differ logically by archetype'
 )
 assert(
-  hunterCfg.hearingSprintRange > stalkerCfg.hearingSprintRange &&
-    hunterCfg.hearingWalkRange > stalkerCfg.hearingWalkRange,
+  phantomCfg.hearingSprintRange > wraithCfg.hearingSprintRange &&
+    phantomCfg.hearingWalkRange > wraithCfg.hearingWalkRange,
   'Phantom has highest hearing range'
 )
 
-const customBrute = new EnemyAgent('revenant-custom', {
+const customRevenant = new EnemyAgent('revenant-custom', {
   maze: arenaMaze,
   type: ENEMY_TYPES.REVENANT,
   spawnCell: { row: 7, col: 7 },
   config: { attackDamage: 55, chaseSpeed: 4.1 },
 })
-assert(customBrute.getType() === ENEMY_TYPES.REVENANT, 'getType() returns revenant')
-assert(customBrute.config.attackDamage === 55, 'Custom config overrides archetype damage')
-assert(customBrute.config.attackRange === ENEMY_ARCHETYPES.revenant.attackRange, 'Unspecified archetype defaults remain intact')
-customBrute.dispose()
+assert(customRevenant.getType() === ENEMY_TYPES.REVENANT, 'getType() returns revenant')
+assert(customRevenant.config.attackDamage === 55, 'Custom config overrides archetype damage')
+assert(customRevenant.config.attackRange === ENEMY_ARCHETYPES.revenant.attackRange, 'Unspecified archetype defaults remain intact')
+customRevenant.dispose()
 console.log('✓ Archetype configuration and overrides verified')
 
 // 2. Distinct Procedural 3D Appearances & Visual State Updates
 console.log('Test 2: Distinct Procedural 3D Models & Disposal')
-const stalkerMesh = buildEnemy({ id: 'vis-s', type: ENEMY_TYPES.WRAITH, maze: arenaMaze, spawnCell: { row: 1, col: 3 } })
-const hunterMesh = buildEnemy({ id: 'vis-h', type: ENEMY_TYPES.PHANTOM, maze: arenaMaze, spawnCell: { row: 1, col: 5 } })
-const bruteMesh = buildEnemy({ id: 'vis-b', type: ENEMY_TYPES.REVENANT, maze: arenaMaze, spawnCell: { row: 1, col: 7 } })
+const wraithMesh = buildEnemy({ id: 'vis-s', type: ENEMY_TYPES.WRAITH, maze: arenaMaze, spawnCell: { row: 1, col: 3 } })
+const phantomMesh = buildEnemy({ id: 'vis-h', type: ENEMY_TYPES.PHANTOM, maze: arenaMaze, spawnCell: { row: 1, col: 5 } })
+const revenantMesh = buildEnemy({ id: 'vis-b', type: ENEMY_TYPES.REVENANT, maze: arenaMaze, spawnCell: { row: 1, col: 7 } })
 
-assert(stalkerMesh.userData.enemyType === 'wraith', 'Wraith mesh tagged')
-assert(hunterMesh.userData.enemyType === 'phantom', 'Phantom mesh tagged')
-assert(bruteMesh.userData.enemyType === 'revenant', 'Revenant mesh tagged')
+assert(wraithMesh.userData.enemyType === 'wraith', 'Wraith mesh tagged')
+assert(phantomMesh.userData.enemyType === 'phantom', 'Phantom mesh tagged')
+assert(revenantMesh.userData.enemyType === 'revenant', 'Revenant mesh tagged')
 
-const scaleS = stalkerMesh.userData.rig.scaleGroup.scale.y
-const scaleH = hunterMesh.userData.rig.scaleGroup.scale.y
-const scaleB = bruteMesh.userData.rig.scaleGroup.scale.y
+const scaleS = wraithMesh.userData.rig.scaleGroup.scale.y
+const scaleH = phantomMesh.userData.rig.scaleGroup.scale.y
+const scaleB = revenantMesh.userData.rig.scaleGroup.scale.y
 assert(scaleB > scaleS && scaleS > scaleH, `Distinct physical scale silhouette (Revenant ${scaleB} > Wraith ${scaleS} > Phantom ${scaleH})`)
 
 assert(
-  stalkerMesh.userData.typePalette.sensorNormal !== hunterMesh.userData.typePalette.sensorNormal &&
-    hunterMesh.userData.typePalette.sensorNormal !== bruteMesh.userData.typePalette.sensorNormal,
+  wraithMesh.userData.typePalette.sensorNormal !== phantomMesh.userData.typePalette.sensorNormal &&
+    phantomMesh.userData.typePalette.sensorNormal !== revenantMesh.userData.typePalette.sensorNormal,
   'Each archetype uses a distinct ocular color palette'
 )
 
@@ -229,46 +229,46 @@ const countChildNames = (group, prefix) => {
   })
   return count
 }
-assert(countChildNames(hunterMesh, 'maze-enemy-acoustic-ear-') === 0, 'Phantom omits old mechanical acoustic ear horns')
-assert(countChildNames(hunterMesh, 'maze-enemy-phantom-head') === 1, 'Phantom has sculpted decayed humanoid head')
-assert(countChildNames(hunterMesh, 'maze-enemy-phantom-hand-') === 2, 'Phantom has dual damaged bony hands')
-assert(countChildNames(hunterMesh, 'maze-enemy-phantom-sleeve-') === 2, 'Phantom wears tattered coat sleeves instead of armor')
-assert(countChildNames(bruteMesh, 'maze-enemy-pauldron-') === 0, 'Revenant omits old robotic shoulder pauldrons')
-assert(countChildNames(bruteMesh, 'maze-enemy-reactor-') === 0, 'Revenant omits old dorsal exhaust reactors')
-assert(countChildNames(bruteMesh, 'maze-enemy-revenant-head') === 1, 'Revenant has dark near-featureless apparition head')
-assert(Boolean(bruteMesh.getObjectByName('maze-enemy-revenant-shroud')), 'Revenant has translucent tattered shadow shroud')
-assert(countChildNames(bruteMesh, 'maze-enemy-revenant-hand-') === 2, 'Revenant has dual sharp long-fingered shadow hands')
-assert(countChildNames(bruteMesh, 'maze-enemy-revenant-particles-') === 2, 'Revenant has drifting spectral particle clouds')
-assert(countChildNames(stalkerMesh, 'maze-enemy-wraith-head') === 1, 'Wraith has sculpted humanoid head')
-assert(countChildNames(stalkerMesh, 'maze-enemy-wraith-claw-hand-') === 2, 'Wraith has dual clawed hands')
-assert(countChildNames(stalkerMesh, 'maze-enemy-wraith-mist-') === 3, 'Wraith dissolves into lower supernatural mist')
-assert(countChildNames(stalkerMesh, 'maze-enemy-spine-') === 0, 'Wraith has no robotic dorsal spines')
+assert(countChildNames(phantomMesh, 'maze-enemy-acoustic-ear-') === 0, 'Phantom omits old mechanical acoustic ear horns')
+assert(countChildNames(phantomMesh, 'maze-enemy-phantom-head') === 1, 'Phantom has sculpted decayed humanoid head')
+assert(countChildNames(phantomMesh, 'maze-enemy-phantom-hand-') === 2, 'Phantom has dual damaged bony hands')
+assert(countChildNames(phantomMesh, 'maze-enemy-phantom-sleeve-') === 2, 'Phantom wears tattered coat sleeves instead of armor')
+assert(countChildNames(revenantMesh, 'maze-enemy-pauldron-') === 0, 'Revenant omits old robotic shoulder pauldrons')
+assert(countChildNames(revenantMesh, 'maze-enemy-reactor-') === 0, 'Revenant omits old dorsal exhaust reactors')
+assert(countChildNames(revenantMesh, 'maze-enemy-revenant-head') === 1, 'Revenant has dark near-featureless apparition head')
+assert(Boolean(revenantMesh.getObjectByName('maze-enemy-revenant-shroud')), 'Revenant has translucent tattered shadow shroud')
+assert(countChildNames(revenantMesh, 'maze-enemy-revenant-hand-') === 2, 'Revenant has dual sharp long-fingered shadow hands')
+assert(countChildNames(revenantMesh, 'maze-enemy-revenant-particles-') === 2, 'Revenant has drifting spectral particle clouds')
+assert(countChildNames(wraithMesh, 'maze-enemy-wraith-head') === 1, 'Wraith has sculpted humanoid head')
+assert(countChildNames(wraithMesh, 'maze-enemy-wraith-claw-hand-') === 2, 'Wraith has dual clawed hands')
+assert(countChildNames(wraithMesh, 'maze-enemy-wraith-mist-') === 3, 'Wraith dissolves into lower supernatural mist')
+assert(countChildNames(wraithMesh, 'maze-enemy-spine-') === 0, 'Wraith has no robotic dorsal spines')
 
-updateEnemyVisualState(hunterMesh, ENEMY_STATES.CHASE)
+updateEnemyVisualState(phantomMesh, ENEMY_STATES.CHASE)
 assert(
-  hunterMesh.userData.rig.sensorMesh.material.color.getHex() === hunterMesh.userData.typePalette.sensorChase,
+  phantomMesh.userData.rig.sensorMesh.material.color.getHex() === phantomMesh.userData.typePalette.sensorChase,
   'updateEnemyVisualState adapts to archetype palette'
 )
 
-disposeEnemy(stalkerMesh)
-disposeEnemy(hunterMesh)
-disposeEnemy(bruteMesh)
+disposeEnemy(wraithMesh)
+disposeEnemy(phantomMesh)
+disposeEnemy(revenantMesh)
 console.log('✓ Distinct 3D models, silhouettes, and clean disposal verified')
 
 // 3. Revenant vs Wraith Combat Range, Damage & Attack Animation Differences
 console.log('Test 3: Revenant Long-Range High-Damage Attack & Distinct Animation')
-const bruteAgent = new EnemyAgent('revenant-combat', {
+const revenantAgent = new EnemyAgent('revenant-combat', {
   maze: arenaMaze,
   type: ENEMY_TYPES.REVENANT,
   spawnCell: { row: 3, col: 3 },
 })
-const stalkerAgent = new EnemyAgent('wraith-combat', {
+const wraithAgent = new EnemyAgent('wraith-combat', {
   maze: arenaMaze,
   type: ENEMY_TYPES.WRAITH,
   spawnCell: { row: 3, col: 3 },
 })
 
-const originWorld = bruteAgent.getPosition()
+const originWorld = revenantAgent.getPosition()
 // Place player 1.75m away — inside Revenant attackRange (2.05m) but outside Wraith attackRange (1.35m)
 const midRangePlayerPos = { x: originWorld.x + 1.75, y: 0, z: originWorld.z }
 const midRangeCtx = {
@@ -278,46 +278,46 @@ const midRangeCtx = {
 }
 
 // Orient both toward +X (yaw = -PI/2)
-bruteAgent.yaw = -Math.PI / 2
-stalkerAgent.yaw = -Math.PI / 2
+revenantAgent.yaw = -Math.PI / 2
+wraithAgent.yaw = -Math.PI / 2
 
-bruteAgent.update(0.05, midRangeCtx)
-stalkerAgent.update(0.05, midRangeCtx)
+revenantAgent.update(0.05, midRangeCtx)
+wraithAgent.update(0.05, midRangeCtx)
 
-assert(bruteAgent.getState() === ENEMY_STATES.ATTACK, 'Revenant initiates attack from 1.75m range')
-assert(stalkerAgent.getState() !== ENEMY_STATES.ATTACK, 'Wraith does NOT attack from 1.75m outside its 1.35m range')
+assert(revenantAgent.getState() === ENEMY_STATES.ATTACK, 'Revenant initiates attack from 1.75m range')
+assert(wraithAgent.getState() !== ENEMY_STATES.ATTACK, 'Wraith does NOT attack from 1.75m outside its 1.35m range')
 
 // Advance Revenant through strike delay to confirm 40 HP damage and symmetric overhead slam pose
-let bruteHits = []
+let revenantHits = []
 for (let i = 0; i < 12; i += 1) {
-  const res = bruteAgent.update(0.05, midRangeCtx)
-  if (res?.attackHit) bruteHits.push(res.attackHit)
+  const res = revenantAgent.update(0.05, midRangeCtx)
+  if (res?.attackHit) revenantHits.push(res.attackHit)
 }
-assert(bruteHits.length === 1, 'Revenant produces exactly one attack hit per swing')
-assert(bruteHits[0].damage === 40, `Revenant deals 40 damage (got ${bruteHits[0].damage})`)
-assert(bruteHits[0].enemyType === ENEMY_TYPES.REVENANT, 'Attack hit tags enemyType as revenant')
+assert(revenantHits.length === 1, 'Revenant produces exactly one attack hit per swing')
+assert(revenantHits[0].damage === 40, `Revenant deals 40 damage (got ${revenantHits[0].damage})`)
+assert(revenantHits[0].enemyType === ENEMY_TYPES.REVENANT, 'Attack hit tags enemyType as revenant')
 
 // Test Revenant symmetric double-arm windup animation vs Phantom alternating cross-slash
-const hunterAnim = new EnemyAgent('phantom-anim', { maze: arenaMaze, type: ENEMY_TYPES.PHANTOM, spawnCell: { row: 3, col: 3 } })
-bruteAgent.resetAttackState()
-bruteAgent.state = ENEMY_STATES.ATTACK
-bruteAgent.attackTimer = 0
-bruteAgent._animateAttack(0.35)
-const bRig = bruteAgent.mesh.userData.rig
+const phantomAnim = new EnemyAgent('phantom-anim', { maze: arenaMaze, type: ENEMY_TYPES.PHANTOM, spawnCell: { row: 3, col: 3 } })
+revenantAgent.resetAttackState()
+revenantAgent.state = ENEMY_STATES.ATTACK
+revenantAgent.attackTimer = 0
+revenantAgent._animateAttack(0.35)
+const bRig = revenantAgent.mesh.userData.rig
 assert(
   Math.abs(bRig.leftArmPivot.rotation.x - bRig.rightArmPivot.rotation.x) < 1e-4 &&
     bRig.leftArmPivot.rotation.x > 1.0,
   'Revenant raises both arms symmetrically in overhead slam windup'
 )
 
-hunterAnim.state = ENEMY_STATES.ATTACK
-hunterAnim._animateAttack(0.2)
-const hRig = hunterAnim.mesh.userData.rig
+phantomAnim.state = ENEMY_STATES.ATTACK
+phantomAnim._animateAttack(0.2)
+const hRig = phantomAnim.mesh.userData.rig
 assert(
   hRig.leftArmPivot.rotation.x < 0 && hRig.rightArmPivot.rotation.x < 0,
   'Phantom draws arms back cleanly in cross-slash windup'
 )
-hunterAnim._animateAttack(0.48)
+phantomAnim._animateAttack(0.48)
 assert(
   hRig.leftArmPivot.rotation.x > 0.4 &&
     hRig.rightArmPivot.rotation.x > 0.4 &&
@@ -325,20 +325,20 @@ assert(
   'Phantom drives both arms forward in opposing twin-claw cross-slash strike'
 )
 
-bruteAgent.dispose()
-stalkerAgent.dispose()
-hunterAnim.dispose()
+revenantAgent.dispose()
+wraithAgent.dispose()
+phantomAnim.dispose()
 console.log('✓ Revenant combat range/damage and archetype attack animations verified')
 
 // 4. Phantom Acoustic Investigation & Search Intelligence
 console.log('Test 4: Phantom Hearing & Search Behavior')
-const hunter = new EnemyAgent('phantom-scout', {
+const phantom = new EnemyAgent('phantom-scout', {
   maze: arenaMaze,
   type: ENEMY_TYPES.PHANTOM,
   spawnCell: { row: 1, col: 1 },
   patrolRoute: [{ row: 3, col: 1 }, { row: 5, col: 1 }],
 })
-const bruteDeaf = new EnemyAgent('revenant-scout', {
+const revenantDeaf = new EnemyAgent('revenant-scout', {
   maze: arenaMaze,
   type: ENEMY_TYPES.REVENANT,
   spawnCell: { row: 1, col: 1 },
@@ -346,7 +346,7 @@ const bruteDeaf = new EnemyAgent('revenant-scout', {
 })
 
 // Walk noise at ~6.4m away: within Phantom walk hearing (7.8m) but outside Revenant (3.5m) and Wraith (4.5m)
-const hStartPos = hunter.getPosition()
+const hStartPos = phantom.getPosition()
 const distantWalkPos = { x: hStartPos.x + 6.4, y: 0, z: hStartPos.z }
 const walkNoiseCtx = {
   playerWorldPos: distantWalkPos,
@@ -354,19 +354,19 @@ const walkNoiseCtx = {
   playerMotion: { moved: true, isSprinting: false, actualSpeed: 5.5 },
 }
 
-hunter.yaw = Math.PI / 2 // Facing away (-X) so vision is not used
-bruteDeaf.yaw = Math.PI / 2
+phantom.yaw = Math.PI / 2 // Facing away (-X) so vision is not used
+revenantDeaf.yaw = Math.PI / 2
 
-hunter.update(0.05, walkNoiseCtx)
-bruteDeaf.update(0.05, walkNoiseCtx)
+phantom.update(0.05, walkNoiseCtx)
+revenantDeaf.update(0.05, walkNoiseCtx)
 
 assert(
-  hunter.getState() === ENEMY_STATES.INVESTIGATE,
-  `Phantom hears distant walking footsteps and investigates (state: ${hunter.getState()})`
+  phantom.getState() === ENEMY_STATES.INVESTIGATE,
+  `Phantom hears distant walking footsteps and investigates (state: ${phantom.getState()})`
 )
 assert(
-  bruteDeaf.getState() === ENEMY_STATES.PATROL,
-  `Revenant does not hear walking footsteps beyond its 3.5m range (state: ${bruteDeaf.getState()})`
+  revenantDeaf.getState() === ENEMY_STATES.PATROL,
+  `Revenant does not hear walking footsteps beyond its 3.5m range (state: ${revenantDeaf.getState()})`
 )
 
 // Confirm Phantom advances to investigate target and transitions cleanly into SEARCH state without detecting concealed player
@@ -379,21 +379,21 @@ const concealedCtx = {
 
 let enteredSearch = false
 for (let i = 0; i < 80; i += 1) {
-  hunter.update(0.05, concealedCtx)
-  if (hunter.getState() === ENEMY_STATES.SEARCH) {
+  phantom.update(0.05, concealedCtx)
+  if (phantom.getState() === ENEMY_STATES.SEARCH) {
     enteredSearch = true
   }
   // Phantom must NEVER transition to CHASE or ATTACK while player is concealed!
   assert(
-    hunter.getState() !== ENEMY_STATES.CHASE &&
-      hunter.getState() !== ENEMY_STATES.ATTACK,
+    phantom.getState() !== ENEMY_STATES.CHASE &&
+      phantom.getState() !== ENEMY_STATES.ATTACK,
     'Phantom sweeping search area does NOT auto-discover concealed player'
   )
 }
 assert(enteredSearch === true, 'Phantom transitioned from INVESTIGATE into SEARCH')
 
-hunter.dispose()
-bruteDeaf.dispose()
+phantom.dispose()
+revenantDeaf.dispose()
 console.log('✓ Phantom acoustic sensitivity, search behavior, and concealment protection verified')
 
 // 5. Concealment Consistency Across ALL Enemy Archetypes
@@ -551,18 +551,18 @@ assert(
 )
 
 // Standard uniform archetype config check (independent of removed difficulty modifiers)
-const stalkerCfgA = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH, 'easy')
-const stalkerCfgB = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH, 'hardcore')
+const wraithCfgA = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH, 'easy')
+const wraithCfgB = getEnemyArchetypeConfig(ENEMY_TYPES.WRAITH, 'hardcore')
 assert(
-  stalkerCfgA.chaseSpeed === ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH].chaseSpeed &&
-    stalkerCfgA.chaseSpeed === stalkerCfgB.chaseSpeed &&
-    stalkerCfgA.visionRange === stalkerCfgB.visionRange &&
-    stalkerCfgA.detectionDelay === stalkerCfgB.detectionDelay,
+  wraithCfgA.chaseSpeed === ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH].chaseSpeed &&
+    wraithCfgA.chaseSpeed === wraithCfgB.chaseSpeed &&
+    wraithCfgA.visionRange === wraithCfgB.visionRange &&
+    wraithCfgA.detectionDelay === wraithCfgB.detectionDelay,
   'Enemy archetype stats remain uniform without difficulty modifiers'
 )
 assert(
-  stalkerCfgA.chaseSpeed < 9.0,
-  `Fastest enemy chase (${stalkerCfgA.chaseSpeed}) stays slower than player sprint (9.0 m/s)`
+  wraithCfgA.chaseSpeed < 9.0,
+  `Fastest enemy chase (${wraithCfgA.chaseSpeed}) stays slower than player sprint (9.0 m/s)`
 )
 
 for (const [label, maze, list] of [
@@ -646,7 +646,7 @@ engine.setMaze(hardcoreA)
 assert(engine.getEnemies().length === 3, 'Replacing maze spawns standard 3 enemies for 31x31 maze')
 assert(
   engine.getEnemies().find((e) => e.getType() === ENEMY_TYPES.WRAITH)?.config.chaseSpeed ===
-    stalkerCfgA.chaseSpeed,
+    wraithCfgA.chaseSpeed,
   'EnemyAgent applies standard Wraith config inside scene engine'
 )
 engine.setMaze(easyA)

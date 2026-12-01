@@ -59,7 +59,7 @@ console.log('✓ Line of sight detection verified')
 
 // 3. EnemyAgent Spawning & Grid Navigation
 console.log('Test 3: EnemyAgent Spawning & Navigation')
-const agent = new EnemyAgent('stalker-alpha', {
+const agent = new EnemyAgent('wraith-alpha', {
   maze: testMaze,
   spawnCell: { row: 1, col: 1 },
   patrolRoute: [{ row: 1, col: 5 }, { row: 5, col: 5 }],
@@ -153,12 +153,12 @@ const scene = new THREE.Scene()
 const enemyManager = new EnemyManager(scene, { autoSpawn: false })
 enemyManager.setMaze(testMaze)
 
-const enemy1 = enemyManager.spawnEnemy({ id: 'stalker-1', spawnCell: { row: 1, col: 1 } })
-const enemy2 = enemyManager.spawnEnemy({ id: 'stalker-2', spawnCell: { row: 5, col: 5 } })
+const enemy1 = enemyManager.spawnEnemy({ id: 'wraith-1', spawnCell: { row: 1, col: 1 } })
+const enemy2 = enemyManager.spawnEnemy({ id: 'wraith-2', spawnCell: { row: 5, col: 5 } })
 
 assert(enemyManager.getEnemies().length === 2, 'EnemyManager manages 2 active enemies')
-assert(enemyManager.getEnemy('stalker-1') === enemy1, 'getEnemy retrieves stalker-1')
-assert(enemyManager.getEnemy('stalker-2') === enemy2, 'getEnemy retrieves stalker-2')
+assert(enemyManager.getEnemy('wraith-1') === enemy1, 'getEnemy retrieves wraith-1')
+assert(enemyManager.getEnemy('wraith-2') === enemy2, 'getEnemy retrieves wraith-2')
 
 // Tick EnemyManager
 enemyManager.update(0.016, {
@@ -178,7 +178,7 @@ console.log('✓ EnemyManager multi-enemy orchestration and cleanup verified')
 
 // 8. Enemy Attack State & Close-Range Detection
 console.log('Test 8: Enemy Attack State & Close-Range Detection')
-const attacker = new EnemyAgent('stalker-combat', {
+const attacker = new EnemyAgent('wraith-combat', {
   maze: testMaze,
   spawnCell: { row: 1, col: 1 },
   config: {
@@ -217,7 +217,7 @@ for (let t = 0.05; t < 0.35; t += 0.05) {
 
 assert(hitEvents.length === 1, `Exactly 1 attack hit was generated (got: ${hitEvents.length})`)
 assert(hitEvents[0].damage === 25, `Attack hit damage is 25 (got: ${hitEvents[0].damage})`)
-assert(hitEvents[0].enemyId === 'stalker-combat', 'Attack hit identifies the attacking enemy')
+assert(hitEvents[0].enemyId === 'wraith-combat', 'Attack hit identifies the attacking enemy')
 assert(attacker.hasDealtDamageInAttack === true, 'hasDealtDamageInAttack is marked true')
 
 // Continue updating through remainder of attack duration (total 0.8s)
@@ -263,17 +263,17 @@ assert(state.maxHealth === 100, `Initial player maxHealth is 100 (got: ${state.m
 assert(state.isGameOver === false, 'Initial state is not game over')
 
 // Apply first hit of 25 damage
-state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 25, enemyId: 'stalker-1' })
+state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 25, enemyId: 'wraith-1' })
 assert(state.health === 75, `Health reduced to 75 (got: ${state.health})`)
 assert(state.isGameOver === false, 'isGameOver is false at 75 HP')
 assert(state.lastEvent?.type === 'player_damaged', 'lastEvent is player_damaged')
 
 // Apply second hit of 25 damage
-state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 25, enemyId: 'stalker-1' })
+state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 25, enemyId: 'wraith-1' })
 assert(state.health === 50, `Health reduced to 50 (got: ${state.health})`)
 
 // Apply massive damage (120) to test lower boundary clamping
-state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 120, enemyId: 'stalker-1' })
+state = gameReducer(state, { type: 'DAMAGE_PLAYER', damage: 120, enemyId: 'wraith-1' })
 assert(state.health === 0, `Health is clamped at 0 and cannot be negative (got: ${state.health})`)
 assert(state.isGameOver === true, 'isGameOver is true when health reaches 0')
 assert(state.lastEvent?.type === 'game_over', 'lastEvent is game_over')

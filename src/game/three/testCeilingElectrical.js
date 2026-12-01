@@ -135,12 +135,12 @@ disposeAllSharedPools()
 {
   console.log('Test 1: Conduit/cable-tray placement, clearances & non-intersection across all 4 difficulties')
 
-  const BRUTE_MAX_HEIGHT = 2.15 * 1.24 // 2.666m
+  const REVENANT_MAX_HEIGHT = 2.15 * 1.24 // 2.666m
   const EXIT_GATE_TOP_Y = 2.91
   const WALL_OUTLINE_TOP_Y = WALL_HEIGHT + 0.012 // 3.012m
   const MIN_REQUIRED_CLEARANCE = Math.max(
     1.8,
-    BRUTE_MAX_HEIGHT,
+    REVENANT_MAX_HEIGHT,
     MAX_THIRD_PERSON_HEIGHT,
     EXIT_GATE_TOP_Y,
     WALL_OUTLINE_TOP_Y,

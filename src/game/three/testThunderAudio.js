@@ -712,7 +712,7 @@ console.log('Test 5: Threat/Event Suppression & Soft-Fade Interruption Cleanup')
   const chasingEnemy = [
     {
       id: 'chaser',
-      type: 'stalker',
+      type: 'wraith',
       state: ENEMY_STATES.CHASE,
       worldPos: { x: playerStartA.x + 4, y: 0, z: playerStartA.z },
     },
@@ -720,7 +720,7 @@ console.log('Test 5: Threat/Event Suppression & Soft-Fade Interruption Cleanup')
   const attackingEnemy = [
     {
       id: 'attacker',
-      type: 'stalker',
+      type: 'wraith',
       state: ENEMY_STATES.ATTACK,
       worldPos: { x: playerStartA.x + 2, y: 0, z: playerStartA.z },
     },
@@ -1209,7 +1209,7 @@ console.log('Test 9: Phase 3 Rain Recovery Asymmetry, Crack Anti-Collision, Fade
   const posCountBeforeEnd = engP3._activePositionalCleanups.size
   engP3.update(0.05, {
     playerWorldPos: playerStartA,
-    enemies: [{ id: 'c1', type: 'stalker', state: ENEMY_STATES.CHASE, worldPos: playerStartA }],
+    enemies: [{ id: 'c1', type: 'wraith', state: ENEMY_STATES.CHASE, worldPos: playerStartA }],
   })
   assert(engP3._pendingFadeCleanups.size >= 1, 'Pending fade exists after chase interrupts thunder')
   engP3.onExitVictory()

@@ -450,7 +450,7 @@ export function runPhase4AdvancedCollectiblesTests() {
 
     const walledMaze = generateMaze({ difficulty: 'medium', seed: 999 })
     const startWorld = gridToWorld(walledMaze.start.row, walledMaze.start.col, walledMaze)
-    const enemy = new EnemyAgent('eye-stalker', {
+    const enemy = new EnemyAgent('eye-wraith', {
       maze: walledMaze,
       spawnCell: walledMaze.start,
     })

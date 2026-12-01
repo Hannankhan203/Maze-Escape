@@ -310,7 +310,7 @@ console.log('--- RUNNING PHASE 6A SHADOW PASS REDUCTION & CASTER PRUNING TESTS -
     const p = engine._playerWorldPos
     // Spawn an enemy directly ahead in the beam (-Z)
     const enemy = engine.spawnEnemy({
-      id: 'beam-stalker',
+      id: 'beam-wraith',
       type: 'wraith',
       position: { x: p.x, y: 0, z: p.z - 6 },
       patrolWaypoints: [],
@@ -545,7 +545,7 @@ console.log('--- RUNNING PHASE 6A SHADOW PASS REDUCTION & CASTER PRUNING TESTS -
     )
   }
 
-  // Phantom (former hunter): decayed body, head, ragged clothes, and limbs cast shadows; sparse hair & recessed dead eyes pruned
+  // Phantom: decayed body, head, ragged clothes, and limbs cast shadows; sparse hair & recessed dead eyes pruned
   {
     const phantom = buildEnemy({ type: 'phantom', id: 'test-phantom' })
     const nonCasters = []
@@ -568,7 +568,7 @@ console.log('--- RUNNING PHASE 6A SHADOW PASS REDUCTION & CASTER PRUNING TESTS -
     )
   }
 
-  // Revenant (former brute): primary shadow body/head/legs/arms/hands cast shadows; translucent shroud/veil/shoulder rags/eyes pruned
+  // Revenant: primary shadow body/head/legs/arms/hands cast shadows; translucent shroud/veil/shoulder rags/eyes pruned
   {
     const revenant = buildEnemy({ type: 'revenant', id: 'test-revenant' })
     const nonCasters = []

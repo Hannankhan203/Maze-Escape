@@ -436,7 +436,7 @@ function runTests() {
 
     // Spawn a distant enemy well outside threat range
     const farEnemy = engineClear.enemyManager.spawnEnemy({
-      id: 'far-stalker',
+      id: 'far-wraith',
       type: ENEMY_TYPES.WRAITH,
       cell: { row: 3, col: 5 },
     })
@@ -498,7 +498,7 @@ function runTests() {
     const ctrlThreat = engineThreat.getMetalCupboardController()
 
     const closeEnemy = engineThreat.enemyManager.spawnEnemy({
-      id: 'close-stalker',
+      id: 'close-wraith',
       type: ENEMY_TYPES.WRAITH,
       cell: { row: 2, col: 4 },
     })
@@ -590,7 +590,7 @@ function runTests() {
     engine.handlePrimaryAction()
     stepFrames(engine, 1.1)
     assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
-    engine.applyDamage(999, { enemyId: 'stalker-1' })
+    engine.applyDamage(999, { enemyId: 'wraith-1' })
     assert.equal(engine.isGameOver, true)
     assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
     assert.equal(spot.getDoorCutawayOpacity(), 1)
@@ -857,7 +857,7 @@ function runTests() {
     engine.handlePrimaryAction()
     stepFrames(engine, 0.22)
     assert.ok(ctrl.isEntering())
-    engine.applyDamage(15, { enemyId: 'stalker-hit' })
+    engine.applyDamage(15, { enemyId: 'wraith-hit' })
     assert.equal(engine.isGameOver, false)
     assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)
     assert.equal(spot.getDoorCutawayOpacity(), 1)
@@ -871,7 +871,7 @@ function runTests() {
     engine.handlePrimaryAction()
     stepFrames(engine, 1.15)
     assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.CONCEALED)
-    engine.applyDamage(15, { enemyId: 'stalker-hit' })
+    engine.applyDamage(15, { enemyId: 'wraith-hit' })
     assert.ok(ctrl.isExiting(), 'Non-lethal hit while concealed must burst player out of cupboard')
     assert.equal(ctrl.getExitUrgency(), METAL_CUPBOARD_EXIT_URGENCIES.FAST)
     stepFrames(engine, 0.75)
@@ -897,7 +897,7 @@ function runTests() {
     const cautiousStart = engine.handleSecondaryAction()
     assert.equal(cautiousStart.exitUrgency, METAL_CUPBOARD_EXIT_URGENCIES.CAUTIOUS)
     stepFrames(engine, 0.08)
-    engine.applyDamage(15, { enemyId: 'stalker-hit' })
+    engine.applyDamage(15, { enemyId: 'wraith-hit' })
     assert.equal(ctrl.getExitUrgency(), METAL_CUPBOARD_EXIT_URGENCIES.FAST)
     stepFrames(engine, 0.75)
     assert.equal(ctrl.getState(), METAL_CUPBOARD_STATES.IDLE)

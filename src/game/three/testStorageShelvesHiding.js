@@ -700,7 +700,7 @@ console.log('Test 4: Verifying fast exit, dynamic escalation, enemy LOS, damage/
   // Verify enemy outside cannot detect concealed player via normal LOS
   const patrollingEnemy = engine.enemyManager.spawnEnemy({
     id: 'patrol-1',
-    type: ENEMY_TYPES.SHADOW_STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 2, col: 5 },
     position: gridToWorld(2, 5, maze),
   })
@@ -748,7 +748,7 @@ console.log('Test 4: Verifying fast exit, dynamic escalation, enemy LOS, damage/
   }
   assert.equal(ctrl.isConcealed(), true)
 
-  engine.applyDamage(20, { enemyId: 'test', enemyType: ENEMY_TYPES.SHADOW_STALKER })
+  engine.applyDamage(20, { enemyId: 'test', enemyType: ENEMY_TYPES.WRAITH })
   assert.equal(ctrl.isExiting(), true, 'Non-lethal damage ejects concealed player')
   assert.equal(ctrl.getExitUrgency(), STORAGE_SHELVES_EXIT_URGENCIES.FAST, 'Forced ejection uses FAST urgency')
 
@@ -940,7 +940,7 @@ console.log('Test 5: Auditing all-frame rack/tarp clearance, phase curve continu
   // Verify flashlight leak, close discovery, spottedEntering, and maxDuration timeout ejection
   const enemy = engine.enemyManager.spawnEnemy({
     id: 'audit-e1',
-    type: ENEMY_TYPES.SHADOW_STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 3, col: 2 },
     position: gridToWorld(3, 2, deadMaze),
   })

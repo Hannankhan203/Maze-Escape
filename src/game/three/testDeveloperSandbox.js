@@ -1671,23 +1671,23 @@ try {
     )
 
     const bfsStart = computeBfsDistanceMap(mazeA.grid, mazeA.start)
-    const brutes = mazeA.enemies.filter((e) => e.type === 'revenant')
-    const hunters = mazeA.enemies.filter((e) => e.type === 'phantom')
-    assert.equal(brutes.length, 2)
-    assert.equal(hunters.length, 2)
+    const revenants = mazeA.enemies.filter((e) => e.type === 'revenant')
+    const phantoms = mazeA.enemies.filter((e) => e.type === 'phantom')
+    assert.equal(revenants.length, 2)
+    assert.equal(phantoms.length, 2)
 
-    // Verify brute near_start strictly honors dist >= 3 safety buffer and is closer than hunters (far_start)
-    for (const b of brutes) {
-      const dist = bfsStart.dists[b.spawnCell.row * bfsStart.cols + b.spawnCell.col]
-      assert.ok(dist >= 3, `Enemy near_start (${b.spawnCell.row},${b.spawnCell.col}) violated min start distance (${dist})`)
+    // Verify revenant near_start strictly honors dist >= 3 safety buffer and is closer than phantoms (far_start)
+    for (const r of revenants) {
+      const dist = bfsStart.dists[r.spawnCell.row * bfsStart.cols + r.spawnCell.col]
+      assert.ok(dist >= 3, `Enemy near_start (${r.spawnCell.row},${r.spawnCell.col}) violated min start distance (${dist})`)
     }
-    const avgBruteDist =
-      brutes.reduce((s, b) => s + bfsStart.dists[b.spawnCell.row * bfsStart.cols + b.spawnCell.col], 0) /
-      brutes.length
-    const avgHunterDist =
-      hunters.reduce((s, h) => s + bfsStart.dists[h.spawnCell.row * bfsStart.cols + h.spawnCell.col], 0) /
-      hunters.length
-    assert.ok(avgBruteDist < avgHunterDist, `Expected near_start (${avgBruteDist}) < far_start (${avgHunterDist})`)
+    const avgRevenantDist =
+      revenants.reduce((s, r) => s + bfsStart.dists[r.spawnCell.row * bfsStart.cols + r.spawnCell.col], 0) /
+      revenants.length
+    const avgPhantomDist =
+      phantoms.reduce((s, p) => s + bfsStart.dists[p.spawnCell.row * bfsStart.cols + p.spawnCell.col], 0) /
+      phantoms.length
+    assert.ok(avgRevenantDist < avgPhantomDist, `Expected near_start (${avgRevenantDist}) < far_start (${avgPhantomDist})`)
 
     // Dead ends check
     const shards = mazeA.collectibles.items.filter((i) => i.type === 'soul_shards')
@@ -2169,7 +2169,7 @@ try {
     cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.COLLECTIBLES, 'soul_shards', 1).config
 
     const m = generateMaze({ level: 1, seed: 777111, sandboxConfig: cfg })
-    const stalkerMeta = m.enemies.find((e) => e.type === 'wraith')
+    const wraithMeta = m.enemies.find((e) => e.type === 'wraith')
     const shardMeta = m.collectibles.items.find((c) => c.type === 'soul_shards')
 
     // Simulated live engine returning all generated managers cleanly (matching real agent shapes)
@@ -2226,7 +2226,7 @@ try {
     }
 
     const liveExtraction = extractLiveEntitiesFromEngine(mockEngine, m, cfg)
-    assert.ok(liveExtraction.entities.some((e) => e.id === stalkerMeta.id && e.origin === 'manual' && e.manualId === stalkerMeta.manualId))
+    assert.ok(liveExtraction.entities.some((e) => e.id === wraithMeta.id && e.origin === 'manual' && e.manualId === wraithMeta.manualId))
     assert.ok(liveExtraction.entities.some((e) => e.id === shardMeta.id && e.origin === 'manual' && e.status === 'Active'))
 
     const report = generateLiveVerificationReport(mockEngine, m, cfg)

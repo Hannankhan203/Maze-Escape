@@ -559,7 +559,7 @@ const urgentChaser = overrideMgr.spawnEnemy({
 })
 const urgentListener = overrideMgr.spawnEnemy({
   id: 'urgent-listener',
-  type: 'hunter',
+  type: 'phantom',
   spawnCell: { row: 6, col: 6 },
   patrolRoute: [{ row: 6, col: 10 }],
 })
@@ -613,7 +613,7 @@ assert(
 )
 assert(
   listenerNavCount === 1 && urgentListener.getState() === ENEMY_STATES.INVESTIGATE,
-  `Sound-alerted Hunter transitioned & repathed immediately despite exhausted frame budget (count=${listenerNavCount})`
+  `Sound-alerted Phantom transitioned & repathed immediately despite exhausted frame budget (count=${listenerNavCount})`
 )
 
 // Redundant identical-cell CHASE repath skip check:

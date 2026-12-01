@@ -929,9 +929,9 @@ disposeAllSharedPools()
   })
   engine.setMaze(maze)
 
-  // Spawn an aggressive Stalker enemy right behind the player AND a hazard right under the exit sill
+  // Spawn an aggressive Wraith enemy right behind the player AND a hazard right under the exit sill
   engine.spawnEnemy({
-    type: 'stalker',
+    type: 'wraith',
     row: 2,
     col: 3,
     position: { x: neighborW.x, z: neighborW.z },

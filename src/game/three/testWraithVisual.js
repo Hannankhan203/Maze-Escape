@@ -163,22 +163,22 @@ console.log('Test 1: Wraith Procedural Anatomy, Pale Ghostly Skin, Torn Robes & 
 }
 
 // 2. Shared Pool Budget Across All 3 Archetypes
-console.log('Test 2: Wraith + Hunter + Brute Shared Pool Ceiling & Clean Disposal')
+console.log('Test 2: Wraith + Phantom + Revenant Shared Pool Ceiling & Clean Disposal')
 {
   disposeEnemyPools()
-  const wraith = buildEnemy({ id: 'pool-s', type: 'wraith' })
-  const hunter = buildEnemy({ id: 'pool-h', type: 'phantom' })
-  const brute = buildEnemy({ id: 'pool-b', type: 'revenant' })
+  const wraith = buildEnemy({ id: 'pool-w', type: 'wraith' })
+  const phantom = buildEnemy({ id: 'pool-p', type: 'phantom' })
+  const revenant = buildEnemy({ id: 'pool-r', type: 'revenant' })
 
   const poolStats = getEnemyPoolStats()
   assert.ok(
     poolStats.geometries <= 45,
-    `Total pooled enemy geometries across Wraith + Hunter + Brute stays <= 45 (got ${poolStats.geometries})`
+    `Total pooled enemy geometries across Wraith + Phantom + Revenant stays <= 45 (got ${poolStats.geometries})`
   )
 
   disposeEnemy(wraith)
-  disposeEnemy(hunter)
-  disposeEnemy(brute)
+  disposeEnemy(phantom)
+  disposeEnemy(revenant)
   disposeEnemyPools()
   assert.equal(getEnemyPoolStats().geometries, 0)
   assert.equal(getEnemyPoolStats().materials, 0)
@@ -196,9 +196,9 @@ console.log('Test 3: Wraith Articulated Procedural Animations & Preserved Gamepl
   const rig = agent.mesh.userData.rig
   const baseHipY = rig.restPose.hipHeight
 
-  // Preserved Stalker gameplay balancing
-  assert.equal(agent.config.attackDamage, 25, 'Stalker damage remains 25')
-  assert.equal(agent.config.attackRange, 1.35, 'Stalker attackRange remains 1.35')
+  // Preserved Wraith gameplay balancing
+  assert.equal(agent.config.attackDamage, 25, 'Wraith damage remains 25')
+  assert.equal(agent.config.attackRange, 1.35, 'Wraith attackRange remains 1.35')
 
   // Idle floating & eerie head tilt
   agent.state = ENEMY_STATES.IDLE
@@ -246,7 +246,7 @@ console.log('Test 3: Wraith Articulated Procedural Animations & Preserved Gamepl
   )
 
   // Attack multi-joint lunge, floor clearance & hit synchronization
-  assert.equal(ENEMY_ARCHETYPES.wraith.attackHitDelay, 0.38, 'Stalker attackHitDelay tuned to forward strike apex')
+  assert.equal(ENEMY_ARCHETYPES.wraith.attackHitDelay, 0.38, 'Wraith attackHitDelay tuned to forward strike apex')
   agent.resetAttackState()
   agent.state = ENEMY_STATES.ATTACK
   agent._animateAttack(0.25)

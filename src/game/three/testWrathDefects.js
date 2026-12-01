@@ -4,7 +4,7 @@ import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent.js'
 import { HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
 import { gridToWorld } from '../world/worldCoords.js'
 
-console.log('--- WRATH MANUAL DEFECTS ACCEPTANCE SUITE (MAZE-WRATH-MANUAL-DEFECTS-004) ---')
+console.log('--- WRAITH MANUAL DEFECTS ACCEPTANCE SUITE (MAZE-WRAITH-MANUAL-DEFECTS-004) ---')
 
 function createMockHost() {
   return {
@@ -42,7 +42,7 @@ function createShelfCorridorMaze() {
     [1, 1, 1, 1, 1, 1, 1],
   ]
   const maze = {
-    id: 'wrath-shelf-corridor',
+    id: 'wraith-shelf-corridor',
     seed: 98765,
     rows: 3,
     cols: 7,
@@ -70,12 +70,12 @@ function createShelfCorridorMaze() {
 }
 
 // =========================================================================
-// SECTION 1: WRATH-01 — Hiding Denial Feedback & Safety
+// SECTION 1: WRAITH-01 — Hiding Denial Feedback & Safety
 // =========================================================================
 
 // Test 1.1: Hiding denial triggers clear HUD feedback and audio subtitle
 {
-  console.log('\n[WRATH-01] Test 1.1: Denial emits "WRATH IS NEARBY — YOU CAN\'T HIDE!" and invokes callbacks...')
+  console.log('\n[WRAITH-01] Test 1.1: Denial emits "WRAITH IS NEARBY — YOU CAN\'T HIDE!" and invokes callbacks...')
   const maze = createShelfCorridorMaze()
   let notifiedDenial = null
 
@@ -96,15 +96,15 @@ function createShelfCorridorMaze() {
   const entryZ = spot.entryAnchor ? spot.entryAnchor.z : spot.worldPos.z
   engine.setPlayerWorldPosition(entryX, 0, entryZ, { immediate: true })
 
-  // Spawn Wrath close by with direct line of sight in CHASE
-  const wrath = engine.spawnEnemy({
+  // Spawn Wraith close by with direct line of sight in CHASE
+  const wraith = engine.spawnEnemy({
     type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 4 },
   })
-  wrath.worldPos.x = entryX + 2.0
-  wrath.worldPos.y = 0
-  wrath.worldPos.z = entryZ
-  wrath.state = ENEMY_STATES.CHASE
+  wraith.worldPos.x = entryX + 2.0
+  wraith.worldPos.y = 0
+  wraith.worldPos.z = entryZ
+  wraith.state = ENEMY_STATES.CHASE
 
   const capturedSubtitles = []
   engine.audioEngine?.subscribeSubtitles?.((entry) => {
@@ -144,7 +144,7 @@ function createShelfCorridorMaze() {
 
 // Test 1.2: Rapid repeated attempts are throttled without spamming
 {
-  console.log('\n[WRATH-01] Test 1.2: Repeated denied attempts throttle HUD spam...')
+  console.log('\n[WRAITH-01] Test 1.2: Repeated denied attempts throttle HUD spam...')
   const maze = createShelfCorridorMaze()
   let callbackCount = 0
 
@@ -164,13 +164,13 @@ function createShelfCorridorMaze() {
   const entryZ = spot.entryAnchor ? spot.entryAnchor.z : spot.worldPos.z
   engine.setPlayerWorldPosition(entryX, 0, entryZ, { immediate: true })
 
-  const wrath = engine.spawnEnemy({
+  const wraith = engine.spawnEnemy({
     type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 4 },
   })
-  wrath.worldPos.x = entryX + 2.0
-  wrath.worldPos.z = entryZ
-  wrath.state = ENEMY_STATES.CHASE
+  wraith.worldPos.x = entryX + 2.0
+  wraith.worldPos.z = entryZ
+  wraith.state = ENEMY_STATES.CHASE
 
   // 5 rapid attempts in succession (simulating holding button or rapid clicking)
   for (let i = 0; i < 5; i++) {
@@ -184,9 +184,9 @@ function createShelfCorridorMaze() {
   engine.dispose()
 }
 
-// Test 1.3: Safe hiding succeeds when Wrath is not threatening / occluded
+// Test 1.3: Safe hiding succeeds when Wraith is not threatening / occluded
 {
-  console.log('\n[WRATH-01] Test 1.3: Hiding succeeds cleanly when Wrath is patrolling or behind cover...')
+  console.log('\n[WRAITH-01] Test 1.3: Hiding succeeds cleanly when Wraith is patrolling or behind cover...')
   const maze = createShelfCorridorMaze()
   let denialFired = false
 
@@ -206,12 +206,12 @@ function createShelfCorridorMaze() {
   const entryZ = spot.entryAnchor ? spot.entryAnchor.z : spot.worldPos.z
   engine.setPlayerWorldPosition(entryX, 0, entryZ, { immediate: true })
 
-  // Wrath is far away in PATROL state
-  const wrath = engine.spawnEnemy({
+  // Wraith is far away in PATROL state
+  const wraith = engine.spawnEnemy({
     type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 6 },
   })
-  wrath.state = ENEMY_STATES.PATROL
+  wraith.state = ENEMY_STATES.PATROL
 
   const res = engine.handlePrimaryAction()
   assert.equal(res.handled, true, 'Hiding interaction handled')
@@ -222,12 +222,12 @@ function createShelfCorridorMaze() {
 }
 
 // =========================================================================
-// SECTION 2: WRATH-02 — Post-Attack Stuck Behavior & Multi-Attack Combat
+// SECTION 2: WRAITH-02 — Post-Attack Stuck Behavior & Multi-Attack Combat
 // =========================================================================
 
-// Test 2.1: Stationary player beside shelf — Wrath attacks, holds combat stance during cooldown, and attacks repeatedly
+// Test 2.1: Stationary player beside shelf — Wraith attacks, holds combat stance during cooldown, and attacks repeatedly
 {
-  console.log('\n[WRATH-02] Test 2.1: Stationary player beside shelf — consecutive attacks across multiple cooldown cycles...')
+  console.log('\n[WRAITH-02] Test 2.1: Stationary player beside shelf — consecutive attacks across multiple cooldown cycles...')
   const maze = createShelfCorridorMaze()
   const engine = new MazeSceneEngine(createMockHost(), {
     createRenderer: () => createMockRenderer(),
@@ -241,64 +241,64 @@ function createShelfCorridorMaze() {
   engine.setPlayerWorldPosition(cellCenter.x + 0.6, 0, cellCenter.z - 0.5, { immediate: true })
   const pPos = engine.getPlayerWorldPosition()
 
-  // Wrath starts in cell (1, 2) approaching player
-  const wrath = engine.spawnEnemy({
+  // Wraith starts in cell (1, 2) approaching player
+  const wraith = engine.spawnEnemy({
     type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 2 },
   })
-  wrath.worldPos.x = pPos.x - 2.8
-  wrath.worldPos.z = pPos.z
-  wrath.yaw = -Math.PI * 0.5 // facing East (+X) toward player
-  wrath.state = ENEMY_STATES.CHASE
-  wrath.awareness = 1.0
-  wrath.loseSightTimer = 2.0
-  wrath._needsImmediateRepath = true
+  wraith.worldPos.x = pPos.x - 2.8
+  wraith.worldPos.z = pPos.z
+  wraith.yaw = -Math.PI * 0.5 // facing East (+X) toward player
+  wraith.state = ENEMY_STATES.CHASE
+  wraith.awareness = 1.0
+  wraith.loseSightTimer = 2.0
+  wraith._needsImmediateRepath = true
 
   let attackCycles = 0
   let hitsDelivered = 0
-  let previousState = wrath.state
+  let previousState = wraith.state
   let maxStuckTimerObserved = 0
 
   // Simulate 160 frames (~8 seconds of gameplay at delta = 0.05s)
   for (let frame = 0; frame < 160; frame++) {
     engine.stepFrame(0.05, { render: false })
 
-    if (wrath.state === ENEMY_STATES.ATTACK && previousState !== ENEMY_STATES.ATTACK) {
+    if (wraith.state === ENEMY_STATES.ATTACK && previousState !== ENEMY_STATES.ATTACK) {
       attackCycles += 1
-      const dist = Math.hypot(wrath.worldPos.x - pPos.x, wrath.worldPos.z - pPos.z)
+      const dist = Math.hypot(wraith.worldPos.x - pPos.x, wraith.worldPos.z - pPos.z)
       assert.ok(
-        dist <= wrath.config.attackRange * 1.35,
+        dist <= wraith.config.attackRange * 1.35,
         `Attack #${attackCycles} initiated within attack range (dist: ${dist.toFixed(2)}m)`
       )
     }
 
-    if (wrath.hasDealtDamageInAttack && !wrath._hitReportedThisAttack) {
-      wrath._hitReportedThisAttack = true
+    if (wraith.hasDealtDamageInAttack && !wraith._hitReportedThisAttack) {
+      wraith._hitReportedThisAttack = true
       hitsDelivered += 1
     }
-    if (wrath.state !== ENEMY_STATES.ATTACK) {
-      wrath._hitReportedThisAttack = false
+    if (wraith.state !== ENEMY_STATES.ATTACK) {
+      wraith._hitReportedThisAttack = false
     }
 
-    maxStuckTimerObserved = Math.max(maxStuckTimerObserved, wrath._stuckTimer)
+    maxStuckTimerObserved = Math.max(maxStuckTimerObserved, wraith._stuckTimer)
 
-    // Verify Wrath never drops into SEARCH while standing facing the player
+    // Verify Wraith never drops into SEARCH while standing facing the player
     assert.notEqual(
-      wrath.state,
+      wraith.state,
       ENEMY_STATES.SEARCH,
-      `Wrath should not falsely enter SEARCH while actively engaged in combat (frame ${frame})`
+      `Wraith should not falsely enter SEARCH while actively engaged in combat (frame ${frame})`
     )
 
-    previousState = wrath.state
+    previousState = wraith.state
   }
 
   assert.ok(
     attackCycles >= 3,
-    `Wrath should execute at least 3 consecutive attacks in 8 seconds (observed: ${attackCycles})`
+    `Wraith should execute at least 3 consecutive attacks in 8 seconds (observed: ${attackCycles})`
   )
   assert.ok(
     hitsDelivered >= 3,
-    `Wrath should land at least 3 hits in 8 seconds (observed: ${hitsDelivered})`
+    `Wraith should land at least 3 hits in 8 seconds (observed: ${hitsDelivered})`
   )
   assert.ok(
     maxStuckTimerObserved < 1.0,
@@ -309,9 +309,9 @@ function createShelfCorridorMaze() {
   engine.dispose()
 }
 
-// Test 2.2: Player steps backward during cooldown — Wrath closes gap and attacks again
+// Test 2.2: Player steps backward during cooldown — Wraith closes gap and attacks again
 {
-  console.log('\n[WRATH-02] Test 2.2: Player moves away during cooldown — Wrath closes distance and re-attacks...')
+  console.log('\n[WRAITH-02] Test 2.2: Player moves away during cooldown — Wraith closes distance and re-attacks...')
   const maze = createShelfCorridorMaze()
   const engine = new MazeSceneEngine(createMockHost(), {
     createRenderer: () => createMockRenderer(),
@@ -323,54 +323,54 @@ function createShelfCorridorMaze() {
   const cellCenter = gridToWorld(1, 3, maze)
   engine.setPlayerWorldPosition(cellCenter.x, 0, cellCenter.z, { immediate: true })
 
-  const wrath = engine.spawnEnemy({
+  const wraith = engine.spawnEnemy({
     type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 2 },
   })
-  wrath.worldPos.x = cellCenter.x - 1.2
-  wrath.worldPos.z = cellCenter.z
-  wrath.state = ENEMY_STATES.CHASE
-  wrath.awareness = 1.0
-  wrath.loseSightTimer = 2.0
+  wraith.worldPos.x = cellCenter.x - 1.2
+  wraith.worldPos.z = cellCenter.z
+  wraith.state = ENEMY_STATES.CHASE
+  wraith.awareness = 1.0
+  wraith.loseSightTimer = 2.0
 
-  // 1. Wrath attacks at close range
+  // 1. Wraith attacks at close range
   engine.stepFrame(0.05, { render: false })
-  assert.equal(wrath.state, ENEMY_STATES.ATTACK, 'Wrath initiates first attack')
+  assert.equal(wraith.state, ENEMY_STATES.ATTACK, 'Wraith initiates first attack')
 
   // Run through attack duration (0.75s = 15 frames)
   for (let f = 0; f < 16; f++) {
     engine.stepFrame(0.05, { render: false })
   }
-  assert.equal(wrath.state, ENEMY_STATES.CHASE, 'Wrath returns to CHASE on cooldown')
-  assert.ok(wrath.attackCooldownTimer > 0, 'Attack cooldown is active')
+  assert.equal(wraith.state, ENEMY_STATES.CHASE, 'Wraith returns to CHASE on cooldown')
+  assert.ok(wraith.attackCooldownTimer > 0, 'Attack cooldown is active')
 
   // 2. Player steps backward along corridor (+X direction) by 1.2m
   engine.setPlayerWorldPosition(cellCenter.x + 1.2, 0, cellCenter.z, { immediate: true })
   const newPlayerPos = engine.getPlayerWorldPosition()
 
-  // 3. Step forward until cooldown expires and Wrath reaches player
+  // 3. Step forward until cooldown expires and Wraith reaches player
   let secondAttackFired = false
   for (let f = 0; f < 60; f++) {
     engine.stepFrame(0.05, { render: false })
-    if (wrath.state === ENEMY_STATES.ATTACK) {
+    if (wraith.state === ENEMY_STATES.ATTACK) {
       secondAttackFired = true
-      const dist = Math.hypot(wrath.worldPos.x - newPlayerPos.x, wrath.worldPos.z - newPlayerPos.z)
+      const dist = Math.hypot(wraith.worldPos.x - newPlayerPos.x, wraith.worldPos.z - newPlayerPos.z)
       assert.ok(
-        dist <= wrath.config.attackRange * 1.35,
+        dist <= wraith.config.attackRange * 1.35,
         `Second attack fired within attack range after closing distance (dist: ${dist.toFixed(2)}m)`
       )
       break
     }
   }
 
-  assert.ok(secondAttackFired, 'Wrath closed distance and initiated second attack after player repositioned')
+  assert.ok(secondAttackFired, 'Wraith closed distance and initiated second attack after player repositioned')
   console.log('  ✓ Gap closure and re-attack after player movement verified.')
   engine.dispose()
 }
 
-// Test 2.3: Player circles behind Wrath — Wrath smoothly rotates to track and attack
+// Test 2.3: Player circles behind Wraith — Wraith smoothly rotates to track and attack
 {
-  console.log('\n[WRATH-02] Test 2.3: Player circles behind Wrath — Wrath turns to face and attacks...')
+  console.log('\n[WRAITH-02] Test 2.3: Player circles behind Wraith — Wraith turns to face and attacks...')
   const maze = createShelfCorridorMaze()
   const engine = new MazeSceneEngine(createMockHost(), {
     createRenderer: () => createMockRenderer(),
@@ -380,38 +380,38 @@ function createShelfCorridorMaze() {
   engine.cancelSpawnSequence?.({ syncYaw: false })
 
   const center = gridToWorld(1, 3, maze)
-  // Wrath at center facing East (-PI/2)
-  const wrath = engine.spawnEnemy({
+  // Wraith at center facing East (-PI/2)
+  const wraith = engine.spawnEnemy({
     type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 3 },
   })
-  wrath.worldPos.x = center.x
-  wrath.worldPos.z = center.z
-  wrath.yaw = -Math.PI * 0.5
-  wrath.state = ENEMY_STATES.CHASE
-  wrath.awareness = 1.0
-  wrath.loseSightTimer = 2.0
+  wraith.worldPos.x = center.x
+  wraith.worldPos.z = center.z
+  wraith.yaw = -Math.PI * 0.5
+  wraith.state = ENEMY_STATES.CHASE
+  wraith.awareness = 1.0
+  wraith.loseSightTimer = 2.0
 
-  // Player positions directly behind Wrath (-X direction) within attack range
+  // Player positions directly behind Wraith (-X direction) within attack range
   engine.setPlayerWorldPosition(center.x - 1.1, 0, center.z, { immediate: true })
 
   let turnedAndAttacked = false
   for (let f = 0; f < 30; f++) {
     engine.stepFrame(0.05, { render: false })
-    if (wrath.state === ENEMY_STATES.ATTACK) {
+    if (wraith.state === ENEMY_STATES.ATTACK) {
       turnedAndAttacked = true
       break
     }
   }
 
-  assert.ok(turnedAndAttacked, 'Wrath rotated to face the player behind him and attacked')
+  assert.ok(turnedAndAttacked, 'Wraith rotated to face the player behind him and attacked')
   console.log('  ✓ Rotational tracking and flank recovery verified.')
   engine.dispose()
 }
 
-// Test 2.4: Hunter and Brute scope safety — other enemy types remain fully operational
+// Test 2.4: Phantom and Revenant scope safety — other enemy types remain fully operational
 {
-  console.log('\n[SCOPE SAFETY] Test 2.4: Hunter and Brute AI states and transitions intact...')
+  console.log('\n[SCOPE SAFETY] Test 2.4: Phantom and Revenant AI states and transitions intact...')
   const maze = createShelfCorridorMaze()
   const engine = new MazeSceneEngine(createMockHost(), {
     createRenderer: () => createMockRenderer(),
@@ -420,29 +420,29 @@ function createShelfCorridorMaze() {
   engine.setMaze(maze)
   engine.cancelSpawnSequence?.({ syncYaw: false })
 
-  const hunter = engine.spawnEnemy({
+  const phantom = engine.spawnEnemy({
     type: ENEMY_TYPES.PHANTOM,
     spawnCell: { row: 1, col: 2 },
   })
-  const brute = engine.spawnEnemy({
+  const revenant = engine.spawnEnemy({
     type: ENEMY_TYPES.REVENANT,
     spawnCell: { row: 1, col: 5 },
   })
 
-  assert.equal(hunter.type, ENEMY_TYPES.PHANTOM)
-  assert.equal(brute.type, ENEMY_TYPES.REVENANT)
+  assert.equal(phantom.type, ENEMY_TYPES.PHANTOM)
+  assert.equal(revenant.type, ENEMY_TYPES.REVENANT)
 
   // Step engine frames
   for (let f = 0; f < 10; f++) {
     engine.stepFrame(0.05, { render: false })
   }
 
-  assert.ok(!hunter.isDisposed, 'Hunter operates normally')
-  assert.ok(!brute.isDisposed, 'Brute operates normally')
-  console.log('  ✓ Hunter and Brute scope isolation verified.')
+  assert.ok(!phantom.isDisposed, 'Phantom operates normally')
+  assert.ok(!revenant.isDisposed, 'Revenant operates normally')
+  console.log('  ✓ Phantom and Revenant scope isolation verified.')
   engine.dispose()
 }
 
 console.log('\n======================================================')
-console.log('ALL WRATH MANUAL DEFECT ACCEPTANCE TESTS PASSED (100%)')
+console.log('ALL WRAITH MANUAL DEFECT ACCEPTANCE TESTS PASSED (100%)')
 console.log('======================================================\n')

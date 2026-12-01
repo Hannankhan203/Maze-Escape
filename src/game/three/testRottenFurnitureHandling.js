@@ -619,7 +619,7 @@ function runSuite() {
 
   // Test damage interruption while handling furniture
   const poseBeforeDamage = hazard.getFurniturePose()
-  engine.applyDamage(15, { enemyId: 'test-stalker' })
+  engine.applyDamage(15, { enemyId: 'test-wraith' })
   assert(
     furnCtrl.getStateName() === FURNITURE_HANDLING_STATES.IDLE &&
       Math.abs(

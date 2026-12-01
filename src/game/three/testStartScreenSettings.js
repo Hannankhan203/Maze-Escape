@@ -1053,7 +1053,7 @@ try {
       'Sprinting & Stamina',
       'Shift',
       'Enemy Evasion',
-      'Stalker, Hunter, Brute',
+      'Wraith, Phantom, Revenant',
       'Environment & Hazards',
       'F',
       'Keycards & Soul Shards',

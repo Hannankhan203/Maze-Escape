@@ -460,7 +460,7 @@ const aiMaze = {
   exit: { row: 3, col: 7 },
 }
 
-const enemyAgent = new EnemyAgent('stalker-hiding-test', {
+const enemyAgent = new EnemyAgent('wraith-hiding-test', {
   type: ENEMY_TYPES.WRAITH,
   maze: aiMaze,
   spawnCell: { row: corridorRow, col: 2 },

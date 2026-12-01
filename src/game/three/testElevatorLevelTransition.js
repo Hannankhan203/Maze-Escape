@@ -1185,7 +1185,7 @@ try {
     )
     assert.equal(engine.isLevelTransitionActive(), true, 'Engine knows level transition is active')
     const hpDuringTransition = engine.health
-    assert.equal(engine.applyDamage(20, 'stalker'), false, 'Enemy damage blocked during transition')
+    assert.equal(engine.applyDamage(20, 'wraith'), false, 'Enemy damage blocked during transition')
     assert.equal(engine.health, hpDuringTransition)
 
     // Wait until doors enter traveling and commit Level 2
