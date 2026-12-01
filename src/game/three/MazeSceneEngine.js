@@ -14,7 +14,11 @@ import {
   resolveSafePushOut,
   sampleTraversableObstacleHeight,
 } from '../world/gridCollision.js'
-import { buildPropCollisionIndex, clearDynamicColliders } from '../world/propCollision.js'
+import {
+  buildPropCollisionIndex,
+  clearDynamicColliders,
+  hasUnobstructedPropVisionLineOfSight,
+} from '../world/propCollision.js'
 import { CELL_SIZE, PLAYER_RADIUS, gridToWorld, worldToGrid } from '../world/worldCoords.js'
 import { computeInterLevelArrivalCameraPose } from '../engine/levelArrivalSequence.js'
 import {
@@ -2803,6 +2807,9 @@ export class MazeSceneEngine {
     if (!this.enemyManager || !this._currentMaze || !this._playerWorldPos) {
       return null
     }
+    if ((this._activeEffects?.phantomVeilRemainingMs || 0) > 0) {
+      return null
+    }
     const isEnteringSpot = Boolean(
       midEntry ||
         this.metalCupboardController?.isEntering?.() ||
@@ -2875,6 +2882,9 @@ export class MazeSceneEngine {
         : dist
       const effectiveDist = isEnteringSpot ? Math.min(dist, distToEntryAnchor) : dist
 
+      const propVisionOpts = targetSpot?.id
+        ? { ignoreOwnerId: targetSpot.id, includeEnemyOnly: true }
+        : { includeEnemyOnly: true }
       const hasPlayerLOS =
         dist <= spotThreshold &&
         hasLineOfSightInMaze(
@@ -2883,7 +2893,17 @@ export class MazeSceneEngine {
           this._playerWorldPos.x,
           this._playerWorldPos.z,
           this._currentMaze
-        )
+        ) &&
+        (!isPhantom ||
+          !this._currentMaze?.propColliders ||
+          hasUnobstructedPropVisionLineOfSight(
+            enemy.worldPos.x,
+            enemy.worldPos.z,
+            this._playerWorldPos.x,
+            this._playerWorldPos.z,
+            this._currentMaze.propColliders,
+            propVisionOpts
+          ))
       const hasEntryAnchorLOS = Boolean(
         isEnteringSpot &&
           entryAnchor &&
@@ -2894,7 +2914,17 @@ export class MazeSceneEngine {
             entryAnchor.x,
             entryAnchor.z,
             this._currentMaze
-          )
+          ) &&
+          (!isPhantom ||
+            !this._currentMaze?.propColliders ||
+            hasUnobstructedPropVisionLineOfSight(
+              enemy.worldPos.x,
+              enemy.worldPos.z,
+              entryAnchor.x,
+              entryAnchor.z,
+              this._currentMaze.propColliders,
+              propVisionOpts
+            ))
       )
       const hasLOS = hasPlayerLOS || hasEntryAnchorLOS
 
@@ -2932,6 +2962,7 @@ export class MazeSceneEngine {
         (isRevenant || isPhantom) && hasLOS
           ? enemy._checkPerception?.({
               playerWorldPos: sightTargetPos,
+              activeEffects: this._activeEffects,
               maze: this._currentMaze,
             })
           : null
@@ -2997,6 +3028,7 @@ export class MazeSceneEngine {
           (hasLOS &&
             enemy._checkPerception?.({
               playerWorldPos: sightTargetPos,
+              activeEffects: this._activeEffects,
               maze: this._currentMaze,
             })?.canSee))
       ) {
@@ -3037,6 +3069,7 @@ export class MazeSceneEngine {
 
   _notifyEnemiesOnHidingExit(spot = null, { forced = false, exitWorldPos = null } = {}) {
     if (this.isDisposed || !this.enemyManager || !this._currentMaze) return
+    if ((this._activeEffects?.phantomVeilRemainingMs || 0) > 0) return
     const pos = exitWorldPos || this._playerWorldPos
     if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return
     const exitCell = worldToGrid(pos.x, pos.z, this._currentMaze)

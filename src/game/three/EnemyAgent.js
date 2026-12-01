@@ -695,7 +695,20 @@ export class EnemyAgent {
       return false
     }
 
-    const hasLOS = checkLineOfSight(this.worldPos, playerWorldPos, this.maze)
+    const hasLOS =
+      checkLineOfSight(this.worldPos, playerWorldPos, this.maze) &&
+      (this.type !== ENEMY_TYPES.PHANTOM ||
+        !this.maze?.propColliders ||
+        hasUnobstructedPropVisionLineOfSight(
+          this.worldPos.x,
+          this.worldPos.z,
+          playerWorldPos.x,
+          playerWorldPos.z,
+          this.maze.propColliders,
+          options?.spot?.id
+            ? { ignoreOwnerId: options.spot.id, includeEnemyOnly: true }
+            : { includeEnemyOnly: true }
+        ))
     const closeExitRange =
       this.type === ENEMY_TYPES.REVENANT
         ? Math.max(this.config.closeProximityRange || 2.0, (this.config.attackRange || 2.05) * 1.85)
@@ -706,8 +719,9 @@ export class EnemyAgent {
       if (dist <= closeExitRange) {
         isVisualSpot = true
       } else {
-        const forwardX = -Math.sin(this.yaw)
-        const forwardZ = -Math.cos(this.yaw)
+        const lookYaw = this._getPerceptionLookYaw()
+        const forwardX = -Math.sin(lookYaw)
+        const forwardZ = -Math.cos(lookYaw)
         const dot = (forwardX * dx + forwardZ * dz) / Math.max(1e-5, dist)
         isVisualSpot = dot >= Math.cos((this.config.visionFov || Math.PI * 0.65) / 2)
       }
@@ -1923,10 +1937,11 @@ export class EnemyAgent {
           hidingSpot.spottedEntering ||
           (hidingSpot.exposure ?? 0) >= 1.0
       )
+      const hidingSpotId = hidingSpot.spotId || null
       const flashlightDetected = Boolean(
         hidingSpot.flashlightExposed &&
           dist <= (hidingSpot.flashlightDetectRange ?? 8.0) &&
-          checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+          hasClearVisionLOS(hidingSpotId)
       )
       // Ground-level enemies standing below a high elevated platform (y = 1.88m) cannot
       // discover the crouched player through the solid steel deck via ground proximity alone.
@@ -1934,7 +1949,7 @@ export class EnemyAgent {
         !isElevatedAboveEnemy &&
           (hidingSpot.closeDiscoveryRadius || 0) > 0 &&
           dist <= hidingSpot.closeDiscoveryRadius &&
-          checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+          hasClearVisionLOS(hidingSpotId)
       )
       // If an enemy is elevated to where the open-top platform no longer provides vertical
       // separation (effectiveVerticalSeparation < 1.15m), a direct vision-cone sightline
@@ -3518,7 +3533,17 @@ export class EnemyAgent {
         distToPlayer <= this.config.attackRange &&
         this.attackCooldownTimer > 0 &&
         (!playerContext?.playerWorldPos ||
-          checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze))
+          (checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze) &&
+            ((this.type !== ENEMY_TYPES.PHANTOM && this.type !== ENEMY_TYPES.REVENANT) ||
+              !this.maze?.propColliders ||
+              hasUnobstructedPropLineOfSight(
+                this.worldPos.x,
+                this.worldPos.z,
+                playerContext.playerWorldPos.x,
+                playerContext.playerWorldPos.z,
+                this.maze.propColliders,
+                { includeEnemyOnly: true }
+              ))))
     )
 
     const hasDirectLOSPreCheck = Boolean(
