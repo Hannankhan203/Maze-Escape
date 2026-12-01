@@ -561,7 +561,8 @@ function runCollisionStep(
   blockingCells,
   propColliders = null,
   allowStepOver = false,
-  maxStepHeight = DEFAULT_MAX_STEP_HEIGHT
+  maxStepHeight = DEFAULT_MAX_STEP_HEIGHT,
+  includeEnemyOnly = false
 ) {
   let curX = clamp(x, bounds.minX, bounds.maxX)
   let curZ = clamp(z, bounds.minZ, bounds.maxZ)
@@ -652,6 +653,7 @@ function runCollisionStep(
               }
               const pCol = propColliders.colliders[propIndex]
               if (!pCol || pCol.enabled === false) continue
+              if (pCol.enemyOnly && !includeEnemyOnly) continue
               if (
                 pCol.maxX < curX - radius ||
                 pCol.minX > curX + radius ||
@@ -896,6 +898,7 @@ export function resolveGridCollision(x, z, maze, options = {}) {
   const maxStepHeight = Number.isFinite(options?.maxStepHeight)
     ? Math.max(0, options.maxStepHeight)
     : DEFAULT_MAX_STEP_HEIGHT
+  const includeEnemyOnly = options?.includeEnemyOnly === true || options?.actorType === 'enemy'
 
   const frame = acquireCollisionScratchFrame()
   try {
@@ -931,7 +934,8 @@ export function resolveGridCollision(x, z, maze, options = {}) {
       blockingCells,
       propColliders,
       allowStepOver,
-      maxStepHeight
+      maxStepHeight,
+      includeEnemyOnly
     )
 
     return {
@@ -998,6 +1002,7 @@ export function moveWithSubsteps(
   const maxStepHeight = Number.isFinite(options?.maxStepHeight)
     ? Math.max(0, options.maxStepHeight)
     : DEFAULT_MAX_STEP_HEIGHT
+  const includeEnemyOnly = options?.includeEnemyOnly === true || options?.actorType === 'enemy'
 
   const distance = Math.hypot(safeDeltaX, safeDeltaZ)
   const steps =
@@ -1047,7 +1052,8 @@ export function moveWithSubsteps(
         blockingCells,
         propColliders,
         allowStepOver,
-        maxStepHeight
+        maxStepHeight,
+        includeEnemyOnly
       )
       curX = stepState.x
       curZ = stepState.z
@@ -1198,12 +1204,13 @@ export function hasLineOfSightInMaze(x0, z0, x1, z1, maze) {
   return row === endRow && col === endCol
 }
 
-function overlapsAnyActivePropCollider(
+export function overlapsAnyActivePropCollider(
   x,
   z,
   radius,
   propColliders,
-  ignoreTraversable = false
+  ignoreTraversable = false,
+  includeEnemyOnly = false
 ) {
   if (
     !propColliders ||
@@ -1227,6 +1234,7 @@ function overlapsAnyActivePropCollider(
       for (let i = 0; i < bucket.length; i += 1) {
         const pCol = colliders[bucket[i]]
         if (!pCol || pCol.enabled === false) continue
+        if (pCol.enemyOnly && !includeEnemyOnly) continue
         if (ignoreTraversable && pCol.traversable === true) continue
         if (
           pCol.maxX < x - radius ||
@@ -1286,12 +1294,22 @@ export function resolveSafePushOut(x, z, maze, options = {}) {
     : PLAYER_RADIUS
   const propColliders = options?.propColliders || maze?.propColliders || null
   const ignoreTraversable = Boolean(options?.ignoreTraversable)
+  const includeEnemyOnly = options?.includeEnemyOnly === true || options?.actorType === 'enemy'
 
   if (!maze?.grid || !propColliders) {
     return { x: safeX, z: safeZ, pushed: false, safe: true, distanceMoved: 0 }
   }
 
-  if (!overlapsAnyActivePropCollider(safeX, safeZ, radius, propColliders, ignoreTraversable)) {
+  if (
+    !overlapsAnyActivePropCollider(
+      safeX,
+      safeZ,
+      radius,
+      propColliders,
+      ignoreTraversable,
+      includeEnemyOnly
+    )
+  ) {
     return { x: safeX, z: safeZ, pushed: false, safe: true, distanceMoved: 0 }
   }
 
@@ -1300,6 +1318,7 @@ export function resolveSafePushOut(x, z, maze, options = {}) {
     propColliders,
     passes: 4,
     allowStepOver: ignoreTraversable,
+    includeEnemyOnly,
   })
 
   const grid = maze.grid
@@ -1312,7 +1331,18 @@ export function resolveSafePushOut(x, z, maze, options = {}) {
     const col = Math.floor((px - originX) / CELL_SIZE)
     const row = Math.floor((pz - originZ) / CELL_SIZE)
     if (!isCellWalkable(row, col, maze)) return false
-    if (overlapsAnyActivePropCollider(px, pz, radius, propColliders, ignoreTraversable)) return false
+    if (
+      overlapsAnyActivePropCollider(
+        px,
+        pz,
+        radius,
+        propColliders,
+        ignoreTraversable,
+        includeEnemyOnly
+      )
+    ) {
+      return false
+    }
     // Ensure line of sight from original cell prevents teleporting across a solid wall
     const wallCheck = resolveGridCollision(px, pz, maze, {
       radius,
@@ -1352,6 +1382,7 @@ export function resolveSafePushOut(x, z, maze, options = {}) {
         propColliders,
         passes: 4,
         allowStepOver: ignoreTraversable,
+        includeEnemyOnly,
       })
       if (
         isPositionSafeAndClear(resolved.x, resolved.z) &&
@@ -1389,4 +1420,192 @@ export function resolveSafePushOut(x, z, maze, options = {}) {
     distanceMoved,
   }
 }
+
+/**
+ * Authoritative safety margin added to an agent's physical collision radius
+ * for navigation planning. Accounts for segment-sampling chord sagitta
+ * (<= 0.005m at 0.16m sampling step), OBB corner tolerances, and continuous
+ * movement integration so the planner never approves a passage narrower than
+ * physical collision can traverse.
+ */
+export const NAV_CLEARANCE_MARGIN = 0.02;
+
+/**
+ * Segment sampling interval (meters) for swept-circle corridor clearance checks.
+ * At 0.16m step with a 0.66m clearance circle, maximum chord sagitta between
+ * consecutive samples is < 0.005m, strictly below NAV_CLEARANCE_MARGIN.
+ */
+export const NAV_SEGMENT_SAMPLE_STEP = 0.16
+
+/**
+ * Computes the single authoritative navigation clearance radius for an agent
+ * given its physical collision radius. Never applies secondary shrink factors.
+ */
+export function getNavigationClearanceRadius(
+  physicalRadius = PLAYER_RADIUS,
+  margin = NAV_CLEARANCE_MARGIN
+) {
+  const safeRadius = Number.isFinite(physicalRadius)
+    ? Math.max(0.05, physicalRadius)
+    : PLAYER_RADIUS
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, margin) : NAV_CLEARANCE_MARGIN
+  return safeRadius + safeMargin
+}
+
+/**
+ * Authoritative O(1) point clearance test matching resolveGridCollision's
+ * wall AABB and active prop OBB/circle collision geometry.
+ */
+export function isPointClearInMaze(x, z, maze, clearanceRadius, options = null) {
+  if (!maze?.grid || !Number.isFinite(x) || !Number.isFinite(z)) {
+    return false
+  }
+  const grid = maze.grid
+  const rows = grid.length
+  const cols = Array.isArray(grid[0]) ? grid[0].length : 0
+  if (rows === 0 || cols === 0) {
+    return false
+  }
+
+  const r = Number.isFinite(clearanceRadius)
+    ? Math.max(0, clearanceRadius)
+    : PLAYER_RADIUS
+  const totalWidth = cols * CELL_SIZE
+  const totalDepth = rows * CELL_SIZE
+  const originX = -totalWidth / 2
+  const originZ = -totalDepth / 2
+
+  if (
+    x < originX + r - 1e-4 ||
+    x > originX + totalWidth - r + 1e-4 ||
+    z < originZ + r - 1e-4 ||
+    z > originZ + totalDepth - r + 1e-4
+  ) {
+    return false
+  }
+
+  const col = Math.floor((x - originX) / CELL_SIZE)
+  const row = Math.floor((z - originZ) / CELL_SIZE)
+  if (!isCellWalkable(row, col, maze)) {
+    return false
+  }
+
+  if (r > 1e-4) {
+    const rWall = Math.max(0, r - 1e-4)
+    const rWallSq = rWall * rWall
+    const minRow = Math.max(0, row - 1)
+    const maxRow = Math.min(rows - 1, row + 1)
+    const minCol = Math.max(0, col - 1)
+    const maxCol = Math.min(cols - 1, col + 1)
+
+    for (let rr = minRow; rr <= maxRow; rr += 1) {
+      const boxMinZ = originZ + rr * CELL_SIZE
+      const boxMaxZ = boxMinZ + CELL_SIZE
+      const rowArr = grid[rr]
+      for (let cc = minCol; cc <= maxCol; cc += 1) {
+        if (rowArr[cc] === CELL_TYPES.PATH) continue
+        const boxMinX = originX + cc * CELL_SIZE
+        const boxMaxX = boxMinX + CELL_SIZE
+        if (distanceSqToBoxBounds(x, z, boxMinX, boxMaxX, boxMinZ, boxMaxZ) < rWallSq) {
+          return false
+        }
+      }
+    }
+  }
+
+  if (options?.ignoreProps !== true) {
+    const propColliders =
+      options && options.propColliders !== undefined
+        ? options.propColliders
+        : maze.propColliders || null
+    if (
+      propColliders &&
+      overlapsAnyActivePropCollider(
+        x,
+        z,
+        r,
+        propColliders,
+        Boolean(options?.ignoreTraversable),
+        options?.includeEnemyOnly === true || options?.actorType === 'enemy'
+      )
+    ) {
+      return false
+    }
+  }
+
+  return true
+}
+
+/**
+ * Authoritative swept-circle segment clearance test against maze walls and
+ * active prop colliders. Enforces the exact supplied clearanceRadius with zero
+ * secondary shrink factors.
+ */
+export function isSegmentClearInMaze(fromPos, toPos, maze, clearanceRadius, options = null) {
+  if (
+    !maze?.grid ||
+    !fromPos ||
+    !toPos ||
+    !Number.isFinite(fromPos.x) ||
+    !Number.isFinite(fromPos.z) ||
+    !Number.isFinite(toPos.x) ||
+    !Number.isFinite(toPos.z)
+  ) {
+    return false
+  }
+
+  if (!hasLineOfSightInMaze(fromPos.x, fromPos.z, toPos.x, toPos.z, maze)) {
+    return false
+  }
+
+  const r = Number.isFinite(clearanceRadius)
+    ? Math.max(0, clearanceRadius)
+    : PLAYER_RADIUS
+  if (r <= 1e-4) {
+    return true
+  }
+
+  const dx = toPos.x - fromPos.x
+  const dz = toPos.z - fromPos.z
+  const dist = Math.hypot(dx, dz)
+  if (dist < 1e-4) {
+    return isPointClearInMaze(toPos.x, toPos.z, maze, r, options)
+  }
+
+  const step =
+    options && Number.isFinite(options.step) && options.step > 0
+      ? options.step
+      : NAV_SEGMENT_SAMPLE_STEP
+  const steps = Math.max(1, Math.ceil(dist / step))
+  const ux = dx / dist
+  const uz = dz / dist
+
+  const startGraceRadius =
+    options &&
+    Number.isFinite(options.startGraceRadius) &&
+    options.startGraceRadius > 0 &&
+    options.startGraceRadius < r
+      ? options.startGraceRadius
+      : null
+  const startGraceDist =
+    options && Number.isFinite(options.startGraceDist) && options.startGraceDist > 0
+      ? options.startGraceDist
+      : 0.18
+
+  for (let i = 0; i <= steps; i += 1) {
+    const d = i === steps ? dist : Math.min(dist, i * step)
+    const cx = fromPos.x + ux * d
+    const cz = fromPos.z + uz * d
+    const sampleRadius =
+      startGraceRadius !== null && i < steps && d <= startGraceDist
+        ? startGraceRadius
+        : r
+    if (!isPointClearInMaze(cx, cz, maze, sampleRadius, options)) {
+      return false
+    }
+  }
+
+  return true
+}
+
 

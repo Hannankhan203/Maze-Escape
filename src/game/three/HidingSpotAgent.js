@@ -87,6 +87,7 @@ export class HidingSpotAgent {
     this.flashlightLeak = false
     this.warning = false
     this.reenterCooldownSec = 0
+    this.compromisedCooldownSec = 0
     this._openProgress = 0
     this._latchProgress = 0
     this._doorPulseTimer = 0
@@ -131,10 +132,15 @@ export class HidingSpotAgent {
       colSpec.localX || 0,
       colSpec.localZ || 0
     )
-    const enabled =
-      this.type === HIDING_SPOT_TYPES.ELEVATED_PLATFORM
-        ? !this._colliderSuppressed
-        : !this.isOccupied && !this._colliderSuppressed
+    const isSolidGroundSpot =
+      this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
+      this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+      this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
+      this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
+    const enabled = isSolidGroundSpot ? true : !this._colliderSuppressed
+    const enemyOnly = isSolidGroundSpot
+      ? Boolean(this.isOccupied || this._colliderSuppressed)
+      : false
     return [
       {
         id: `${this.id}:collider`,
@@ -146,8 +152,10 @@ export class HidingSpotAgent {
         halfW: colSpec.halfW,
         halfD: colSpec.halfD,
         yaw: this.wallYaw,
-        // Disable solid collider while player is animating climb/descent or occupying a ground-level spot
+        // Solid ground hiding spots stay enabled as enemyOnly while occupied/transitioning
+        // so enemies remain physically blocked while the occupying player is never trapped.
         enabled,
+        enemyOnly,
         allowCorridorBlock: false,
       },
     ]
@@ -523,6 +531,7 @@ export class HidingSpotAgent {
     if (!this.isOccupied) {
       return { exited: false }
     }
+    const wasCompromised = Boolean(this.compromised || this.spottedEntering || forced)
     this.isOccupied = false
     this.timeHiddenSec = 0
     this.exposure = 0
@@ -531,6 +540,9 @@ export class HidingSpotAgent {
     this.flashlightLeak = false
     this.warning = false
     this.reenterCooldownSec = Math.max(0, cooldownSec)
+    if (wasCompromised) {
+      this.compromisedCooldownSec = Math.max(this.compromisedCooldownSec || 0, forced ? 3.5 : 2.5)
+    }
     this._doorPulseTimer = 0.7
     this._swayAmp = 1.15
     this._colliderVersion += 1
@@ -538,6 +550,7 @@ export class HidingSpotAgent {
     return {
       exited: true,
       forced: Boolean(forced),
+      wasCompromised,
       spotId: this.id,
       spotType: this.type,
       exitAnchor: { ...this.entryAnchor },
@@ -560,6 +573,7 @@ export class HidingSpotAgent {
     this.flashlightLeak = false
     this.warning = false
     this.reenterCooldownSec = 0
+    this.compromisedCooldownSec = 0
     this._openProgress = 0
     this._latchProgress = 0
     this._doorPulseTimer = 0
@@ -597,6 +611,9 @@ export class HidingSpotAgent {
 
     if (this.reenterCooldownSec > 0) {
       this.reenterCooldownSec = Math.max(0, this.reenterCooldownSec - delta)
+    }
+    if (this.compromisedCooldownSec > 0) {
+      this.compromisedCooldownSec = Math.max(0, this.compromisedCooldownSec - delta)
     }
 
     const playerPos = context?.playerWorldPos

@@ -360,7 +360,7 @@ export class MachineryHidingController {
     if (!playerPos) {
       return { handled: false, action: null, reason: 'no_player' }
     }
-    const denial = this.engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    const denial = this.engine._tryHandleHidingDenial?.(spot, { midEntry: true })
     if (denial) {
       return denial
     }
@@ -845,7 +845,7 @@ export class MachineryHidingController {
       return
     }
 
-    const revenantDenial = engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    const revenantDenial = engine._tryHandleHidingDenial?.(spot, { midEntry: true })
     if (revenantDenial) {
       this.cancel({
         immediate: true,

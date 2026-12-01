@@ -1,6 +1,25 @@
 import { CELL_TYPES } from './mazeConfig.js'
+import { CELL_SIZE } from '../world/worldCoords.js'
+import {
+  NAV_CLEARANCE_MARGIN,
+  getNavigationClearanceRadius,
+  isPointClearInMaze,
+  isSegmentClearInMaze,
+} from '../world/gridCollision.js'
 
 const MAX_BFS_GENERATION = 0xfffffff0
+const SUBCELL_DIVISIONS = 9
+const SUBCELL_SQRT2 = Math.SQRT2
+const SUBCELL_DIRS = [
+  [-1, 0, 1],
+  [1, 0, 1],
+  [0, -1, 1],
+  [0, 1, 1],
+  [-1, -1, SUBCELL_SQRT2],
+  [-1, 1, SUBCELL_SQRT2],
+  [1, -1, SUBCELL_SQRT2],
+  [1, 1, SUBCELL_SQRT2],
+]
 
 let bfsCapacity = 0
 let bfsVisitedStamp = new Uint32Array(0)
@@ -8,6 +27,22 @@ let bfsParentIdx = new Int32Array(0)
 let bfsQueueIdx = new Int32Array(0)
 let bfsDistanceIdx = new Int32Array(0)
 let bfsGeneration = 0
+
+let subCapacity = 0
+let subOpenStamp = new Uint32Array(0)
+let subClosedStamp = new Uint32Array(0)
+let subClearStamp = new Uint32Array(0)
+let subClearState = new Uint8Array(0)
+let subGScore = new Float32Array(0)
+let subParentIdx = new Int32Array(0)
+let subHeapNodes = new Int32Array(0)
+let subHeapF = new Float32Array(0)
+let subHeapH = new Float32Array(0)
+let subGeneration = 0
+
+let corridorCellCapacity = 0
+let corridorCellStamp = new Uint32Array(0)
+let corridorCellGen = 0
 
 let validatedGridCache = new WeakMap()
 
@@ -21,6 +56,23 @@ export function resetPathfinderState() {
   bfsQueueIdx = new Int32Array(0)
   bfsDistanceIdx = new Int32Array(0)
   bfsGeneration = 0
+
+  subCapacity = 0
+  subOpenStamp = new Uint32Array(0)
+  subClosedStamp = new Uint32Array(0)
+  subClearStamp = new Uint32Array(0)
+  subClearState = new Uint8Array(0)
+  subGScore = new Float32Array(0)
+  subParentIdx = new Int32Array(0)
+  subHeapNodes = new Int32Array(0)
+  subHeapF = new Float32Array(0)
+  subHeapH = new Float32Array(0)
+  subGeneration = 0
+
+  corridorCellCapacity = 0
+  corridorCellStamp = new Uint32Array(0)
+  corridorCellGen = 0
+
   validatedGridCache = new WeakMap()
 }
 
@@ -457,4 +509,576 @@ export function validateMaze(maze) {
     reachableCount: reachResult.reachableCount,
     totalPathCells: reachResult.totalPathCells,
   }
+}
+
+function nextSubStamp(requiredNodes) {
+  if (requiredNodes > subCapacity) {
+    subCapacity = requiredNodes
+    subOpenStamp = new Uint32Array(subCapacity)
+    subClosedStamp = new Uint32Array(subCapacity)
+    subClearStamp = new Uint32Array(subCapacity)
+    subClearState = new Uint8Array(subCapacity)
+    subGScore = new Float32Array(subCapacity)
+    subParentIdx = new Int32Array(subCapacity)
+    subHeapNodes = new Int32Array(subCapacity)
+    subHeapF = new Float32Array(subCapacity)
+    subHeapH = new Float32Array(subCapacity)
+    subGeneration = 1
+    return subGeneration
+  }
+
+  if (subGeneration >= MAX_BFS_GENERATION) {
+    subOpenStamp.fill(0)
+    subClosedStamp.fill(0)
+    subClearStamp.fill(0)
+    subGeneration = 1
+    return subGeneration
+  }
+
+  subGeneration += 1
+  return subGeneration
+}
+
+function nextCorridorStamp(requiredCells) {
+  if (requiredCells > corridorCellCapacity) {
+    corridorCellCapacity = requiredCells
+    corridorCellStamp = new Uint32Array(corridorCellCapacity)
+    corridorCellGen = 1
+    return corridorCellGen
+  }
+  if (corridorCellGen >= MAX_BFS_GENERATION) {
+    corridorCellStamp.fill(0)
+    corridorCellGen = 1
+    return corridorCellGen
+  }
+  corridorCellGen += 1
+  return corridorCellGen
+}
+
+function subHeapLess(aIdx, bIdx) {
+  const fA = subHeapF[aIdx]
+  const fB = subHeapF[bIdx]
+  if (fA !== fB) return fA < fB
+  const hA = subHeapH[aIdx]
+  const hB = subHeapH[bIdx]
+  if (hA !== hB) return hA < hB
+  return subHeapNodes[aIdx] < subHeapNodes[bIdx]
+}
+
+function subHeapPush(size, nodeIdx, f, h) {
+  let i = size
+  subHeapNodes[i] = nodeIdx
+  subHeapF[i] = f
+  subHeapH[i] = h
+  while (i > 0) {
+    const parent = (i - 1) >> 1
+    if (!subHeapLess(i, parent)) break
+    const tmpN = subHeapNodes[parent]
+    const tmpF = subHeapF[parent]
+    const tmpH = subHeapH[parent]
+    subHeapNodes[parent] = subHeapNodes[i]
+    subHeapF[parent] = subHeapF[i]
+    subHeapH[parent] = subHeapH[i]
+    subHeapNodes[i] = tmpN
+    subHeapF[i] = tmpF
+    subHeapH[i] = tmpH
+    i = parent
+  }
+  return size + 1
+}
+
+function subHeapPop(size) {
+  const last = size - 1
+  if (last <= 0) return 0
+  subHeapNodes[0] = subHeapNodes[last]
+  subHeapF[0] = subHeapF[last]
+  subHeapH[0] = subHeapH[last]
+  let i = 0
+  while (true) {
+    const left = (i << 1) + 1
+    const right = left + 1
+    let smallest = i
+    if (left < last && subHeapLess(left, smallest)) {
+      smallest = left
+    }
+    if (right < last && subHeapLess(right, smallest)) {
+      smallest = right
+    }
+    if (smallest === i) break
+    const tmpN = subHeapNodes[i]
+    const tmpF = subHeapF[i]
+    const tmpH = subHeapH[i]
+    subHeapNodes[i] = subHeapNodes[smallest]
+    subHeapF[i] = subHeapF[smallest]
+    subHeapH[i] = subHeapH[smallest]
+    subHeapNodes[smallest] = tmpN
+    subHeapF[smallest] = tmpF
+    subHeapH[smallest] = tmpH
+    i = smallest
+  }
+  return last
+}
+
+function computeStraightCorridorLateral(x, z, grid, rows, cols, originX, originZ) {
+  const col = Math.floor((x - originX) / CELL_SIZE)
+  const row = Math.floor((z - originZ) / CELL_SIZE)
+  if (row <= 0 || row >= rows - 1 || col <= 0 || col >= cols - 1) {
+    return null
+  }
+  if (grid[row][col] !== CELL_TYPES.PATH) return null
+  const nOpen = grid[row - 1][col] === CELL_TYPES.PATH
+  const sOpen = grid[row + 1][col] === CELL_TYPES.PATH
+  const wOpen = grid[row][col - 1] === CELL_TYPES.PATH
+  const eOpen = grid[row][col + 1] === CELL_TYPES.PATH
+  if (wOpen && eOpen && !nOpen && !sOpen) {
+    const centerZ = originZ + (row + 0.5) * CELL_SIZE
+    return z - centerZ
+  }
+  if (nOpen && sOpen && !wOpen && !eOpen) {
+    const centerX = originX + (col + 0.5) * CELL_SIZE
+    return x - centerX
+  }
+  return null
+}
+
+/**
+ * Deterministic, collision- and prop-aware sub-cell A* route planner.
+ *
+ * Uses a 9x9 sub-cell navigation grid per 4m maze tile (sub-step = 4/9 ~= 0.4444m),
+ * placing outer sub-nodes at +/-1.333m from tile center (0.667m wall clearance),
+ * intermediate lanes at +/-0.889m and +/-0.444m, and exact center at 0.0m.
+ * Every visited node, diagonal transition, and smoothed segment is validated
+ * against the exact authoritative clearanceRadius used by physical movement.
+ */
+export function findCollisionAwarePath(maze, startWorldPos, targetWorldPos, options = {}) {
+  const grid = maze?.grid
+  const gridCheck = isValidGrid(grid)
+  if (
+    !gridCheck.valid ||
+    !startWorldPos ||
+    !targetWorldPos ||
+    !Number.isFinite(startWorldPos.x) ||
+    !Number.isFinite(startWorldPos.z) ||
+    !Number.isFinite(targetWorldPos.x) ||
+    !Number.isFinite(targetWorldPos.z)
+  ) {
+    return {
+      found: false,
+      waypoints: [],
+      expandedCount: 0,
+      usedFullSearch: false,
+    }
+  }
+
+  const { rows, cols } = gridCheck
+  const clearanceRadius = Number.isFinite(options?.clearanceRadius)
+    ? Math.max(0.05, options.clearanceRadius)
+    : getNavigationClearanceRadius(0.64)
+  const physicalRadius = Number.isFinite(options?.physicalRadius)
+    ? Math.max(0.05, Math.min(clearanceRadius, options.physicalRadius))
+    : Math.max(0.05, clearanceRadius - NAV_CLEARANCE_MARGIN)
+  const comfortRadius = clearanceRadius + 0.14
+  const preferredLaneBias = Number.isFinite(options?.preferredLaneBias)
+    ? options.preferredLaneBias
+    : 0
+  const hasLanePreference = Math.abs(preferredLaneBias) > 0.12
+  const preserveOffCenterLane = Boolean(options?.preserveOffCenterLane)
+  const maxExpansionsScoped = Number.isInteger(options?.maxExpansionsScoped)
+    ? Math.max(500, options.maxExpansionsScoped)
+    : 7500
+  const maxExpansionsFull = Number.isInteger(options?.maxExpansionsFull)
+    ? Math.max(1000, options.maxExpansionsFull)
+    : 18000
+  const includeEnemyOnly = options?.includeEnemyOnly !== false
+  const clearanceOpts = { includeEnemyOnly }
+
+  const totalWidth = cols * CELL_SIZE
+  const totalDepth = rows * CELL_SIZE
+  const originX = -totalWidth / 2
+  const originZ = -totalDepth / 2
+  const subStep = CELL_SIZE / SUBCELL_DIVISIONS
+  const subRows = rows * SUBCELL_DIVISIONS
+  const subCols = cols * SUBCELL_DIVISIONS
+  const totalSubNodes = subRows * subCols
+
+  const nodeWorldX = (sc) => originX + (sc + 0.5) * subStep
+  const nodeWorldZ = (sr) => originZ + (sr + 0.5) * subStep
+  const clampSr = (sr) => Math.max(0, Math.min(subRows - 1, sr))
+  const clampSc = (sc) => Math.max(0, Math.min(subCols - 1, sc))
+
+  const startSrRaw = clampSr(Math.floor((startWorldPos.z - originZ) / subStep))
+  const startScRaw = clampSc(Math.floor((startWorldPos.x - originX) / subStep))
+  const goalSrRaw = clampSr(Math.floor((targetWorldPos.z - originZ) / subStep))
+  const goalScRaw = clampSc(Math.floor((targetWorldPos.x - originX) / subStep))
+
+  const runSubAStar = (corridorCells, maxExpansions) => {
+    const stamp = nextSubStamp(totalSubNodes)
+    let useCorridorMask = false
+    let maskStamp = 0
+
+    if (Array.isArray(corridorCells) && corridorCells.length > 0) {
+      useCorridorMask = true
+      maskStamp = nextCorridorStamp(rows * cols)
+      for (let i = 0; i < corridorCells.length; i += 1) {
+        const cell = corridorCells[i]
+        if (!cell) continue
+        const rMin = Math.max(0, cell.row - 1)
+        const rMax = Math.min(rows - 1, cell.row + 1)
+        const cMin = Math.max(0, cell.col - 1)
+        const cMax = Math.min(cols - 1, cell.col + 1)
+        for (let r = rMin; r <= rMax; r += 1) {
+          const base = r * cols
+          for (let c = cMin; c <= cMax; c += 1) {
+            if (grid[r][c] === CELL_TYPES.PATH) {
+              corridorCellStamp[base + c] = maskStamp
+            }
+          }
+        }
+      }
+      // Always include start and goal cells in the mask
+      const sCellR = Math.floor(startSrRaw / SUBCELL_DIVISIONS)
+      const sCellC = Math.floor(startScRaw / SUBCELL_DIVISIONS)
+      const gCellR = Math.floor(goalSrRaw / SUBCELL_DIVISIONS)
+      const gCellC = Math.floor(goalScRaw / SUBCELL_DIVISIONS)
+      if (sCellR >= 0 && sCellR < rows && sCellC >= 0 && sCellC < cols) {
+        corridorCellStamp[sCellR * cols + sCellC] = maskStamp
+      }
+      if (gCellR >= 0 && gCellR < rows && gCellC >= 0 && gCellC < cols) {
+        corridorCellStamp[gCellR * cols + gCellC] = maskStamp
+      }
+    }
+
+    const evaluateSubNode = (sr, sc, idx) => {
+      if (subClearStamp[idx] === stamp) {
+        return subClearState[idx]
+      }
+      subClearStamp[idx] = stamp
+
+      const cellR = (sr / SUBCELL_DIVISIONS) | 0
+      const cellC = (sc / SUBCELL_DIVISIONS) | 0
+      if (grid[cellR][cellC] !== CELL_TYPES.PATH) {
+        subClearState[idx] = 2
+        return 2
+      }
+      if (useCorridorMask && corridorCellStamp[cellR * cols + cellC] !== maskStamp) {
+        subClearState[idx] = 2
+        return 2
+      }
+
+      const wx = nodeWorldX(sc)
+      const wz = nodeWorldZ(sr)
+      if (!isPointClearInMaze(wx, wz, maze, clearanceRadius, clearanceOpts)) {
+        subClearState[idx] = 2
+        return 2
+      }
+      const comfortable = isPointClearInMaze(wx, wz, maze, comfortRadius, clearanceOpts)
+      const state = comfortable ? 3 : 1
+      subClearState[idx] = state
+      return state
+    }
+
+    const snapAnchorNode = (rawSr, rawSc, worldPt, isStart) => {
+      let bestIdx = -1
+      let bestScore = Infinity
+      const maxRing = 6
+      const graceOpts = isStart
+        ? { startGraceRadius: physicalRadius, startGraceDist: 0.22, includeEnemyOnly }
+        : clearanceOpts
+
+      for (let ring = 0; ring <= maxRing; ring += 1) {
+        const rMin = Math.max(0, rawSr - ring)
+        const rMax = Math.min(subRows - 1, rawSr + ring)
+        const cMin = Math.max(0, rawSc - ring)
+        const cMax = Math.min(subCols - 1, rawSc + ring)
+        for (let sr = rMin; sr <= rMax; sr += 1) {
+          for (let sc = cMin; sc <= cMax; sc += 1) {
+            if (ring > 0 && sr !== rMin && sr !== rMax && sc !== cMin && sc !== cMax) {
+              continue
+            }
+            const idx = sr * subCols + sc
+            const st = evaluateSubNode(sr, sc, idx)
+            if (st === 2) continue
+            const wx = nodeWorldX(sc)
+            const wz = nodeWorldZ(sr)
+            const dist = Math.hypot(wx - worldPt.x, wz - worldPt.z)
+            const directClear = isStart
+              ? isSegmentClearInMaze(worldPt, { x: wx, z: wz }, maze, clearanceRadius, graceOpts)
+              : isSegmentClearInMaze({ x: wx, z: wz }, worldPt, maze, clearanceRadius, clearanceOpts)
+            const score = dist + (directClear ? 0 : 1.5)
+            if (score < bestScore) {
+              bestScore = score
+              bestIdx = idx
+            }
+          }
+        }
+        if (bestIdx !== -1 && bestScore < 1.2) {
+          break
+        }
+      }
+      return bestIdx
+    }
+
+    const startIdx = snapAnchorNode(startSrRaw, startScRaw, startWorldPos, true)
+    const goalIdx = snapAnchorNode(goalSrRaw, goalScRaw, targetWorldPos, false)
+    if (startIdx === -1 || goalIdx === -1) {
+      return { found: false, nodes: [], expandedCount: 0 }
+    }
+
+    if (startIdx === goalIdx) {
+      const sr = (goalIdx / subCols) | 0
+      const sc = goalIdx - sr * subCols
+      return {
+        found: true,
+        nodes: [{ x: nodeWorldX(sc), z: nodeWorldZ(sr) }],
+        expandedCount: 1,
+      }
+    }
+
+    const goalSr = (goalIdx / subCols) | 0
+    const goalSc = goalIdx - goalSr * subCols
+
+    const octileHeuristic = (sr, sc) => {
+      const dr = Math.abs(sr - goalSr)
+      const dc = Math.abs(sc - goalSc)
+      const minD = dr < dc ? dr : dc
+      const maxD = dr > dc ? dr : dc
+      return (maxD - minD + minD * SUBCELL_SQRT2) * subStep
+    }
+
+    subOpenStamp[startIdx] = stamp
+    subGScore[startIdx] = 0
+    subParentIdx[startIdx] = -1
+    const startH = octileHeuristic((startIdx / subCols) | 0, startIdx % subCols)
+    let heapSize = subHeapPush(0, startIdx, startH, startH)
+    let expandedCount = 0
+
+    while (heapSize > 0 && expandedCount < maxExpansions) {
+      const curIdx = subHeapNodes[0]
+      heapSize = subHeapPop(heapSize)
+
+      if (subClosedStamp[curIdx] === stamp) continue
+      subClosedStamp[curIdx] = stamp
+      expandedCount += 1
+
+      if (curIdx === goalIdx) {
+        let len = 0
+        let trace = goalIdx
+        while (trace !== -1) {
+          len += 1
+          trace = subParentIdx[trace]
+        }
+        const nodes = new Array(len)
+        trace = goalIdx
+        for (let p = len - 1; p >= 0; p -= 1) {
+          const r = (trace / subCols) | 0
+          const c = trace - r * subCols
+          nodes[p] = { x: nodeWorldX(c), z: nodeWorldZ(r) }
+          trace = subParentIdx[trace]
+        }
+        return { found: true, nodes, expandedCount }
+      }
+
+      const curSr = (curIdx / subCols) | 0
+      const curSc = curIdx - curSr * subCols
+      const curWx = nodeWorldX(curSc)
+      const curWz = nodeWorldZ(curSr)
+      const curG = subGScore[curIdx]
+
+      for (let d = 0; d < SUBCELL_DIRS.length; d += 1) {
+        const dir = SUBCELL_DIRS[d]
+        const nSr = curSr + dir[0]
+        const nSc = curSc + dir[1]
+        if (nSr < 0 || nSr >= subRows || nSc < 0 || nSc >= subCols) continue
+
+        const nIdx = nSr * subCols + nSc
+        if (subClosedStamp[nIdx] === stamp) continue
+
+        const nState = evaluateSubNode(nSr, nSc, nIdx)
+        if (nState === 2) continue
+
+        const nWx = nodeWorldX(nSc)
+        const nWz = nodeWorldZ(nSr)
+
+        // Prevent corner clipping on diagonal transitions by verifying swept clearance
+        if (dir[0] !== 0 && dir[1] !== 0) {
+          const adj1Idx = curSr * subCols + nSc
+          const adj2Idx = nSr * subCols + curSc
+          const adj1Clear = evaluateSubNode(curSr, nSc, adj1Idx) !== 2
+          const adj2Clear = evaluateSubNode(nSr, curSc, adj2Idx) !== 2
+          if (!adj1Clear || !adj2Clear) {
+            if (
+              !isSegmentClearInMaze(
+                { x: curWx, z: curWz },
+                { x: nWx, z: nWz },
+                maze,
+                clearanceRadius,
+                clearanceOpts
+              )
+            ) {
+              continue
+            }
+          }
+        } else {
+          // Verify orthogonal midpoint to guarantee no thin OBB knife-edge protrusion
+          const midX = (curWx + nWx) * 0.5
+          const midZ = (curWz + nWz) * 0.5
+          if (!isPointClearInMaze(midX, midZ, maze, clearanceRadius, clearanceOpts)) {
+            continue
+          }
+        }
+
+        const stepLen = dir[2] * subStep
+        let edgeCost = stepLen
+
+        // Soft clearance breathing-room preference (still threads narrow passages >= clearanceRadius)
+        if (nState === 1) {
+          edgeCost += stepLen * 0.1
+        }
+
+        // Soft lateral lane preference along straight 2-wall corridors
+        if (hasLanePreference) {
+          const lat = computeStraightCorridorLateral(
+            nWx,
+            nWz,
+            grid,
+            rows,
+            cols,
+            originX,
+            originZ
+          )
+          if (lat !== null) {
+            const laneDiff = Math.abs(lat - preferredLaneBias)
+            edgeCost += stepLen * 0.12 * Math.min(1.5, laneDiff)
+            if (Math.abs(lat) < 0.22) {
+              edgeCost += stepLen * 0.04
+            }
+          }
+        }
+
+        const tentativeG = curG + edgeCost
+        if (subOpenStamp[nIdx] !== stamp || tentativeG < subGScore[nIdx]) {
+          subOpenStamp[nIdx] = stamp
+          subGScore[nIdx] = tentativeG
+          subParentIdx[nIdx] = curIdx
+          const h = octileHeuristic(nSr, nSc)
+          heapSize = subHeapPush(heapSize, nIdx, tentativeG + h, h)
+        }
+      }
+    }
+
+    return { found: false, nodes: [], expandedCount }
+  }
+
+  let usedFullSearch = false
+  let searchResult = null
+  if (Array.isArray(options?.corridorCells) && options.corridorCells.length > 0) {
+    searchResult = runSubAStar(options.corridorCells, maxExpansionsScoped)
+  }
+  if (!searchResult || !searchResult.found) {
+    usedFullSearch = true
+    searchResult = runSubAStar(null, maxExpansionsFull)
+  }
+
+  if (!searchResult.found || searchResult.nodes.length === 0) {
+    return {
+      found: false,
+      waypoints: [],
+      expandedCount: searchResult.expandedCount,
+      usedFullSearch,
+    }
+  }
+
+  // Append exact targetWorldPos if it is itself clearance-safe and reachable from goal node
+  const rawNodes = searchResult.nodes.slice()
+  const lastNode = rawNodes[rawNodes.length - 1]
+  if (
+    Math.hypot(lastNode.x - targetWorldPos.x, lastNode.z - targetWorldPos.z) > 0.08 &&
+    isPointClearInMaze(targetWorldPos.x, targetWorldPos.z, maze, clearanceRadius, clearanceOpts) &&
+    isSegmentClearInMaze(lastNode, targetWorldPos, maze, clearanceRadius, clearanceOpts)
+  ) {
+    rawNodes.push({ x: targetWorldPos.x, z: targetWorldPos.z })
+  }
+
+  // Clearance-verified greedy string-pulling (never cuts corners or flattens patrol lanes to dead center)
+  const smoothed = []
+  let curPos = { x: startWorldPos.x, z: startWorldPos.z }
+  let curIdx = -1
+  const startGraceOpts = { startGraceRadius: physicalRadius, startGraceDist: 0.22, includeEnemyOnly }
+
+  const pullsIntoDeadCenter = (fromIdx, toIdx, fromPt, toPt) => {
+    if (!preserveOffCenterLane || !hasLanePreference || toIdx - fromIdx < 3) {
+      return false
+    }
+    const midX = (fromPt.x + toPt.x) * 0.5
+    const midZ = (fromPt.z + toPt.z) * 0.5
+    const midLat = computeStraightCorridorLateral(
+      midX,
+      midZ,
+      grid,
+      rows,
+      cols,
+      originX,
+      originZ
+    )
+    if (midLat === null || Math.abs(midLat) >= 0.28) {
+      return false
+    }
+    // Reject shortcut only if the skipped nodes were genuinely holding an off-center lane
+    const sampleIdx = (fromIdx + toIdx) >> 1
+    if (sampleIdx >= 0 && sampleIdx < rawNodes.length) {
+      const sampleNode = rawNodes[sampleIdx]
+      const sampleLat = computeStraightCorridorLateral(
+        sampleNode.x,
+        sampleNode.z,
+        grid,
+        rows,
+        cols,
+        originX,
+        originZ
+      )
+      if (sampleLat !== null && Math.abs(sampleLat) >= 0.35) {
+        return true
+      }
+    }
+    return false
+  }
+
+  const maxPasses = rawNodes.length + 2
+  for (let pass = 0; pass < maxPasses && curIdx < rawNodes.length - 1; pass += 1) {
+    let bestNext = curIdx + 1
+    const segOpts = curIdx === -1 ? startGraceOpts : clearanceOpts
+    for (let j = rawNodes.length - 1; j > curIdx + 1; j -= 1) {
+      const cand = rawNodes[j]
+      if (pullsIntoDeadCenter(curIdx, j, curPos, cand)) {
+        continue
+      }
+      if (isSegmentClearInMaze(curPos, cand, maze, clearanceRadius, segOpts)) {
+        bestNext = j
+        break
+      }
+    }
+    const chosen = rawNodes[bestNext]
+    if (
+      smoothed.length === 0 ||
+      Math.hypot(
+        chosen.x - smoothed[smoothed.length - 1].x,
+        chosen.z - smoothed[smoothed.length - 1].z
+      ) > 0.08
+    ) {
+      smoothed.push({
+        x: chosen.x,
+        z: chosen.z,
+        ...(preserveOffCenterLane ? { preserveLane: true } : {}),
+      })
+    }
+    curPos = chosen
+    curIdx = bestNext
+  }
+
+  return {
+    found: smoothed.length > 0,
+    waypoints: smoothed,
+    expandedCount: searchResult.expandedCount,
+    usedFullSearch,
+  };
 }

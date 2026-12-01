@@ -228,13 +228,14 @@ export class EnemyManager {
 
     const generatedEnemies =
       !hasExplicitOverrides && Array.isArray(maze.enemies) ? maze.enemies : null
-    const placements = generatedEnemies && generatedEnemies.length > 0
-      ? generatedEnemies
-      : placeEnemies(maze, {
-          count: explicitCount,
-          archetypes: options?.archetypes || this.config.archetypes,
-          enemyAllocation: hasExplicitOverrides ? null : options?.enemyAllocation,
-        })
+    const placements =
+      generatedEnemies !== null
+        ? generatedEnemies
+        : placeEnemies(maze, {
+            count: explicitCount,
+            archetypes: options?.archetypes || this.config.archetypes,
+            enemyAllocation: hasExplicitOverrides ? null : options?.enemyAllocation,
+          })
 
     if (placements.length > 0) {
       for (let i = 0; i < placements.length; i += 1) {
@@ -267,13 +268,18 @@ export class EnemyManager {
   }
 
   /**
-   * Resets attack timers and AI states for all managed enemies.
+   * Resets spawn positions, AI states, awareness, navigation, temporary effects,
+   * and attack timers for all managed enemies.
    */
   resetEnemyStates() {
     if (this.isDisposed) return
     this._appliedEchoPulseIds.clear()
     for (const agent of this.enemies.values()) {
-      agent.resetAttackState()
+      if (typeof agent.resetState === 'function') {
+        agent.resetState()
+      } else {
+        agent.resetAttackState()
+      }
     }
   }
 

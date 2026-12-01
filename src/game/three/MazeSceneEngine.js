@@ -154,6 +154,7 @@ export const LUMEN_VAULT_SCENE_COLORS = {
 }
 
 export const WRAITH_HIDING_DENIAL_MESSAGE = "WRAITH IS NEARBY — YOU CAN'T HIDE!"
+export const PHANTOM_HIDING_DENIAL_MESSAGE = "PHANTOM HAS DETECTED YOU — YOU CAN'T HIDE!"
 export const REVENANT_HIDING_DENIAL_MESSAGE = "REVENANT HAS SPOTTED YOU — YOU CAN'T HIDE!"
 
 export const ACTIVE_FLASHLIGHT_INTENSITY = 11.5
@@ -804,7 +805,12 @@ export class MazeSceneEngine {
     this.hidingSpotManager = new HidingSpotManager(this.scene)
     this.hidingSpotManager.setEntryValidator((spot, options) =>
       this._tryHandleHidingDenial(spot, {
-        revenantOnly: Boolean(options?.revenantOnly || this.isPlayerTransitioningHidingController()),
+        revenantOnly: Boolean(options?.revenantOnly),
+        midEntry: Boolean(
+          options?.midEntry ||
+            (!options?.revenantOnly && this.isPlayerTransitioningHidingController())
+        ),
+        allowArchetypes: options?.allowArchetypes ?? null,
       })
     )
     this.audioEngine = new HorrorAudioEngine(this.config.audio)
@@ -1744,6 +1750,7 @@ export class MazeSceneEngine {
         const col = resolveGridCollision(enemy.worldPos.x, enemy.worldPos.z, this._currentMaze, {
           radius,
           propColliders: this._propCollisionIndex,
+          includeEnemyOnly: true,
         })
         if (
           Number.isFinite(col?.x) &&
@@ -2789,12 +2796,16 @@ export class MazeSceneEngine {
     this._soundTimer = Math.max(0.05, Number(duration) || 0.6)
   }
 
-  _getSpottedDenialInfo(targetSpot = null, { revenantOnly = false } = {}) {
+  _getSpottedDenialInfo(
+    targetSpot = null,
+    { revenantOnly = false, midEntry = false, allowArchetypes = null } = {}
+  ) {
     if (!this.enemyManager || !this._currentMaze || !this._playerWorldPos) {
       return null
     }
     const isEnteringSpot = Boolean(
-      this.metalCupboardController?.isEntering?.() ||
+      midEntry ||
+        this.metalCupboardController?.isEntering?.() ||
         this.elevatedPlatformController?.isEntering?.() ||
         this.pipeCrawlspaceController?.isEntering?.() ||
         this.machineryController?.isEntering?.() ||
@@ -2803,6 +2814,9 @@ export class MazeSceneEngine {
         this.floorHatchController?.isEntering?.() ||
         this.storageShelvesController?.isEntering?.()
     )
+    const allowedSet = Array.isArray(allowArchetypes) && allowArchetypes.length > 0
+      ? new Set(allowArchetypes.map((t) => String(t).toLowerCase()))
+      : null
     const enemies = this.enemyManager.getEnemies?.() || []
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]
@@ -2810,8 +2824,19 @@ export class MazeSceneEngine {
       if (enemy.isStunned || (enemy.stunTimer || 0) > 0) continue
       const enemyType = enemy.getType?.() || enemy.type
       const isRevenant = enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant'
+      const isPhantom = enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom'
       const isWraith = enemyType === ENEMY_TYPES.WRAITH || enemyType === 'wraith'
-      if (revenantOnly ? !isRevenant : (!isRevenant && !isWraith)) continue
+
+      if (allowedSet) {
+        if (!allowedSet.has(String(enemyType).toLowerCase())) continue
+      } else if (revenantOnly) {
+        if (!isRevenant) continue
+      } else if (midEntry) {
+        if (!isRevenant && !isPhantom) continue
+      } else if (!isRevenant && !isPhantom && !isWraith) {
+        continue
+      }
+
       const dist = Math.hypot(
         enemy.worldPos.x - this._playerWorldPos.x,
         enemy.worldPos.z - this._playerWorldPos.z
@@ -2819,16 +2844,30 @@ export class MazeSceneEngine {
       const visionRange = enemy.config?.visionRange || 9
       const closeProxRange = isRevenant
         ? Math.max(enemy.config?.closeProximityRange || 2.0, (enemy.config?.attackRange || 2.05) + 0.55)
-        : (enemy.config?.closeProximityRange || 1.65)
+        : isPhantom
+          ? Math.max(enemy.config?.closeProximityRange || 2.0, (enemy.config?.attackRange || 1.95) + 0.45)
+          : (enemy.config?.closeProximityRange || 1.65)
       const isActiveCombatThreat =
         enemy.state === 'chase' || enemy.state === 'attack'
       const isInvestigateOrSearch =
         enemy.state === 'investigate' || enemy.state === 'search'
+
+      // Archetype-specific denial envelopes:
+      // - Revenant: oppressive long-range pursuit lock (18m in combat, visionRange when alerted)
+      // - Phantom: fast close-range hunter denial (~6.8m in active chase/attack, ~4.6m close alerted)
+      //   so distant sound investigations never lock out hiding spots
+      // - Wraith: classic close-proximity / active pursuit denial (~3.55m)
+      const phantomAlertThreshold = Math.max(4.2, closeProxRange * 1.9)
+      const phantomCombatThreshold = Math.max(6.5, closeProxRange * 2.85)
       const spotThreshold = isRevenant
         ? isActiveCombatThreat
           ? Math.max(18.0, visionRange * 1.75)
           : Math.max(7.5, visionRange)
-        : Math.max(3.5, closeProxRange * 2.15)
+        : isPhantom
+          ? isActiveCombatThreat
+            ? phantomCombatThreshold
+            : phantomAlertThreshold
+          : Math.max(3.5, closeProxRange * 2.15)
 
       const entryAnchor = targetSpot?.entryAnchor || null
       const distToEntryAnchor = entryAnchor
@@ -2870,15 +2909,29 @@ export class MazeSceneEngine {
         isRevenant &&
         (isInvestigateOrSearch || hasRevenantRecentThreatMemory)
 
-      const revenantSightTargetPos =
+      const hasPhantomRecentThreatMemory =
+        isPhantom &&
+        ((enemy.awareness || 0) >= 0.5 ||
+          (enemy.loseSightTimer || 0) > 0 ||
+          (enemy._postAttackThreatTimer || 0) > 0 ||
+          (enemy._postExitThreatTimer || 0) > 0)
+
+      const isPhantomAlertedCloseThreat = Boolean(
+        isPhantom &&
+          effectiveDist <= phantomAlertThreshold &&
+          (hasPhantomRecentThreatMemory ||
+            (isInvestigateOrSearch && effectiveDist <= closeProxRange * 1.35))
+      )
+
+      const sightTargetPos =
         !hasPlayerLOS && hasEntryAnchorLOS && entryAnchor
           ? entryAnchor
           : this._playerWorldPos
 
-      const revenantVisualPerception =
-        isRevenant && hasLOS
+      const visualPerception =
+        (isRevenant || isPhantom) && hasLOS
           ? enemy._checkPerception?.({
-              playerWorldPos: revenantSightTargetPos,
+              playerWorldPos: sightTargetPos,
               maze: this._currentMaze,
             })
           : null
@@ -2888,27 +2941,36 @@ export class MazeSceneEngine {
           hasLOS &&
           (effectiveDist <= closeProxRange ||
             ((enemy._hasLiveUpdate || (enemy.awareness || 0) > 0) &&
-              revenantVisualPerception?.canSee))
+              visualPerception?.canSee))
+      )
+
+      const isPhantomActiveVisualSpot = Boolean(
+        isPhantom &&
+          hasLOS &&
+          (effectiveDist <= closeProxRange ||
+            (effectiveDist <= phantomAlertThreshold &&
+              (enemy._hasLiveUpdate || (enemy.awareness || 0) >= 0.45) &&
+              visualPerception?.canSee))
       )
 
       const isCompromisedSpotThreat = Boolean(
-        (isRevenant || isWraith) &&
+        (isRevenant || isPhantom || isWraith) &&
           targetSpot &&
           ((targetSpot.compromisedCooldownSec || 0) > 0 || targetSpot.compromised) &&
           hasLOS
       )
 
-      if (
-        hasLOS &&
-        (isActiveCombatThreat ||
-          isRevenantAlertedThreat ||
-          isRevenantActiveVisualSpot ||
-          isCompromisedSpotThreat)
-      ) {
+      const buildDenial = () => {
         if (isRevenant) {
           return {
             reason: 'revenant_spotted',
             message: REVENANT_HIDING_DENIAL_MESSAGE,
+          }
+        }
+        if (isPhantom) {
+          return {
+            reason: 'phantom_spotted',
+            message: PHANTOM_HIDING_DENIAL_MESSAGE,
           }
         }
         return {
@@ -2918,23 +2980,27 @@ export class MazeSceneEngine {
       }
 
       if (
-        isEnteringSpot &&
-        ((isRevenant && hasLOS && effectiveDist <= closeProxRange) ||
-          enemy._checkPerception?.({
-            playerWorldPos: revenantSightTargetPos,
-            maze: this._currentMaze,
-          })?.canSee)
+        hasLOS &&
+        (isActiveCombatThreat ||
+          isRevenantAlertedThreat ||
+          isRevenantActiveVisualSpot ||
+          isPhantomAlertedCloseThreat ||
+          isPhantomActiveVisualSpot ||
+          isCompromisedSpotThreat)
       ) {
-        if (isRevenant) {
-          return {
-            reason: 'revenant_spotted',
-            message: REVENANT_HIDING_DENIAL_MESSAGE,
-          }
-        }
-        return {
-          reason: 'wraith_spotted',
-          message: WRAITH_HIDING_DENIAL_MESSAGE,
-        }
+        return buildDenial()
+      }
+
+      if (
+        isEnteringSpot &&
+        (((isRevenant || isPhantom) && hasLOS && effectiveDist <= closeProxRange) ||
+          (hasLOS &&
+            enemy._checkPerception?.({
+              playerWorldPos: sightTargetPos,
+              maze: this._currentMaze,
+            })?.canSee))
+      ) {
+        return buildDenial()
       }
     }
     return null
@@ -2979,7 +3045,9 @@ export class MazeSceneEngine {
       const enemy = enemies[i]
       if (!enemy || enemy.isDisposed) continue
       const enemyType = enemy.getType?.() || enemy.type
-      if (enemyType !== ENEMY_TYPES.REVENANT && enemyType !== 'revenant') continue
+      const isRevenant = enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant'
+      const isPhantom = enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom'
+      if (!isRevenant && !isPhantom) continue
       if (typeof enemy.onPlayerExitedHiding === 'function') {
         enemy.onPlayerExitedHiding(pos, exitCell, {
           forced: Boolean(forced),
@@ -3030,11 +3098,15 @@ export class MazeSceneEngine {
       const ctrl = controllers[i]
       if (!ctrl?.isEntering?.()) continue
       const spot = ctrl.activeSpot || ctrl.getActiveSpot?.() || null
-      const denial = this._tryHandleHidingDenial(spot, { revenantOnly: true })
+      const denial = this._tryHandleHidingDenial(spot, { midEntry: true })
       if (denial) {
+        const cancelReason =
+          denial.reason === 'phantom_spotted'
+            ? 'phantom_spotted_mid_entry'
+            : 'revenant_spotted_mid_entry'
         ctrl.cancel({
           immediate: true,
-          reason: 'revenant_spotted_mid_entry',
+          reason: cancelReason,
           placeAtEntry: true,
         })
         this._syncHidingSpotColliders()
@@ -7956,8 +8028,17 @@ export class MazeSceneEngine {
       if (!sequenceProtected && enemyResult?.attackHits?.length > 0) {
         for (let i = 0; i < enemyResult.attackHits.length; i += 1) {
           const hit = enemyResult.attackHits[i]
-          if (hit.enemyType === ENEMY_TYPES.REVENANT || hit.enemyType === 'revenant') {
-            this._abortAnyEnteringHidingController('revenant_attack_during_entry')
+          if (
+            hit.enemyType === ENEMY_TYPES.REVENANT ||
+            hit.enemyType === 'revenant' ||
+            hit.enemyType === ENEMY_TYPES.PHANTOM ||
+            hit.enemyType === 'phantom'
+          ) {
+            const abortReason =
+              hit.enemyType === ENEMY_TYPES.PHANTOM || hit.enemyType === 'phantom'
+                ? 'phantom_attack_during_entry'
+                : 'revenant_attack_during_entry'
+            this._abortAnyEnteringHidingController(abortReason)
           }
           this.applyDamage(hit.damage, {
             enemyId: hit.enemyId,

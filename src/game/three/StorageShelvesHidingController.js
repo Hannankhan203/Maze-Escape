@@ -346,7 +346,7 @@ export class StorageShelvesHidingController {
     if (!playerPos) {
       return { handled: false, action: null, reason: 'no_player' }
     }
-    const denial = this.engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    const denial = this.engine._tryHandleHidingDenial?.(spot, { midEntry: true })
     if (denial) {
       return denial
     }
@@ -996,7 +996,7 @@ export class StorageShelvesHidingController {
       return
     }
 
-    const revenantDenial = engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    const revenantDenial = engine._tryHandleHidingDenial?.(spot, { midEntry: true })
     if (revenantDenial) {
       this.cancel({
         immediate: true,

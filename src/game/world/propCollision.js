@@ -366,6 +366,7 @@ export function registerDynamicCollider(index, spec) {
     kind: COLLIDER_KIND_OBB,
     isDynamic: true,
     enabled: spec.enabled !== false,
+    enemyOnly: Boolean(spec.enemyOnly),
     allowCorridorBlock: Boolean(spec.allowCorridorBlock),
     traversable: Boolean(spec.traversable),
     stepHeight:
@@ -470,6 +471,8 @@ export function updateDynamicCollider(index, id, patch = null) {
         ? col.radius || col.halfW
         : col.radius
 
+  const nextEnemyOnly =
+    patch.enemyOnly !== undefined ? Boolean(patch.enemyOnly) : Boolean(col.enemyOnly)
   const nextTraversable =
     patch.traversable !== undefined ? Boolean(patch.traversable) : Boolean(col.traversable)
   const nextStepHeight =
@@ -490,7 +493,9 @@ export function updateDynamicCollider(index, id, patch = null) {
       : nextHalfW !== col.halfW || nextHalfD !== col.halfD || nextYaw !== col.yaw)
   const enabledChanged = nextEnabled !== prevEnabled
   const metaChanged =
-    nextTraversable !== Boolean(col.traversable) || nextStepHeight !== (col.stepHeight || 0)
+    nextEnemyOnly !== Boolean(col.enemyOnly) ||
+    nextTraversable !== Boolean(col.traversable) ||
+    nextStepHeight !== (col.stepHeight || 0)
 
   if (!geomChanged && !enabledChanged && !metaChanged) {
     return { updated: false, bucketChanged: false, enabledChanged: false, collider: col }
@@ -514,6 +519,7 @@ export function updateDynamicCollider(index, id, patch = null) {
   if (patch.allowCorridorBlock !== undefined) {
     col.allowCorridorBlock = Boolean(patch.allowCorridorBlock)
   }
+  col.enemyOnly = nextEnemyOnly
   col.traversable = nextTraversable
   col.stepHeight = nextStepHeight
   col.enabled = nextEnabled
@@ -990,6 +996,7 @@ export function hasUnobstructedPropLineOfSight(
   }
 
   const ignoreOwnerId = options?.ignoreOwnerId ?? null
+  const includeEnemyOnly = Boolean(options?.includeEnemyOnly)
   const minX = x0 < x1 ? x0 : x1
   const maxX = x0 > x1 ? x0 : x1
   const minZ = z0 < z1 ? z0 : z1
@@ -1025,6 +1032,7 @@ export function hasUnobstructedPropLineOfSight(
       for (let i = 0; i < bucket.length; i += 1) {
         const col = colliders[bucket[i]]
         if (!col || !col.enabled || col.traversable) continue
+        if (col.enemyOnly && !includeEnemyOnly) continue
         if (ignoreOwnerId && (col.ownerId === ignoreOwnerId || col.propId === ignoreOwnerId)) {
           continue
         }

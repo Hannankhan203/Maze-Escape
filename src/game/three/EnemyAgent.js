@@ -85,14 +85,17 @@ export function checkLineOfSight(fromPos, toPos, maze) {
  * `fromPos` and `toPos` against maze walls and active environmental prop colliders.
  * Enforces the exact supplied clearance radius with zero secondary shrink factors.
  */
-export function checkCorridorLineOfSight(fromPos, toPos, maze, radius = 0.66) {
+export function checkCorridorLineOfSight(fromPos, toPos, maze, radius = 0.66, options = null) {
   if (!maze?.grid || !fromPos || !toPos) return false
   if (!checkLineOfSight(fromPos, toPos, maze)) return false
 
   const safeRadius = Number.isFinite(radius) ? Math.max(0, radius) : 0
   if (safeRadius <= 0.05) return true
 
-  return isSegmentClearInMaze(fromPos, toPos, maze, safeRadius)
+  const segOpts = options
+    ? { ...options, includeEnemyOnly: options.includeEnemyOnly !== false }
+    : { includeEnemyOnly: true }
+  return isSegmentClearInMaze(fromPos, toPos, maze, safeRadius, segOpts)
 }
 
 /**
@@ -218,6 +221,10 @@ export class EnemyAgent {
     this._postAttackThreatTimer = 0
     this._postExitThreatTimer = 0
     this._lastHeardWorldPos = null
+    this._lastInvestigatedSoundEvent = null
+    this._lastInvestigatedSoundKey = null
+    this._initialYaw = this.yaw
+    this._initialSpawnPos = { x: this.worldPos.x, y: this.worldPos.y, z: this.worldPos.z }
 
     // Perception & AI state timers
     this.awareness = 0
@@ -292,6 +299,15 @@ export class EnemyAgent {
       this.worldPos.x = this.mesh.position.x
       this.worldPos.y = this.mesh.position.y
       this.worldPos.z = this.mesh.position.z
+    }
+    this._initialSpawnPos = { x: this.worldPos.x, y: this.worldPos.y, z: this.worldPos.z }
+    this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._stuckAnchorPos = { x: this.worldPos.x, z: this.worldPos.z }
+    if (!this.spawnCell && this.maze) {
+      const curCell = this.getGridCell()
+      if (curCell) {
+        this.spawnCell = { ...curCell }
+      }
     }
 
     this._applyRuntimeVisualSettings()
@@ -432,6 +448,8 @@ export class EnemyAgent {
     this._postAttackThreatTimer = 0
     this._postExitThreatTimer = 0
     this._lastHeardWorldPos = null
+    this._lastInvestigatedSoundEvent = null
+    this._lastInvestigatedSoundKey = null
     this._spectralTime = 0
     if (this.state === ENEMY_STATES.ATTACK) {
       this.state = ENEMY_STATES.PATROL
@@ -481,6 +499,60 @@ export class EnemyAgent {
     this._captureAttackStartPose()
   }
 
+  /**
+   * Restores the agent to a clean initial gameplay state (spawn position, PATROL state,
+   * zeroed awareness/targets/paths/timers/temporary effects, and rest rig pose) without
+   * disposing shared geometry or materials.
+   */
+  resetState() {
+    if (this.isDisposed) return
+    const targetYaw = Number.isFinite(this._initialYaw) ? this._initialYaw : 0
+    if (
+      this.maze &&
+      this.spawnCell &&
+      Number.isInteger(this.spawnCell.row) &&
+      Number.isInteger(this.spawnCell.col)
+    ) {
+      this.setGridPosition(this.spawnCell.row, this.spawnCell.col, { yaw: targetYaw })
+    } else if (this._initialSpawnPos) {
+      this.setPosition(
+        this._initialSpawnPos.x,
+        this._initialSpawnPos.y,
+        this._initialSpawnPos.z,
+        targetYaw
+      )
+    } else {
+      this.yaw = targetYaw
+      if (this.mesh) {
+        this.mesh.rotation.y = this.yaw
+      }
+    }
+
+    this.state = ENEMY_STATES.PATROL
+    this.awareness = 0
+    this.idleTimer = 0
+    this.searchTimer = 0
+    this.loseSightTimer = 0
+    this.lastKnownPlayerPos = null
+    this.lastKnownPlayerCell = null
+    this.investigateTarget = null
+    this.currentPathWaypoints = []
+    this.currentPathIndex = 0
+    this.currentPatrolIndex = 0
+    this.targetGridCell = null
+    this.repathCooldown = 0
+    this._hasLiveUpdate = false
+    this.stridePhase = 0
+    this.hoverPhase = 0
+    this.resetAttackState()
+    this.state = ENEMY_STATES.PATROL
+    this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._stuckAnchorPos = { x: this.worldPos.x, z: this.worldPos.z }
+    if (this.mesh) {
+      updateEnemyVisualState(this.mesh, this.state, { stunned: false, slowed: false })
+    }
+  }
+
   setRepathStagger(slot = 0, slotCount = 1) {
     this._repathSlot = Number.isInteger(slot) ? Math.max(0, slot) : 0
     this._repathSlotCount = Number.isInteger(slotCount) ? Math.max(1, slotCount) : 1
@@ -498,9 +570,10 @@ export class EnemyAgent {
     if (options?.config && typeof options.config === 'object') {
       this._configOverrides = { ...options.config }
     }
-    const difficulty = options?.difficulty ?? maze?.difficulty ?? null
+    const level = Number(options?.level ?? maze?.level ?? 1)
+    const enemyConfig = options?.enemyConfig ?? maze?.enemyConfig ?? null
     this.config = {
-      ...getEnemyArchetypeConfig(this.type, difficulty),
+      ...getEnemyArchetypeConfig(this.type, level, enemyConfig),
       ...(this._configOverrides || {}),
     }
     this.currentPathWaypoints = []
@@ -511,13 +584,29 @@ export class EnemyAgent {
     this._deferredRepathFrames = 0
     this._chaseStuckCount = 0
     this.awareness = 0
+    this.idleTimer = 0
+    this.searchTimer = 0
+    this.loseSightTimer = 0
+    this.lastKnownPlayerPos = null
+    this.lastKnownPlayerCell = null
+    this.investigateTarget = null
     this.resetAttackState()
     this.state = ENEMY_STATES.PATROL
 
     if (maze) {
       if (options?.spawnCell) {
+        this.spawnCell = { ...options.spawnCell }
         this.setGridPosition(options.spawnCell.row, options.spawnCell.col)
+      } else {
+        const curCell = this.getGridCell()
+        if (curCell) {
+          this.spawnCell = { ...curCell }
+        }
       }
+      this._initialSpawnPos = { x: this.worldPos.x, y: this.worldPos.y, z: this.worldPos.z }
+      this._initialYaw = this.yaw
+      this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
+      this._stuckAnchorPos = { x: this.worldPos.x, z: this.worldPos.z }
       this.patrolRoute = options?.patrolRoute || generateDefaultPatrolRoute(maze, this.getGridCell())
       this.currentPatrolIndex = 0
     }
@@ -593,6 +682,15 @@ export class EnemyAgent {
     if (!wasTracking && !options?.forced && dist > maxSenseRange) {
       return false
     }
+    // Even on forced exits (e.g. hiding timeout or mid-entry cancel), Phantom only reacts
+    // within its own perception envelope unless it was already actively tracking the player.
+    if (
+      this.type === ENEMY_TYPES.PHANTOM &&
+      !wasTracking &&
+      dist > maxSenseRange
+    ) {
+      return false
+    }
 
     const hasLOS = checkLineOfSight(this.worldPos, playerWorldPos, this.maze)
     const closeExitRange =
@@ -612,7 +710,12 @@ export class EnemyAgent {
       }
     }
 
-    if (!wasTracking && !options?.forced && !isVisualSpot) {
+    const phantomHeardExit = Boolean(
+      this.type === ENEMY_TYPES.PHANTOM &&
+        dist <= (this.config.hearingWalkRange || 9.0)
+    )
+
+    if (!wasTracking && !options?.forced && !isVisualSpot && !phantomHeardExit) {
       return false
     }
 
@@ -646,7 +749,7 @@ export class EnemyAgent {
       return true
     }
 
-    if (wasTracking || options?.forced) {
+    if (wasTracking || options?.forced || phantomHeardExit) {
       this._postExitThreatTimer = Math.max(this._postExitThreatTimer, 2.2)
       this._lastHeardWorldPos = { x: playerWorldPos.x, y: 0, z: playerWorldPos.z }
       if (targetCell) {
@@ -670,6 +773,67 @@ export class EnemyAgent {
     }
 
     return false
+  }
+
+  _usesCollisionAwareNavigation() {
+    return this.type === ENEMY_TYPES.REVENANT || this.type === ENEMY_TYPES.PHANTOM
+  }
+
+  _getHeardSoundKey(playerContext, perception) {
+    if (!perception?.canHear) return null
+    const se = playerContext?.soundEvent
+    if (se?.position) {
+      const sDist = Math.hypot(se.position.x - this.worldPos.x, se.position.z - this.worldPos.z)
+      const baseRange = Number.isFinite(se.range) ? se.range : this.config.hearingWalkRange
+      if (sDist <= baseRange * 1.05) {
+        if (se.id !== undefined && se.id !== null) {
+          return `evt:id:${se.id}`
+        }
+        if (Number.isFinite(se.timestamp)) {
+          return `evt:ts:${se.timestamp}:${Math.round(se.position.x * 4)},${Math.round(se.position.z * 4)}`
+        }
+        return `evt:pos:${Math.round(se.position.x * 4)},${Math.round(se.position.z * 4)}:${Math.round(baseRange * 2)}`
+      }
+    }
+    const cell = perception.heardCell
+    if (cell) {
+      const isSprint = Boolean(playerContext?.playerMotion?.isSprinting)
+      return `motion:${isSprint ? 'sprint' : 'walk'}:${cell.row},${cell.col}`
+    }
+    return null
+  }
+
+  _isFreshHeardSound(playerContext, perception) {
+    if (!perception?.canHear || !perception?.heardCell) return false
+    const se = playerContext?.soundEvent
+    const key = this._getHeardSoundKey(playerContext, perception)
+    if (!key) return false
+    if (se && se === this._lastInvestigatedSoundEvent && key === this._lastInvestigatedSoundKey) {
+      return false
+    }
+    if (key.startsWith('evt:') && key === this._lastInvestigatedSoundKey) {
+      return false
+    }
+    if (key.startsWith('motion:')) {
+      // Live player movement is fresh if it is in a different cell or noticeably moved from our search point
+      const pPos = playerContext?.playerWorldPos
+      const curCell = this.getGridCell()
+      const sameAsSelfCell =
+        curCell &&
+        curCell.row === perception.heardCell.row &&
+        curCell.col === perception.heardCell.col
+      if (sameAsSelfCell && pPos && Math.hypot(pPos.x - this.worldPos.x, pPos.z - this.worldPos.z) < 0.75) {
+        return false
+      }
+      return true
+    }
+    return true
+  }
+
+  _recordInvestigatedSound(playerContext, perception) {
+    const key = this._getHeardSoundKey(playerContext, perception)
+    this._lastInvestigatedSoundKey = key
+    this._lastInvestigatedSoundEvent = playerContext?.soundEvent || null
   }
 
   _getNavigationClearanceRadius() {
@@ -710,6 +874,7 @@ export class EnemyAgent {
       radius: clearanceRadius,
       propColliders: this.maze.propColliders || null,
       passes: 3,
+      includeEnemyOnly: true,
     })
     if (
       Number.isFinite(col?.x) &&
@@ -739,7 +904,7 @@ export class EnemyAgent {
     const safeRadius = Number.isFinite(radius)
       ? Math.max(0.05, radius)
       : this._getNavigationClearanceRadius()
-    return isPointClearInMaze(px, pz, this.maze, safeRadius)
+    return isPointClearInMaze(px, pz, this.maze, safeRadius, { includeEnemyOnly: true })
   }
 
   _findClearDetourWaypoint(
@@ -810,12 +975,15 @@ export class EnemyAgent {
         playerWorldPos.x,
         playerWorldPos.z,
         propColliders,
-        ignoreOwnerId ? { ignoreOwnerId } : null
+        ignoreOwnerId
+          ? { ignoreOwnerId, includeEnemyOnly: true }
+          : { includeEnemyOnly: true }
       )
 
     const directCol = resolveGridCollision(playerWorldPos.x, playerWorldPos.z, this.maze, {
       radius: navClearance,
       propColliders,
+      includeEnemyOnly: true,
     })
     if (
       Number.isFinite(directCol?.x) &&
@@ -891,6 +1059,7 @@ export class EnemyAgent {
       physicalRadius: physClearance,
       corridorCells,
       preferredLaneBias: this._avoidanceSide !== 0 ? this._avoidanceSide * 0.68 : 0,
+      includeEnemyOnly: true,
     })
     if (subRes.found && subRes.waypoints.length > 0) {
       const lastWp = subRes.waypoints[subRes.waypoints.length - 1]
@@ -1035,7 +1204,7 @@ export class EnemyAgent {
     if (currentCell.row === targetCell.row && currentCell.col === targetCell.col) {
       this._deferredRepathFrames = 0
       if (
-        this.type === ENEMY_TYPES.REVENANT &&
+        this._usesCollisionAwareNavigation() &&
         resolvedWorldTarget &&
         Number.isFinite(resolvedWorldTarget.x) &&
         Number.isFinite(resolvedWorldTarget.z)
@@ -1163,7 +1332,7 @@ export class EnemyAgent {
 
     if (currentCell.row === targetCell.row && currentCell.col === targetCell.col) {
       if (
-        this.type === ENEMY_TYPES.REVENANT &&
+        this._usesCollisionAwareNavigation() &&
         resolvedWorldTarget &&
         Number.isFinite(resolvedWorldTarget.x) &&
         Number.isFinite(resolvedWorldTarget.z)
@@ -1232,7 +1401,7 @@ export class EnemyAgent {
       const isLast = i === pathResult.path.length - 1
       let wp = gridToWorld(cell.row, cell.col, this.maze)
       if (
-        this.type === ENEMY_TYPES.REVENANT &&
+        this._usesCollisionAwareNavigation() &&
         isLast &&
         resolvedWorldTarget &&
         fallbackTargetCell === targetCell
@@ -1247,12 +1416,12 @@ export class EnemyAgent {
       }
     }
 
-    // Full-ground walkable navigation for Revenant:
+    // Full-ground walkable navigation for collision-aware ground hunters (Revenant & Phantom):
     // 1) Compute lateral lane preference FIRST (never short-circuit to raw cell center before lane shaping)
     // 2) Shape off-center corridor lanes (with opposite-lane fallback when preferred lane is blocked)
     // 3) Shape 90-degree corners with clearance-safe inward diagonal arcs
     // 4) Route around single or staggered multi-prop obstacles via collision-aware sub-cell A*
-    if (this.type === ENEMY_TYPES.REVENANT && rawWaypoints.length >= 1) {
+    if (this._usesCollisionAwareNavigation() && rawWaypoints.length >= 1) {
       const clearanceRadius = this._getNavigationClearanceRadius()
       const startPos = { x: this.worldPos.x, z: this.worldPos.z }
       const pathCells = pathResult.path
@@ -1517,6 +1686,7 @@ export class EnemyAgent {
           corridorCells: pathCells,
           preferredLaneBias: activeLaneBias,
           preserveOffCenterLane,
+          includeEnemyOnly: true,
         })
         if (globalSubPath.found && globalSubPath.waypoints.length > 0) {
           this.currentPathWaypoints = globalSubPath.waypoints
@@ -1848,7 +2018,7 @@ export class EnemyAgent {
     // without erasing intentional off-center patrol lane waypoints.
     if (this.currentPathIndex < this.currentPathWaypoints.length - 1 && !targetWp.preserveLane) {
       const lookaheadCap = Math.min(this.currentPathWaypoints.length - 1, this.currentPathIndex + 4)
-      const useThickLOS = this.type === ENEMY_TYPES.REVENANT
+      const useThickLOS = this._usesCollisionAwareNavigation()
       const clearanceRadius = useThickLOS ? this._getNavigationClearanceRadius() : 0
       for (let idx = lookaheadCap; idx > this.currentPathIndex; idx -= 1) {
         const candidateWp = this.currentPathWaypoints[idx]
@@ -1886,6 +2056,7 @@ export class EnemyAgent {
     const collisionOpts = {
       radius: this.config.radius,
       propColliders: this.maze?.propColliders || null,
+      includeEnemyOnly: true,
     }
 
     let col = resolveGridCollision(rawNextX, rawNextZ, this.maze, collisionOpts)
@@ -1987,7 +2158,7 @@ export class EnemyAgent {
       // Only request an immediate repath after sustained blockage (>= 0.26s of < 32% progress).
       if (actualMoveDist < stepDist * 0.32) {
         this._avoidanceBlockedTimer = (this._avoidanceBlockedTimer || 0) + delta
-        if (this.type === ENEMY_TYPES.REVENANT && this._avoidanceBlockedTimer >= 0.26) {
+        if (this._usesCollisionAwareNavigation() && this._avoidanceBlockedTimer >= 0.26) {
           this._needsImmediateRepath = true
           this._avoidanceBlockedTimer = 0
         }
@@ -3289,7 +3460,9 @@ export class EnemyAgent {
     // during attack cooldown with direct LOS. When outside attackRange (trying to close
     // distance around a prop or corner for the next strike), stuck recovery must remain active.
     const isCloseCombatEngagement = Boolean(
-      (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+      (this.type === ENEMY_TYPES.WRAITH ||
+        this.type === ENEMY_TYPES.PHANTOM ||
+        this.type === ENEMY_TYPES.REVENANT) &&
         this.state === ENEMY_STATES.CHASE &&
         distToPlayer <= this.config.attackRange &&
         this.attackCooldownTimer > 0 &&
@@ -3520,14 +3693,26 @@ export class EnemyAgent {
     }
 
     const perception = this._checkPerception(playerContext)
+    if (!playerContext?.soundEvent && !perception.canHear) {
+      this._lastInvestigatedSoundEvent = null
+      this._lastInvestigatedSoundKey = null
+    }
     const isHidden = perception.isHidden
+    const verticalAttackDelta = playerContext?.playerWorldPos
+      ? Math.abs((playerContext.playerWorldPos.y || 0) - (this.worldPos.y || 0))
+      : 0
+    const maxVerticalAttackReach = Number.isFinite(this.config?.verticalAttackReach)
+      ? Math.max(0.1, this.config.verticalAttackReach)
+      : 1.1
+    const withinVerticalAttackReach = verticalAttackDelta <= maxVerticalAttackReach
     const hasDirectPlayerLOS = Boolean(
       playerContext?.playerWorldPos &&
         checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
     )
     const hasClearMeleeStrikeLOS = Boolean(
       hasDirectPlayerLOS &&
-        (this.type !== ENEMY_TYPES.REVENANT ||
+        withinVerticalAttackReach &&
+        ((this.type !== ENEMY_TYPES.REVENANT && this.type !== ENEMY_TYPES.PHANTOM) ||
           !this.maze?.propColliders ||
           !playerContext?.playerWorldPos ||
           hasUnobstructedPropLineOfSight(
@@ -3537,8 +3722,8 @@ export class EnemyAgent {
             playerContext.playerWorldPos.z,
             this.maze.propColliders,
             perception.spotCompromised && playerContext?.hidingSpot?.spotId
-              ? { ignoreOwnerId: playerContext.hidingSpot.spotId }
-              : null
+              ? { ignoreOwnerId: playerContext.hidingSpot.spotId, includeEnemyOnly: true }
+              : { includeEnemyOnly: true }
           ))
     )
     let attackHit = null
@@ -3593,7 +3778,11 @@ export class EnemyAgent {
                   this.worldPos.x + (ldx / ldist) * lungeStep,
                   this.worldPos.z + (ldz / ldist) * lungeStep,
                   this.maze,
-                  { radius: this.config.radius, propColliders: this.maze?.propColliders || null }
+                  {
+                    radius: this.config.radius,
+                    propColliders: this.maze?.propColliders || null,
+                    includeEnemyOnly: true,
+                  }
                 )
                 this.worldPos.x = lCol.x
                 this.worldPos.z = lCol.z
@@ -3603,11 +3792,11 @@ export class EnemyAgent {
                 }
               }
             }
-          } else {
+          } else if (!isHidden) {
             this._rotateTowardWorldPos(
               playerContext.playerWorldPos.x,
               playerContext.playerWorldPos.z,
-              14,
+              this.type === ENEMY_TYPES.PHANTOM ? this.config.turnSpeed * 1.35 : 14,
               delta
             )
           }
@@ -3618,7 +3807,8 @@ export class EnemyAgent {
         this._animateAttack(attackProgress)
 
         // Damage strike window: check if strike connects at attackHitDelay
-        // Ensures exactly one damage event per attack, never strikes through walls, and validates forward cleave arc
+        // Ensures exactly one damage event per attack, never strikes through walls/props,
+        // enforces vertical reach, and validates forward strike arc.
         if (this.attackTimer >= this.config.attackHitDelay && !this.hasDealtDamageInAttack) {
           this.hasDealtDamageInAttack = true
           const liveDist = playerContext?.playerWorldPos
@@ -3628,14 +3818,31 @@ export class EnemyAgent {
               )
             : distToPlayer
           let withinStrikeArc = true
-          if (this.type === ENEMY_TYPES.REVENANT && playerContext?.playerWorldPos && liveDist > 0.35) {
+          if (
+            (this.type === ENEMY_TYPES.REVENANT || this.type === ENEMY_TYPES.PHANTOM) &&
+            playerContext?.playerWorldPos &&
+            liveDist > 0.35
+          ) {
             const fx = -Math.sin(this.yaw)
             const fz = -Math.cos(this.yaw)
             const toPx = (playerContext.playerWorldPos.x - this.worldPos.x) / liveDist
             const toPz = (playerContext.playerWorldPos.z - this.worldPos.z) / liveDist
-            withinStrikeArc = fx * toPx + fz * toPz >= Math.cos(Math.PI * 0.65)
+            const dot = fx * toPx + fz * toPz
+            // Revenant uses its wide heavy cleave cone; Phantom's dual-arm cross-slash uses a
+            // forward ~201 deg arc (+/-100.8 deg) that forgives slight sidesteps while rejecting behind targets.
+            const minArcDot =
+              this.type === ENEMY_TYPES.PHANTOM
+                ? Math.cos(Math.PI * 0.56)
+                : Math.cos(Math.PI * 0.65)
+            withinStrikeArc = dot >= minArcDot
           }
-          if (!isHidden && liveDist <= effectiveAttackRange * 1.25 && hasClearMeleeStrikeLOS && withinStrikeArc) {
+          if (
+            !isHidden &&
+            withinVerticalAttackReach &&
+            liveDist <= effectiveAttackRange * 1.25 &&
+            hasClearMeleeStrikeLOS &&
+            withinStrikeArc
+          ) {
             attackHit = {
               enemyId: this.id,
               enemyType: this.type,
@@ -3699,7 +3906,9 @@ export class EnemyAgent {
       case ENEMY_STATES.CHASE: {
         const closeCombatFaceRange = Math.max(effectiveAttackRange * 1.85, this.config.closeProximityRange || 2.0)
         const hasLiveCombatVisual = Boolean(
-          (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+          (this.type === ENEMY_TYPES.WRAITH ||
+            this.type === ENEMY_TYPES.PHANTOM ||
+            this.type === ENEMY_TYPES.REVENANT) &&
             !isHidden &&
             playerContext?.playerWorldPos &&
             (perception.canSee || (distToPlayer <= closeCombatFaceRange && hasDirectPlayerLOS))
@@ -3775,7 +3984,11 @@ export class EnemyAgent {
                 this.worldPos.x + ux * moveStep,
                 this.worldPos.z + uz * moveStep,
                 this.maze,
-                { radius: this.config.radius, propColliders: this.maze?.propColliders || null }
+                {
+                  radius: this.config.radius,
+                  propColliders: this.maze?.propColliders || null,
+                  includeEnemyOnly: true,
+                }
               )
               const movedDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z)
               if (movedDist > 1e-4) {
@@ -3824,26 +4037,30 @@ export class EnemyAgent {
           const curCell = this.getGridCell()
           const pCell = this.lastKnownPlayerCell
           const inSameCell = Boolean(curCell && pCell && curCell.row === pCell.row && curCell.col === pCell.col)
+          const usesCollisionAwareNav = this._usesCollisionAwareNavigation()
           const safeDirect =
-            this.type === ENEMY_TYPES.REVENANT && playerContext?.playerWorldPos
+            usesCollisionAwareNav && playerContext?.playerWorldPos
               ? this._resolveSafeTargetWorldPos(playerContext.playerWorldPos, pCell)
               : null
           const directTargetPos = safeDirect || playerContext?.playerWorldPos || null
           const clearanceRadius = this._getNavigationClearanceRadius()
           const hasCorridorSight = Boolean(
             directTargetPos &&
-              (this.type === ENEMY_TYPES.REVENANT
+              (usesCollisionAwareNav
                 ? checkCorridorLineOfSight(this.worldPos, directTargetPos, this.maze, clearanceRadius)
                 : hasDirectPlayerLOS)
           )
-          const revenantDirectCap = Math.max(18.0, (this.config.visionRange || 10.5) * 1.6)
-          const canRevenantSteerDirect =
-            this.type === ENEMY_TYPES.REVENANT &&
-            ((hasCorridorSight && distToPlayer <= revenantDirectCap) ||
+          const directSteerCap =
+            this.type === ENEMY_TYPES.REVENANT
+              ? Math.max(18.0, (this.config.visionRange || 10.5) * 1.6)
+              : Math.max(14.0, (this.config.visionRange || 12.5) * 1.25)
+          const canCollisionAwareSteerDirect =
+            usesCollisionAwareNav &&
+            ((hasCorridorSight && distToPlayer <= directSteerCap) ||
               (inSameCell && !this.maze?.propColliders))
 
           if (
-            canRevenantSteerDirect ||
+            canCollisionAwareSteerDirect ||
             (this.type === ENEMY_TYPES.WRAITH && inSameCell)
           ) {
             if (distToPlayer > effectiveAttackRange) {
@@ -3857,12 +4074,12 @@ export class EnemyAgent {
               this.targetGridCell = pCell
               this._needsImmediateRepath = false
               this._chaseStuckCount = 0
-              this.repathCooldown = this.type === ENEMY_TYPES.REVENANT && distToPlayer <= 5.0
+              this.repathCooldown = usesCollisionAwareNav && distToPlayer <= 5.0
                 ? 0.14
                 : this._getChaseRepathInterval()
             }
           } else if (
-            this.type === ENEMY_TYPES.REVENANT &&
+            usesCollisionAwareNav &&
             hasDirectPlayerLOS &&
             distToPlayer <= 6.5 &&
             (this._needsImmediateRepath ||
@@ -4032,7 +4249,9 @@ export class EnemyAgent {
         }
 
         const isCloseCombatInvestigate =
-          (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+          (this.type === ENEMY_TYPES.WRAITH ||
+            this.type === ENEMY_TYPES.PHANTOM ||
+            this.type === ENEMY_TYPES.REVENANT) &&
           distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
 
         if (
@@ -4062,11 +4281,12 @@ export class EnemyAgent {
           if (soundWorld && Number.isFinite(soundWorld.x) && Number.isFinite(soundWorld.z)) {
             this._lastHeardWorldPos = { x: soundWorld.x, y: 0, z: soundWorld.z }
           }
+          this._recordInvestigatedSound(playerContext, perception)
           if (
             !this.investigateTarget ||
             hCell.row !== this.investigateTarget.row ||
             hCell.col !== this.investigateTarget.col ||
-            (this.type === ENEMY_TYPES.REVENANT && this.currentPathWaypoints.length === 0)
+            (this._usesCollisionAwareNavigation() && this.currentPathWaypoints.length === 0)
           ) {
             this.investigateTarget = hCell
             this._tryNavigateToCell(hCell, {
@@ -4085,7 +4305,7 @@ export class EnemyAgent {
         if (this.currentPathWaypoints.length === 0 && this.investigateTarget) {
           const curCell = this.getGridCell()
           const hasContinuousTarget = Boolean(
-            this.type === ENEMY_TYPES.REVENANT &&
+            this._usesCollisionAwareNavigation() &&
               (this._lastHeardWorldPos || this.lastKnownPlayerPos) &&
               Math.hypot(
                 (this._lastHeardWorldPos?.x ?? this.lastKnownPlayerPos?.x) - this.worldPos.x,
@@ -4141,7 +4361,9 @@ export class EnemyAgent {
         }
 
         const isCloseCombatSearch =
-          (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+          (this.type === ENEMY_TYPES.WRAITH ||
+            this.type === ENEMY_TYPES.PHANTOM ||
+            this.type === ENEMY_TYPES.REVENANT) &&
           distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
 
         if (
@@ -4164,12 +4386,19 @@ export class EnemyAgent {
           break
         }
 
-        // If Revenant hears a fresh close-range sound while searching (e.g. hiding exit), investigate it immediately
-        if (this.type === ENEMY_TYPES.REVENANT && perception.canHear && perception.heardCell) {
+        // If Revenant or Phantom hears a fresh sound while searching, investigate it immediately
+        // (Phantom deduplicates stale/duplicate sound events so it does not loop on the sound it just reached)
+        if (
+          (this.type === ENEMY_TYPES.REVENANT ||
+            (this.type === ENEMY_TYPES.PHANTOM && this._isFreshHeardSound(playerContext, perception))) &&
+          perception.canHear &&
+          perception.heardCell
+        ) {
           const soundWorld = playerContext?.soundEvent?.position || playerContext?.playerWorldPos || null
           if (soundWorld && Number.isFinite(soundWorld.x) && Number.isFinite(soundWorld.z)) {
             this._lastHeardWorldPos = { x: soundWorld.x, y: 0, z: soundWorld.z }
           }
+          this._recordInvestigatedSound(playerContext, perception)
           this.state = ENEMY_STATES.INVESTIGATE
           this.investigateTarget = perception.heardCell
           this._tryNavigateToCell(perception.heardCell, {
@@ -4253,6 +4482,7 @@ export class EnemyAgent {
             playerContext.playerGridCell ||
             worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
           if (soundCell) {
+            this._recordInvestigatedSound(playerContext, perception)
             this.state = ENEMY_STATES.INVESTIGATE
             this.investigateTarget = soundCell
             this._tryNavigateToCell(soundCell, {
@@ -4334,6 +4564,7 @@ export class EnemyAgent {
             playerContext.playerGridCell ||
             worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
           if (soundCell) {
+            this._recordInvestigatedSound(playerContext, perception)
             this.state = ENEMY_STATES.INVESTIGATE
             this.investigateTarget = soundCell
             this._tryNavigateToCell(soundCell, {

@@ -33,6 +33,15 @@ export class HidingSpotManager {
     this._qualityPreset = 'high'
     this.selectedTypes = []
     this.placementReport = null
+    this._entryValidator = null;
+  }
+
+  /**
+   * Registers the hiding-entry denial validator callback invoked by `enterSpot`
+   * before allowing occupancy (e.g., enemy line-of-sight / threat denial).
+   */
+  setEntryValidator(validatorFn) {
+    this._entryValidator = typeof validatorFn === 'function' ? validatorFn : null;
   }
 
   setScene(scene) {
@@ -257,6 +266,7 @@ export class HidingSpotManager {
             halfD: spec.halfD,
             yaw: spec.yaw,
             enabled: Boolean(spec.enabled),
+            enemyOnly: Boolean(spec.enemyOnly),
             allowCorridorBlock: false,
             traversable: false,
             stepHeight: 0,
@@ -268,6 +278,7 @@ export class HidingSpotManager {
         } else {
           const res = updateDynamicCollider(collisionIndex, spec.id, {
             enabled: Boolean(spec.enabled),
+            enemyOnly: Boolean(spec.enemyOnly),
           })
           if (res.updated) changed = true
         }
@@ -322,6 +333,17 @@ export class HidingSpotManager {
     const target = this.spots.get(spotId)
     if (!target || target.isDisposed || this.isPlayerHiding()) {
       return { handled: false, action: null }
+    }
+    if (this._entryValidator && !options?.bypassThreatValidation) {
+      const denial = this._entryValidator(target, options)
+      if (denial) {
+        return {
+          handled: true,
+          action: 'hide_denied',
+          denied: true,
+          ...denial,
+        }
+      }
     }
     const res = target.enter(options)
     if (!res.entered) return { handled: false, action: null }

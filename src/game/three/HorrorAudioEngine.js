@@ -2593,10 +2593,74 @@ export class HorrorAudioEngine {
     }
   }
 
+  _triggerHidingDeniedAudio(dest, reason = 'wraith_spotted') {
+    if (!this.ctx || !dest) return
+    const ctx = this.ctx
+    const now = ctx.currentTime
+    const isRevenant = reason === 'revenant_spotted'
+    const isPhantom = reason === 'phantom_spotted'
+    try {
+      // Short tense alert impact noise layer
+      if (this.noiseBuffer) {
+        const src = ctx.createBufferSource()
+        src.buffer = this.noiseBuffer
+        const filter = ctx.createBiquadFilter()
+        filter.type = 'bandpass'
+        filter.frequency.setValueAtTime(isPhantom ? 1650 : isRevenant ? 540 : 980, now)
+        filter.Q.setValueAtTime(isPhantom ? 2.2 : 1.4, now)
+        const nGain = ctx.createGain()
+        const nDur = 0.14
+        nGain.gain.setValueAtTime(0.0001, now)
+        nGain.gain.linearRampToValueAtTime(isRevenant ? 0.24 : 0.2, now + 0.01)
+        nGain.gain.exponentialRampToValueAtTime(0.0001, now + nDur)
+        src.connect(filter)
+        filter.connect(nGain)
+        nGain.connect(dest)
+        src.start(now)
+        src.stop(now + nDur + 0.02)
+      }
+
+      // Primary sharp denial sting tuned distinctly per archetype
+      const osc = ctx.createOscillator()
+      const oGain = ctx.createGain()
+      osc.type = isPhantom ? 'sawtooth' : isRevenant ? 'sawtooth' : 'triangle'
+      const startFreq = isPhantom ? 320 : isRevenant ? 155 : 235
+      const endFreq = isPhantom ? 185 : isRevenant ? 72 : 118
+      const dur = 0.22
+      osc.frequency.setValueAtTime(startFreq, now)
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + dur)
+      oGain.gain.setValueAtTime(0.0001, now)
+      oGain.gain.linearRampToValueAtTime(isPhantom ? 0.2 : 0.22, now + 0.012)
+      oGain.gain.exponentialRampToValueAtTime(0.0001, now + dur)
+      osc.connect(oGain)
+      oGain.connect(dest)
+      osc.start(now)
+      osc.stop(now + dur + 0.02)
+
+      // Secondary dissonant pulse accent (distinct double-beat denial feel)
+      const osc2 = ctx.createOscillator()
+      const oGain2 = ctx.createGain()
+      osc2.type = isPhantom ? 'triangle' : 'sine'
+      const t2 = now + 0.075
+      const dur2 = 0.16
+      osc2.frequency.setValueAtTime(isPhantom ? 470 : isRevenant ? 112 : 176, t2)
+      osc2.frequency.exponentialRampToValueAtTime(isPhantom ? 240 : isRevenant ? 58 : 96, t2 + dur2)
+      oGain2.gain.setValueAtTime(0.0001, t2)
+      oGain2.gain.linearRampToValueAtTime(0.15, t2 + 0.01)
+      oGain2.gain.exponentialRampToValueAtTime(0.0001, t2 + dur2)
+      osc2.connect(oGain2)
+      oGain2.connect(dest)
+      osc2.start(t2)
+      osc2.stop(t2 + dur2 + 0.02)
+    } catch {
+      // Ignore WebAudio scheduling errors on closed or mock contexts
+    }
+  }
+
   onHidingDenied(reason = 'wraith_spotted', worldPos = null) {
     if (this.isDisposed || this.isPaused) return false
     const maxDistance = 14
-    const { attenuation } = this._createPositionalDestination(
+    const { dest, attenuation } = this._createPositionalDestination(
       worldPos || this._listenerPos,
       {
         maxDistance,
@@ -2608,9 +2672,15 @@ export class HorrorAudioEngine {
       reason,
       gain: attenuation.gain,
     })
-    const message = reason === 'revenant_spotted'
-      ? "REVENANT HAS SPOTTED YOU — YOU CAN'T HIDE!"
-      : "WRAITH IS NEARBY — YOU CAN'T HIDE!"
+    if (dest) {
+      this._triggerHidingDeniedAudio(dest, reason)
+    }
+    const message =
+      reason === 'revenant_spotted'
+        ? "REVENANT HAS SPOTTED YOU — YOU CAN'T HIDE!"
+        : reason === 'phantom_spotted'
+          ? "PHANTOM HAS DETECTED YOU — YOU CAN'T HIDE!"
+          : "WRAITH IS NEARBY — YOU CAN'T HIDE!"
     return this._emitSubtitle(message, 'enemy', attenuation.distance, 15, {
       maxDistance,
     })
