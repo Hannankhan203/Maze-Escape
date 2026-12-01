@@ -583,7 +583,7 @@ export function resolveVisibleMinimapEnemies({
 
     visible.push({
       id: enemy.id || `enemy-${i + 1}`,
-      type: enemy.type || enemy.archetype || 'stalker',
+      type: enemy.type || enemy.archetype || 'wraith',
       row,
       col,
       rowFrac: Math.max(0.5, Math.min(dims.rows - 0.5, rowFrac ?? row + 0.5)),

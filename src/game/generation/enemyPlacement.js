@@ -4,15 +4,15 @@ import { exploreReachableCells } from './pathfinder.js'
 import { sortCandidatesByPreference } from './placementPreferences.js'
 
 export const ENEMY_TYPES = {
-  STALKER: 'stalker',
-  HUNTER: 'hunter',
-  BRUTE: 'brute',
+  WRAITH: 'wraith',
+  PHANTOM: 'phantom',
+  REVENANT: 'revenant',
 }
 
 export const ENEMY_ARCHETYPES = {
-  [ENEMY_TYPES.STALKER]: {
-    type: ENEMY_TYPES.STALKER,
-    label: 'Stalker',
+  [ENEMY_TYPES.WRAITH]: {
+    type: ENEMY_TYPES.WRAITH,
+    label: 'Wraith',
     patrolSpeed: 2.5,
     investigateSpeed: 3.5,
     chaseSpeed: 5.15,
@@ -33,9 +33,9 @@ export const ENEMY_ARCHETYPES = {
     attackCooldown: 1.75,
     attackDamage: 25,
   },
-  [ENEMY_TYPES.HUNTER]: {
-    type: ENEMY_TYPES.HUNTER,
-    label: 'Hunter',
+  [ENEMY_TYPES.PHANTOM]: {
+    type: ENEMY_TYPES.PHANTOM,
+    label: 'Phantom',
     patrolSpeed: 2.85,
     investigateSpeed: 4.2,
     chaseSpeed: 4.75,
@@ -56,9 +56,9 @@ export const ENEMY_ARCHETYPES = {
     attackCooldown: 1.45,
     attackDamage: 20,
   },
-  [ENEMY_TYPES.BRUTE]: {
-    type: ENEMY_TYPES.BRUTE,
-    label: 'Brute',
+  [ENEMY_TYPES.REVENANT]: {
+    type: ENEMY_TYPES.REVENANT,
+    label: 'Revenant',
     patrolSpeed: 1.85,
     investigateSpeed: 2.55,
     chaseSpeed: 3.65,
@@ -81,26 +81,26 @@ export const ENEMY_ARCHETYPES = {
   },
 }
 
-const DEFAULT_ROSTER = [ENEMY_TYPES.STALKER, ENEMY_TYPES.HUNTER, ENEMY_TYPES.BRUTE]
+const DEFAULT_ROSTER = [ENEMY_TYPES.WRAITH, ENEMY_TYPES.PHANTOM, ENEMY_TYPES.REVENANT]
 
 export function normalizeEnemyType(rawType) {
   if (rawType && rawType in ENEMY_ARCHETYPES) {
     return rawType
   }
-  return ENEMY_TYPES.STALKER
+  return ENEMY_TYPES.WRAITH
 }
 
-export function resolveEnemyAiConfigForLevel(level = 1, type = ENEMY_TYPES.STALKER, config = {}) {
+export function resolveEnemyAiConfigForLevel(level = 1, type = ENEMY_TYPES.WRAITH, config = {}) {
   const normLevel = Math.max(1, Math.floor(Number(level) || 1))
   const normType = normalizeEnemyType(type)
-  const baseArchetype = ENEMY_ARCHETYPES[normType] || ENEMY_ARCHETYPES[ENEMY_TYPES.STALKER]
+  const baseArchetype = ENEMY_ARCHETYPES[normType] || ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH]
   const baseConfig = config && typeof config === 'object' ? config : {}
 
   const progress = (normLevel - 1) / ((normLevel - 1) + 25)
 
-  const maxSpeedMult = normType === ENEMY_TYPES.BRUTE ? 1.20 : normType === ENEMY_TYPES.HUNTER ? 1.30 : 1.25
-  const maxVisionMult = normType === ENEMY_TYPES.HUNTER ? 1.28 : 1.22
-  const maxHearingMult = normType === ENEMY_TYPES.HUNTER ? 1.32 : 1.25
+  const maxSpeedMult = normType === ENEMY_TYPES.REVENANT ? 1.20 : normType === ENEMY_TYPES.PHANTOM ? 1.30 : 1.25
+  const maxVisionMult = normType === ENEMY_TYPES.PHANTOM ? 1.28 : 1.22
+  const maxHearingMult = normType === ENEMY_TYPES.PHANTOM ? 1.32 : 1.25
   const minDetectionDelayMult = 0.80
   const minAttackCooldownMult = 0.85
 
@@ -126,7 +126,7 @@ export function resolveEnemyAiConfigForLevel(level = 1, type = ENEMY_TYPES.STALK
   }
 }
 
-export function getEnemyArchetypeConfig(type = ENEMY_TYPES.STALKER, level = 1, config = {}) {
+export function getEnemyArchetypeConfig(type = ENEMY_TYPES.WRAITH, level = 1, config = {}) {
   return resolveEnemyAiConfigForLevel(level, type, config)
 }
 
@@ -362,9 +362,9 @@ export function placeEnemiesWithReport(maze, options = {}) {
         candidateCellCount: 0,
         requestedByType: {},
         placedByType: {
-          [ENEMY_TYPES.STALKER]: 0,
-          [ENEMY_TYPES.HUNTER]: 0,
-          [ENEMY_TYPES.BRUTE]: 0,
+          [ENEMY_TYPES.WRAITH]: 0,
+          [ENEMY_TYPES.PHANTOM]: 0,
+          [ENEMY_TYPES.REVENANT]: 0,
         },
         preferences: {},
         fullySatisfied: true,
@@ -488,9 +488,9 @@ export function placeEnemiesWithReport(maze, options = {}) {
   const shuffledSpawns = shuffleWithRng(candidatePool, rng)
   const usedKeys = new Set()
   const typeCounters = {
-    [ENEMY_TYPES.STALKER]: 0,
-    [ENEMY_TYPES.HUNTER]: 0,
-    [ENEMY_TYPES.BRUTE]: 0,
+    [ENEMY_TYPES.WRAITH]: 0,
+    [ENEMY_TYPES.PHANTOM]: 0,
+    [ENEMY_TYPES.REVENANT]: 0,
   }
   const requestedByType = {}
   for (let i = 0; i < roster.length; i += 1) {

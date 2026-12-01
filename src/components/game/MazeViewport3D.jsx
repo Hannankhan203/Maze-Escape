@@ -343,7 +343,10 @@ function MazeViewport3D({
         return
       }
       engine.unlockAudio()
-      if (engine.hidingSpotManager?.isPlayerHiding?.()) {
+      if (
+        engine.hidingSpotManager?.isPlayerHiding?.() ||
+        engine.isPlayerInActiveHidingController?.()
+      ) {
         engine.handleSecondaryAction()
       } else {
         engine.handlePrimaryAction()
@@ -548,7 +551,7 @@ function MazeViewport3D({
     const api = {
       getPresets: () =>
         engineRef.current?.getAuditionPresets?.() || AUDITION_PRESETS,
-      play: (presetId = 'enemy_vocal_stalker') =>
+      play: (presetId = 'enemy_vocal_wraith') =>
         handleAuditionCue(presetId),
       stop: () => handleStopAudition(),
       getState: () => engineRef.current?.getAudioState?.() || null,

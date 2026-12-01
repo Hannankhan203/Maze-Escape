@@ -1253,7 +1253,7 @@ async function runTests() {
       assert.equal(visibleHazards.some((h) => h.id === 'haz-hidden'), false)
 
       const enemies = [
-        { id: 'enemy-los', type: 'stalker', row: 1, col: 3, state: 'patrol' },
+        { id: 'enemy-los', type: 'wraith', row: 1, col: 3, state: 'patrol' },
         { id: 'enemy-wall', type: 'crawler', row: 1, col: 5, state: 'patrol' },
         { id: 'enemy-far', type: 'specter', row: 1, col: 7, state: 'patrol' },
       ]

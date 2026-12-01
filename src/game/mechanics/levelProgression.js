@@ -1167,13 +1167,13 @@ export function allocateCollectibleQuantitiesForLevel(params = {}) {
 }
 
 export const ENEMY_PROGRESSION_SCHEDULE = Object.freeze([
-  Object.freeze({ minLevel: 1, maxLevel: 5, archetypes: ['stalker', 'hunter'], minCount: 2, maxCount: 5 }),
-  Object.freeze({ minLevel: 6, maxLevel: 10, archetypes: ['stalker', 'hunter'], minCount: 5, maxCount: 7 }),
-  Object.freeze({ minLevel: 11, maxLevel: 15, archetypes: ['stalker', 'hunter', 'brute'], minCount: 6, maxCount: 9 }),
-  Object.freeze({ minLevel: 16, maxLevel: 20, archetypes: ['stalker', 'hunter', 'brute'], minCount: 8, maxCount: 11 }),
-  Object.freeze({ minLevel: 21, maxLevel: 25, archetypes: ['stalker', 'hunter', 'brute'], minCount: 10, maxCount: 13 }),
-  Object.freeze({ minLevel: 26, maxLevel: 50, archetypes: ['stalker', 'hunter', 'brute'], minCount: 12, maxCount: 18 }),
-  Object.freeze({ minLevel: 51, maxLevel: Infinity, archetypes: ['stalker', 'hunter', 'brute'], minCount: 16, maxCount: 24 }),
+  Object.freeze({ minLevel: 1, maxLevel: 5, archetypes: ['wraith', 'phantom'], minCount: 2, maxCount: 5 }),
+  Object.freeze({ minLevel: 6, maxLevel: 10, archetypes: ['wraith', 'phantom'], minCount: 5, maxCount: 7 }),
+  Object.freeze({ minLevel: 11, maxLevel: 15, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 6, maxCount: 9 }),
+  Object.freeze({ minLevel: 16, maxLevel: 20, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 8, maxCount: 11 }),
+  Object.freeze({ minLevel: 21, maxLevel: 25, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 10, maxCount: 13 }),
+  Object.freeze({ minLevel: 26, maxLevel: 50, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 12, maxCount: 18 }),
+  Object.freeze({ minLevel: 51, maxLevel: Infinity, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 16, maxCount: 24 }),
 ])
 
 export const DEFAULT_ENEMY_PROGRESSION_CONFIG = Object.freeze({
@@ -1212,7 +1212,7 @@ export function selectEnemiesForLevel(params = {}) {
   const archetypes =
     cfg.allowEmpty && cfg.availableArchetypes !== null
       ? [...cfg.availableArchetypes]
-      : [...(scheduleTier.archetypes || ['stalker', 'hunter', 'brute'])]
+      : [...(scheduleTier.archetypes || ['wraith', 'phantom', 'revenant'])]
   const selectionSeed = `enemy-selection:level:${normLevel}:seed:${resolvedSeed}`
 
   return {
@@ -1220,7 +1220,7 @@ export function selectEnemiesForLevel(params = {}) {
     seed: resolvedSeed,
     selectionSeed,
     archetypes,
-    hasBrute: archetypes.includes('brute'),
+    hasRevenant: archetypes.includes('revenant'),
   }
 }
 
@@ -1332,26 +1332,26 @@ export function allocateEnemyQuantitiesForLevel(params = {}) {
     }
   }
 
-  if (!selection.hasBrute) {
+  if (!selection.hasRevenant) {
     for (let i = 0; i < targetCount; i += 1) {
-      const type = i % 2 === 0 ? 'stalker' : 'hunter'
+      const type = i % 2 === 0 ? 'wraith' : 'phantom'
       counts[type] += 1
     }
   } else if (normLevel >= 11 && normLevel <= 15) {
-    const bruteCount = targetCount >= 8 ? 2 : 1
-    counts['brute'] = bruteCount
-    let rem = targetCount - bruteCount
+    const revenantCount = targetCount >= 8 ? 2 : 1
+    counts['revenant'] = revenantCount
+    let rem = targetCount - revenantCount
     for (let i = 0; i < rem; i += 1) {
-      const type = i % 2 === 0 ? 'hunter' : 'stalker'
+      const type = i % 2 === 0 ? 'phantom' : 'wraith'
       counts[type] += 1
     }
   } else {
-    let bruteCount = Math.max(1, Math.floor(targetCount * 0.3))
-    if (bruteCount >= targetCount) bruteCount = Math.max(1, targetCount - 2)
-    counts['brute'] = bruteCount
-    let rem = targetCount - bruteCount
+    let revenantCount = Math.max(1, Math.floor(targetCount * 0.3))
+    if (revenantCount >= targetCount) revenantCount = Math.max(1, targetCount - 2)
+    counts['revenant'] = revenantCount
+    let rem = targetCount - revenantCount
     for (let i = 0; i < rem; i += 1) {
-      const type = i % 2 === 0 ? 'hunter' : 'stalker'
+      const type = i % 2 === 0 ? 'phantom' : 'wraith'
       counts[type] += 1
     }
   }
@@ -1899,9 +1899,9 @@ export function getLevelConfig(
     },
     enemyAiSummary: {
       level: normalizedLevel,
-      stalker: getEnemyArchetypeConfig('stalker', normalizedLevel, enemyConfig),
-      hunter: getEnemyArchetypeConfig('hunter', normalizedLevel, enemyConfig),
-      brute: getEnemyArchetypeConfig('brute', normalizedLevel, enemyConfig),
+      wraith: getEnemyArchetypeConfig('wraith', normalizedLevel, enemyConfig),
+      phantom: getEnemyArchetypeConfig('phantom', normalizedLevel, enemyConfig),
+      revenant: getEnemyArchetypeConfig('revenant', normalizedLevel, enemyConfig),
     },
     hidingSpotSelection,
     hidingSpotAllocation,

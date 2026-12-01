@@ -311,7 +311,7 @@ console.log('--- RUNNING PHASE 6A SHADOW PASS REDUCTION & CASTER PRUNING TESTS -
     // Spawn an enemy directly ahead in the beam (-Z)
     const enemy = engine.spawnEnemy({
       id: 'beam-stalker',
-      type: 'stalker',
+      type: 'wraith',
       position: { x: p.x, y: 0, z: p.z - 6 },
       patrolWaypoints: [],
     })
@@ -522,9 +522,9 @@ console.log('--- RUNNING PHASE 6A SHADOW PASS REDUCTION & CASTER PRUNING TESTS -
   disposeAllSharedPools()
 
   // A) Enemies:
-  // Wraith (stalker): gaunt skin & inner shadow robes cast shadows; translucent mist, veil & glowing eyes pruned
+  // Wraith: gaunt skin & inner shadow robes cast shadows; translucent mist, veil & glowing eyes pruned
   {
-    const wraith = buildEnemy({ type: 'stalker', id: 'test-stalker' })
+    const wraith = buildEnemy({ type: 'wraith', id: 'test-wraith' })
     const nonCasters = []
     const casters = []
     wraith.traverse((n) => {
@@ -545,32 +545,9 @@ console.log('--- RUNNING PHASE 6A SHADOW PASS REDUCTION & CASTER PRUNING TESTS -
     )
   }
 
-  // Revenant (hunter): decayed body, head, ragged clothes, and limbs cast shadows; sparse hair & recessed dead eyes pruned
+  // Phantom (former hunter): decayed body, head, ragged clothes, and limbs cast shadows; sparse hair & recessed dead eyes pruned
   {
-    const revenant = buildEnemy({ type: 'hunter', id: 'test-hunter' })
-    const nonCasters = []
-    const casters = []
-    revenant.traverse((n) => {
-      if (!n.isMesh) return
-      if (n.castShadow) casters.push(n.name)
-      else nonCasters.push(n.name)
-    })
-    assert.ok(
-      casters.includes('maze-enemy-revenant-torso') &&
-        casters.includes('maze-enemy-revenant-flesh') &&
-        casters.includes('maze-enemy-revenant-head') &&
-        casters.includes('maze-enemy-revenant-hand-left')
-    )
-    assert.equal(
-      nonCasters.length,
-      2,
-      'Revenant prunes 2 detail meshes (matted scalp hair and recessed dead eyes)'
-    )
-  }
-
-  // Phantom (brute): primary shadow body/head/legs/arms/hands cast shadows; translucent shroud/veil/shoulder rags/eyes pruned
-  {
-    const phantom = buildEnemy({ type: 'brute', id: 'test-brute' })
+    const phantom = buildEnemy({ type: 'phantom', id: 'test-phantom' })
     const nonCasters = []
     const casters = []
     phantom.traverse((n) => {
@@ -580,14 +557,37 @@ console.log('--- RUNNING PHASE 6A SHADOW PASS REDUCTION & CASTER PRUNING TESTS -
     })
     assert.ok(
       casters.includes('maze-enemy-phantom-torso') &&
+        casters.includes('maze-enemy-phantom-flesh') &&
         casters.includes('maze-enemy-phantom-head') &&
-        casters.includes('maze-enemy-phantom-leg-left') &&
         casters.includes('maze-enemy-phantom-hand-left')
     )
     assert.equal(
       nonCasters.length,
+      2,
+      'Phantom prunes 2 detail meshes (matted scalp hair and recessed dead eyes)'
+    )
+  }
+
+  // Revenant (former brute): primary shadow body/head/legs/arms/hands cast shadows; translucent shroud/veil/shoulder rags/eyes pruned
+  {
+    const revenant = buildEnemy({ type: 'revenant', id: 'test-revenant' })
+    const nonCasters = []
+    const casters = []
+    revenant.traverse((n) => {
+      if (!n.isMesh) return
+      if (n.castShadow) casters.push(n.name)
+      else nonCasters.push(n.name)
+    })
+    assert.ok(
+      casters.includes('maze-enemy-revenant-torso') &&
+        casters.includes('maze-enemy-revenant-head') &&
+        casters.includes('maze-enemy-revenant-leg-left') &&
+        casters.includes('maze-enemy-revenant-hand-left')
+    )
+    assert.equal(
+      nonCasters.length,
       5,
-      'Phantom prunes 5 translucent/glowing meshes (torso shroud, head veil, 2 shoulder rags, faint eyes)'
+      'Revenant prunes 5 translucent/glowing meshes (torso shroud, head veil, 2 shoulder rags, faint eyes)'
     )
   }
 

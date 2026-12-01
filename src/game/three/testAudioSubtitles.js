@@ -950,7 +950,7 @@ export function runAudioSubtitlesTests() {
     engine.update(0.016, { playerWorldPos: listenerPos })
     const enemy = {
       id: 'far-stalker',
-      type: 'hunter',
+      type: 'phantom',
       state: 'patrol',
       worldPos: { x: 20, y: 0, z: 0 },
       isDisposed: false,

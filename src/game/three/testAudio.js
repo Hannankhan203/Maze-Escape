@@ -1836,7 +1836,7 @@ console.log('Test 12: Phase 1 Enemy Alerts, Deduplication, Independent Cooldowns
 
   // 12a. Investigation alert subtlety & non-vocal waveform audit across all 3 enemy types
   const invIdentities = new Set()
-  for (const enemyType of ['stalker', 'hunter', 'brute']) {
+  for (const enemyType of ['wraith', 'phantom', 'revenant']) {
     const spec = ENEMY_ALERT_SPECS[enemyType]
     invIdentities.add(spec.identity)
     const oscIdx0 = spawnedOscDetails.length
@@ -1866,7 +1866,7 @@ console.log('Test 12: Phase 1 Enemy Alerts, Deduplication, Independent Cooldowns
 
   // 12b. Chase alert distinction & non-vocal / non-growl / non-roar character across all 3 enemy types
   const chaseProfiles = {}
-  for (const enemyType of ['stalker', 'hunter', 'brute']) {
+  for (const enemyType of ['wraith', 'phantom', 'revenant']) {
     const oscIdx0 = spawnedOscDetails.length
     const gainIdx0 = spawnedGainDetails.length
     const handle = triggerEnemyAlertCue(enemyTestMock.ctx, phase1Audio.effectsGain, true, enemyType, {
@@ -1894,11 +1894,11 @@ console.log('Test 12: Phase 1 Enemy Alerts, Deduplication, Independent Cooldowns
     handle.stop({ immediate: true })
   }
   assert(
-    chaseProfiles.hunter.minFreq > chaseProfiles.stalker.minFreq &&
-      chaseProfiles.stalker.minFreq > chaseProfiles.brute.minFreq &&
-      chaseProfiles.hunter.maxFreq > chaseProfiles.stalker.maxFreq &&
-      chaseProfiles.stalker.maxFreq > chaseProfiles.brute.maxFreq,
-    `Chase alerts occupy distinct frequency bands across Hunter (${chaseProfiles.hunter.minFreq}-${chaseProfiles.hunter.maxFreq}Hz), Stalker (${chaseProfiles.stalker.minFreq}-${chaseProfiles.stalker.maxFreq}Hz), and Brute (${chaseProfiles.brute.minFreq}-${chaseProfiles.brute.maxFreq}Hz)`
+    chaseProfiles.phantom.minFreq > chaseProfiles.wraith.minFreq &&
+      chaseProfiles.wraith.minFreq > chaseProfiles.revenant.minFreq &&
+      chaseProfiles.phantom.maxFreq > chaseProfiles.wraith.maxFreq &&
+      chaseProfiles.wraith.maxFreq > chaseProfiles.revenant.maxFreq,
+    `Chase alerts occupy distinct frequency bands across Phantom (${chaseProfiles.phantom.minFreq}-${chaseProfiles.phantom.maxFreq}Hz), Wraith (${chaseProfiles.wraith.minFreq}-${chaseProfiles.wraith.maxFreq}Hz), and Revenant (${chaseProfiles.revenant.minFreq}-${chaseProfiles.revenant.maxFreq}Hz)`
   )
 
   // 12c. Independent investigate & chase cooldowns: PATROL -> INVESTIGATE followed immediately (<0.2s)
@@ -1921,9 +1921,9 @@ console.log('Test 12: Phase 1 Enemy Alerts, Deduplication, Independent Cooldowns
   phase1Audio.setMaze(indepMaze)
   phase1Audio.clearCueHistory()
   const playerPosIndep = gridToWorld(1, 1, indepMaze)
-  const testAgent = new EnemyAgent('indep-stalker', {
+  const testAgent = new EnemyAgent('indep-wraith', {
     maze: indepMaze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 3 },
   })
   phase1Audio.update(0.016, { playerWorldPos: playerPosIndep, enemies: [testAgent] })
@@ -1973,7 +1973,7 @@ console.log('Test 12: Phase 1 Enemy Alerts, Deduplication, Independent Cooldowns
   for (let i = 0; i < 6; i += 1) {
     const e = new EnemyAgent(`swarm-${i}`, {
       maze: indepMaze,
-      type: i % 3 === 0 ? ENEMY_TYPES.BRUTE : i % 3 === 1 ? ENEMY_TYPES.HUNTER : ENEMY_TYPES.STALKER,
+      type: i % 3 === 0 ? ENEMY_TYPES.REVENANT : i % 3 === 1 ? ENEMY_TYPES.PHANTOM : ENEMY_TYPES.WRAITH,
       spawnCell: { row: 1 + (i % 3), col: 2 + (i % 2) },
     })
     swarm.push(e)
@@ -2000,7 +2000,7 @@ console.log('Test 12: Phase 1 Enemy Alerts, Deduplication, Independent Cooldowns
   const mockEnemyPcm = enemyTestMock.ctx.createBuffer(1, 4410, 44100)
   const vocalHandle = playEnemyPcmBufferCue(enemyTestMock.ctx, phase1Audio.enemyVocalGain, mockEnemyPcm, {
     enemyId: 'swarm-0',
-    enemyType: 'brute',
+    enemyType: 'revenant',
   })
   assert(
     Boolean(vocalHandle) && vocalHandle.category === ENEMY_AUDIO_CATEGORIES.VOCAL && vocalHandle.isActive(),
@@ -2021,7 +2021,7 @@ console.log('Test 12: Phase 1 Enemy Alerts, Deduplication, Independent Cooldowns
     phase1Audio.enemyAttackGain,
     phase1Audio.noiseBuffer,
     false,
-    'stalker',
+    'wraith',
     { enemyId: 'swarm-0' }
   )
   assert(Boolean(atkHandle) && atkHandle.isActive(), 'triggerEnemyAttackCue returns active handle')
@@ -2077,7 +2077,7 @@ console.log('Test 13: Phase 2 Enemy Vocalizations, Profiles, Scheduling & Concur
 
   // 13a. Verify all 3 enemy types define distinct vocal identities and variants
   const vocalIdentities = new Set()
-  for (const enemyType of ['stalker', 'hunter', 'brute']) {
+  for (const enemyType of ['wraith', 'phantom', 'revenant']) {
     const spec = ENEMY_VOCAL_SPECS[enemyType]
     vocalIdentities.add(spec.identity)
     assert(spec.variants && spec.variants.growl && spec.variants.snarl && spec.variants.burst, `${enemyType} defines growl, snarl, and burst vocal variants`)
@@ -2094,9 +2094,9 @@ console.log('Test 13: Phase 2 Enemy Vocalizations, Profiles, Scheduling & Concur
 
   // 13b. Verify state-triggered enemy vocalizations in engine update with maxConcurrentVocals: 1 cap
   vocalAudio.clearCueHistory()
-  const vocalAgent = new EnemyAgent('vocal-stalker', {
+  const vocalAgent = new EnemyAgent('vocal-wraith', {
     maze: occlusionTestMaze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 2 },
   })
   vocalAgent.state = ENEMY_STATES.CHASE
@@ -2143,7 +2143,7 @@ console.log('Test 14: Phase 3 Enemy Breathing, Profiles, Coordination & Concurre
   breathAudio.setMaze(occlusionTestMaze)
 
   // 14a. Verify all 3 enemy types define distinct breathing profiles
-  for (const enemyType of ['stalker', 'hunter', 'brute']) {
+  for (const enemyType of ['wraith', 'phantom', 'revenant']) {
     const spec = ENEMY_BREATH_SPECS[enemyType]
     assert(spec && spec.durationSec > 0 && spec.layers.length > 0, `${enemyType} defines valid breathing spec`)
     const handle = triggerEnemyBreathCue(breathMock.ctx, breathAudio.enemyVocalGain, breathAudio.noiseBuffer, enemyType, {
@@ -2158,9 +2158,9 @@ console.log('Test 14: Phase 3 Enemy Breathing, Profiles, Coordination & Concurre
 
   // 14b. Verify engine updates schedule breathing with maxConcurrentBreaths cap and zero overlap with vocalizations
   breathAudio.clearCueHistory()
-  const breathAgent = new EnemyAgent('breath-stalker', {
+  const breathAgent = new EnemyAgent('breath-wraith', {
     maze: occlusionTestMaze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 2 },
   })
   breathAgent.state = ENEMY_STATES.PATROL
@@ -2254,9 +2254,9 @@ console.log('Test 15: Disabled Player Breathing State Machine & Preserved Enemy 
     pAudio.update(0.25, ctxState)
   }
 
-  const dangerAgent = new EnemyAgent('danger-stalker', {
+  const dangerAgent = new EnemyAgent('danger-wraith', {
     maze: occlusionTestMaze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 2 },
   })
   dangerAgent.state = ENEMY_STATES.CHASE
@@ -2301,8 +2301,8 @@ console.log('Test 15: Disabled Player Breathing State Machine & Preserved Enemy 
   assert(pAudio.isDisposed === true && !('playerBreathGain' in pAudio), 'dispose() tears down engine cleanly')
 
   // 15g. Regression protection for enemy vocalizations and enemy breathing
-  assert(ENEMY_VOCAL_SPECS.stalker && ENEMY_VOCAL_SPECS.hunter && ENEMY_VOCAL_SPECS.brute, 'Phase 2 enemy vocals intact')
-  assert(ENEMY_BREATH_SPECS.stalker && ENEMY_BREATH_SPECS.hunter && ENEMY_BREATH_SPECS.brute, 'Phase 3 enemy breathing intact')
+  assert(ENEMY_VOCAL_SPECS.wraith && ENEMY_VOCAL_SPECS.phantom && ENEMY_VOCAL_SPECS.revenant, 'Phase 2 enemy vocals intact')
+  assert(ENEMY_BREATH_SPECS.wraith && ENEMY_BREATH_SPECS.phantom && ENEMY_BREATH_SPECS.revenant, 'Phase 3 enemy breathing intact')
 }
 console.log('✓ Removed player breathing state machine and preserved enemy audio verified')
 
@@ -2343,7 +2343,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
   for (let i = 0; i < 6; i += 1) {
     const e = new EnemyAgent(`priority-test-${i}`, {
       maze: phase5Maze,
-      type: i % 2 === 0 ? ENEMY_TYPES.STALKER : ENEMY_TYPES.HUNTER,
+      type: i % 2 === 0 ? ENEMY_TYPES.WRAITH : ENEMY_TYPES.PHANTOM,
       spawnCell: { row: 1 + (i % 3), col: 2 + (i % 2) },
     })
     e.state = ENEMY_STATES.PATROL
@@ -2355,7 +2355,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
     phase5Audio._dispatchEnemyCue({
       category: ENEMY_AUDIO_CATEGORIES.FOOTSTEP,
       enemyId: `priority-test-${i}`,
-      enemyType: 'stalker',
+      enemyType: 'wraith',
       worldPos: playerPos,
       priority: 1,
       triggerCue: () => ({ isActive: () => true, stop: () => {} }),
@@ -2366,7 +2366,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
     phase5Audio._dispatchEnemyCue({
       category: ENEMY_AUDIO_CATEGORIES.BREATH,
       enemyId: `priority-test-${i}`,
-      enemyType: 'hunter',
+      enemyType: 'phantom',
       worldPos: playerPos,
       priority: 1,
       triggerCue: () => ({ isActive: () => true, stop: () => {} }),
@@ -2376,7 +2376,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
   phase5Audio._dispatchEnemyCue({
     category: ENEMY_AUDIO_CATEGORIES.ALERT_INVESTIGATE,
     enemyId: 'priority-test-5',
-    enemyType: 'stalker',
+    enemyType: 'wraith',
     worldPos: playerPos,
     priority: 2,
     triggerCue: () => ({ isActive: () => true, stop: () => {} }),
@@ -2391,7 +2391,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
   const vocalDispatched = phase5Audio._dispatchEnemyCue({
     category: ENEMY_AUDIO_CATEGORIES.VOCAL,
     enemyId: 'priority-test-0',
-    enemyType: 'stalker',
+    enemyType: 'wraith',
     worldPos: playerPos,
     priority: 3,
     triggerCue: () => ({ isActive: () => true, stop: () => {} }),
@@ -2406,7 +2406,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
   const windupDispatched = phase5Audio._dispatchEnemyCue({
     category: ENEMY_AUDIO_CATEGORIES.ATTACK_WINDUP,
     enemyId: 'priority-test-1',
-    enemyType: 'hunter',
+    enemyType: 'phantom',
     worldPos: playerPos,
     priority: 4,
     triggerCue: () => ({ isActive: () => true, stop: () => {} }),
@@ -2417,7 +2417,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
   const hitDispatched = phase5Audio._dispatchEnemyCue({
     category: ENEMY_AUDIO_CATEGORIES.ATTACK_HIT,
     enemyId: 'priority-test-2',
-    enemyType: 'brute',
+    enemyType: 'revenant',
     worldPos: playerPos,
     priority: 5,
     triggerCue: () => ({ isActive: () => true, stop: () => {} }),
@@ -2454,8 +2454,8 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
   assert(Array.isArray(AUDITION_PRESETS) && AUDITION_PRESETS.length === 11, 'AUDITION_PRESETS exposes all 11 non-player presets')
   assert(phase5Audio.getAuditionPresets().length === 11, 'getAuditionPresets() returns all 11 non-player presets')
   assert(
-    AUDITION_PRESETS.find((p) => p.id === 'enemy_vocal_brute')?.variant === 'growl',
-    'Brute audition preset uses guttural growl vocal variant'
+    AUDITION_PRESETS.find((p) => p.id === 'enemy_vocal_revenant')?.variant === 'growl',
+    'Revenant audition preset uses guttural growl vocal variant'
   )
 
   // Verify only non-player categories exist in catalog:
@@ -2486,7 +2486,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
   assert(phase5Audio.stopAudition({ immediate: true }) === true, 'stopAudition cancels active combat mix')
 
   // 16d. Full lifecycle stability across maze transitions, victory, restart & disposal
-  phase5Audio.auditionCue('enemy_breath_stalker')
+  phase5Audio.auditionCue('enemy_breath_wraith')
   const nextMaze = {
     id: 'phase5-next-maze',
     grid: [[1, 1, 1], [1, 0, 1], [1, 1, 1]],
@@ -2531,7 +2531,7 @@ console.log('Test 16: Phase 5 Final Horror Audio Integration, Mixing, Priority E
     audio: { createAudioContext: () => sceneMock.ctx },
   })
   assert(sceneEngine.getAuditionPresets().length === 11, 'MazeSceneEngine exposes all 11 non-player audition presets')
-  assert(sceneEngine.auditionCue('enemy_vocal_stalker') !== null, 'MazeSceneEngine auditionCue works')
+  assert(sceneEngine.auditionCue('enemy_vocal_wraith') !== null, 'MazeSceneEngine auditionCue works')
   assert(sceneEngine.stopAudition() === true, 'MazeSceneEngine stopAudition works')
   sceneEngine.dispose()
 
@@ -2666,13 +2666,13 @@ console.log('Test 17: Phase 5C Regression Verification')
     priAudio.setMaze(corridorMaze)
 
     // Verify synthesis handle priority matches ENEMY_AUDIO_PRIORITIES
-    const fH = triggerEnemyFootstep(priMock.ctx, priAudio.effectsGain, priAudio.noiseBuffer, false, 'stalker')
-    const bH = triggerEnemyBreathCue(priMock.ctx, priAudio.enemyVocalGain, priAudio.noiseBuffer, 'stalker')
-    const aInvH = triggerEnemyAlertCue(priMock.ctx, priAudio.effectsGain, false, 'stalker')
-    const aChaH = triggerEnemyAlertCue(priMock.ctx, priAudio.effectsGain, true, 'hunter')
-    const vH = triggerEnemyVocalCue(priMock.ctx, priAudio.enemyVocalGain, priAudio.noiseBuffer, 'brute', 'growl')
-    const wH = triggerEnemyAttackCue(priMock.ctx, priAudio.enemyAttackGain, priAudio.noiseBuffer, false, 'brute')
-    const hH = triggerEnemyAttackCue(priMock.ctx, priAudio.enemyAttackGain, priAudio.noiseBuffer, true, 'brute')
+    const fH = triggerEnemyFootstep(priMock.ctx, priAudio.effectsGain, priAudio.noiseBuffer, false, 'wraith')
+    const bH = triggerEnemyBreathCue(priMock.ctx, priAudio.enemyVocalGain, priAudio.noiseBuffer, 'wraith')
+    const aInvH = triggerEnemyAlertCue(priMock.ctx, priAudio.effectsGain, false, 'wraith')
+    const aChaH = triggerEnemyAlertCue(priMock.ctx, priAudio.effectsGain, true, 'phantom')
+    const vH = triggerEnemyVocalCue(priMock.ctx, priAudio.enemyVocalGain, priAudio.noiseBuffer, 'revenant', 'growl')
+    const wH = triggerEnemyAttackCue(priMock.ctx, priAudio.enemyAttackGain, priAudio.noiseBuffer, false, 'revenant')
+    const hH = triggerEnemyAttackCue(priMock.ctx, priAudio.enemyAttackGain, priAudio.noiseBuffer, true, 'revenant')
     assert(
       fH.priority === ENEMY_AUDIO_PRIORITIES.footstep &&
         bH.priority === ENEMY_AUDIO_PRIORITIES.breath &&
@@ -2695,7 +2695,7 @@ console.log('Test 17: Phase 5C Regression Verification')
     const pPos = gridToWorld(1, 1, corridorMaze)
     const farEnemy = new EnemyAgent('far-vocal', {
       maze: corridorMaze,
-      type: ENEMY_TYPES.STALKER,
+      type: ENEMY_TYPES.WRAITH,
       spawnCell: { row: 1, col: 5 },
     })
     farEnemy.state = ENEMY_STATES.CHASE
@@ -2704,7 +2704,7 @@ console.log('Test 17: Phase 5C Regression Verification')
 
     const nearEnemy = new EnemyAgent('near-vocal', {
       maze: corridorMaze,
-      type: ENEMY_TYPES.BRUTE,
+      type: ENEMY_TYPES.REVENANT,
       spawnCell: { row: 1, col: 1 },
     })
     nearEnemy.state = ENEMY_STATES.PATROL
@@ -4391,6 +4391,8 @@ console.log('Test 21: End-to-End Gameplay Integration of Centralized Player Voca
     // Advance past remaining ~2.5s strained window
     const strainedExpirySteps = Math.ceil((STRAINED_BREATHING_DURATION_SEC + 0.5) / 0.05)
     for (let i = 0; i < strainedExpirySteps; i += 1) {
+      stalker.worldPos.x = brEngine.getPlayerWorldPosition().x + 25.0
+      stalker.state = ENEMY_STATES.PATROL
       stepWithAudioClock(brEngine, brMock, 0.05)
     }
     const sighsAfterStrained = bAudio.getCueHistory().filter((c) => c.type === 'player_voice_breath').length

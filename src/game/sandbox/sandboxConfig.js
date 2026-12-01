@@ -277,7 +277,7 @@ function buildHidingSpotItems() {
 }
 
 function buildEnemyItems() {
-  return [ENEMY_TYPES.STALKER, ENEMY_TYPES.HUNTER, ENEMY_TYPES.BRUTE].map((type) => {
+  return [ENEMY_TYPES.WRAITH, ENEMY_TYPES.PHANTOM, ENEMY_TYPES.REVENANT].map((type) => {
     const arch = ENEMY_ARCHETYPES[type]
     return {
       id: type,
@@ -820,12 +820,28 @@ export function normalizeSandboxConfig(rawConfig, options = {}) {
         ? rawCat.items
         : rawCat
 
+    const hasCanonicalItemKey =
+      rawItems &&
+      typeof rawItems === 'object' &&
+      cat.items.some((item) => Object.prototype.hasOwnProperty.call(rawItems, item.id))
+    const positionalEnemyEntries =
+      cat.id === SANDBOX_CATEGORY_IDS.ENEMIES &&
+      !hasCanonicalItemKey &&
+      rawItems &&
+      typeof rawItems === 'object' &&
+      Object.keys(rawItems).length === cat.items.length
+        ? Object.values(rawItems)
+        : null
+
     const items = {}
-    for (const item of cat.items) {
+    for (let idx = 0; idx < cat.items.length; idx += 1) {
+      const item = cat.items[idx]
       const candidate =
         rawItems && Object.prototype.hasOwnProperty.call(rawItems, item.id)
           ? rawItems[item.id]
-          : null
+          : positionalEnemyEntries
+            ? positionalEnemyEntries[idx]
+            : null
       items[item.id] =
         typeof candidate === 'boolean'
           ? createDefaultItemEntry(candidate)
@@ -1443,7 +1459,7 @@ export const SANDBOX_PRESETS = Object.freeze([
   Object.freeze({
     id: 'chaotic_survival',
     label: 'Chaotic Survival',
-    description: 'High enemy counts (4 Stalker, 4 Hunter, 2 Brute), dense hazards (2 of each), and minimal hiding spots.',
+    description: 'High enemy counts (4 Wraith, 4 Phantom, 2 Revenant), dense hazards (2 of each), and minimal hiding spots.',
   }),
   Object.freeze({
     id: 'dense_collectibles',
@@ -1458,7 +1474,7 @@ export const SANDBOX_PRESETS = Object.freeze([
   Object.freeze({
     id: 'enemy_stress_test',
     label: 'Enemy Stress Test',
-    description: 'Maximum allowed enemies of all archetypes (4 Stalker, 4 Hunter, 2 Brute).',
+    description: 'Maximum allowed enemies of all archetypes (4 Wraith, 4 Phantom, 2 Revenant).',
   }),
   Object.freeze({
     id: 'hazard_stress_test',
@@ -1515,22 +1531,22 @@ export function applySandboxPreset(config, presetId) {
       break
     }
     case 'chaotic_survival': {
-      // 4 Stalkers, 4 Hunters, 2 Brutes
+      // 4 Wraiths, 4 Phantoms, 2 Revenants
       const enemies = draft.categories[SANDBOX_CATEGORY_IDS.ENEMIES]?.items || {}
-      if (enemies.stalker) {
-        enemies.stalker.enabled = true
-        enemies.stalker.quantity = 4
-        enemies.stalker.placementPreference = 'spread'
+      if (enemies.wraith) {
+        enemies.wraith.enabled = true
+        enemies.wraith.quantity = 4
+        enemies.wraith.placementPreference = 'spread'
       }
-      if (enemies.hunter) {
-        enemies.hunter.enabled = true
-        enemies.hunter.quantity = 4
-        enemies.hunter.placementPreference = 'spread'
+      if (enemies.phantom) {
+        enemies.phantom.enabled = true
+        enemies.phantom.quantity = 4
+        enemies.phantom.placementPreference = 'spread'
       }
-      if (enemies.brute) {
-        enemies.brute.enabled = true
-        enemies.brute.quantity = 2
-        enemies.brute.placementPreference = 'far_start'
+      if (enemies.revenant) {
+        enemies.revenant.enabled = true
+        enemies.revenant.quantity = 2
+        enemies.revenant.placementPreference = 'far_start'
       }
 
       // 2 instances of each hazard
@@ -1605,22 +1621,22 @@ export function applySandboxPreset(config, presetId) {
     }
     case 'enemy_stress_test': {
       const enemyItems = draft.categories[SANDBOX_CATEGORY_IDS.ENEMIES]?.items || {}
-      if (enemyItems.stalker) {
-        enemyItems.stalker.enabled = true
-        enemyItems.stalker.quantity = 4
-        enemyItems.stalker.placementPreference = 'spread'
+      if (enemyItems.wraith) {
+        enemyItems.wraith.enabled = true
+        enemyItems.wraith.quantity = 4
+        enemyItems.wraith.placementPreference = 'spread'
       }
-      if (enemyItems.hunter) {
-        enemyItems.hunter.enabled = true
-        enemyItems.hunter.quantity = 4
-        enemyItems.hunter.placementPreference = 'spread'
+      if (enemyItems.phantom) {
+        enemyItems.phantom.enabled = true
+        enemyItems.phantom.quantity = 4
+        enemyItems.phantom.placementPreference = 'spread'
       }
-      if (enemyItems.brute) {
-        enemyItems.brute.enabled = true
-        enemyItems.brute.quantity = 2
-        enemyItems.brute.placementPreference = 'far_start'
+      if (enemyItems.revenant) {
+        enemyItems.revenant.enabled = true
+        enemyItems.revenant.quantity = 2
+        enemyItems.revenant.placementPreference = 'far_start'
       }
-      notices.push('Applied Enemy Stress Test preset (4 Stalkers, 4 Hunters, 2 Brutes).')
+      notices.push('Applied Enemy Stress Test preset (4 Wraiths, 4 Phantoms, 2 Revenants).')
       break
     }
     case 'hazard_stress_test': {
@@ -1649,11 +1665,11 @@ export function applySandboxPreset(config, presetId) {
         hazards[HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING].quantity = 1
       }
       const enemies = draft.categories[SANDBOX_CATEGORY_IDS.ENEMIES]?.items || {}
-      if (enemies.stalker) {
-        enemies.stalker.enabled = true
-        enemies.stalker.placementMode = PLACEMENT_MODES.MANUAL
-        enemies.stalker.manualPlacements = [{ row: 5, col: 5 }]
-        enemies.stalker.quantity = 1
+      if (enemies.wraith) {
+        enemies.wraith.enabled = true
+        enemies.wraith.placementMode = PLACEMENT_MODES.MANUAL
+        enemies.wraith.manualPlacements = [{ row: 5, col: 5 }]
+        enemies.wraith.quantity = 1
       }
       notices.push('Applied Manual Placement Test preset (exact coordinates configured).')
       break

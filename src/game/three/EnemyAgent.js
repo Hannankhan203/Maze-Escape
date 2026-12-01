@@ -4,8 +4,19 @@ import {
   getEnemyArchetypeConfig,
   normalizeEnemyType,
 } from '../generation/enemyPlacement.js'
-import { findShortestPath } from '../generation/pathfinder.js'
-import { isCellWalkable, resolveGridCollision } from '../world/gridCollision.js'
+import {
+  findCollisionAwarePath,
+  findShortestPath,
+} from '../generation/pathfinder.js'
+import {
+  NAV_CLEARANCE_MARGIN,
+  getNavigationClearanceRadius,
+  isCellWalkable,
+  isPointClearInMaze,
+  isSegmentClearInMaze,
+  resolveGridCollision,
+} from '../world/gridCollision.js'
+import { hasUnobstructedPropLineOfSight } from '../world/propCollision.js'
 import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords.js'
 import {
   buildEnemy,
@@ -31,7 +42,7 @@ export const ENEMY_STATES = {
   ATTACK: 'attack',
 }
 
-export const DEFAULT_ENEMY_CONFIG = ENEMY_ARCHETYPES[ENEMY_TYPES.STALKER]
+export const DEFAULT_ENEMY_CONFIG = ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH]
 
 
 /**
@@ -66,6 +77,21 @@ export function checkLineOfSight(fromPos, toPos, maze) {
   }
 
   return true
+}
+
+/**
+ * Checks whether a corridor of width `2 * radius` has unobstructed clearance between
+ * `fromPos` and `toPos` against maze walls and active environmental prop colliders.
+ * Enforces the exact supplied clearance radius with zero secondary shrink factors.
+ */
+export function checkCorridorLineOfSight(fromPos, toPos, maze, radius = 0.66) {
+  if (!maze?.grid || !fromPos || !toPos) return false
+  if (!checkLineOfSight(fromPos, toPos, maze)) return false
+
+  const safeRadius = Number.isFinite(radius) ? Math.max(0, radius) : 0
+  if (safeRadius <= 0.05) return true
+
+  return isSegmentClearInMaze(fromPos, toPos, maze, safeRadius)
 }
 
 /**
@@ -130,7 +156,7 @@ export function generateDefaultPatrolRoute(maze, startCell = null) {
  * grid pathfinding, vision/hearing detection, and zero-allocation updates.
  */
 export class EnemyAgent {
-  constructor(id = 'stalker-1', options = {}) {
+  constructor(id = 'wraith-1', options = {}) {
     this.id = id
     this.isDisposed = false
     this.type = normalizeEnemyType(options?.type || options?.archetype)
@@ -179,7 +205,18 @@ export class EnemyAgent {
     this._stuckTimer = 0
     this._stuckRecoveryTimer = 0
     this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._stuckAnchorPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._stuckAnchorTimer = 0
+    this._avoidanceSide = 0
+    this._avoidanceSideTimer = 0
+    this._avoidanceBlockedTimer = 0
+    this._hadChaseSightLastFrame = false
     this._failedNavAttempts = 0
+    this.isMovingThisFrame = false
+    this._hasLiveUpdate = false
+    this._postAttackThreatTimer = 0
+    this._postExitThreatTimer = 0
+    this._lastHeardWorldPos = null
 
     // Perception & AI state timers
     this.awareness = 0
@@ -384,6 +421,16 @@ export class EnemyAgent {
     this._stuckRecoveryTimer = 0
     this._failedNavAttempts = 0
     this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._stuckAnchorPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._stuckAnchorTimer = 0
+    this._avoidanceSide = 0
+    this._avoidanceSideTimer = 0
+    this._avoidanceBlockedTimer = 0
+    this._hadChaseSightLastFrame = false
+    this.isMovingThisFrame = false
+    this._postAttackThreatTimer = 0
+    this._postExitThreatTimer = 0
+    this._lastHeardWorldPos = null
     this._spectralTime = 0
     if (this.state === ENEMY_STATES.ATTACK) {
       this.state = ENEMY_STATES.PATROL
@@ -508,6 +555,465 @@ export class EnemyAgent {
     }
   }
 
+  _rotateTowardWorldPos(targetX, targetZ, turnRate, delta) {
+    const dx = targetX - this.worldPos.x
+    const dz = targetZ - this.worldPos.z
+    if (Math.hypot(dx, dz) <= 1e-4) return 0
+    const targetYaw = Math.atan2(-dx, -dz)
+    let diff = targetYaw - this.yaw
+    while (diff > Math.PI) diff -= Math.PI * 2
+    while (diff < -Math.PI) diff += Math.PI * 2
+    const turnAlpha = 1 - Math.exp(-Math.max(0.5, turnRate) * Math.max(0, delta))
+    this.yaw += diff * turnAlpha
+    if (this.mesh) {
+      this.mesh.rotation.y = this.yaw
+    }
+    return diff
+  }
+
+  /**
+   * Notifies the agent that the player exited a nearby hiding spot so aware or nearby
+   * enemies cleanly retain/reacquire pursuit instead of stalling on stale spot state.
+   */
+  onPlayerExitedHiding(playerWorldPos, playerGridCell = null, options = {}) {
+    if (this.isDisposed || !this.maze || !playerWorldPos) return false
+    const dx = playerWorldPos.x - this.worldPos.x
+    const dz = playerWorldPos.z - this.worldPos.z
+    const dist = Math.hypot(dx, dz)
+    const maxSenseRange = Math.max(this.config.visionRange || 10.5, this.config.hearingSprintRange || 8.5)
+    const wasTracking =
+      this.state === ENEMY_STATES.CHASE ||
+      this.state === ENEMY_STATES.ATTACK ||
+      this.state === ENEMY_STATES.INVESTIGATE ||
+      this.state === ENEMY_STATES.SEARCH ||
+      this.awareness >= 0.35 ||
+      this.loseSightTimer > 0
+
+    if (!wasTracking && !options?.forced && dist > maxSenseRange) {
+      return false
+    }
+
+    const hasLOS = checkLineOfSight(this.worldPos, playerWorldPos, this.maze)
+    const closeExitRange =
+      this.type === ENEMY_TYPES.REVENANT
+        ? Math.max(this.config.closeProximityRange || 2.0, (this.config.attackRange || 2.05) * 1.85)
+        : (this.config.closeProximityRange || 2.0)
+
+    let isVisualSpot = false
+    if (hasLOS && dist <= (this.config.visionRange || 10.5)) {
+      if (dist <= closeExitRange) {
+        isVisualSpot = true
+      } else {
+        const forwardX = -Math.sin(this.yaw)
+        const forwardZ = -Math.cos(this.yaw)
+        const dot = (forwardX * dx + forwardZ * dz) / Math.max(1e-5, dist)
+        isVisualSpot = dot >= Math.cos((this.config.visionFov || Math.PI * 0.65) / 2)
+      }
+    }
+
+    if (!wasTracking && !options?.forced && !isVisualSpot) {
+      return false
+    }
+
+    const targetCell =
+      playerGridCell ||
+      worldToGrid(playerWorldPos.x, playerWorldPos.z, this.maze) ||
+      this.getGridCell()
+
+    this._stuckTimer = 0
+    this._stuckRecoveryTimer = 0
+    this._chaseStuckCount = 0
+    this._avoidanceSide = 0
+    this._avoidanceSideTimer = 0
+    this.currentPathWaypoints = []
+    this.currentPathIndex = 0
+
+    if (hasLOS && (wasTracking || isVisualSpot || options?.forced)) {
+      this._postExitThreatTimer = Math.max(this._postExitThreatTimer, 3.0)
+      this.awareness = 1.0
+      this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+      this.lastKnownPlayerPos = { x: playerWorldPos.x, y: playerWorldPos.y || 0, z: playerWorldPos.z }
+      if (targetCell) {
+        this.lastKnownPlayerCell = { ...targetCell }
+        this.investigateTarget = { ...targetCell }
+      }
+      if (!this.isStunned && this.stunTimer <= 0 && this.state !== ENEMY_STATES.ATTACK) {
+        this.state = ENEMY_STATES.CHASE
+        this.repathCooldown = 0
+        this._needsImmediateRepath = true
+      }
+      return true
+    }
+
+    if (wasTracking || options?.forced) {
+      this._postExitThreatTimer = Math.max(this._postExitThreatTimer, 2.2)
+      this._lastHeardWorldPos = { x: playerWorldPos.x, y: 0, z: playerWorldPos.z }
+      if (targetCell) {
+        this.lastKnownPlayerCell = { ...targetCell }
+        this.investigateTarget = { ...targetCell }
+      }
+      if (
+        !this.isStunned &&
+        this.stunTimer <= 0 &&
+        this.state !== ENEMY_STATES.ATTACK &&
+        this.state !== ENEMY_STATES.CHASE
+      ) {
+        this.state = ENEMY_STATES.INVESTIGATE
+        this.repathCooldown = 0
+        this._needsImmediateRepath = true
+        if (targetCell) {
+          this._navigateToCell(targetCell, null, this._lastHeardWorldPos)
+        }
+      }
+      return true
+    }
+
+    return false
+  }
+
+  _getNavigationClearanceRadius() {
+    const physicalRadius = Number.isFinite(this.config?.radius)
+      ? Math.max(0.05, this.config.radius)
+      : 0.64
+    return getNavigationClearanceRadius(physicalRadius, NAV_CLEARANCE_MARGIN)
+  }
+
+  _resolveSafeTargetWorldPos(targetWorldPos, targetCell) {
+    if (!this.maze) return null
+    const clearanceRadius = this._getNavigationClearanceRadius()
+    const physRadius = this.config?.radius || 0.64
+    const fallbackCenter = targetCell ? gridToWorld(targetCell.row, targetCell.col, this.maze) : null
+    if (
+      !targetWorldPos ||
+      !Number.isFinite(targetWorldPos.x) ||
+      !Number.isFinite(targetWorldPos.z)
+    ) {
+      if (
+        fallbackCenter &&
+        !this._isPointClearForRevenant(fallbackCenter.x, fallbackCenter.z, clearanceRadius)
+      ) {
+        return (
+          this._findClearDetourWaypoint(fallbackCenter, 1, 0, 0, clearanceRadius) || fallbackCenter
+        )
+      }
+      return fallbackCenter
+    }
+    const rawCell = worldToGrid(targetWorldPos.x, targetWorldPos.z, this.maze)
+    if (!rawCell || !isCellWalkable(rawCell.row, rawCell.col, this.maze)) {
+      return fallbackCenter
+    }
+    if (this._isPointClearForRevenant(targetWorldPos.x, targetWorldPos.z, clearanceRadius)) {
+      return { x: targetWorldPos.x, z: targetWorldPos.z }
+    }
+    const col = resolveGridCollision(targetWorldPos.x, targetWorldPos.z, this.maze, {
+      radius: clearanceRadius,
+      propColliders: this.maze.propColliders || null,
+      passes: 3,
+    })
+    if (
+      Number.isFinite(col?.x) &&
+      Number.isFinite(col?.z) &&
+      this._isPointClearForRevenant(col.x, col.z, physRadius)
+    ) {
+      return { x: col.x, z: col.z }
+    }
+    const detour = this._findClearDetourWaypoint(
+      Number.isFinite(col?.x) && Number.isFinite(col?.z) ? col : targetWorldPos,
+      1,
+      0,
+      this._avoidanceSide,
+      clearanceRadius
+    )
+    if (detour) {
+      return detour
+    }
+    if (Number.isFinite(col?.x) && Number.isFinite(col?.z)) {
+      return { x: col.x, z: col.z }
+    }
+    return fallbackCenter
+  }
+
+  _isPointClearForRevenant(px, pz, radius = this._getNavigationClearanceRadius()) {
+    if (!this.maze || !Number.isFinite(px) || !Number.isFinite(pz)) return false
+    const safeRadius = Number.isFinite(radius)
+      ? Math.max(0.05, radius)
+      : this._getNavigationClearanceRadius()
+    return isPointClearInMaze(px, pz, this.maze, safeRadius)
+  }
+
+  _findClearDetourWaypoint(
+    basePos,
+    dirX,
+    dirZ,
+    preferSide = 0,
+    radius = this._getNavigationClearanceRadius()
+  ) {
+    if (!basePos || !this.maze) return null
+    const len = Math.hypot(dirX, dirZ)
+    const ux = len > 1e-4 ? dirX / len : 1
+    const uz = len > 1e-4 ? dirZ / len : 0
+    const nx = -uz
+    const nz = ux
+    const signs = preferSide < 0 ? [-1, 1] : [1, -1]
+    const offsets = [0.45, 0.72, 1.0, 1.28, 1.56]
+    for (let o = 0; o < offsets.length; o += 1) {
+      const off = offsets[o]
+      for (let s = 0; s < signs.length; s += 1) {
+        const cx = basePos.x + nx * off * signs[s]
+        const cz = basePos.z + nz * off * signs[s]
+        if (this._isPointClearForRevenant(cx, cz, radius)) {
+          return { x: cx, z: cz }
+        }
+      }
+    }
+    // Also probe forward/backward diagonal shifts around central corridor props
+    const diagOffsets = [
+      [0.65, 0.65],
+      [-0.65, 0.65],
+      [0.65, -0.65],
+      [-0.65, -0.65],
+      [0.95, 0.95],
+      [-0.95, 0.95],
+      [0.95, -0.95],
+      [-0.95, -0.95],
+      [1.28, 1.28],
+      [-1.28, 1.28],
+      [1.28, -1.28],
+      [-1.28, -1.28],
+    ]
+    for (let i = 0; i < diagOffsets.length; i += 1) {
+      const cx = basePos.x + diagOffsets[i][0]
+      const cz = basePos.z + diagOffsets[i][1]
+      if (this._isPointClearForRevenant(cx, cz, radius)) {
+        return { x: cx, z: cz }
+      }
+    }
+    return null
+  }
+
+  _findBestMeleeApproachPos(
+    playerWorldPos,
+    radius = this._getNavigationClearanceRadius(),
+    ignoreOwnerId = null
+  ) {
+    if (!playerWorldPos || !this.maze) return null
+    const propColliders = this.maze.propColliders || null
+    const navClearance = this._getNavigationClearanceRadius()
+    const physClearance = this.config?.radius || Math.max(0.05, radius)
+    const maxReach = Math.max(1.2, (this.config.attackRange || 2.05) * 0.84)
+    const strikePropClear = (px, pz) =>
+      !propColliders ||
+      hasUnobstructedPropLineOfSight(
+        px,
+        pz,
+        playerWorldPos.x,
+        playerWorldPos.z,
+        propColliders,
+        ignoreOwnerId ? { ignoreOwnerId } : null
+      )
+
+    const directCol = resolveGridCollision(playerWorldPos.x, playerWorldPos.z, this.maze, {
+      radius: navClearance,
+      propColliders,
+    })
+    if (
+      Number.isFinite(directCol?.x) &&
+      Number.isFinite(directCol?.z) &&
+      Math.hypot(directCol.x - playerWorldPos.x, directCol.z - playerWorldPos.z) <= maxReach &&
+      this._isPointClearForRevenant(directCol.x, directCol.z, physClearance) &&
+      checkLineOfSight(directCol, playerWorldPos, this.maze) &&
+      strikePropClear(directCol.x, directCol.z) &&
+      checkCorridorLineOfSight(this.worldPos, directCol, this.maze, navClearance)
+    ) {
+      return { x: directCol.x, z: directCol.z }
+    }
+
+    // Sample clear ring around the player (e.g. when player stands right beside a hiding spot, wall, or crate)
+    const ringRadii = [0.95, 1.32, 1.65, maxReach]
+    const angleCount = 16
+    let bestCand = null
+    let bestScore = Infinity
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      const testRadius = pass === 0 ? navClearance : physClearance
+      for (let rIdx = 0; rIdx < ringRadii.length; rIdx += 1) {
+        const r = ringRadii[rIdx]
+        for (let aIdx = 0; aIdx < angleCount; aIdx += 1) {
+          const ang = (aIdx / angleCount) * Math.PI * 2
+          const cx = playerWorldPos.x + Math.cos(ang) * r
+          const cz = playerWorldPos.z + Math.sin(ang) * r
+          if (!this._isPointClearForRevenant(cx, cz, testRadius)) continue
+          const cand = { x: cx, z: cz }
+          if (!checkLineOfSight(cand, playerWorldPos, this.maze)) continue
+          if (!strikePropClear(cx, cz)) continue
+          const distFromSelf = Math.hypot(cx - this.worldPos.x, cz - this.worldPos.z)
+          const directClear = checkCorridorLineOfSight(
+            this.worldPos,
+            cand,
+            this.maze,
+            testRadius
+          )
+          const score = distFromSelf + (directClear ? 0 : 1.8) + r * 0.25
+          if (score < bestScore) {
+            bestScore = score
+            bestCand = cand
+          }
+        }
+      }
+      if (bestCand) break
+    }
+
+    if (bestCand) return bestCand
+    if (
+      Number.isFinite(directCol?.x) &&
+      Number.isFinite(directCol?.z) &&
+      this._isPointClearForRevenant(directCol.x, directCol.z, physClearance)
+    ) {
+      return { x: directCol.x, z: directCol.z }
+    }
+    return null
+  }
+
+  _buildPropDetourSegment(
+    fromPos,
+    toPos,
+    clearanceRadius = this._getNavigationClearanceRadius(),
+    corridorCells = null
+  ) {
+    if (!fromPos || !toPos || !this.maze) return null
+    const safeClearance = Math.max(this._getNavigationClearanceRadius(), clearanceRadius || 0)
+    const physClearance = this.config?.radius || 0.64
+
+    // Primary prop-aware multi-obstacle route planner via 9x9 sub-cell A*
+    const subRes = findCollisionAwarePath(this.maze, fromPos, toPos, {
+      clearanceRadius: safeClearance,
+      physicalRadius: physClearance,
+      corridorCells,
+      preferredLaneBias: this._avoidanceSide !== 0 ? this._avoidanceSide * 0.68 : 0,
+    })
+    if (subRes.found && subRes.waypoints.length > 0) {
+      const lastWp = subRes.waypoints[subRes.waypoints.length - 1]
+      const endDist = Math.hypot(lastWp.x - toPos.x, lastWp.z - toPos.z)
+      if (endDist <= 0.12) {
+        return subRes.waypoints
+      }
+      if (
+        checkCorridorLineOfSight(lastWp, toPos, this.maze, safeClearance) ||
+        checkCorridorLineOfSight(lastWp, toPos, this.maze, physClearance) ||
+        (endDist <= 0.95 && this._isPointClearForRevenant(toPos.x, toPos.z, physClearance))
+      ) {
+        return [...subRes.waypoints, { x: toPos.x, z: toPos.z }]
+      }
+    }
+
+    const dx = toPos.x - fromPos.x
+    const dz = toPos.z - fromPos.z
+    const dist = Math.hypot(dx, dz)
+    if (dist < 0.25) return null
+    const ux = dx / dist
+    const uz = dz / dist
+    const nx = -uz
+    const nz = ux
+
+    let startAnchor = fromPos
+    let prefixAnchor = null
+    if (!this._isPointClearForRevenant(fromPos.x, fromPos.z, safeClearance)) {
+      const escapeOffsets = [
+        [nx * 0.65, nz * 0.65],
+        [-nx * 0.65, -nz * 0.65],
+        [-ux * 0.55 + nx * 0.55, -uz * 0.55 + nz * 0.55],
+        [-ux * 0.55 - nx * 0.55, -uz * 0.55 - nz * 0.55],
+        [-ux * 0.75, -uz * 0.75],
+        [nx * 1.05, nz * 1.05],
+        [-nx * 1.05, -nz * 1.05],
+      ]
+      for (let ei = 0; ei < escapeOffsets.length; ei += 1) {
+        const ex = fromPos.x + escapeOffsets[ei][0]
+        const ez = fromPos.z + escapeOffsets[ei][1]
+        if (this._isPointClearForRevenant(ex, ez, safeClearance)) {
+          startAnchor = { x: ex, z: ez }
+          prefixAnchor = startAnchor
+          break
+        }
+      }
+    }
+
+    const adx = toPos.x - startAnchor.x
+    const adz = toPos.z - startAnchor.z
+    const adist = Math.hypot(adx, adz)
+    if (adist < 0.2) {
+      return prefixAnchor ? [prefixAnchor, toPos] : [toPos]
+    }
+    const aux = adx / adist
+    const auz = adz / adist
+    const anx = -auz
+    const anz = aux
+    const midX = (startAnchor.x + toPos.x) * 0.5
+    const midZ = (startAnchor.z + toPos.z) * 0.5
+
+    if (prefixAnchor && checkCorridorLineOfSight(startAnchor, toPos, this.maze, safeClearance)) {
+      return [prefixAnchor, toPos]
+    }
+
+    const preferSign = this._avoidanceSide !== 0 ? this._avoidanceSide : 1
+    const rawLat = [0.68, 1.02, 1.32]
+    const lateralSteps = []
+    for (let i = 0; i < rawLat.length; i += 1) {
+      lateralSteps.push(rawLat[i] * preferSign)
+      lateralSteps.push(-rawLat[i] * preferSign)
+    }
+    const alongFracs = [0.5, 0.35, 0.65]
+    for (let li = 0; li < lateralSteps.length; li += 1) {
+      const lat = lateralSteps[li]
+      for (let fi = 0; fi < alongFracs.length; fi += 1) {
+        const f = alongFracs[fi]
+        const px = startAnchor.x + adx * f + anx * lat
+        const pz = startAnchor.z + adz * f + anz * lat
+        if (!this._isPointClearForRevenant(px, pz, safeClearance)) continue
+        const pt = { x: px, z: pz }
+        if (
+          checkCorridorLineOfSight(startAnchor, pt, this.maze, safeClearance) &&
+          checkCorridorLineOfSight(pt, toPos, this.maze, safeClearance)
+        ) {
+          return prefixAnchor ? [prefixAnchor, pt, toPos] : [pt, toPos]
+        }
+      }
+    }
+
+    const rawBox = [0.85, 1.18, 1.32]
+    const boxLateral = []
+    for (let i = 0; i < rawBox.length; i += 1) {
+      boxLateral.push(rawBox[i] * preferSign)
+      boxLateral.push(-rawBox[i] * preferSign)
+    }
+    for (let li = 0; li < boxLateral.length; li += 1) {
+      const lat = boxLateral[li]
+      const p1 = { x: startAnchor.x + anx * lat, z: startAnchor.z + anz * lat }
+      const p2 = { x: toPos.x + anx * lat, z: toPos.z + anz * lat }
+      if (
+        this._isPointClearForRevenant(p1.x, p1.z, safeClearance) &&
+        this._isPointClearForRevenant(p2.x, p2.z, safeClearance) &&
+        checkCorridorLineOfSight(startAnchor, p1, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(p1, p2, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(p2, toPos, this.maze, safeClearance)
+      ) {
+        return prefixAnchor ? [prefixAnchor, p1, p2, toPos] : [p1, p2, toPos]
+      }
+      const m1 = { x: midX - aux * 0.75 + anx * lat, z: midZ - auz * 0.75 + anz * lat }
+      const m2 = { x: midX + aux * 0.75 + anx * lat, z: midZ + auz * 0.75 + anz * lat }
+      if (
+        this._isPointClearForRevenant(m1.x, m1.z, safeClearance) &&
+        this._isPointClearForRevenant(m2.x, m2.z, safeClearance) &&
+        checkCorridorLineOfSight(startAnchor, m1, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(m1, m2, this.maze, safeClearance) &&
+        checkCorridorLineOfSight(m2, toPos, this.maze, safeClearance)
+      ) {
+        return prefixAnchor ? [prefixAnchor, m1, m2, toPos] : [m1, m2, toPos]
+      }
+    }
+    return null
+  }
+
   /**
    * Coordinates staggered repath scheduling when running under EnemyManager,
    * while allowing urgent/immediate repaths and starvation-capped fallbacks.
@@ -517,18 +1023,43 @@ export class EnemyAgent {
     const currentCell = this.getGridCell()
     if (!currentCell) return false
 
+    const resolvedWorldTarget =
+      options?.targetWorldPos ||
+      (this.state === ENEMY_STATES.CHASE
+        ? this.lastKnownPlayerPos
+        : this.state === ENEMY_STATES.INVESTIGATE
+          ? (this._lastHeardWorldPos || this.lastKnownPlayerPos)
+          : null)
+
     if (currentCell.row === targetCell.row && currentCell.col === targetCell.col) {
       this._deferredRepathFrames = 0
-      const targetWp =
-        options?.targetWorldPos ||
-        (this.state === ENEMY_STATES.CHASE ? this.lastKnownPlayerPos : null)
       if (
-        this.type === ENEMY_TYPES.STALKER &&
-        targetWp &&
-        Number.isFinite(targetWp.x) &&
-        Number.isFinite(targetWp.z)
+        this.type === ENEMY_TYPES.REVENANT &&
+        resolvedWorldTarget &&
+        Number.isFinite(resolvedWorldTarget.x) &&
+        Number.isFinite(resolvedWorldTarget.z)
       ) {
-        this.currentPathWaypoints = [{ x: targetWp.x, z: targetWp.z }]
+        const safeWp = this._resolveSafeTargetWorldPos(resolvedWorldTarget, targetCell)
+        if (safeWp) {
+          const clearanceRadius = this._getNavigationClearanceRadius()
+          if (
+            this.maze.propColliders &&
+            !checkCorridorLineOfSight(this.worldPos, safeWp, this.maze, clearanceRadius)
+          ) {
+            const detour = this._buildPropDetourSegment(
+              this.worldPos,
+              safeWp,
+              clearanceRadius,
+              [currentCell]
+            )
+            this.currentPathWaypoints =
+              detour && detour.length > 0 ? detour : [{ x: safeWp.x, z: safeWp.z }]
+          } else {
+            this.currentPathWaypoints = [{ x: safeWp.x, z: safeWp.z }]
+          }
+        } else {
+          this.currentPathWaypoints = []
+        }
       } else {
         this.currentPathWaypoints = []
       }
@@ -558,27 +1089,105 @@ export class EnemyAgent {
       }
     }
 
-    return this._navigateToCell(targetCell, currentCell)
+    return this._navigateToCell(targetCell, currentCell, resolvedWorldTarget)
   }
 
   /**
-   * Plans a path from current grid cell to destination grid cell using BFS pathfinder.
+   * Selects a collision-clear lateral waypoint candidate for a corridor cell.
+   * Evaluates the preferred lateral lane first; if blocked by a wall-side prop,
+   * evaluates the opposite lateral lane before falling back to center or a local detour.
    */
-  _navigateToCell(targetCell, precomputedCurrentCell = null) {
+  _selectClearLaneWaypoint(baseWp, perpX, perpZ, preferredBias, clearanceRadius, dirX, dirZ) {
+    if (!baseWp) return null
+    const absBias = Math.abs(preferredBias)
+    if (absBias > 0.08) {
+      const sign = preferredBias >= 0 ? 1 : -1
+      const primaryMagnitudes = [absBias, 0.44]
+      // 1) Try preferred lateral lane
+      for (let i = 0; i < primaryMagnitudes.length; i += 1) {
+        const mag = primaryMagnitudes[i]
+        if (i > 0 && mag >= absBias) continue
+        const cx = baseWp.x + perpX * (mag * sign)
+        const cz = baseWp.z + perpZ * (mag * sign)
+        if (this._isPointClearForRevenant(cx, cz, clearanceRadius)) {
+          return { x: cx, z: cz, laneSide: sign }
+        }
+      }
+      // 2) Try opposite lateral lane when preferred lane is obstructed by a prop
+      const oppositeMagnitudes = [absBias, 0.56, 0.4]
+      for (let i = 0; i < oppositeMagnitudes.length; i += 1) {
+        const mag = oppositeMagnitudes[i]
+        const cx = baseWp.x + perpX * (mag * -sign)
+        const cz = baseWp.z + perpZ * (mag * -sign)
+        if (this._isPointClearForRevenant(cx, cz, clearanceRadius)) {
+          return { x: cx, z: cz, laneSide: -sign }
+        }
+      }
+    }
+    // 3) Both lateral lanes blocked or zero bias: test cell center
+    if (this._isPointClearForRevenant(baseWp.x, baseWp.z, clearanceRadius)) {
+      return { x: baseWp.x, z: baseWp.z, laneSide: 0 }
+    }
+    // 4) Center also blocked: probe local clear detour around obstacle
+    const detour = this._findClearDetourWaypoint(
+      baseWp,
+      dirX,
+      dirZ,
+      preferredBias,
+      clearanceRadius
+    )
+    if (detour) {
+      return { x: detour.x, z: detour.z, laneSide: 0 }
+    }
+    return null
+  }
+
+  /**
+   * Plans a path from current grid cell to destination grid cell using BFS + prop-aware
+   * sub-cell A* routing, off-center corridor lane selection (with opposite-lane fallback),
+   * corner-arc shaping, and authoritative clearance-verified string pulling.
+   */
+  _navigateToCell(targetCell, precomputedCurrentCell = null, targetWorldPos = null) {
     if (!this.maze || !targetCell) return false
     const currentCell = precomputedCurrentCell || this.getGridCell()
     if (!currentCell) return false
 
+    const resolvedWorldTarget =
+      targetWorldPos ||
+      (this.state === ENEMY_STATES.CHASE
+        ? this.lastKnownPlayerPos
+        : this.state === ENEMY_STATES.INVESTIGATE
+          ? (this._lastHeardWorldPos || this.lastKnownPlayerPos)
+          : null)
+
     if (currentCell.row === targetCell.row && currentCell.col === targetCell.col) {
-      const targetWp =
-        this.state === ENEMY_STATES.CHASE ? this.lastKnownPlayerPos : null
       if (
-        this.type === ENEMY_TYPES.STALKER &&
-        targetWp &&
-        Number.isFinite(targetWp.x) &&
-        Number.isFinite(targetWp.z)
+        this.type === ENEMY_TYPES.REVENANT &&
+        resolvedWorldTarget &&
+        Number.isFinite(resolvedWorldTarget.x) &&
+        Number.isFinite(resolvedWorldTarget.z)
       ) {
-        this.currentPathWaypoints = [{ x: targetWp.x, z: targetWp.z }]
+        const safeWp = this._resolveSafeTargetWorldPos(resolvedWorldTarget, targetCell)
+        if (safeWp) {
+          const clearanceRadius = this._getNavigationClearanceRadius()
+          if (
+            this.maze.propColliders &&
+            !checkCorridorLineOfSight(this.worldPos, safeWp, this.maze, clearanceRadius)
+          ) {
+            const detour = this._buildPropDetourSegment(
+              this.worldPos,
+              safeWp,
+              clearanceRadius,
+              [currentCell]
+            )
+            this.currentPathWaypoints =
+              detour && detour.length > 0 ? detour : [{ x: safeWp.x, z: safeWp.z }]
+          } else {
+            this.currentPathWaypoints = [{ x: safeWp.x, z: safeWp.z }]
+          }
+        } else {
+          this.currentPathWaypoints = []
+        }
       } else {
         this.currentPathWaypoints = []
       }
@@ -588,6 +1197,7 @@ export class EnemyAgent {
     }
 
     let pathResult = findShortestPath(this.maze.grid, currentCell, targetCell)
+    let fallbackTargetCell = targetCell
     if (!pathResult.found || pathResult.path.length <= 1) {
       const neighbors = [
         { row: targetCell.row - 1, col: targetCell.col },
@@ -601,6 +1211,7 @@ export class EnemyAgent {
           const subRes = findShortestPath(this.maze.grid, currentCell, n)
           if (subRes.found && subRes.path.length > 1) {
             pathResult = subRes
+            fallbackTargetCell = n
             foundFallback = true
             break
           }
@@ -614,16 +1225,375 @@ export class EnemyAgent {
     this._failedNavAttempts = 0
 
     // Convert cell path (skipping current starting cell) to world coordinates
-    const waypoints = []
+    const rawWaypoints = []
     for (let i = 1; i < pathResult.path.length; i += 1) {
       const cell = pathResult.path[i]
-      const wp = gridToWorld(cell.row, cell.col, this.maze)
+      const isLast = i === pathResult.path.length - 1
+      let wp = gridToWorld(cell.row, cell.col, this.maze)
+      if (
+        this.type === ENEMY_TYPES.REVENANT &&
+        isLast &&
+        resolvedWorldTarget &&
+        fallbackTargetCell === targetCell
+      ) {
+        const safeEnd = this._resolveSafeTargetWorldPos(resolvedWorldTarget, targetCell)
+        if (safeEnd) {
+          wp = safeEnd
+        }
+      }
       if (wp) {
-        waypoints.push(wp)
+        rawWaypoints.push(wp)
       }
     }
 
-    this.currentPathWaypoints = waypoints
+    // Full-ground walkable navigation for Revenant:
+    // 1) Compute lateral lane preference FIRST (never short-circuit to raw cell center before lane shaping)
+    // 2) Shape off-center corridor lanes (with opposite-lane fallback when preferred lane is blocked)
+    // 3) Shape 90-degree corners with clearance-safe inward diagonal arcs
+    // 4) Route around single or staggered multi-prop obstacles via collision-aware sub-cell A*
+    if (this.type === ENEMY_TYPES.REVENANT && rawWaypoints.length >= 1) {
+      const clearanceRadius = this._getNavigationClearanceRadius()
+      const startPos = { x: this.worldPos.x, z: this.worldPos.z }
+      const pathCells = pathResult.path
+      const startCellCenter = gridToWorld(pathCells[0].row, pathCells[0].col, this.maze)
+
+      let currentLateralOffset = 0
+      if (startCellCenter && pathCells.length >= 2) {
+        const fdc = pathCells[1].col - pathCells[0].col
+        const fdr = pathCells[1].row - pathCells[0].row
+        const flen = Math.hypot(fdc, fdr) || 1
+        const fPerpX = -fdr / flen
+        const fPerpZ = fdc / flen
+        currentLateralOffset = Math.max(
+          -0.85,
+          Math.min(
+            0.85,
+            (startPos.x - startCellCenter.x) * fPerpX + (startPos.z - startCellCenter.z) * fPerpZ
+          )
+        )
+      }
+
+      const rawFinalTarget = rawWaypoints[rawWaypoints.length - 1]
+      let targetLaneBias = 0
+      if (resolvedWorldTarget && pathCells.length >= 2) {
+        const endCellCenter = gridToWorld(
+          fallbackTargetCell.row,
+          fallbackTargetCell.col,
+          this.maze
+        )
+        const prevEndCell = pathCells[pathCells.length - 2]
+        const ldc = fallbackTargetCell.col - prevEndCell.col
+        const ldr = fallbackTargetCell.row - prevEndCell.row
+        const llen = Math.hypot(ldc, ldr) || 1
+        if (endCellCenter) {
+          const lPerpX = -ldr / llen
+          const lPerpZ = ldc / llen
+          targetLaneBias = Math.max(
+            -0.88,
+            Math.min(
+              0.88,
+              (rawFinalTarget.x - endCellCenter.x) * lPerpX +
+                (rawFinalTarget.z - endCellCenter.z) * lPerpZ
+            )
+          )
+        }
+      } else {
+        const lanePattern = [-0.62, 0.58, -0.48, 0.64, -0.54, 0.5]
+        const laneIdx =
+          ((this.currentPatrolIndex || 0) +
+            fallbackTargetCell.row * 3 +
+            fallbackTargetCell.col * 5) %
+          lanePattern.length
+        targetLaneBias = lanePattern[Math.abs(laneIdx)]
+      }
+
+      let desiredLaneBias =
+        Math.abs(targetLaneBias) > 0.12
+          ? targetLaneBias
+          : Math.abs(currentLateralOffset) > 0.16
+            ? currentLateralOffset
+            : -0.52
+
+      const preserveOffCenterLane = !resolvedWorldTarget
+      let activeLaneBias = desiredLaneBias
+
+      // Build shaped candidate points along the BFS path with opposite-lane fallback
+      const shapedNodes = []
+      for (let i = 0; i < rawWaypoints.length; i += 1) {
+        const cellIdx = i + 1
+        const cell = pathCells[cellIdx]
+        const prevCell = pathCells[cellIdx - 1]
+        const nextCell = cellIdx + 1 < pathCells.length ? pathCells[cellIdx + 1] : null
+        const baseWp = rawWaypoints[i]
+        const isLast = i === rawWaypoints.length - 1
+
+        const dPrevCol = cell.col - prevCell.col
+        const dPrevRow = cell.row - prevCell.row
+        const segLen = Math.hypot(dPrevCol, dPrevRow) || 1
+        const perpX = -dPrevRow / segLen
+        const perpZ = dPrevCol / segLen
+        let chosen = baseWp
+
+        if (!isLast && nextCell) {
+          const dNextCol = nextCell.col - cell.col
+          const dNextRow = nextCell.row - cell.row
+          const isTurn = dPrevCol !== dNextCol || dPrevRow !== dNextRow
+
+          if (isTurn) {
+            // Corner arc: shift smoothly inward toward turn bisector while respecting full 0.66m clearance
+            const inX = dNextCol - dPrevCol
+            const inZ = dNextRow - dPrevRow
+            const inLen = Math.hypot(inX, inZ) || 1
+            const cornerRadii = [0.76, 0.54, 0.34]
+            let foundCornerArc = false
+            for (let cr = 0; cr < cornerRadii.length; cr += 1) {
+              const candX = baseWp.x + (inX / inLen) * cornerRadii[cr]
+              const candZ = baseWp.z + (inZ / inLen) * cornerRadii[cr]
+              if (this._isPointClearForRevenant(candX, candZ, clearanceRadius)) {
+                chosen = { x: candX, z: candZ }
+                foundCornerArc = true
+                break
+              }
+            }
+            if (!foundCornerArc) {
+              const laneCand = this._selectClearLaneWaypoint(
+                baseWp,
+                perpX,
+                perpZ,
+                activeLaneBias,
+                clearanceRadius,
+                dPrevCol,
+                dPrevRow
+              )
+              if (laneCand) {
+                chosen = { x: laneCand.x, z: laneCand.z }
+              }
+            }
+          } else {
+            // Straight corridor segment: apply lateral lane selection with opposite-lane fallback
+            const segBias =
+              i === 0 &&
+              Math.abs(currentLateralOffset) > 0.16 &&
+              Math.sign(currentLateralOffset) === Math.sign(activeLaneBias)
+                ? currentLateralOffset * 0.65 + activeLaneBias * 0.35
+                : activeLaneBias
+            const laneCand = this._selectClearLaneWaypoint(
+              baseWp,
+              perpX,
+              perpZ,
+              segBias,
+              clearanceRadius,
+              dPrevCol,
+              dPrevRow
+            )
+            if (laneCand) {
+              chosen = { x: laneCand.x, z: laneCand.z }
+              if (laneCand.laneSide !== 0) {
+                // Persist the open lane side across consecutive cells to prevent zig-zagging
+                activeLaneBias = Math.abs(desiredLaneBias) * laneCand.laneSide
+              }
+            }
+          }
+        } else if (isLast && !resolvedWorldTarget) {
+          const laneCand = this._selectClearLaneWaypoint(
+            baseWp,
+            perpX,
+            perpZ,
+            activeLaneBias,
+            clearanceRadius,
+            dPrevCol,
+            dPrevRow
+          )
+          if (laneCand) {
+            chosen = { x: laneCand.x, z: laneCand.z }
+          }
+        }
+
+        if (!this._isPointClearForRevenant(chosen.x, chosen.z, clearanceRadius)) {
+          const detour = this._findClearDetourWaypoint(
+            baseWp,
+            dPrevCol,
+            dPrevRow,
+            activeLaneBias,
+            clearanceRadius
+          )
+          if (detour) {
+            chosen = detour
+          } else {
+            const safeFallback = this._resolveSafeTargetWorldPos(baseWp, cell)
+            if (safeFallback) chosen = safeFallback
+          }
+        }
+
+        shapedNodes.push({
+          x: chosen.x,
+          z: chosen.z,
+          ...(preserveOffCenterLane ? { preserveLane: true } : {}),
+        })
+      }
+
+      const finalTarget = shapedNodes[shapedNodes.length - 1]
+
+      // Fast path (evaluated ONLY AFTER lane shaping so straight corridors preserve lateral lane offset):
+      // Verify whether direct movement from startPos to lane-shaped finalTarget is clearance-safe
+      // AND does not cut across a dead-center chord when transitioning between opposite lanes.
+      const startToFinalMid = {
+        x: (startPos.x + finalTarget.x) * 0.5,
+        z: (startPos.z + finalTarget.z) * 0.5,
+      }
+      const crossesCenterOnPatrol =
+        preserveOffCenterLane &&
+        Math.abs(currentLateralOffset) > 0.22 &&
+        Math.abs(activeLaneBias) > 0.22 &&
+        Math.sign(currentLateralOffset) !== Math.sign(activeLaneBias)
+      if (
+        !crossesCenterOnPatrol &&
+        this._isPointClearForRevenant(finalTarget.x, finalTarget.z, clearanceRadius) &&
+        this._isPointClearForRevenant(startToFinalMid.x, startToFinalMid.z, clearanceRadius) &&
+        checkCorridorLineOfSight(startPos, finalTarget, this.maze, clearanceRadius)
+      ) {
+        // When entering an off-center patrol lane from near-center, insert the first shaped lane
+        // node so Revenant smoothly merges into the lateral lane rather than cutting a shallow diagonal
+        if (
+          preserveOffCenterLane &&
+          shapedNodes.length >= 2 &&
+          Math.abs(currentLateralOffset) < 0.22 &&
+          checkCorridorLineOfSight(startPos, shapedNodes[0], this.maze, clearanceRadius) &&
+          checkCorridorLineOfSight(shapedNodes[0], finalTarget, this.maze, clearanceRadius)
+        ) {
+          this.currentPathWaypoints = [shapedNodes[0], finalTarget]
+        } else {
+          this.currentPathWaypoints = [finalTarget]
+        }
+        this.currentPathIndex = 0
+        this.targetGridCell = targetCell
+        return true
+      }
+
+      // Drop first shaped node if it sits behind Revenant's progression toward node 1
+      if (shapedNodes.length >= 2) {
+        const n0 = shapedNodes[0]
+        const n1 = shapedNodes[1]
+        const to0X = n0.x - startPos.x
+        const to0Z = n0.z - startPos.z
+        const to1X = n1.x - startPos.x
+        const to1Z = n1.z - startPos.z
+        const segX = n1.x - n0.x
+        const segZ = n1.z - n0.z
+        const dotForward = to0X * segX + to0Z * segZ
+        const d0 = Math.hypot(to0X, to0Z)
+        const d1 = Math.hypot(to1X, to1Z)
+        if (
+          (dotForward < -0.15 || (d0 < 0.75 && d1 < Math.hypot(segX, segZ))) &&
+          checkCorridorLineOfSight(startPos, n1, this.maze, clearanceRadius)
+        ) {
+          shapedNodes.shift()
+        }
+      }
+
+      // Verify whether the shaped chain is completely clear of props & walls
+      let shapedChainClear = true
+      let prevCheckPt = startPos
+      for (let i = 0; i < shapedNodes.length; i += 1) {
+        const node = shapedNodes[i]
+        if (
+          !this._isPointClearForRevenant(node.x, node.z, clearanceRadius) ||
+          !checkCorridorLineOfSight(prevCheckPt, node, this.maze, clearanceRadius)
+        ) {
+          shapedChainClear = false
+          break
+        }
+        prevCheckPt = node
+      }
+
+      // If any segment along the route is obstructed by environmental props or narrow geometry,
+      // invoke the global collision-aware sub-cell A* planner across the entire route so
+      // staggered multi-prop clusters are solved globally.
+      if (!shapedChainClear) {
+        const globalSubPath = findCollisionAwarePath(this.maze, startPos, finalTarget, {
+          clearanceRadius,
+          physicalRadius: this.config?.radius || 0.64,
+          corridorCells: pathCells,
+          preferredLaneBias: activeLaneBias,
+          preserveOffCenterLane,
+        })
+        if (globalSubPath.found && globalSubPath.waypoints.length > 0) {
+          this.currentPathWaypoints = globalSubPath.waypoints
+          this.currentPathIndex = 0
+          this.targetGridCell = targetCell
+          return true
+        }
+      }
+
+      // Build dense candidate list with transition midpoints between shaped nodes
+      const denseCandidates = []
+      for (let i = 0; i < shapedNodes.length; i += 1) {
+        if (i > 0) {
+          const prev = shapedNodes[i - 1]
+          const curr = shapedNodes[i]
+          const mid = {
+            x: (prev.x + curr.x) * 0.5,
+            z: (prev.z + curr.z) * 0.5,
+            ...(preserveOffCenterLane ? { preserveLane: true } : {}),
+          }
+          if (this._isPointClearForRevenant(mid.x, mid.z, clearanceRadius)) {
+            denseCandidates.push(mid)
+          }
+        }
+        denseCandidates.push(shapedNodes[i])
+      }
+
+      const smoothed = []
+      let curPos = startPos
+      let candIdx = -1
+      const maxPasses = denseCandidates.length + 2
+
+      for (let pass = 0; pass < maxPasses && candIdx < denseCandidates.length - 1; pass += 1) {
+        let bestNextIdx = candIdx + 1
+        // During off-center patrol, bound string-pulling to preserve lane waypoints along corridors
+        const maxJump = preserveOffCenterLane
+          ? Math.min(denseCandidates.length - 1, candIdx + 3)
+          : denseCandidates.length - 1
+        for (let j = maxJump; j > candIdx + 1; j -= 1) {
+          if (checkCorridorLineOfSight(curPos, denseCandidates[j], this.maze, clearanceRadius)) {
+            bestNextIdx = j
+            break
+          }
+        }
+
+        const chosen = denseCandidates[bestNextIdx]
+        if (!checkCorridorLineOfSight(curPos, chosen, this.maze, clearanceRadius)) {
+          const detourSeg = this._buildPropDetourSegment(
+            curPos,
+            chosen,
+            clearanceRadius,
+            pathCells
+          )
+          if (detourSeg && detourSeg.length > 0) {
+            for (let d = 0; d < detourSeg.length; d += 1) {
+              smoothed.push(detourSeg[d])
+            }
+            curPos = detourSeg[detourSeg.length - 1]
+            candIdx = bestNextIdx
+            continue
+          }
+          // Do not append an invalid/obstructed waypoint if a previous valid node exists
+          if (!this._isPointClearForRevenant(chosen.x, chosen.z, clearanceRadius)) {
+            candIdx = bestNextIdx
+            continue
+          }
+        }
+
+        smoothed.push(chosen)
+        curPos = chosen
+        candIdx = bestNextIdx
+      }
+
+      this.currentPathWaypoints = smoothed.length > 0 ? smoothed : shapedNodes
+    } else {
+      this.currentPathWaypoints = rawWaypoints
+    }
+
     this.currentPathIndex = 0
     this.targetGridCell = targetCell
     return true
@@ -813,22 +1783,56 @@ export class EnemyAgent {
   /**
    * Advances position towards current target waypoint, rotating smoothly and avoiding walls.
    */
-  _moveAlongPath(speed, delta) {
+  _moveAlongPath(speed, delta, options = {}) {
+    this.isMovingThisFrame = false
+    if (!this.maze || this.currentPathWaypoints.length === 0) {
+      this._needsImmediateRepath = true
+      return { arrived: true, moved: false }
+    }
+
     if (this.currentPathIndex >= this.currentPathWaypoints.length) {
       this._needsImmediateRepath = true
       return { arrived: true, moved: false }
     }
 
     let targetWp = this.currentPathWaypoints[this.currentPathIndex]
+    while (
+      this.currentPathIndex < this.currentPathWaypoints.length &&
+      (!targetWp ||
+        typeof targetWp.x !== 'number' ||
+        typeof targetWp.z !== 'number' ||
+        Number.isNaN(targetWp.x) ||
+        Number.isNaN(targetWp.z))
+    ) {
+      this.currentPathIndex += 1
+      targetWp = this.currentPathWaypoints[this.currentPathIndex]
+    }
+    if (this.currentPathIndex >= this.currentPathWaypoints.length || !targetWp) {
+      this._needsImmediateRepath = true
+      return { arrived: true, moved: false }
+    }
+
     let dx = targetWp.x - this.worldPos.x
     let dz = targetWp.z - this.worldPos.z
     let dist = Math.hypot(dx, dz)
 
     const isIntermediateWp = this.currentPathIndex < this.currentPathWaypoints.length - 1
-    const wpThreshold = isIntermediateWp ? 0.45 : 0.32
+    const wpThreshold = isIntermediateWp
+      ? (this.type === ENEMY_TYPES.REVENANT ? 0.55 : 0.45)
+      : 0.28
 
     if (dist < wpThreshold) {
       this.currentPathIndex += 1
+      while (
+        this.currentPathIndex < this.currentPathWaypoints.length &&
+        (!this.currentPathWaypoints[this.currentPathIndex] ||
+          typeof this.currentPathWaypoints[this.currentPathIndex].x !== 'number' ||
+          typeof this.currentPathWaypoints[this.currentPathIndex].z !== 'number' ||
+          Number.isNaN(this.currentPathWaypoints[this.currentPathIndex].x) ||
+          Number.isNaN(this.currentPathWaypoints[this.currentPathIndex].z))
+      ) {
+        this.currentPathIndex += 1
+      }
       if (this.currentPathIndex >= this.currentPathWaypoints.length) {
         this._needsImmediateRepath = true
         return { arrived: true, moved: false }
@@ -837,72 +1841,187 @@ export class EnemyAgent {
       dx = targetWp.x - this.worldPos.x
       dz = targetWp.z - this.worldPos.z
       dist = Math.hypot(dx, dz)
-    } else if (isIntermediateWp && dist < 0.85) {
-      const nextWp = this.currentPathWaypoints[this.currentPathIndex + 1]
-      if (nextWp && checkLineOfSight(this.worldPos, nextWp, this.maze)) {
-        this.currentPathIndex += 1
-        targetWp = nextWp
-        dx = targetWp.x - this.worldPos.x
-        dz = targetWp.z - this.worldPos.z
-        dist = Math.hypot(dx, dz)
+    }
+
+    // Dynamic corridor-clear lookahead: skip intermediate nodes when full clearance body has clean LOS,
+    // without erasing intentional off-center patrol lane waypoints.
+    if (this.currentPathIndex < this.currentPathWaypoints.length - 1 && !targetWp.preserveLane) {
+      const lookaheadCap = Math.min(this.currentPathWaypoints.length - 1, this.currentPathIndex + 4)
+      const useThickLOS = this.type === ENEMY_TYPES.REVENANT
+      const clearanceRadius = useThickLOS ? this._getNavigationClearanceRadius() : 0
+      for (let idx = lookaheadCap; idx > this.currentPathIndex; idx -= 1) {
+        const candidateWp = this.currentPathWaypoints[idx]
+        if (
+          !candidateWp ||
+          typeof candidateWp.x !== 'number' ||
+          typeof candidateWp.z !== 'number' ||
+          Number.isNaN(candidateWp.x) ||
+          Number.isNaN(candidateWp.z)
+        ) {
+          continue
+        }
+        const clear = useThickLOS
+          ? checkCorridorLineOfSight(this.worldPos, candidateWp, this.maze, clearanceRadius)
+          : dist < 0.85 && checkLineOfSight(this.worldPos, candidateWp, this.maze)
+        if (clear) {
+          this.currentPathIndex = idx
+          targetWp = candidateWp
+          dx = targetWp.x - this.worldPos.x
+          dz = targetWp.z - this.worldPos.z
+          dist = Math.hypot(dx, dz)
+          break
+        }
       }
     }
 
-    const stepDist = Math.min(dist, speed * delta)
+    const desiredStepDist = speed * delta
+    const stepDist = Math.min(dist, desiredStepDist)
     const dirX = dx / Math.max(1e-5, dist)
     const dirZ = dz / Math.max(1e-5, dist)
 
-    // Target yaw
-    const targetYaw = Math.atan2(-dirX, -dirZ)
-    let diff = targetYaw - this.yaw
-    while (diff > Math.PI) diff -= Math.PI * 2
-    while (diff < -Math.PI) diff += Math.PI * 2
-    const turnAlpha = 1 - Math.exp(-this.config.turnSpeed * delta)
-    this.yaw += diff * turnAlpha
-
     // Move forward with authoritative grid collision check
-    let rawNextX = this.worldPos.x + dirX * stepDist
-    let rawNextZ = this.worldPos.z + dirZ * stepDist
-
-    let col = resolveGridCollision(rawNextX, rawNextZ, this.maze, {
+    const rawNextX = this.worldPos.x + dirX * stepDist
+    const rawNextZ = this.worldPos.z + dirZ * stepDist
+    const collisionOpts = {
       radius: this.config.radius,
-    })
+      propColliders: this.maze?.propColliders || null,
+    }
 
+    let col = resolveGridCollision(rawNextX, rawNextZ, this.maze, collisionOpts)
     let actualMoveDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z)
+    let usedAvoidanceSteer = false
 
-    // Tangential sliding assistance when blocked by corner or obstacle
-    if (actualMoveDist < stepDist * 0.25 && stepDist > 0.01) {
-      const tanX1 = -dirZ
-      const tanZ1 = dirX
-      const tanX2 = dirZ
-      const tanZ2 = -dirX
+    if (this._avoidanceSideTimer > 0) {
+      this._avoidanceSideTimer = Math.max(0, this._avoidanceSideTimer - delta)
+      if (this._avoidanceSideTimer === 0) {
+        this._avoidanceSide = 0
+      }
+    }
 
-      const dot1 = tanX1 * (targetWp.x - this.worldPos.x) + tanZ1 * (targetWp.z - this.worldPos.z)
-      const dot2 = tanX2 * (targetWp.x - this.worldPos.x) + tanZ2 * (targetWp.z - this.worldPos.z)
-      const [bestTanX, bestTanZ] = dot1 >= dot2 ? [tanX1, tanZ1] : [tanX2, tanZ2]
-      const [altTanX, altTanZ] = dot1 >= dot2 ? [tanX2, tanZ2] : [tanX1, tanZ1]
+    // Frame-rate-independent multi-angle obstacle & corner avoidance steering:
+    // Triggers whenever physical collision impedes forward velocity (< 55% of intended step)
+    // regardless of refresh rate (30/60/120/144/240 FPS) or Time Fragment 0.4x slow motion.
+    const isImpededByObstacle =
+      delta > 0 &&
+      speed > 0.05 &&
+      stepDist > 1e-6 &&
+      (col.collided || col.hitProp || actualMoveDist < stepDist * 0.55) &&
+      actualMoveDist < stepDist * 0.78
 
-      const slideNextX = this.worldPos.x + bestTanX * (stepDist * 0.75)
-      const slideNextZ = this.worldPos.z + bestTanZ * (stepDist * 0.75)
-      const slideCol = resolveGridCollision(slideNextX, slideNextZ, this.maze, {
-        radius: this.config.radius,
-      })
-      const slideDist = Math.hypot(slideCol.x - this.worldPos.x, slideCol.z - this.worldPos.z)
-      if (slideDist > actualMoveDist) {
-        col = slideCol
-        actualMoveDist = slideDist
-      } else {
-        const altNextX = this.worldPos.x + altTanX * (stepDist * 0.75)
-        const altNextZ = this.worldPos.z + altTanZ * (stepDist * 0.75)
-        const altCol = resolveGridCollision(altNextX, altNextZ, this.maze, {
-          radius: this.config.radius,
-        })
-        const altDist = Math.hypot(altCol.x - this.worldPos.x, altCol.z - this.worldPos.z)
-        if (altDist > actualMoveDist) {
-          col = altCol
-          actualMoveDist = altDist
+    if (isImpededByObstacle) {
+      const preferSign = this._avoidanceSide !== 0 ? this._avoidanceSide : 1
+      const baseMagnitudes = [
+        Math.PI / 8,
+        Math.PI / 4,
+        (3 * Math.PI) / 8,
+        Math.PI / 2,
+        (5 * Math.PI) / 8,
+      ]
+      const steerAngles = []
+      for (let i = 0; i < baseMagnitudes.length; i += 1) {
+        steerAngles.push(baseMagnitudes[i] * preferSign)
+        steerAngles.push(-baseMagnitudes[i] * preferSign)
+      }
+
+      const normActual = actualMoveDist / Math.max(1e-6, stepDist)
+      let bestScore = normActual * (col.collided ? 0.45 : 0.85)
+      let bestCol = col
+      let bestDist = actualMoveDist
+      let bestAngle = 0
+      // Time-independent spatial lookahead probe (0.55m minimum) so high-FPS and 0.4x slow-mo
+      // evaluate identical obstacle geometry around corners and props
+      const probeLookahead = Math.max(speed * 0.28, 0.55)
+
+      for (let i = 0; i < steerAngles.length; i += 1) {
+        const ang = steerAngles[i]
+        const cosA = Math.cos(ang)
+        const sinA = Math.sin(ang)
+        const sx = dirX * cosA - dirZ * sinA
+        const sz = dirX * sinA + dirZ * cosA
+        const tryDist = stepDist * (Math.abs(ang) >= Math.PI * 0.5 ? 0.86 : 0.96)
+        const candCol = resolveGridCollision(
+          this.worldPos.x + sx * tryDist,
+          this.worldPos.z + sz * tryDist,
+          this.maze,
+          collisionOpts
+        )
+        const candDist = Math.hypot(candCol.x - this.worldPos.x, candCol.z - this.worldPos.z)
+        if (candDist <= 1e-6) continue
+
+        const probeCol = resolveGridCollision(
+          this.worldPos.x + sx * probeLookahead,
+          this.worldPos.z + sz * probeLookahead,
+          this.maze,
+          collisionOpts
+        )
+        const probeDist = Math.hypot(probeCol.x - this.worldPos.x, probeCol.z - this.worldPos.z)
+        const probeClearRatio = Math.min(1, probeDist / Math.max(1e-4, probeLookahead))
+
+        const normCand = candDist / Math.max(1e-6, stepDist)
+        const normProgress =
+          ((candCol.x - this.worldPos.x) * dirX + (candCol.z - this.worldPos.z) * dirZ) /
+          Math.max(1e-6, stepDist)
+        const clearanceBonus = (candCol.collided ? 0 : 0.24) + probeClearRatio * 0.42
+        const sideContinuityBonus =
+          this._avoidanceSide !== 0 && Math.sign(ang) === this._avoidanceSide ? 0.55 : 0
+        const score =
+          normCand * 0.52 + normProgress * 0.52 + clearanceBonus + sideContinuityBonus
+        if (score > bestScore && candDist > actualMoveDist * 1.02) {
+          bestScore = score
+          bestCol = candCol
+          bestDist = candDist
+          bestAngle = ang
         }
       }
+
+      if (bestAngle !== 0) {
+        usedAvoidanceSteer = true
+        this._avoidanceSide = Math.sign(bestAngle)
+        this._avoidanceSideTimer = 0.75
+      }
+      col = bestCol
+      actualMoveDist = bestDist
+
+      // Do not erase an active avoidance manoeuvre that is making measurable progress.
+      // Only request an immediate repath after sustained blockage (>= 0.26s of < 32% progress).
+      if (actualMoveDist < stepDist * 0.32) {
+        this._avoidanceBlockedTimer = (this._avoidanceBlockedTimer || 0) + delta
+        if (this.type === ENEMY_TYPES.REVENANT && this._avoidanceBlockedTimer >= 0.26) {
+          this._needsImmediateRepath = true
+          this._avoidanceBlockedTimer = 0
+        }
+      } else {
+        this._avoidanceBlockedTimer = Math.max(0, (this._avoidanceBlockedTimer || 0) - delta * 1.5)
+      }
+    } else if (!col.collided && actualMoveDist >= stepDist * 0.8) {
+      this._avoidanceBlockedTimer = 0
+      this._avoidanceSideTimer = Math.max(0, this._avoidanceSideTimer - delta * 2.5)
+      if (this._avoidanceSideTimer === 0) {
+        this._avoidanceSide = 0
+      }
+    }
+
+    const moveDx = col.x - this.worldPos.x
+    const moveDz = col.z - this.worldPos.z
+
+    if (options?.faceTargetPos) {
+      this._rotateTowardWorldPos(
+        options.faceTargetPos.x,
+        options.faceTargetPos.z,
+        options.combatTurnRate || this.config.turnSpeed,
+        delta
+      )
+    } else {
+      const faceX =
+        usedAvoidanceSteer && actualMoveDist > stepDist * 0.15 ? moveDx / actualMoveDist : dirX
+      const faceZ =
+        usedAvoidanceSteer && actualMoveDist > stepDist * 0.15 ? moveDz / actualMoveDist : dirZ
+      const targetYaw = Math.atan2(-faceX, -faceZ)
+      let diff = targetYaw - this.yaw
+      while (diff > Math.PI) diff -= Math.PI * 2
+      while (diff < -Math.PI) diff += Math.PI * 2
+      const turnAlpha = 1 - Math.exp(-this.config.turnSpeed * delta)
+      this.yaw += diff * turnAlpha
     }
 
     this.worldPos.x = col.x
@@ -915,17 +2034,20 @@ export class EnemyAgent {
     }
 
     // Articulate limbs during locomotion (damped across state transitions when delta > 0)
-    if (actualMoveDist > 1e-4) {
+    const minActiveMove = Math.min(1e-4, stepDist * 0.1)
+    if (actualMoveDist > minActiveMove && stepDist > 1e-6) {
+      this.isMovingThisFrame = true
       this.stridePhase = (this.stridePhase + (actualMoveDist / 1.5) * (Math.PI * 2)) % (Math.PI * 2)
       this._animateLimbs(this.stridePhase, speed > 4 ? 0.7 : 0.45, delta)
     } else {
+      this.isMovingThisFrame = false
       this._dampLimbs(delta)
     }
 
-    return { arrived: false, moved: actualMoveDist > 1e-4 }
+    return { arrived: false, moved: actualMoveDist > minActiveMove && stepDist > 1e-6 }
   }
 
-  _updatePhantomSpectralEffects(isChase = false, isAlert = false, delta = 0) {
+  _updateRevenantSpectralEffects(isChase = false, isAlert = false, delta = 0) {
     const rig = this.mesh?.userData?.rig
     if (!rig) return
 
@@ -977,7 +2099,7 @@ export class EnemyAgent {
     const blend = hasDelta ? 1 - Math.exp(-12 * delta) : 1
     const step = (current, target) => (hasDelta ? current + (target - current) * blend : target)
 
-    if (this.type === ENEMY_TYPES.STALKER) {
+    if (this.type === ENEMY_TYPES.WRAITH) {
       const sinP = Math.sin(phase)
       const cosP = Math.cos(phase)
       const isChase = this.state === ENEMY_STATES.CHASE
@@ -1163,7 +2285,7 @@ export class EnemyAgent {
       return
     }
 
-    if (this.type === ENEMY_TYPES.HUNTER) {
+    if (this.type === ENEMY_TYPES.PHANTOM) {
       const sinP = Math.sin(phase)
       const cosP = Math.cos(phase)
       const isChase = this.state === ENEMY_STATES.CHASE
@@ -1308,7 +2430,7 @@ export class EnemyAgent {
       return
     }
 
-    if (this.type === ENEMY_TYPES.BRUTE) {
+    if (this.type === ENEMY_TYPES.REVENANT) {
       const sinP = Math.sin(phase)
       const cosP = Math.cos(phase)
       const isChase = this.state === ENEMY_STATES.CHASE
@@ -1459,7 +2581,7 @@ export class EnemyAgent {
     const blend = 1 - Math.exp(-8 * delta)
     const motionScale = this._reducedMotion ? 0.35 : 1.0
 
-    if (this.type === ENEMY_TYPES.STALKER) {
+    if (this.type === ENEMY_TYPES.WRAITH) {
       const hipY = rig.restPose?.hipHeight ?? 1.08
       const idleWave = Math.sin(this.hoverPhase * 1.1)
 
@@ -1536,7 +2658,7 @@ export class EnemyAgent {
       return
     }
 
-    if (this.type === ENEMY_TYPES.HUNTER) {
+    if (this.type === ENEMY_TYPES.PHANTOM) {
       const hipY = rig.restPose?.hipHeight ?? 0.948
       const twitch = Math.sin(this.hoverPhase * 1.15) * motionScale
 
@@ -1606,7 +2728,7 @@ export class EnemyAgent {
       return
     }
 
-    if (this.type === ENEMY_TYPES.BRUTE) {
+    if (this.type === ENEMY_TYPES.REVENANT) {
       const hipY = rig.restPose?.hipHeight ?? 1.05
       const hoverWave = Math.sin(this.hoverPhase * 1.15) * motionScale
       const isAlert =
@@ -1674,7 +2796,7 @@ export class EnemyAgent {
         rig.rightWristPivot.rotation.z *= decay
       }
 
-      this._updatePhantomSpectralEffects(false, isAlert, 0)
+      this._updateRevenantSpectralEffects(false, isAlert, 0)
       return
     }
 
@@ -1715,13 +2837,27 @@ export class EnemyAgent {
     p.rightKneeRx = rig.rightKneePivot?.rotation?.x ?? 0
   }
 
-  _enterAttackState() {
+  _enterAttackState(playerContext = null) {
     this.state = ENEMY_STATES.ATTACK
     this.attackTimer = 0
     this.hasDealtDamageInAttack = false
     this.currentPathWaypoints = []
     this.currentPathIndex = 0
     this._stuckTimer = 0
+    this._stuckRecoveryTimer = 0
+    this._chaseStuckCount = 0
+    this.awareness = 1.0
+    this.loseSightTimer = Math.max(
+      this.loseSightTimer || 0,
+      this.config.loseSightDuration || 2.0
+    )
+    this._postAttackThreatTimer = Math.max(this._postAttackThreatTimer || 0, 3.0)
+    if (playerContext?.playerWorldPos) {
+      this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+      this.lastKnownPlayerCell = playerContext.playerGridCell
+        ? { ...playerContext.playerGridCell }
+        : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+    }
     this._captureAttackStartPose()
   }
 
@@ -1739,8 +2875,8 @@ export class EnemyAgent {
     const mixStart = (startVal, targetVal) =>
       progress < 0.16 ? startVal + (targetVal - startVal) * entryBlend : targetVal
 
-    if (this.type === ENEMY_TYPES.BRUTE) {
-      // The Phantom towering double-arm overhead cleave (capped <= 2.65m below 3m ceiling) & forward slam
+    if (this.type === ENEMY_TYPES.REVENANT) {
+      // The Revenant towering double-arm overhead cleave (capped <= 2.65m below 3m ceiling) & forward slam
       const hipY = rig.restPose?.hipHeight ?? 1.05
       let uY,
         uRx,
@@ -1852,8 +2988,8 @@ export class EnemyAgent {
       return
     }
 
-    if (this.type === ENEMY_TYPES.HUNTER) {
-      // The Revenant staggered opposing forward cross-slash & snapped lunge (both arms drive forward)
+    if (this.type === ENEMY_TYPES.PHANTOM) {
+      // The Phantom staggered opposing forward cross-slash & snapped lunge (both arms drive forward)
       const hipY = rig.restPose?.hipHeight ?? 0.948
       let uY,
         uRx,
@@ -2120,11 +3256,15 @@ export class EnemyAgent {
       }
     }
 
+    this._hasLiveUpdate = true
+    this.isMovingThisFrame = false
     const motionScale = this._reducedMotion ? 0.35 : 1.0
     this.hoverPhase = (this.hoverPhase + delta * 2.1 * motionScale) % (Math.PI * 2)
     this.repathCooldown -= delta
     this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - delta)
     this._stuckRecoveryTimer = Math.max(0, this._stuckRecoveryTimer - delta)
+    this._postAttackThreatTimer = Math.max(0, this._postAttackThreatTimer - delta)
+    this._postExitThreatTimer = Math.max(0, this._postExitThreatTimer - delta)
 
     let distToPlayer = Infinity
     if (playerContext?.playerWorldPos) {
@@ -2144,19 +3284,67 @@ export class EnemyAgent {
       this.state !== ENEMY_STATES.IDLE &&
       this.state !== ENEMY_STATES.SEARCH
 
-    // When Wrath is actively engaged in close-quarters combat during CHASE
-    // (within 1.5x attack range or close proximity), holding combat stance during attack cooldown
-    // is expected combat behaviour, not being navigationally stuck.
-    const isCloseCombatEngagement =
-      this.type === ENEMY_TYPES.STALKER &&
-      this.state === ENEMY_STATES.CHASE &&
-      distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0))
+    // Only suppress stuck detection when actively holding melee stance inside attackRange
+    // during attack cooldown with direct LOS. When outside attackRange (trying to close
+    // distance around a prop or corner for the next strike), stuck recovery must remain active.
+    const isCloseCombatEngagement = Boolean(
+      (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+        this.state === ENEMY_STATES.CHASE &&
+        distToPlayer <= this.config.attackRange &&
+        this.attackCooldownTimer > 0 &&
+        (!playerContext?.playerWorldPos ||
+          checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze))
+    )
+
+    const hasDirectLOSPreCheck = Boolean(
+      playerContext?.playerWorldPos &&
+        checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+    )
+
+    const hasActiveMovementPath =
+      this.currentPathWaypoints.length > 0 &&
+      this.currentPathIndex < this.currentPathWaypoints.length
 
     if (isCloseCombatEngagement) {
       this._stuckTimer = 0
+      this._stuckAnchorTimer = 0
+      this._stuckAnchorPos.x = this.worldPos.x
+      this._stuckAnchorPos.z = this.worldPos.z
     } else if (isMovingState) {
-      if (disp < 0.04 * delta) {
-        this._stuckTimer += delta
+      // Rolling net-displacement check catches oscillation/vibration that fools per-frame disp checks
+      // Only runs while actively traversing a waypoint path (not while waiting at arrived target).
+      let oscillatingInPlace = false
+      if (hasActiveMovementPath) {
+        this._stuckAnchorTimer += delta
+        if (this._stuckAnchorTimer >= 0.45) {
+          const netDisp = Math.hypot(
+            this.worldPos.x - this._stuckAnchorPos.x,
+            this.worldPos.z - this._stuckAnchorPos.z
+          )
+          if (netDisp < 0.22) {
+            oscillatingInPlace = true
+            this._stuckTimer += this._stuckAnchorTimer
+            this._avoidanceSide = this._avoidanceSide !== 0 ? -this._avoidanceSide : 1
+            this._avoidanceSideTimer = 0.75
+            this.currentPathWaypoints = []
+            this.currentPathIndex = 0
+            this._needsImmediateRepath = true
+            this.repathCooldown = 0
+          }
+          this._stuckAnchorPos.x = this.worldPos.x
+          this._stuckAnchorPos.z = this.worldPos.z
+          this._stuckAnchorTimer = 0
+        }
+      } else {
+        this._stuckAnchorTimer = 0
+        this._stuckAnchorPos.x = this.worldPos.x
+        this._stuckAnchorPos.z = this.worldPos.z
+      }
+
+      if (disp < 0.04 * delta || oscillatingInPlace) {
+        if (!oscillatingInPlace) {
+          this._stuckTimer += delta
+        }
         // Stage 1 (0.5s): Reassess target & request immediate repath
         if (this._stuckTimer >= 0.5 && this._stuckTimer < 1.0) {
           this._needsImmediateRepath = true
@@ -2176,14 +3364,28 @@ export class EnemyAgent {
           this.currentPathIndex = 0
           this._needsImmediateRepath = true
           this.repathCooldown = 0
+          this._avoidanceSide = this._avoidanceSide !== 0 ? -this._avoidanceSide : 1
+          this._avoidanceSideTimer = 0.85
+
+          const revenantVisibleClosePlayer = Boolean(
+            this.type === ENEMY_TYPES.REVENANT &&
+              !playerContext?.playerHidden &&
+              !playerContext?.hidingSpot?.active &&
+              hasDirectLOSPreCheck &&
+              distToPlayer <= 4.8
+          )
 
           if (this.state === ENEMY_STATES.CHASE) {
-            this.state = ENEMY_STATES.INVESTIGATE
-            this.investigateTarget = this.lastKnownPlayerCell || this.getGridCell()
-            this._stuckRecoveryTimer = 2.0
+            if (!revenantVisibleClosePlayer) {
+              this.state = ENEMY_STATES.INVESTIGATE
+              this.investigateTarget = this.lastKnownPlayerCell || this.getGridCell()
+              this._stuckRecoveryTimer = 2.0
+            }
           } else if (this.state === ENEMY_STATES.INVESTIGATE) {
-            this.state = ENEMY_STATES.SEARCH
-            this.searchTimer = this.config.searchDuration
+            if (!revenantVisibleClosePlayer) {
+              this.state = ENEMY_STATES.SEARCH
+              this.searchTimer = this.config.searchDuration
+            }
           } else if (this.state === ENEMY_STATES.PATROL && this.patrolRoute.length > 0) {
             this.currentPatrolIndex = (this.currentPatrolIndex + 1) % this.patrolRoute.length
           }
@@ -2193,6 +3395,9 @@ export class EnemyAgent {
       }
     } else {
       this._stuckTimer = 0
+      this._stuckAnchorTimer = 0
+      this._stuckAnchorPos.x = this.worldPos.x
+      this._stuckAnchorPos.z = this.worldPos.z
     }
     this._lastWorldPos.x = this.worldPos.x
     this._lastWorldPos.z = this.worldPos.z
@@ -2204,17 +3409,17 @@ export class EnemyAgent {
       this.state !== ENEMY_STATES.CHASE
 
     if (
-      this.type === ENEMY_TYPES.BRUTE &&
+      this.type === ENEMY_TYPES.REVENANT &&
       this.state !== ENEMY_STATES.ATTACK &&
       !this._skipFarVisualArticulation
     ) {
       const isChaseState = this.state === ENEMY_STATES.CHASE
       const isAlertState =
         this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH
-      this._updatePhantomSpectralEffects(isChaseState, isAlertState, delta)
+      this._updateRevenantSpectralEffects(isChaseState, isAlertState, delta)
     }
 
-    if (this.type !== ENEMY_TYPES.BRUTE || this.state === ENEMY_STATES.ATTACK || this.stunTimer > 0) {
+    if (this.type !== ENEMY_TYPES.REVENANT || this.state === ENEMY_STATES.ATTACK || this.stunTimer > 0) {
       this._spectralTime = (this._spectralTime + delta) % 1000
     }
 
@@ -2262,6 +3467,21 @@ export class EnemyAgent {
             }
           } else {
             this.state = ENEMY_STATES.CHASE
+            if (
+              perceptionNow.canSee ||
+              (playerContext?.playerWorldPos &&
+                distToPlayer <= Math.max(this.config.attackRange * 1.75, 3.6) &&
+                checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze))
+            ) {
+              this.awareness = 1.0
+              this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+              if (playerContext?.playerWorldPos) {
+                this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+                this.lastKnownPlayerCell = playerContext.playerGridCell
+                  ? { ...playerContext.playerGridCell }
+                  : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+              }
+            }
             this.repathCooldown = 0
             this._needsImmediateRepath = true
           }
@@ -2300,22 +3520,95 @@ export class EnemyAgent {
 
     const perception = this._checkPerception(playerContext)
     const isHidden = perception.isHidden
+    const hasDirectPlayerLOS = Boolean(
+      playerContext?.playerWorldPos &&
+        checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+    )
+    const hasClearMeleeStrikeLOS = Boolean(
+      hasDirectPlayerLOS &&
+        (this.type !== ENEMY_TYPES.REVENANT ||
+          !this.maze?.propColliders ||
+          !playerContext?.playerWorldPos ||
+          hasUnobstructedPropLineOfSight(
+            this.worldPos.x,
+            this.worldPos.z,
+            playerContext.playerWorldPos.x,
+            playerContext.playerWorldPos.z,
+            this.maze.propColliders,
+            perception.spotCompromised && playerContext?.hidingSpot?.spotId
+              ? { ignoreOwnerId: playerContext.hidingSpot.spotId }
+              : null
+          ))
+    )
     let attackHit = null
+
+    const effectiveAttackRange =
+      this.type === ENEMY_TYPES.REVENANT && perception.spotCompromised
+        ? this.config.attackRange + 0.65
+        : this.config.attackRange
 
     // --- State Machine Transitions & Updates ---
     switch (this.state) {
       case ENEMY_STATES.ATTACK: {
-        // Face player smoothly during attack
+        this.isMovingThisFrame = false
+        this._hadChaseSightLastFrame = false
+        const attackProgressPre = Math.min(1, this.attackTimer / Math.max(0.01, this.config.attackDuration))
+
+        // Face player smoothly during attack (Revenant uses realistic 3-phase heavy combat tracking:
+        // wind-up tracks live target, active cleave commits with damped turn, recovery reacquires)
         if (playerContext?.playerWorldPos) {
-          const dx = playerContext.playerWorldPos.x - this.worldPos.x
-          const dz = playerContext.playerWorldPos.z - this.worldPos.z
-          const targetYaw = Math.atan2(-dx, -dz)
-          let diff = targetYaw - this.yaw
-          while (diff > Math.PI) diff -= Math.PI * 2
-          while (diff < -Math.PI) diff += Math.PI * 2
-          this.yaw += diff * (1 - Math.exp(-14 * delta))
-          if (this.mesh) {
-            this.mesh.rotation.y = this.yaw
+          if (!isHidden && hasDirectPlayerLOS) {
+            this.awareness = 1.0
+            this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+            this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+            this.lastKnownPlayerCell = playerContext.playerGridCell
+              ? { ...playerContext.playerGridCell }
+              : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+          }
+
+          if (this.type === ENEMY_TYPES.REVENANT) {
+            const isWindup = this.attackTimer < this.config.attackHitDelay
+            const isRecovery = attackProgressPre >= 0.72
+            const turnRate = isWindup
+              ? this.config.turnSpeed * 1.7
+              : isRecovery
+                ? this.config.turnSpeed * 1.15
+                : this.config.turnSpeed * 0.48
+            this._rotateTowardWorldPos(
+              playerContext.playerWorldPos.x,
+              playerContext.playerWorldPos.z,
+              turnRate,
+              delta
+            )
+
+            // Subtle heavy forward lunge during windup if player is circling/backing out of close reach
+            if (isWindup && !isHidden && hasDirectPlayerLOS && distToPlayer > 1.15 && distToPlayer <= effectiveAttackRange * 1.35) {
+              const ldx = playerContext.playerWorldPos.x - this.worldPos.x
+              const ldz = playerContext.playerWorldPos.z - this.worldPos.z
+              const ldist = Math.hypot(ldx, ldz) || 1
+              const lungeStep = Math.min(distToPlayer - 1.05, 0.75 * delta)
+              if (lungeStep > 0) {
+                const lCol = resolveGridCollision(
+                  this.worldPos.x + (ldx / ldist) * lungeStep,
+                  this.worldPos.z + (ldz / ldist) * lungeStep,
+                  this.maze,
+                  { radius: this.config.radius, propColliders: this.maze?.propColliders || null }
+                )
+                this.worldPos.x = lCol.x
+                this.worldPos.z = lCol.z
+                if (this.mesh) {
+                  this.mesh.position.x = lCol.x
+                  this.mesh.position.z = lCol.z
+                }
+              }
+            }
+          } else {
+            this._rotateTowardWorldPos(
+              playerContext.playerWorldPos.x,
+              playerContext.playerWorldPos.z,
+              14,
+              delta
+            )
           }
         }
 
@@ -2324,11 +3617,24 @@ export class EnemyAgent {
         this._animateAttack(attackProgress)
 
         // Damage strike window: check if strike connects at attackHitDelay
-        // Ensures exactly one damage event per attack
+        // Ensures exactly one damage event per attack, never strikes through walls, and validates forward cleave arc
         if (this.attackTimer >= this.config.attackHitDelay && !this.hasDealtDamageInAttack) {
           this.hasDealtDamageInAttack = true
-          // Synchronized check against actual distance between enemy and visible player
-          if (!isHidden && distToPlayer <= this.config.attackRange * 1.25) {
+          const liveDist = playerContext?.playerWorldPos
+            ? Math.hypot(
+                playerContext.playerWorldPos.x - this.worldPos.x,
+                playerContext.playerWorldPos.z - this.worldPos.z
+              )
+            : distToPlayer
+          let withinStrikeArc = true
+          if (this.type === ENEMY_TYPES.REVENANT && playerContext?.playerWorldPos && liveDist > 0.35) {
+            const fx = -Math.sin(this.yaw)
+            const fz = -Math.cos(this.yaw)
+            const toPx = (playerContext.playerWorldPos.x - this.worldPos.x) / liveDist
+            const toPz = (playerContext.playerWorldPos.z - this.worldPos.z) / liveDist
+            withinStrikeArc = fx * toPx + fz * toPz >= Math.cos(Math.PI * 0.65)
+          }
+          if (!isHidden && liveDist <= effectiveAttackRange * 1.25 && hasClearMeleeStrikeLOS && withinStrikeArc) {
             attackHit = {
               enemyId: this.id,
               enemyType: this.type,
@@ -2339,7 +3645,7 @@ export class EnemyAgent {
           }
         }
 
-        // When attack duration finishes, enter cooldown and transition
+        // When attack duration finishes, enter cooldown and recover smoothly into CHASE/INVESTIGATE
         if (this.attackTimer >= this.config.attackDuration) {
           this.attackCooldownTimer = this.config.attackCooldown
           this.attackTimer = 0
@@ -2348,18 +3654,40 @@ export class EnemyAgent {
           this.currentPathIndex = 0
           this._stuckTimer = 0
           this._stuckRecoveryTimer = 0
+          this._chaseStuckCount = 0
+          this._postAttackThreatTimer = 3.0
 
-          if (!isHidden && (perception.canSee || distToPlayer <= this.config.closeProximityRange)) {
+          const closeCombatReacquireRange =
+            this.type === ENEMY_TYPES.REVENANT
+              ? Math.max(effectiveAttackRange * 1.75, 3.6)
+              : this.config.closeProximityRange
+
+          if (
+            !isHidden &&
+            (perception.canSee ||
+              (distToPlayer <= closeCombatReacquireRange && hasDirectPlayerLOS) ||
+              this.loseSightTimer > 0)
+          ) {
             this.state = ENEMY_STATES.CHASE
+            this.awareness = 1.0
+            if (hasDirectPlayerLOS && playerContext?.playerWorldPos) {
+              this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+              this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+              this.lastKnownPlayerCell = playerContext.playerGridCell
+                ? { ...playerContext.playerGridCell }
+                : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+            }
             this.repathCooldown = 0
             this._needsImmediateRepath = true
           } else {
             this.state = ENEMY_STATES.INVESTIGATE
-            this.investigateTarget = playerContext?.playerGridCell || this.lastKnownPlayerCell
+            const fallbackCell = this.lastKnownPlayerCell || playerContext?.playerGridCell || this.getGridCell()
+            this.investigateTarget = fallbackCell
             if (this.investigateTarget) {
               this._tryNavigateToCell(this.investigateTarget, {
                 runtimeOptions,
                 urgent: true,
+                targetWorldPos: this.lastKnownPlayerPos,
               })
             }
           }
@@ -2368,69 +3696,217 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.CHASE: {
-        // Wrath smoothly faces the player whenever visible or in close combat proximity
-        if (
-          this.type === ENEMY_TYPES.STALKER &&
-          !isHidden &&
-          playerContext?.playerWorldPos &&
-          (perception.canSee || distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0)))
-        ) {
-          const dx = playerContext.playerWorldPos.x - this.worldPos.x
-          const dz = playerContext.playerWorldPos.z - this.worldPos.z
-          const targetYaw = Math.atan2(-dx, -dz)
-          let diff = targetYaw - this.yaw
-          while (diff > Math.PI) diff -= Math.PI * 2
-          while (diff < -Math.PI) diff += Math.PI * 2
-          const turnAlpha = 1 - Math.exp(-this.config.turnSpeed * delta)
-          this.yaw += diff * turnAlpha
-          if (this.mesh) {
-            this.mesh.rotation.y = this.yaw
-          }
+        const closeCombatFaceRange = Math.max(effectiveAttackRange * 1.85, this.config.closeProximityRange || 2.0)
+        const hasLiveCombatVisual = Boolean(
+          (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+            !isHidden &&
+            playerContext?.playerWorldPos &&
+            (perception.canSee || (distToPlayer <= closeCombatFaceRange && hasDirectPlayerLOS))
+        )
+
+        // Smoothly face the player whenever visible or in close combat proximity
+        let combatYawDiff = 0
+        if (hasLiveCombatVisual) {
+          combatYawDiff = this._rotateTowardWorldPos(
+            playerContext.playerWorldPos.x,
+            playerContext.playerWorldPos.z,
+            this.type === ENEMY_TYPES.REVENANT ? this.config.turnSpeed * 1.25 : this.config.turnSpeed,
+            delta
+          )
         }
 
-        // Close-range attack check: if in attack range and cooldown ready, strike immediately
-        if (!isHidden && distToPlayer <= this.config.attackRange && this.attackCooldownTimer <= 0) {
-          this._enterAttackState()
+        // Close-range attack check: strike immediately only with clear wall & prop LOS
+        if (
+          !isHidden &&
+          distToPlayer <= effectiveAttackRange &&
+          this.attackCooldownTimer <= 0 &&
+          (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
+        ) {
+          this._enterAttackState(playerContext)
           break
         }
 
-        // If in attack range but cooldown still active: hold combat stance without charging forward into player or obstacle
-        if (!isHidden && distToPlayer <= this.config.attackRange) {
-          this._dampLimbs(delta)
+        // If in attack range with direct unobstructed melee LOS while cooldown active:
+        // Hold stationary intimidating stance against a stationary player, but actively track and
+        // reposition against circling/flanking players so Revenant never freezes like a statue!
+        if (
+          !isHidden &&
+          distToPlayer <= effectiveAttackRange &&
+          (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
+        ) {
+          const prevKnownPos = this.lastKnownPlayerPos
+          const playerMovedInMelee = Boolean(
+            prevKnownPos &&
+              playerContext?.playerWorldPos &&
+              Math.hypot(
+                playerContext.playerWorldPos.x - prevKnownPos.x,
+                playerContext.playerWorldPos.z - prevKnownPos.z
+              ) > 0.012
+          )
+          this.awareness = 1.0
+          this.loseSightTimer = this.config.loseSightDuration
+          this._hadChaseSightLastFrame = true
+          if (playerContext?.playerWorldPos) {
+            this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+            this.lastKnownPlayerCell = playerContext.playerGridCell
+              ? { ...playerContext.playerGridCell }
+              : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+          }
+
+          let repositionMoved = false
+          if (
+            this.type === ENEMY_TYPES.REVENANT &&
+            playerContext?.playerWorldPos &&
+            playerMovedInMelee &&
+            (Math.abs(combatYawDiff) > 0.22 || distToPlayer > 1.35)
+          ) {
+            const pDx = playerContext.playerWorldPos.x - this.worldPos.x
+            const pDz = playerContext.playerWorldPos.z - this.worldPos.z
+            const pDist = Math.hypot(pDx, pDz) || 1
+            const desiredStandoff = 1.18
+            const stalkSpeed = this.config.chaseSpeed * this.speedMultiplier * 0.46
+            const approachGap = Math.max(0, pDist - desiredStandoff)
+            const moveStep = Math.min(stalkSpeed * delta, Math.max(approachGap, stalkSpeed * delta * 0.55))
+            if (moveStep > 1e-4) {
+              const ux = pDx / pDist
+              const uz = pDz / pDist
+              const col = resolveGridCollision(
+                this.worldPos.x + ux * moveStep,
+                this.worldPos.z + uz * moveStep,
+                this.maze,
+                { radius: this.config.radius, propColliders: this.maze?.propColliders || null }
+              )
+              const movedDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z)
+              if (movedDist > 1e-4) {
+                this.worldPos.x = col.x
+                this.worldPos.z = col.z
+                if (this.mesh) {
+                  this.mesh.position.x = col.x
+                  this.mesh.position.z = col.z
+                  this.mesh.rotation.y = this.yaw
+                }
+                this.isMovingThisFrame = true
+                this.stridePhase = (this.stridePhase + (movedDist / 1.5) * (Math.PI * 2)) % (Math.PI * 2)
+                this._animateLimbs(this.stridePhase, 0.32, delta)
+                repositionMoved = true
+              }
+            }
+          }
+
+          if (!repositionMoved) {
+            this.isMovingThisFrame = false
+            this._dampLimbs(delta)
+          }
           this.currentPathWaypoints = []
           this.currentPathIndex = 0
           this._stuckTimer = 0
+          this._needsImmediateRepath = true
           break
         }
 
-        if (perception.canSee) {
+        const revenantCloseCombatVisible = Boolean(
+          this.type === ENEMY_TYPES.REVENANT &&
+            !isHidden &&
+            hasDirectPlayerLOS &&
+            distToPlayer <= Math.max(effectiveAttackRange * 1.85, 3.8)
+        )
+
+        if (perception.canSee || revenantCloseCombatVisible) {
           this.awareness = 1.0
           this.loseSightTimer = this.config.loseSightDuration
+          this._hadChaseSightLastFrame = true
           this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
           this.lastKnownPlayerCell = playerContext.playerGridCell
             ? { ...playerContext.playerGridCell }
             : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
 
-          // Wrath-specific close-range direct pursuit in same cell or direct LOS
           const curCell = this.getGridCell()
           const pCell = this.lastKnownPlayerCell
           const inSameCell = Boolean(curCell && pCell && curCell.row === pCell.row && curCell.col === pCell.col)
-          const hasDirectSight = Boolean(
-            playerContext?.playerWorldPos &&
-              checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+          const safeDirect =
+            this.type === ENEMY_TYPES.REVENANT && playerContext?.playerWorldPos
+              ? this._resolveSafeTargetWorldPos(playerContext.playerWorldPos, pCell)
+              : null
+          const directTargetPos = safeDirect || playerContext?.playerWorldPos || null
+          const clearanceRadius = this._getNavigationClearanceRadius()
+          const hasCorridorSight = Boolean(
+            directTargetPos &&
+              (this.type === ENEMY_TYPES.REVENANT
+                ? checkCorridorLineOfSight(this.worldPos, directTargetPos, this.maze, clearanceRadius)
+                : hasDirectPlayerLOS)
           )
+          const revenantDirectCap = Math.max(18.0, (this.config.visionRange || 10.5) * 1.6)
+          const canRevenantSteerDirect =
+            this.type === ENEMY_TYPES.REVENANT &&
+            ((hasCorridorSight && distToPlayer <= revenantDirectCap) ||
+              (inSameCell && !this.maze?.propColliders))
 
-          if (this.type === ENEMY_TYPES.STALKER && (inSameCell || (hasDirectSight && distToPlayer <= 7.0))) {
-            if (distToPlayer > this.config.attackRange) {
-              this.currentPathWaypoints = [{
-                x: playerContext.playerWorldPos.x,
-                z: playerContext.playerWorldPos.z,
-              }]
+          if (
+            canRevenantSteerDirect ||
+            (this.type === ENEMY_TYPES.WRAITH && inSameCell)
+          ) {
+            if (distToPlayer > effectiveAttackRange) {
+              this.currentPathWaypoints = [
+                {
+                  x: directTargetPos.x,
+                  z: directTargetPos.z,
+                },
+              ]
               this.currentPathIndex = 0
               this.targetGridCell = pCell
               this._needsImmediateRepath = false
               this._chaseStuckCount = 0
-              this.repathCooldown = this._getChaseRepathInterval()
+              this.repathCooldown = this.type === ENEMY_TYPES.REVENANT && distToPlayer <= 5.0
+                ? 0.14
+                : this._getChaseRepathInterval()
+            }
+          } else if (
+            this.type === ENEMY_TYPES.REVENANT &&
+            hasDirectPlayerLOS &&
+            distToPlayer <= 6.5 &&
+            (this._needsImmediateRepath ||
+              this.repathCooldown <= 0 ||
+              this.currentPathWaypoints.length === 0 ||
+              this.currentPathIndex >= this.currentPathWaypoints.length)
+          ) {
+            // Player is visibly standing beside a hiding spot, wall, or prop collider:
+            // compute the closest valid melee approach point and route smoothly around the exterior collider.
+            const approachPos =
+              this._findBestMeleeApproachPos(
+                playerContext.playerWorldPos,
+                this.config.radius,
+                perception.spotCompromised ? playerContext?.hidingSpot?.spotId || null : null
+              ) || directTargetPos
+            if (approachPos) {
+              if (checkCorridorLineOfSight(this.worldPos, approachPos, this.maze, clearanceRadius)) {
+                this.currentPathWaypoints = [{ x: approachPos.x, z: approachPos.z }]
+                this.currentPathIndex = 0
+                this.targetGridCell = pCell
+                this._needsImmediateRepath = false
+                this._chaseStuckCount = 0
+                this.repathCooldown = 0.14
+              } else {
+                const detour = this._buildPropDetourSegment(this.worldPos, approachPos, clearanceRadius)
+                if (detour && detour.length > 0) {
+                  this.currentPathWaypoints = detour
+                  this.currentPathIndex = 0
+                  this.targetGridCell = pCell
+                  this._needsImmediateRepath = false
+                  this._chaseStuckCount = 0
+                  this.repathCooldown = 0.18
+                } else if (this.lastKnownPlayerCell) {
+                  const planned = this._tryNavigateToCell(this.lastKnownPlayerCell, {
+                    runtimeOptions,
+                    urgent: true,
+                    targetWorldPos: approachPos,
+                  })
+                  if (planned) {
+                    this._needsImmediateRepath = false
+                    this._chaseStuckCount = 0
+                    this.repathCooldown = 0.18
+                  }
+                }
+              }
             }
           } else if (this.lastKnownPlayerCell && (this._needsImmediateRepath || this.repathCooldown <= 0)) {
             const hasRemainingPath =
@@ -2465,7 +3941,10 @@ export class EnemyAgent {
               if (planned) {
                 this._needsImmediateRepath = false
                 this._chaseStuckCount = 0
-                this.repathCooldown = this._getChaseRepathInterval()
+                this.repathCooldown =
+                  this.type === ENEMY_TYPES.REVENANT && urgentCloseRange
+                    ? 0.16
+                    : this._getChaseRepathInterval()
               }
             } else {
               this.repathCooldown = this._getChaseRepathInterval()
@@ -2473,6 +3952,14 @@ export class EnemyAgent {
           }
         } else {
           // Lost direct line of sight (decays faster when player breaks LOS inside a hiding spot)
+          if (this._hadChaseSightLastFrame) {
+            // Immediately invalidate stale direct waypoint on corner LOS break so Revenant rounds corners smoothly
+            this._hadChaseSightLastFrame = false
+            this.currentPathWaypoints = []
+            this.currentPathIndex = 0
+            this._needsImmediateRepath = true
+            this.repathCooldown = 0
+          }
           this.loseSightTimer -= delta * (perception.isHidingSpotConcealed ? 1.85 : 1.0)
           if (this.loseSightTimer <= 0) {
             // Give up chase and investigate last known position
@@ -2482,8 +3969,25 @@ export class EnemyAgent {
             this._tryNavigateToCell(this.investigateTarget, {
               runtimeOptions,
               urgent: true,
+              targetWorldPos: this.lastKnownPlayerPos,
             })
             break
+          }
+          const needsCornerPath =
+            this._needsImmediateRepath ||
+            this.currentPathWaypoints.length === 0 ||
+            this.currentPathIndex >= this.currentPathWaypoints.length
+          if (needsCornerPath && this.lastKnownPlayerCell) {
+            const planned = this._tryNavigateToCell(this.lastKnownPlayerCell, {
+              runtimeOptions,
+              urgent: true,
+              targetWorldPos: this.lastKnownPlayerPos,
+            })
+            if (planned) {
+              this._needsImmediateRepath = false
+              this._chaseStuckCount = 0
+              this.repathCooldown = this._getChaseRepathInterval()
+            }
           }
         }
 
@@ -2494,7 +3998,13 @@ export class EnemyAgent {
 
         const chaseMove = this._moveAlongPath(
           this.config.chaseSpeed * this.speedMultiplier,
-          delta
+          delta,
+          this.type === ENEMY_TYPES.REVENANT && hasLiveCombatVisual && distToPlayer <= 4.2
+            ? {
+                faceTargetPos: playerContext.playerWorldPos,
+                combatTurnRate: this.config.turnSpeed * 1.25,
+              }
+            : {}
         )
         this._chaseStuckCount =
           chaseMove.moved || chaseMove.arrived ? 0 : this._chaseStuckCount + 1
@@ -2502,34 +4012,67 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.INVESTIGATE: {
-        // If enemy sees player within attack range, strike immediately
-        if (perception.canSee && distToPlayer <= this.config.attackRange && this.attackCooldownTimer <= 0) {
-          this._enterAttackState()
+        const revenantCloseVisibleInv = Boolean(
+          this.type === ENEMY_TYPES.REVENANT &&
+            !isHidden &&
+            hasDirectPlayerLOS &&
+            distToPlayer <= Math.max(this.config.attackRange * 1.6, 3.3)
+        )
+
+        if (
+          !isHidden &&
+          (perception.canSee || revenantCloseVisibleInv) &&
+          distToPlayer <= this.config.attackRange &&
+          this.attackCooldownTimer <= 0 &&
+          (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
+        ) {
+          this._enterAttackState(playerContext)
           break
         }
 
         const isCloseCombatInvestigate =
-          this.type === ENEMY_TYPES.STALKER &&
-          distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0))
+          (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+          distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
 
-        if (perception.canSee && !isHidden && (this._stuckRecoveryTimer <= 0 || isCloseCombatInvestigate)) {
+        if (
+          !isHidden &&
+          (perception.canSee || revenantCloseVisibleInv) &&
+          (this._stuckRecoveryTimer <= 0 || isCloseCombatInvestigate)
+        ) {
           this._stuckRecoveryTimer = 0
           this.state = ENEMY_STATES.CHASE
+          this.awareness = 1.0
+          this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+          if (playerContext?.playerWorldPos) {
+            this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+            this.lastKnownPlayerCell = playerContext.playerGridCell
+              ? { ...playerContext.playerGridCell }
+              : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+          }
           this.repathCooldown = 0
           this._needsImmediateRepath = true
           break
         }
 
-        // Hunters actively re-focus on fresh heard sounds while already investigating
-        if (this.type === ENEMY_TYPES.HUNTER && perception.canHear && perception.heardCell) {
+        // Phantoms and Revenants re-focus on fresh heard sounds while investigating
+        if ((this.type === ENEMY_TYPES.PHANTOM || this.type === ENEMY_TYPES.REVENANT) && perception.canHear && perception.heardCell) {
           const hCell = perception.heardCell
+          const soundWorld = playerContext?.soundEvent?.position || playerContext?.playerWorldPos || null
+          if (soundWorld && Number.isFinite(soundWorld.x) && Number.isFinite(soundWorld.z)) {
+            this._lastHeardWorldPos = { x: soundWorld.x, y: 0, z: soundWorld.z }
+          }
           if (
             !this.investigateTarget ||
             hCell.row !== this.investigateTarget.row ||
-            hCell.col !== this.investigateTarget.col
+            hCell.col !== this.investigateTarget.col ||
+            (this.type === ENEMY_TYPES.REVENANT && this.currentPathWaypoints.length === 0)
           ) {
             this.investigateTarget = hCell
-            this._tryNavigateToCell(hCell, { runtimeOptions, urgent: true })
+            this._tryNavigateToCell(hCell, {
+              runtimeOptions,
+              urgent: true,
+              targetWorldPos: this._lastHeardWorldPos,
+            })
           }
         }
 
@@ -2540,8 +4083,23 @@ export class EnemyAgent {
 
         if (this.currentPathWaypoints.length === 0 && this.investigateTarget) {
           const curCell = this.getGridCell()
-          if (curCell && (curCell.row !== this.investigateTarget.row || curCell.col !== this.investigateTarget.col)) {
-            const planned = this._tryNavigateToCell(this.investigateTarget, { runtimeOptions, urgent: true })
+          const hasContinuousTarget = Boolean(
+            this.type === ENEMY_TYPES.REVENANT &&
+              (this._lastHeardWorldPos || this.lastKnownPlayerPos) &&
+              Math.hypot(
+                (this._lastHeardWorldPos?.x ?? this.lastKnownPlayerPos?.x) - this.worldPos.x,
+                (this._lastHeardWorldPos?.z ?? this.lastKnownPlayerPos?.z) - this.worldPos.z
+              ) > 0.45
+          )
+          if (
+            hasContinuousTarget ||
+            (curCell && (curCell.row !== this.investigateTarget.row || curCell.col !== this.investigateTarget.col))
+          ) {
+            const planned = this._tryNavigateToCell(this.investigateTarget, {
+              runtimeOptions,
+              urgent: true,
+              targetWorldPos: this._lastHeardWorldPos || this.lastKnownPlayerPos,
+            })
             if (!planned) {
               this.state = ENEMY_STATES.SEARCH
               this.searchTimer = this.config.searchDuration
@@ -2563,20 +4121,61 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.SEARCH: {
-        if (perception.canSee && distToPlayer <= this.config.attackRange && this.attackCooldownTimer <= 0) {
-          this._enterAttackState()
+        const revenantCloseVisibleSearch = Boolean(
+          this.type === ENEMY_TYPES.REVENANT &&
+            !isHidden &&
+            hasDirectPlayerLOS &&
+            distToPlayer <= Math.max(this.config.attackRange * 1.6, 3.3)
+        )
+
+        if (
+          !isHidden &&
+          (perception.canSee || revenantCloseVisibleSearch) &&
+          distToPlayer <= this.config.attackRange &&
+          this.attackCooldownTimer <= 0 &&
+          (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
+        ) {
+          this._enterAttackState(playerContext)
           break
         }
 
         const isCloseCombatSearch =
-          this.type === ENEMY_TYPES.STALKER &&
-          distToPlayer <= Math.max(this.config.attackRange * 1.5, (this.config.closeProximityRange || 2.0))
+          (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.REVENANT) &&
+          distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
 
-        if (perception.canSee && !isHidden && (this._stuckRecoveryTimer <= 0 || isCloseCombatSearch)) {
+        if (
+          !isHidden &&
+          (perception.canSee || revenantCloseVisibleSearch) &&
+          (this._stuckRecoveryTimer <= 0 || isCloseCombatSearch)
+        ) {
           this._stuckRecoveryTimer = 0
           this.state = ENEMY_STATES.CHASE
+          this.awareness = 1.0
+          this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+          if (playerContext?.playerWorldPos) {
+            this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+            this.lastKnownPlayerCell = playerContext.playerGridCell
+              ? { ...playerContext.playerGridCell }
+              : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+          }
           this.repathCooldown = 0
           this._needsImmediateRepath = true
+          break
+        }
+
+        // If Revenant hears a fresh close-range sound while searching (e.g. hiding exit), investigate it immediately
+        if (this.type === ENEMY_TYPES.REVENANT && perception.canHear && perception.heardCell) {
+          const soundWorld = playerContext?.soundEvent?.position || playerContext?.playerWorldPos || null
+          if (soundWorld && Number.isFinite(soundWorld.x) && Number.isFinite(soundWorld.z)) {
+            this._lastHeardWorldPos = { x: soundWorld.x, y: 0, z: soundWorld.z }
+          }
+          this.state = ENEMY_STATES.INVESTIGATE
+          this.investigateTarget = perception.heardCell
+          this._tryNavigateToCell(perception.heardCell, {
+            runtimeOptions,
+            urgent: true,
+            targetWorldPos: this._lastHeardWorldPos,
+          })
           break
         }
 
@@ -2587,8 +4186,8 @@ export class EnemyAgent {
         // Sweep head sensor back and forth smoothly while searching
         const rig = this.mesh?.userData?.rig
         if (rig?.headPivot) {
-          const sweepSpeed = this.type === ENEMY_TYPES.HUNTER ? 5.6 : 3.8
-          const sweepAmp = (this.type === ENEMY_TYPES.HUNTER ? 0.92 : 0.65) * motionScale
+          const sweepSpeed = this.type === ENEMY_TYPES.PHANTOM ? 5.6 : 3.8
+          const sweepAmp = (this.type === ENEMY_TYPES.PHANTOM ? 0.92 : 0.65) * motionScale
           const targetHeadY = Math.sin(this.searchTimer * sweepSpeed) * sweepAmp
           rig.headPivot.rotation.y +=
             (targetHeadY - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * delta))
@@ -2603,20 +4202,51 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.IDLE: {
-        if (perception.canSee && distToPlayer <= this.config.attackRange && this.attackCooldownTimer <= 0) {
-          this._enterAttackState()
+        const revenantCloseSenseIdle = Boolean(
+          this.type === ENEMY_TYPES.REVENANT &&
+            !isHidden &&
+            hasDirectPlayerLOS &&
+            distToPlayer <= Math.max(this.config.closeProximityRange || 2.0, effectiveAttackRange * 1.15)
+        )
+        if (
+          !isHidden &&
+          (perception.canSee || revenantCloseSenseIdle) &&
+          distToPlayer <= effectiveAttackRange &&
+          this.attackCooldownTimer <= 0 &&
+          (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
+        ) {
+          this._enterAttackState(playerContext)
           break
         }
 
-        if (perception.canSee) {
+        if (perception.canSee || revenantCloseSenseIdle) {
+          if (this.type === ENEMY_TYPES.REVENANT && playerContext?.playerWorldPos) {
+            this._rotateTowardWorldPos(
+              playerContext.playerWorldPos.x,
+              playerContext.playerWorldPos.z,
+              this.config.turnSpeed * 0.9,
+              delta
+            )
+          }
           this.awareness += delta / this.config.detectionDelay
           if (this.awareness >= 1.0) {
             this.state = ENEMY_STATES.CHASE
+            this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+            if (playerContext?.playerWorldPos) {
+              this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+              this.lastKnownPlayerCell = playerContext.playerGridCell
+                ? { ...playerContext.playerGridCell }
+                : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+            }
             this.repathCooldown = 0
             this._needsImmediateRepath = true
             break
           }
         } else if (perception.canHear) {
+          const soundWorld = playerContext?.soundEvent?.position || playerContext?.playerWorldPos || null
+          if (soundWorld && Number.isFinite(soundWorld.x) && Number.isFinite(soundWorld.z)) {
+            this._lastHeardWorldPos = { x: soundWorld.x, y: 0, z: soundWorld.z }
+          }
           const soundCell =
             perception.heardCell ||
             playerContext.playerGridCell ||
@@ -2624,7 +4254,11 @@ export class EnemyAgent {
           if (soundCell) {
             this.state = ENEMY_STATES.INVESTIGATE
             this.investigateTarget = soundCell
-            this._tryNavigateToCell(soundCell, { runtimeOptions, urgent: true })
+            this._tryNavigateToCell(soundCell, {
+              runtimeOptions,
+              urgent: true,
+              targetWorldPos: this._lastHeardWorldPos,
+            })
             break
           }
         } else {
@@ -2649,20 +4283,51 @@ export class EnemyAgent {
 
       case ENEMY_STATES.PATROL:
       default: {
-        if (perception.canSee && distToPlayer <= this.config.attackRange && this.attackCooldownTimer <= 0) {
-          this._enterAttackState()
+        const revenantCloseSensePatrol = Boolean(
+          this.type === ENEMY_TYPES.REVENANT &&
+            !isHidden &&
+            hasDirectPlayerLOS &&
+            distToPlayer <= Math.max(this.config.closeProximityRange || 2.0, effectiveAttackRange * 1.15)
+        )
+        if (
+          !isHidden &&
+          (perception.canSee || revenantCloseSensePatrol) &&
+          distToPlayer <= effectiveAttackRange &&
+          this.attackCooldownTimer <= 0 &&
+          (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
+        ) {
+          this._enterAttackState(playerContext)
           break
         }
 
-        if (perception.canSee) {
+        if (perception.canSee || revenantCloseSensePatrol) {
+          if (this.type === ENEMY_TYPES.REVENANT && playerContext?.playerWorldPos) {
+            this._rotateTowardWorldPos(
+              playerContext.playerWorldPos.x,
+              playerContext.playerWorldPos.z,
+              this.config.turnSpeed * 0.9,
+              delta
+            )
+          }
           this.awareness += delta / this.config.detectionDelay
           if (this.awareness >= 1.0) {
             this.state = ENEMY_STATES.CHASE
+            this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
+            if (playerContext?.playerWorldPos) {
+              this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
+              this.lastKnownPlayerCell = playerContext.playerGridCell
+                ? { ...playerContext.playerGridCell }
+                : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
+            }
             this.repathCooldown = 0
             this._needsImmediateRepath = true
             break
           }
         } else if (perception.canHear) {
+          const soundWorld = playerContext?.soundEvent?.position || playerContext?.playerWorldPos || null
+          if (soundWorld && Number.isFinite(soundWorld.x) && Number.isFinite(soundWorld.z)) {
+            this._lastHeardWorldPos = { x: soundWorld.x, y: 0, z: soundWorld.z }
+          }
           const soundCell =
             perception.heardCell ||
             playerContext.playerGridCell ||
@@ -2670,18 +4335,22 @@ export class EnemyAgent {
           if (soundCell) {
             this.state = ENEMY_STATES.INVESTIGATE
             this.investigateTarget = soundCell
-            this._tryNavigateToCell(soundCell, { runtimeOptions, urgent: true })
+            this._tryNavigateToCell(soundCell, {
+              runtimeOptions,
+              urgent: true,
+              targetWorldPos: this._lastHeardWorldPos,
+            })
             break
           }
         } else {
           this.awareness = Math.max(0, this.awareness - delta * 1.5)
         }
 
-        // Hunters scan slightly side-to-side while stalking corridors (smoothly damped)
+        // Phantoms scan slightly side-to-side while stalking corridors (smoothly damped)
         const rig = this.mesh?.userData?.rig
         if (rig?.headPivot) {
           const targetHeadY =
-            this.type === ENEMY_TYPES.HUNTER
+            this.type === ENEMY_TYPES.PHANTOM
               ? Math.sin(this.stridePhase * 0.5) * 0.35 * motionScale
               : 0
           rig.headPivot.rotation.y +=

@@ -353,21 +353,21 @@ console.log('\nTest 4: Enemy Count Discrepancy Audit (Intended vs Alloc vs Place
 // ---------------------------------------------------------------------------
 console.log('\nTest 5: Archetype Progression Across Milestones')
 {
-  // Levels 1-10: Stalker & Hunter only (0 Brutes)
+  // Levels 1-10: Wraith & Phantom only (0 Revenants)
   for (const lvl of [1, 2, 5, 10]) {
     const maze = generateMaze({ level: lvl, baseSeed: INITIAL_BASE_SEED })
     for (const e of maze.enemies) {
       assert.ok(
-        e.type === ENEMY_TYPES.STALKER || e.type === ENEMY_TYPES.HUNTER,
-        `Level ${lvl} enemy must be Stalker or Hunter, got ${e.type}`
+        e.type === ENEMY_TYPES.WRAITH || e.type === ENEMY_TYPES.PHANTOM,
+        `Level ${lvl} enemy must be Wraith or Phantom, got ${e.type}`
       )
     }
   }
 
-  // Level 11 introduces Brute (Phantom visual rig)
+  // Level 11 introduces Revenant
   const l11 = generateMaze({ level: 11, baseSeed: INITIAL_BASE_SEED })
-  const hasBrute11 = l11.enemies.some((e) => e.type === ENEMY_TYPES.BRUTE)
-  assert.equal(hasBrute11, true, 'Level 11 introduces Brute')
+  const hasBrute11 = l11.enemies.some((e) => e.type === ENEMY_TYPES.REVENANT)
+  assert.equal(hasBrute11, true, 'Level 11 introduces Revenant')
 
   // Level 5000 infinite scaling
   const l5000 = generateMaze({ level: 5000, baseSeed: INITIAL_BASE_SEED })
@@ -392,7 +392,7 @@ console.log('\nTest 6: Arrival Sequence Protection & Damage Immunity')
 
   // Spawn an enemy close to test point
   const agent = mgr.spawnEnemy({
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     position: { x: 0, y: 0, z: 1.0 },
     spawnCell: { row: 2, col: 1 },
   })

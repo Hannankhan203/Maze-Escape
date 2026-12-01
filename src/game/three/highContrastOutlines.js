@@ -668,9 +668,9 @@ export function syncHazardHighContrast(hazardRoot, enabled) {
 }
 
 const ENEMY_OUTLINE_BOUNDS = {
-  stalker: { width: 0.88, height: 2.3, depth: 0.86, y: 1.15 },
-  hunter: { width: 0.78, height: 1.98, depth: 0.8, y: 0.99 },
-  brute: { width: 0.98, height: 2.26, depth: 0.9, y: 1.13 },
+  wraith: { width: 0.88, height: 2.3, depth: 0.86, y: 1.15 },
+  phantom: { width: 0.78, height: 1.98, depth: 0.8, y: 0.99 },
+  revenant: { width: 0.98, height: 2.26, depth: 0.9, y: 1.13 },
 }
 
 export function syncEnemyHighContrast(enemyRoot, enabled) {
@@ -680,7 +680,7 @@ export function syncEnemyHighContrast(enemyRoot, enabled) {
   if (enabled && !outline) {
     const parent = enemyRoot.userData.rig.scaleGroup || enemyRoot
     const bounds =
-      ENEMY_OUTLINE_BOUNDS[enemyRoot.userData.enemyType] || ENEMY_OUTLINE_BOUNDS.stalker
+      ENEMY_OUTLINE_BOUNDS[enemyRoot.userData.enemyType] || ENEMY_OUTLINE_BOUNDS.wraith
     outline = createScaledOutlineBox({
       name: 'high-contrast-outline',
       matKey: 'enemy:threat',

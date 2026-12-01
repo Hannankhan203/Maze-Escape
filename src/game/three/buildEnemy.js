@@ -15,27 +15,27 @@ import {
   buildWraithUpperArmGeometry,
 } from './wraithGeometry.js'
 import {
-  buildRevenantForearmGeometry,
-  buildRevenantHandGeometry,
-  buildRevenantHeadAndEyesGeometries,
-  buildRevenantNeckGeometry,
-  buildRevenantShinAndFootGeometry,
-  buildRevenantSleeveRagGeometry,
-  buildRevenantThighTrouserGeometry,
-  buildRevenantTorsoGeometries,
-  buildRevenantUpperArmGeometry,
-} from './revenantGeometry.js'
-import {
   buildPhantomForearmGeometry,
   buildPhantomHandGeometry,
   buildPhantomHeadAndEyesGeometries,
-  buildPhantomLegShadowGeometry,
   buildPhantomNeckGeometry,
-  buildPhantomParticlesGeometries,
-  buildPhantomShoulderRagGeometry,
+  buildPhantomShinAndFootGeometry,
+  buildPhantomSleeveRagGeometry,
+  buildPhantomThighTrouserGeometry,
   buildPhantomTorsoGeometries,
   buildPhantomUpperArmGeometry,
 } from './phantomGeometry.js'
+import {
+  buildRevenantForearmGeometry,
+  buildRevenantHandGeometry,
+  buildRevenantHeadAndEyesGeometries,
+  buildRevenantLegShadowGeometry,
+  buildRevenantNeckGeometry,
+  buildRevenantParticlesGeometries,
+  buildRevenantShoulderRagGeometry,
+  buildRevenantTorsoGeometries,
+  buildRevenantUpperArmGeometry,
+} from './revenantGeometry.js'
 
 export const ENEMY_PALETTE = {
   chassis: 0x18212e,
@@ -52,7 +52,7 @@ export const ENEMY_PALETTE = {
 }
 
 export const ENEMY_VISUAL_PRESETS = {
-  stalker: {
+  wraith: {
     scaleX: 1.0,
     scaleY: 1.0,
     scaleZ: 1.0,
@@ -66,7 +66,7 @@ export const ENEMY_VISUAL_PRESETS = {
     lightDistance: 8.5,
     lightIntensity: 2.2,
   },
-  hunter: {
+  phantom: {
     scaleX: 0.9,
     scaleY: 0.93,
     scaleZ: 0.95,
@@ -80,7 +80,7 @@ export const ENEMY_VISUAL_PRESETS = {
     lightDistance: 10.0,
     lightIntensity: 2.4,
   },
-  brute: {
+  revenant: {
     scaleX: 1.12,
     scaleY: 1.18,
     scaleZ: 1.12,
@@ -147,9 +147,9 @@ export function getEnemyPoolStats() {
 registerSharedPoolClearer(disposeEnemyPools)
 
 function createEnemyMaterials(enemyType, preset) {
-  if (enemyType === 'stalker') {
+  if (enemyType === 'wraith') {
     const chassis = getPooledMaterial(
-      'stalker:chassis',
+      'wraith:chassis',
       () =>
         new THREE.MeshStandardMaterial({
           color: preset.chassis,
@@ -161,7 +161,7 @@ function createEnemyMaterials(enemyType, preset) {
     )
 
     const plating = getPooledMaterial(
-      'stalker:plating',
+      'wraith:plating',
       () =>
         new THREE.MeshStandardMaterial({
           color: preset.plating,
@@ -182,7 +182,7 @@ function createEnemyMaterials(enemyType, preset) {
     )
 
     const spines = getPooledMaterial(
-      'stalker:spines',
+      'wraith:spines',
       () =>
         new THREE.MeshStandardMaterial({
           color: preset.spines,
@@ -197,7 +197,7 @@ function createEnemyMaterials(enemyType, preset) {
     )
 
     const hardware = getPooledMaterial(
-      'stalker:hardware',
+      'wraith:hardware',
       () =>
         new THREE.MeshStandardMaterial({
           color: preset.hardware,
@@ -226,9 +226,9 @@ function createEnemyMaterials(enemyType, preset) {
     return { chassis, plating, joints, spines, hardware, sensor }
   }
 
-  if (enemyType === 'hunter') {
+  if (enemyType === 'phantom') {
     const chassis = getPooledMaterial(
-      'hunter:chassis',
+      'phantom:chassis',
       () =>
         new THREE.MeshStandardMaterial({
           color: preset.chassis,
@@ -240,7 +240,7 @@ function createEnemyMaterials(enemyType, preset) {
     )
 
     const plating = getPooledMaterial(
-      'hunter:plating',
+      'phantom:plating',
       () =>
         new THREE.MeshStandardMaterial({
           color: 0xffffff,
@@ -261,7 +261,7 @@ function createEnemyMaterials(enemyType, preset) {
     )
 
     const spines = getPooledMaterial(
-      'hunter:spines',
+      'phantom:spines',
       () =>
         new THREE.MeshStandardMaterial({
           color: preset.spines,
@@ -285,9 +285,9 @@ function createEnemyMaterials(enemyType, preset) {
     return { chassis, plating, joints, spines, hardware: chassis, sensor }
   }
 
-  // 'brute' -> The Phantom (opaque abyssal void core + layered translucent shadow shroud & rising particle shader)
+  // 'revenant' -> The Revenant (opaque abyssal void core + layered translucent shadow shroud & rising particle shader)
   const chassis = getPooledMaterial(
-    'brute:chassis',
+    'revenant:chassis',
     () =>
       new THREE.MeshStandardMaterial({
         color: preset.chassis,
@@ -299,7 +299,7 @@ function createEnemyMaterials(enemyType, preset) {
   )
 
   const plating = getPooledMaterial(
-    'brute:plating',
+    'revenant:plating',
     () =>
       new THREE.MeshStandardMaterial({
         color: preset.plating,
@@ -324,7 +324,7 @@ function createEnemyMaterials(enemyType, preset) {
   )
 
   const spines = getPooledMaterial(
-    'brute:spines',
+    'revenant:spines',
     () =>
       new THREE.MeshStandardMaterial({
         color: preset.spines,
@@ -648,7 +648,7 @@ function buildWraithRig(rigScaleGroup, mats, sensorLightEnabled, preset, config)
   }
 }
 
-function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, config) {
+function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config) {
   const hipHeight = 0.948
   const neckPivotOffsetY = 0.62
   const headPivotOffsetY = 0.14
@@ -656,15 +656,15 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
   const rightShoulderOffsetY = 0.6
 
   // Paired torso geometries (decayed flesh + exposed bones vs ragged open burial coat)
-  if (!enemyGeoPool.has('revenant:torsoFlesh') || !enemyGeoPool.has('revenant:torsoClothes')) {
-    const { torsoFlesh, torsoClothes } = buildRevenantTorsoGeometries()
-    if (!enemyGeoPool.has('revenant:torsoFlesh')) {
-      enemyGeoPool.set('revenant:torsoFlesh', markSharedResource(torsoFlesh))
+  if (!enemyGeoPool.has('phantom:torsoFlesh') || !enemyGeoPool.has('phantom:torsoClothes')) {
+    const { torsoFlesh, torsoClothes } = buildPhantomTorsoGeometries()
+    if (!enemyGeoPool.has('phantom:torsoFlesh')) {
+      enemyGeoPool.set('phantom:torsoFlesh', markSharedResource(torsoFlesh))
     } else {
       torsoFlesh.dispose()
     }
-    if (!enemyGeoPool.has('revenant:torsoClothes')) {
-      enemyGeoPool.set('revenant:torsoClothes', markSharedResource(torsoClothes))
+    if (!enemyGeoPool.has('phantom:torsoClothes')) {
+      enemyGeoPool.set('phantom:torsoClothes', markSharedResource(torsoClothes))
     } else {
       torsoClothes.dispose()
     }
@@ -672,15 +672,15 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
 
   // Paired head flesh + sparse matted hair + sunken dead eyeballs
   if (
-    !enemyGeoPool.has('revenant:headFlesh') ||
-    !enemyGeoPool.has('revenant:headHair') ||
-    !enemyGeoPool.has('revenant:eyes')
+    !enemyGeoPool.has('phantom:headFlesh') ||
+    !enemyGeoPool.has('phantom:headHair') ||
+    !enemyGeoPool.has('phantom:eyes')
   ) {
-    const { headFlesh, headHair, eyes } = buildRevenantHeadAndEyesGeometries()
+    const { headFlesh, headHair, eyes } = buildPhantomHeadAndEyesGeometries()
     const entries = [
-      ['revenant:headFlesh', headFlesh],
-      ['revenant:headHair', headHair],
-      ['revenant:eyes', eyes],
+      ['phantom:headFlesh', headFlesh],
+      ['phantom:headHair', headHair],
+      ['phantom:eyes', eyes],
     ]
     for (let i = 0; i < entries.length; i += 1) {
       const [key, geo] = entries[i]
@@ -692,14 +692,14 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
     }
   }
 
-  const torsoFleshGeo = enemyGeoPool.get('revenant:torsoFlesh')
-  const torsoClothesGeo = enemyGeoPool.get('revenant:torsoClothes')
-  const neckGeo = getPooledGeometry('revenant:neckFlesh', buildRevenantNeckGeometry)
-  const headGeo = enemyGeoPool.get('revenant:headFlesh')
-  const hairGeo = enemyGeoPool.get('revenant:headHair')
-  const eyesGeo = enemyGeoPool.get('revenant:eyes')
-  const sleeveRagGeo = getPooledGeometry('revenant:sleeveRag', buildRevenantSleeveRagGeometry)
-  const thighTrouserGeo = getPooledGeometry('revenant:thighTrouser', buildRevenantThighTrouserGeometry)
+  const torsoFleshGeo = enemyGeoPool.get('phantom:torsoFlesh')
+  const torsoClothesGeo = enemyGeoPool.get('phantom:torsoClothes')
+  const neckGeo = getPooledGeometry('phantom:neckFlesh', buildPhantomNeckGeometry)
+  const headGeo = enemyGeoPool.get('phantom:headFlesh')
+  const hairGeo = enemyGeoPool.get('phantom:headHair')
+  const eyesGeo = enemyGeoPool.get('phantom:eyes')
+  const sleeveRagGeo = getPooledGeometry('phantom:sleeveRag', buildPhantomSleeveRagGeometry)
+  const thighTrouserGeo = getPooledGeometry('phantom:thighTrouser', buildPhantomThighTrouserGeometry)
 
   // --- Lower Body: Articulated legs -> knees -> decayed bare shins & feet ---
   const legPivots = { left: null, right: null }
@@ -711,8 +711,8 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
 
   for (let i = 0; i < legSpecs.length; i += 1) {
     const spec = legSpecs[i]
-    const shinFootGeo = getPooledGeometry(`revenant:shinFoot${spec.capSide}`, () =>
-      buildRevenantShinAndFootGeometry(spec.isRight)
+    const shinFootGeo = getPooledGeometry(`phantom:shinFoot${spec.capSide}`, () =>
+      buildPhantomShinAndFootGeometry(spec.isRight)
     )
 
     const legPivot = new THREE.Group()
@@ -723,7 +723,7 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
     legPivots[spec.sideTag] = legPivot
 
     const thighMesh = new THREE.Mesh(thighTrouserGeo, mats.chassis)
-    thighMesh.name = `maze-enemy-revenant-thigh-${spec.sideTag}`
+    thighMesh.name = `maze-enemy-phantom-thigh-${spec.sideTag}`
     if (spec.isRight) thighMesh.rotation.y = 0.28
     legPivot.add(thighMesh)
 
@@ -735,7 +735,7 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
     kneePivots[spec.sideTag] = kneePivot
 
     const shinMesh = new THREE.Mesh(shinFootGeo, mats.plating)
-    shinMesh.name = `maze-enemy-revenant-shin-${spec.sideTag}`
+    shinMesh.name = `maze-enemy-phantom-shin-${spec.sideTag}`
     kneePivot.add(shinMesh)
   }
 
@@ -747,22 +747,22 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
   rigScaleGroup.add(upperBodyPivot)
 
   const torsoFleshMesh = new THREE.Mesh(torsoFleshGeo, mats.plating)
-  torsoFleshMesh.name = 'maze-enemy-revenant-flesh'
+  torsoFleshMesh.name = 'maze-enemy-phantom-flesh'
   upperBodyPivot.add(torsoFleshMesh)
 
   const torsoClothesMesh = new THREE.Mesh(torsoClothesGeo, mats.chassis)
-  torsoClothesMesh.name = 'maze-enemy-revenant-torso'
+  torsoClothesMesh.name = 'maze-enemy-phantom-torso'
   upperBodyPivot.add(torsoClothesMesh)
 
   // --- Crooked neck -> asymmetrical decayed head -> matted hair -> dead sunken eyes ---
   const neckPivot = new THREE.Group()
-  neckPivot.name = 'maze-enemy-revenant-neck-pivot'
+  neckPivot.name = 'maze-enemy-phantom-neck-pivot'
   neckPivot.position.set(0.01, neckPivotOffsetY, -0.018)
   neckPivot.rotation.set(-0.12, -0.03, 0.085)
   upperBodyPivot.add(neckPivot)
 
   const neckMesh = new THREE.Mesh(neckGeo, mats.plating)
-  neckMesh.name = 'maze-enemy-revenant-neck'
+  neckMesh.name = 'maze-enemy-phantom-neck'
   neckPivot.add(neckMesh)
 
   const headPivot = new THREE.Group()
@@ -772,11 +772,11 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
   neckPivot.add(headPivot)
 
   const headMesh = new THREE.Mesh(headGeo, mats.plating)
-  headMesh.name = 'maze-enemy-revenant-head'
+  headMesh.name = 'maze-enemy-phantom-head'
   headPivot.add(headMesh)
 
   const hairMesh = new THREE.Mesh(hairGeo, mats.spines)
-  hairMesh.name = 'maze-enemy-revenant-hair'
+  hairMesh.name = 'maze-enemy-phantom-hair'
   hairMesh.userData.skipShadowCasting = true
   headPivot.add(hairMesh)
 
@@ -831,14 +831,14 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
 
   for (let i = 0; i < armSpecs.length; i += 1) {
     const spec = armSpecs[i]
-    const upperArmGeo = getPooledGeometry(`revenant:upperArm${spec.capSide}`, () =>
-      buildRevenantUpperArmGeometry(spec.sign)
+    const upperArmGeo = getPooledGeometry(`phantom:upperArm${spec.capSide}`, () =>
+      buildPhantomUpperArmGeometry(spec.sign)
     )
-    const forearmGeo = getPooledGeometry(`revenant:forearm${spec.capSide}`, () =>
-      buildRevenantForearmGeometry(spec.sign)
+    const forearmGeo = getPooledGeometry(`phantom:forearm${spec.capSide}`, () =>
+      buildPhantomForearmGeometry(spec.sign)
     )
-    const handGeo = getPooledGeometry(`revenant:hand${spec.capSide}`, () =>
-      buildRevenantHandGeometry(spec.sign)
+    const handGeo = getPooledGeometry(`phantom:hand${spec.capSide}`, () =>
+      buildPhantomHandGeometry(spec.sign)
     )
 
     const armPivot = new THREE.Group()
@@ -849,11 +849,11 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
     armPivots[spec.sideTag] = armPivot
 
     const upperArmMesh = new THREE.Mesh(upperArmGeo, mats.plating)
-    upperArmMesh.name = `maze-enemy-revenant-upper-arm-${spec.sideTag}`
+    upperArmMesh.name = `maze-enemy-phantom-upper-arm-${spec.sideTag}`
     armPivot.add(upperArmMesh)
 
     const sleeveMesh = new THREE.Mesh(sleeveRagGeo, mats.chassis)
-    sleeveMesh.name = `maze-enemy-revenant-sleeve-${spec.sideTag}`
+    sleeveMesh.name = `maze-enemy-phantom-sleeve-${spec.sideTag}`
     sleeveMesh.rotation.set(0, spec.sleeveRotY, spec.sleeveRotZ)
     armPivot.add(sleeveMesh)
 
@@ -865,7 +865,7 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
     elbowPivots[spec.sideTag] = elbowPivot
 
     const forearmMesh = new THREE.Mesh(forearmGeo, mats.plating)
-    forearmMesh.name = `maze-enemy-revenant-forearm-${spec.sideTag}`
+    forearmMesh.name = `maze-enemy-phantom-forearm-${spec.sideTag}`
     elbowPivot.add(forearmMesh)
 
     const wristPivot = new THREE.Group()
@@ -875,7 +875,7 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
     wristPivots[spec.sideTag] = wristPivot
 
     const handMesh = new THREE.Mesh(handGeo, mats.plating)
-    handMesh.name = `maze-enemy-revenant-hand-${spec.sideTag}`
+    handMesh.name = `maze-enemy-phantom-hand-${spec.sideTag}`
     wristPivot.add(handMesh)
   }
 
@@ -907,37 +907,37 @@ function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, confi
   }
 }
 
-function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config) {
+function buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, config) {
   const hipHeight = 1.05
   const neckPivotOffsetY = 0.65
   const headPivotOffsetY = 0.185
   const leftShoulderOffsetY = 0.625
   const rightShoulderOffsetY = 0.555
 
-  if (!enemyGeoPool.has('phantom:torsoCore') || !enemyGeoPool.has('phantom:torsoShroud')) {
-    const { torsoCore, torsoShroud } = buildPhantomTorsoGeometries()
-    if (!enemyGeoPool.has('phantom:torsoCore')) {
-      enemyGeoPool.set('phantom:torsoCore', markSharedResource(torsoCore))
+  if (!enemyGeoPool.has('revenant:torsoCore') || !enemyGeoPool.has('revenant:torsoShroud')) {
+    const { torsoCore, torsoShroud } = buildRevenantTorsoGeometries()
+    if (!enemyGeoPool.has('revenant:torsoCore')) {
+      enemyGeoPool.set('revenant:torsoCore', markSharedResource(torsoCore))
     } else {
       torsoCore.dispose()
     }
-    if (!enemyGeoPool.has('phantom:torsoShroud')) {
-      enemyGeoPool.set('phantom:torsoShroud', markSharedResource(torsoShroud))
+    if (!enemyGeoPool.has('revenant:torsoShroud')) {
+      enemyGeoPool.set('revenant:torsoShroud', markSharedResource(torsoShroud))
     } else {
       torsoShroud.dispose()
     }
   }
 
   if (
-    !enemyGeoPool.has('phantom:headCore') ||
-    !enemyGeoPool.has('phantom:headVeil') ||
-    !enemyGeoPool.has('phantom:eyes')
+    !enemyGeoPool.has('revenant:headCore') ||
+    !enemyGeoPool.has('revenant:headVeil') ||
+    !enemyGeoPool.has('revenant:eyes')
   ) {
-    const { headCore, headVeil, eyes } = buildPhantomHeadAndEyesGeometries()
+    const { headCore, headVeil, eyes } = buildRevenantHeadAndEyesGeometries()
     const entries = [
-      ['phantom:headCore', headCore],
-      ['phantom:headVeil', headVeil],
-      ['phantom:eyes', eyes],
+      ['revenant:headCore', headCore],
+      ['revenant:headVeil', headVeil],
+      ['revenant:eyes', eyes],
     ]
     for (let i = 0; i < entries.length; i += 1) {
       const [key, geo] = entries[i]
@@ -950,34 +950,34 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
   }
 
   if (
-    !enemyGeoPool.has('phantom:particlesInner') ||
-    !enemyGeoPool.has('phantom:particlesOuter')
+    !enemyGeoPool.has('revenant:particlesInner') ||
+    !enemyGeoPool.has('revenant:particlesOuter')
   ) {
-    const { particlesInner, particlesOuter } = buildPhantomParticlesGeometries()
-    if (!enemyGeoPool.has('phantom:particlesInner')) {
-      enemyGeoPool.set('phantom:particlesInner', markSharedResource(particlesInner))
+    const { particlesInner, particlesOuter } = buildRevenantParticlesGeometries()
+    if (!enemyGeoPool.has('revenant:particlesInner')) {
+      enemyGeoPool.set('revenant:particlesInner', markSharedResource(particlesInner))
     } else {
       particlesInner.dispose()
     }
-    if (!enemyGeoPool.has('phantom:particlesOuter')) {
-      enemyGeoPool.set('phantom:particlesOuter', markSharedResource(particlesOuter))
+    if (!enemyGeoPool.has('revenant:particlesOuter')) {
+      enemyGeoPool.set('revenant:particlesOuter', markSharedResource(particlesOuter))
     } else {
       particlesOuter.dispose()
     }
   }
 
-  const torsoCoreGeo = enemyGeoPool.get('phantom:torsoCore')
-  const torsoShroudGeo = enemyGeoPool.get('phantom:torsoShroud')
-  const neckGeo = getPooledGeometry('phantom:neckCore', buildPhantomNeckGeometry)
-  const headCoreGeo = enemyGeoPool.get('phantom:headCore')
-  const headVeilGeo = enemyGeoPool.get('phantom:headVeil')
-  const eyesGeo = enemyGeoPool.get('phantom:eyes')
-  const upperArmGeo = getPooledGeometry('phantom:upperArm', buildPhantomUpperArmGeometry)
-  const forearmGeo = getPooledGeometry('phantom:forearm', buildPhantomForearmGeometry)
-  const shoulderRagGeo = getPooledGeometry('phantom:shoulderRag', buildPhantomShoulderRagGeometry)
-  const legShadowGeo = getPooledGeometry('phantom:legShadow', buildPhantomLegShadowGeometry)
-  const particlesInnerGeo = enemyGeoPool.get('phantom:particlesInner')
-  const particlesOuterGeo = enemyGeoPool.get('phantom:particlesOuter')
+  const torsoCoreGeo = enemyGeoPool.get('revenant:torsoCore')
+  const torsoShroudGeo = enemyGeoPool.get('revenant:torsoShroud')
+  const neckGeo = getPooledGeometry('revenant:neckCore', buildRevenantNeckGeometry)
+  const headCoreGeo = enemyGeoPool.get('revenant:headCore')
+  const headVeilGeo = enemyGeoPool.get('revenant:headVeil')
+  const eyesGeo = enemyGeoPool.get('revenant:eyes')
+  const upperArmGeo = getPooledGeometry('revenant:upperArm', buildRevenantUpperArmGeometry)
+  const forearmGeo = getPooledGeometry('revenant:forearm', buildRevenantForearmGeometry)
+  const shoulderRagGeo = getPooledGeometry('revenant:shoulderRag', buildRevenantShoulderRagGeometry)
+  const legShadowGeo = getPooledGeometry('revenant:legShadow', buildRevenantLegShadowGeometry)
+  const particlesInnerGeo = enemyGeoPool.get('revenant:particlesInner')
+  const particlesOuterGeo = enemyGeoPool.get('revenant:particlesOuter')
 
   // --- Upper Body: Distorted narrow waist + hunched dislocated shoulders + outer layered shroud ---
   const upperBodyPivot = new THREE.Group()
@@ -1002,34 +1002,34 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
     legPivots[spec.sideTag] = legPivot
 
     const legMesh = new THREE.Mesh(legShadowGeo, mats.chassis)
-    legMesh.name = `maze-enemy-phantom-leg-${spec.sideTag}`
+    legMesh.name = `maze-enemy-revenant-leg-${spec.sideTag}`
     legMesh.rotation.y = spec.rotY
     legPivot.add(legMesh)
   }
 
   const torsoMesh = new THREE.Mesh(torsoCoreGeo, mats.chassis)
-  torsoMesh.name = 'maze-enemy-phantom-torso'
+  torsoMesh.name = 'maze-enemy-revenant-torso'
   upperBodyPivot.add(torsoMesh)
 
   const shroudPivot = new THREE.Group()
-  shroudPivot.name = 'maze-enemy-phantom-shroud-pivot'
+  shroudPivot.name = 'maze-enemy-revenant-shroud-pivot'
   upperBodyPivot.add(shroudPivot)
 
   const shroudMesh = new THREE.Mesh(torsoShroudGeo, mats.plating)
-  shroudMesh.name = 'maze-enemy-phantom-shroud'
+  shroudMesh.name = 'maze-enemy-revenant-shroud'
   shroudMesh.renderOrder = 2
   shroudMesh.userData.skipShadowCasting = true
   shroudPivot.add(shroudMesh)
 
   // --- Unnaturally craned/twisted neck -> dark featureless face -> faint glowing eyes ---
   const neckPivot = new THREE.Group()
-  neckPivot.name = 'maze-enemy-phantom-neck-pivot'
+  neckPivot.name = 'maze-enemy-revenant-neck-pivot'
   neckPivot.position.set(0.014, neckPivotOffsetY, -0.042)
   neckPivot.rotation.set(-0.16, 0.0, -0.09)
   upperBodyPivot.add(neckPivot)
 
   const neckMesh = new THREE.Mesh(neckGeo, mats.chassis)
-  neckMesh.name = 'maze-enemy-phantom-neck'
+  neckMesh.name = 'maze-enemy-revenant-neck'
   neckPivot.add(neckMesh)
 
   const headPivot = new THREE.Group()
@@ -1039,11 +1039,11 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
   neckPivot.add(headPivot)
 
   const headMesh = new THREE.Mesh(headCoreGeo, mats.chassis)
-  headMesh.name = 'maze-enemy-phantom-head'
+  headMesh.name = 'maze-enemy-revenant-head'
   headPivot.add(headMesh)
 
   const veilMesh = new THREE.Mesh(headVeilGeo, mats.spines)
-  veilMesh.name = 'maze-enemy-phantom-veil'
+  veilMesh.name = 'maze-enemy-revenant-veil'
   veilMesh.renderOrder = 2
   veilMesh.userData.skipShadowCasting = true
   headPivot.add(veilMesh)
@@ -1095,8 +1095,8 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
 
   for (let i = 0; i < armSpecs.length; i += 1) {
     const spec = armSpecs[i]
-    const handGeo = getPooledGeometry(`phantom:hand${spec.capSide}`, () =>
-      buildPhantomHandGeometry(spec.sign)
+    const handGeo = getPooledGeometry(`revenant:hand${spec.capSide}`, () =>
+      buildRevenantHandGeometry(spec.sign)
     )
 
     const armPivot = new THREE.Group()
@@ -1107,11 +1107,11 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
     armPivots[spec.sideTag] = armPivot
 
     const upperArmMesh = new THREE.Mesh(upperArmGeo, mats.chassis)
-    upperArmMesh.name = `maze-enemy-phantom-upper-arm-${spec.sideTag}`
+    upperArmMesh.name = `maze-enemy-revenant-upper-arm-${spec.sideTag}`
     armPivot.add(upperArmMesh)
 
     const shoulderRagMesh = new THREE.Mesh(shoulderRagGeo, mats.plating)
-    shoulderRagMesh.name = `maze-enemy-phantom-shoulder-rag-${spec.sideTag}`
+    shoulderRagMesh.name = `maze-enemy-revenant-shoulder-rag-${spec.sideTag}`
     shoulderRagMesh.rotation.y = spec.ragRotY
     shoulderRagMesh.renderOrder = 2
     shoulderRagMesh.userData.skipShadowCasting = true
@@ -1125,7 +1125,7 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
     elbowPivots[spec.sideTag] = elbowPivot
 
     const forearmMesh = new THREE.Mesh(forearmGeo, mats.chassis)
-    forearmMesh.name = `maze-enemy-phantom-forearm-${spec.sideTag}`
+    forearmMesh.name = `maze-enemy-revenant-forearm-${spec.sideTag}`
     elbowPivot.add(forearmMesh)
 
     const wristPivot = new THREE.Group()
@@ -1135,18 +1135,18 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
     wristPivots[spec.sideTag] = wristPivot
 
     const handMesh = new THREE.Mesh(handGeo, mats.chassis)
-    handMesh.name = `maze-enemy-phantom-hand-${spec.sideTag}`
+    handMesh.name = `maze-enemy-revenant-hand-${spec.sideTag}`
     wristPivot.add(handMesh)
   }
 
   // --- Drifting Procedural Spectral Particle Clouds ---
   const particleInner = new THREE.Points(particlesInnerGeo, mats.hardware)
-  particleInner.name = 'maze-enemy-phantom-particles-inner'
+  particleInner.name = 'maze-enemy-revenant-particles-inner'
   particleInner.renderOrder = 3
   rigScaleGroup.add(particleInner)
 
   const particleOuter = new THREE.Points(particlesOuterGeo, mats.hardware)
-  particleOuter.name = 'maze-enemy-phantom-particles-outer'
+  particleOuter.name = 'maze-enemy-revenant-particles-outer'
   particleOuter.renderOrder = 3
   rigScaleGroup.add(particleOuter)
 
@@ -1181,14 +1181,14 @@ function buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config
 }
 
 /**
- * Builds a procedural 3D horror enemy character ('stalker' -> The Wraith, 'hunter' -> The Revenant, or 'brute' -> The Phantom)
+ * Builds a procedural 3D horror enemy character ('wraith' -> The Wraith, 'phantom' -> The Phantom, or 'revenant' -> The Revenant)
  * with distinct silhouette, geometry, ocular optics, and articulated rig pivots.
  */
 export function buildEnemy(options = {}) {
   const enemyType =
     options?.type && options.type in ENEMY_VISUAL_PRESETS
       ? options.type
-      : 'stalker'
+      : 'wraith'
   const preset = ENEMY_VISUAL_PRESETS[enemyType]
 
   const config = {
@@ -1219,14 +1219,14 @@ export function buildEnemy(options = {}) {
   let rig
   let modelHeight
 
-  if (enemyType === 'stalker') {
+  if (enemyType === 'wraith') {
     rig = buildWraithRig(rigScaleGroup, mats, sensorLightEnabled, preset, config)
     modelHeight = 2.28 * preset.scaleY
-  } else if (enemyType === 'hunter') {
-    rig = buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, config)
+  } else if (enemyType === 'phantom') {
+    rig = buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config)
     modelHeight = 1.88 * preset.scaleY
   } else {
-    rig = buildPhantomRig(rigScaleGroup, mats, sensorLightEnabled, preset, config)
+    rig = buildRevenantRig(rigScaleGroup, mats, sensorLightEnabled, preset, config)
     modelHeight = 2.14 * preset.scaleY
   }
 
@@ -1298,7 +1298,7 @@ export function setEnemySensorLightEnabled(enemyGroup, enabled) {
   }
 
   if (!existing && rig.headPivot) {
-    const preset = enemyGroup.userData.typePalette || ENEMY_VISUAL_PRESETS.stalker
+    const preset = enemyGroup.userData.typePalette || ENEMY_VISUAL_PRESETS.wraith
     const lightCfg = enemyGroup.userData.lightConfig || { intensity: 1.5, distance: 7.5 }
     const light = new THREE.PointLight(
       preset.sensorNormal,
@@ -1307,9 +1307,9 @@ export function setEnemySensorLightEnabled(enemyGroup, enabled) {
       2
     )
     light.name = 'maze-enemy-sensor-light'
-    if (enemyGroup.userData.enemyType === 'stalker') {
+    if (enemyGroup.userData.enemyType === 'wraith') {
       light.position.set(0, 0.145, -0.24)
-    } else if (enemyGroup.userData.enemyType === 'hunter') {
+    } else if (enemyGroup.userData.enemyType === 'phantom') {
       light.position.set(0, 0.125, -0.22)
     } else {
       light.position.set(0, 0.145, -0.22)
@@ -1471,16 +1471,16 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
   const { sensorMesh, sensorLight } = enemyGroup.userData.rig
   if (!sensorMesh) return
 
-  const isWraith = enemyGroup.userData.enemyType === 'stalker'
-  const isRevenant = enemyGroup.userData.enemyType === 'hunter'
-  const isPhantom = enemyGroup.userData.enemyType === 'brute'
-  const preset = enemyGroup.userData.typePalette || ENEMY_VISUAL_PRESETS.stalker
+  const isWraith = enemyGroup.userData.enemyType === 'wraith'
+  const isPhantom = enemyGroup.userData.enemyType === 'phantom'
+  const isRevenant = enemyGroup.userData.enemyType === 'revenant'
+  const preset = enemyGroup.userData.typePalette || ENEMY_VISUAL_PRESETS.wraith
   let color
   let emissive
   let intensity
   let eyeEmissiveIntensity
   let deadEyeEmissiveIntensity
-  let phantomEyeEmissiveIntensity
+  let revenantEyeEmissiveIntensity
 
   if (isStunned) {
     color = 0x38bdf8
@@ -1488,7 +1488,7 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
     intensity = 0.25
     eyeEmissiveIntensity = 0.35
     deadEyeEmissiveIntensity = 0.2
-    phantomEyeEmissiveIntensity = 0.35
+    revenantEyeEmissiveIntensity = 0.35
   } else {
     switch (resolvedState) {
       case 'attack':
@@ -1497,7 +1497,7 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
         intensity = 3.6
         eyeEmissiveIntensity = 2.1
         deadEyeEmissiveIntensity = 1.15
-        phantomEyeEmissiveIntensity = 2.25
+        revenantEyeEmissiveIntensity = 2.25
         break
       case 'chase':
         color = preset.sensorChase
@@ -1505,7 +1505,7 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
         intensity = 2.4
         eyeEmissiveIntensity = 1.65
         deadEyeEmissiveIntensity = 0.85
-        phantomEyeEmissiveIntensity = 1.75
+        revenantEyeEmissiveIntensity = 1.75
         break
       case 'investigate':
       case 'search':
@@ -1514,7 +1514,7 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
         intensity = 1.7
         eyeEmissiveIntensity = 1.15
         deadEyeEmissiveIntensity = 0.55
-        phantomEyeEmissiveIntensity = 1.25
+        revenantEyeEmissiveIntensity = 1.25
         break
       case 'patrol':
       case 'idle':
@@ -1524,7 +1524,7 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
         intensity = 1.1
         eyeEmissiveIntensity = 0.85
         deadEyeEmissiveIntensity = 0.32
-        phantomEyeEmissiveIntensity = 0.85
+        revenantEyeEmissiveIntensity = 0.85
         break
     }
   }
@@ -1534,10 +1534,10 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
     sensorMesh.material.emissive.setHex(emissive)
     if (isWraith) {
       sensorMesh.material.emissiveIntensity = eyeEmissiveIntensity
-    } else if (isRevenant) {
-      sensorMesh.material.emissiveIntensity = deadEyeEmissiveIntensity
     } else if (isPhantom) {
-      sensorMesh.material.emissiveIntensity = phantomEyeEmissiveIntensity
+      sensorMesh.material.emissiveIntensity = deadEyeEmissiveIntensity
+    } else if (isRevenant) {
+      sensorMesh.material.emissiveIntensity = revenantEyeEmissiveIntensity
     }
   }
   if (sensorLight) {

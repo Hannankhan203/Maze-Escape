@@ -359,6 +359,10 @@ export class PipeCrawlspaceHidingController {
     if (!playerPos) {
       return { handled: false, action: null, reason: 'no_player' }
     }
+    const denial = this.engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    if (denial) {
+      return denial
+    }
 
     this._spot = spot
     this._spottedEntering = Boolean(spottedEntering)
@@ -575,6 +579,10 @@ export class PipeCrawlspaceHidingController {
       spot.entryAnchor
     )
     this.engine.syncPlayerVisibility?.()
+    this.engine._notifyEnemiesOnHidingExit?.(spot, {
+      forced: this._forcedExit,
+      exitWorldPos: spot.entryAnchor,
+    })
     this.engine._notifyStealthChange?.(true)
 
     return {
@@ -920,6 +928,16 @@ export class PipeCrawlspaceHidingController {
       return
     }
 
+    const revenantDenial = engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    if (revenantDenial) {
+      this.cancel({
+        immediate: true,
+        reason: revenantDenial.reason || 'revenant_spotted',
+        placeAtEntry: true,
+      })
+      return
+    }
+
     if (!this._spottedEntering && engine._wasPlayerSpottedEnteringHiding?.()) {
       this._spottedEntering = true
     }
@@ -1063,6 +1081,10 @@ export class PipeCrawlspaceHidingController {
       engine.syncPlayerVisibility?.()
       engine._syncFlashlightRig?.()
       engine._updateFlashlightShadowCache?.()
+      engine._notifyEnemiesOnHidingExit?.(spot, {
+        forced: false,
+        exitWorldPos: this._exitPos,
+      })
       engine._notifyStealthChange?.(true)
     }
   }

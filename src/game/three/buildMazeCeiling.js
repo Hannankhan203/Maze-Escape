@@ -581,7 +581,7 @@ export function buildMazeCeiling(
             shade: 0.96,
             cullFaces: FACE_TOP | FACE_BOT | wallSideCull,
           })
-          // Flared concrete corbel capital supporting girders (y = 2.79 .. 3.05m, strictly above 2.75m camera & 2.67m Brute)
+          // Flared concrete corbel capital supporting girders (y = 2.79 .. 3.05m, strictly above 2.75m camera & 2.67m Revenant)
           pillarBoxes.push({
             cx: wp.x + sx * cornerOffCap,
             cy: capCy,

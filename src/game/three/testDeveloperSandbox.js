@@ -844,9 +844,9 @@ async function flushTick(ms = 25) {
     assert.ok(hidingIds.includes(hs), `Missing hiding spot ${hs}`)
   }
 
-  // Enemies: Stalker, Hunter, Brute
+  // Enemies: Wraith, Phantom, Revenant
   const enemyIds = SANDBOX_ITEMS_BY_CATEGORY[SANDBOX_CATEGORY_IDS.ENEMIES].map((i) => i.id)
-  assert.deepEqual(enemyIds, [ENEMY_TYPES.STALKER, ENEMY_TYPES.HUNTER, ENEMY_TYPES.BRUTE])
+  assert.deepEqual(enemyIds, [ENEMY_TYPES.WRAITH, ENEMY_TYPES.PHANTOM, ENEMY_TYPES.REVENANT])
 
   // Environmental objects & interactive elements: real audited entities only
   const envIds = SANDBOX_ITEMS_BY_CATEGORY[SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS].map(
@@ -1153,9 +1153,9 @@ try {
     assert.ok(container.querySelector('[data-testid="sandbox-toggle-hidingSpots-storage_shelves"]'))
 
     await clickEl(container.querySelector('[data-testid="sandbox-tab-enemies"]'))
-    assert.ok(container.querySelector('[data-testid="sandbox-toggle-enemies-stalker"]'))
-    assert.ok(container.querySelector('[data-testid="sandbox-toggle-enemies-hunter"]'))
-    assert.ok(container.querySelector('[data-testid="sandbox-toggle-enemies-brute"]'))
+    assert.ok(container.querySelector('[data-testid="sandbox-toggle-enemies-wraith"]'))
+    assert.ok(container.querySelector('[data-testid="sandbox-toggle-enemies-phantom"]'))
+    assert.ok(container.querySelector('[data-testid="sandbox-toggle-enemies-revenant"]'))
 
     // Clear All Enemies -> 0/3, Hazards remains 9/10
     await clickEl(container.querySelector('[data-testid="sandbox-clear-all-btn"]'))
@@ -1208,12 +1208,12 @@ try {
         .textContent.includes('55 / 55 Enabled')
     )
 
-    // Toggle Ceiling Collapse + Brute OFF and Start Test Level -> propagates to engine boundary
+    // Toggle Ceiling Collapse + Revenant OFF and Start Test Level -> propagates to engine boundary
     await clickEl(
       container.querySelector('[data-testid="sandbox-toggle-hazards-ceiling_collapse"]')
     )
     await clickEl(container.querySelector('[data-testid="sandbox-tab-enemies"]'))
-    await clickEl(container.querySelector('[data-testid="sandbox-toggle-enemies-brute"]'))
+    await clickEl(container.querySelector('[data-testid="sandbox-toggle-enemies-revenant"]'))
 
     await clickEl(container.querySelector('[data-testid="sandbox-start-test-btn"]'))
     await flushTick(30)
@@ -1235,7 +1235,7 @@ try {
       isSandboxItemEnabled(
         engineSandbox.sandboxConfig,
         SANDBOX_CATEGORY_IDS.ENEMIES,
-        'brute'
+        'revenant'
       ),
       false
     )
@@ -1294,14 +1294,14 @@ try {
     domEnv.window.setUrl('http://localhost:3000/?devtools=1&sandbox=1')
     assert.equal(isSandboxViewRequested(domEnv.window.location), true)
 
-    // Verify saved config persisted from Test 5 (ceiling_collapse=false, brute=false)
+    // Verify saved config persisted from Test 5 (ceiling_collapse=false, revenant=false)
     const persisted = loadSandboxConfig(domEnv.localStorage)
     assert.equal(
       isSandboxItemEnabled(persisted, SANDBOX_CATEGORY_IDS.HAZARDS, 'ceiling_collapse'),
       false
     )
     assert.equal(
-      isSandboxItemEnabled(persisted, SANDBOX_CATEGORY_IDS.ENEMIES, 'brute'),
+      isSandboxItemEnabled(persisted, SANDBOX_CATEGORY_IDS.ENEMIES, 'revenant'),
       false
     )
     assert.ok(domEnv.localStorage.getItem(SANDBOX_STORAGE_KEY))
@@ -1426,8 +1426,8 @@ try {
         customCfg = res.config
       }
     }
-    for (const e of ['stalker', 'hunter', 'brute']) {
-      if (e !== 'brute') {
+    for (const e of ['wraith', 'phantom', 'revenant']) {
+      if (e !== 'revenant') {
         const res = toggleSandboxItem(customCfg, SANDBOX_CATEGORY_IDS.ENEMIES, e, false)
         customCfg = res.config
       }
@@ -1444,7 +1444,7 @@ try {
       assert.equal(h.type, 'steam_pipe_burst')
     }
     for (const en of testMaze.enemies) {
-      assert.equal(en.type, 'brute')
+      assert.equal(en.type, 'revenant')
     }
   }
 
@@ -1531,9 +1531,9 @@ try {
         hs === 'metal_cupboard' ? 4 : 0
       ).config
     }
-    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'stalker', 2).config
-    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'hunter', 0).config
-    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'brute', 2).config
+    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'wraith', 2).config
+    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'phantom', 0).config
+    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'revenant', 2).config
     for (const prop of Object.values(PROP_TYPES)) {
       cfg = setItemQuantity(
         cfg,
@@ -1565,9 +1565,9 @@ try {
     assert.equal(maze.collectibles.items.length, 8)
     assert.equal(maze.hidingSpots.filter((s) => s.type === 'metal_cupboard').length, 4)
     assert.equal(maze.hidingSpots.length, 4)
-    assert.equal(maze.enemies.filter((e) => e.type === 'stalker').length, 2)
-    assert.equal(maze.enemies.filter((e) => e.type === 'hunter').length, 0)
-    assert.equal(maze.enemies.filter((e) => e.type === 'brute').length, 2)
+    assert.equal(maze.enemies.filter((e) => e.type === 'wraith').length, 2)
+    assert.equal(maze.enemies.filter((e) => e.type === 'phantom').length, 0)
+    assert.equal(maze.enemies.filter((e) => e.type === 'revenant').length, 2)
     assert.equal(maze.environmentalProps.filter((p) => p.type === PROP_TYPES.WOODEN_CRATE).length, 5)
     assert.equal(maze.environmentalProps.length, 5)
     assert.equal(maze.hazardDecoys.decoys.length, 4)
@@ -1585,7 +1585,7 @@ try {
     for (const hs of ALL_HIDING_SPOT_TYPES) {
       zeroCfg = setItemQuantity(zeroCfg, SANDBOX_CATEGORY_IDS.HIDING_SPOTS, hs, 0).config
     }
-    for (const en of ['stalker', 'hunter', 'brute']) {
+    for (const en of ['wraith', 'phantom', 'revenant']) {
       zeroCfg = setItemQuantity(zeroCfg, SANDBOX_CATEGORY_IDS.ENEMIES, en, 0).config
     }
     for (const prop of Object.values(PROP_TYPES)) {
@@ -1626,7 +1626,7 @@ try {
     for (const hs of ALL_HIDING_SPOT_TYPES) {
       prefCfg = setItemQuantity(prefCfg, SANDBOX_CATEGORY_IDS.HIDING_SPOTS, hs, 0).config
     }
-    for (const en of ['stalker', 'hunter', 'brute']) {
+    for (const en of ['wraith', 'phantom', 'revenant']) {
       prefCfg = setItemQuantity(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, en, 0).config
     }
     for (const prop of Object.values(PROP_TYPES)) {
@@ -1640,10 +1640,10 @@ try {
     ).config
 
     // Assign each preference across entities
-    prefCfg = setItemQuantity(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'brute', 2).config
-    prefCfg = setItemPlacementPreference(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'brute', 'near_start').config
-    prefCfg = setItemQuantity(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'hunter', 2).config
-    prefCfg = setItemPlacementPreference(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'hunter', 'far_start').config
+    prefCfg = setItemQuantity(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'revenant', 2).config
+    prefCfg = setItemPlacementPreference(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'revenant', 'near_start').config
+    prefCfg = setItemQuantity(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'phantom', 2).config
+    prefCfg = setItemPlacementPreference(prefCfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'phantom', 'far_start').config
 
     prefCfg = setItemQuantity(prefCfg, SANDBOX_CATEGORY_IDS.COLLECTIBLES, 'soul_shards', 4).config
     prefCfg = setItemPlacementPreference(prefCfg, SANDBOX_CATEGORY_IDS.COLLECTIBLES, 'soul_shards', 'dead_ends').config
@@ -1671,8 +1671,8 @@ try {
     )
 
     const bfsStart = computeBfsDistanceMap(mazeA.grid, mazeA.start)
-    const brutes = mazeA.enemies.filter((e) => e.type === 'brute')
-    const hunters = mazeA.enemies.filter((e) => e.type === 'hunter')
+    const brutes = mazeA.enemies.filter((e) => e.type === 'revenant')
+    const hunters = mazeA.enemies.filter((e) => e.type === 'phantom')
     assert.equal(brutes.length, 2)
     assert.equal(hunters.length, 2)
 
@@ -2074,8 +2074,8 @@ try {
     cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.HIDING_SPOTS, 'metal_cupboard', farWalkable[3].row, farWalkable[3].col).config
     cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.HIDING_SPOTS, 'metal_cupboard', 1).config
 
-    cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'stalker', farWalkable[4].row, farWalkable[4].col).config
-    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'stalker', 1).config
+    cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'wraith', farWalkable[4].row, farWalkable[4].col).config
+    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'wraith', 1).config
 
     cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS, PROP_TYPES.WOODEN_CRATE, farWalkable[5].row, farWalkable[5].col).config
     cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS, PROP_TYPES.WOODEN_CRATE, 1).config
@@ -2084,8 +2084,8 @@ try {
     cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.HAZARDS, 'collapsing_floor_grate', wallCell.row, wallCell.col).config
     cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.HAZARDS, 'collapsing_floor_grate', 1).config
 
-    cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'brute', nearStartWalkable.row, nearStartWalkable.col).config
-    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'brute', 1).config
+    cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'revenant', nearStartWalkable.row, nearStartWalkable.col).config
+    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'revenant', 1).config
 
     const m = generateMaze({ level: 1, seed: 654321, sandboxConfig: cfg })
     assert.equal(m.sandboxValidationReport.generationMode, 'sandbox')
@@ -2163,13 +2163,13 @@ try {
       if (spot2) break
     }
     let cfg = createDefaultSandboxConfig()
-    cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'stalker', spot.row, spot.col).config
-    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'stalker', 1).config
+    cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'wraith', spot.row, spot.col).config
+    cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.ENEMIES, 'wraith', 1).config
     cfg = addManualPlacement(cfg, SANDBOX_CATEGORY_IDS.COLLECTIBLES, 'soul_shards', spot2.row, spot2.col).config
     cfg = setItemQuantity(cfg, SANDBOX_CATEGORY_IDS.COLLECTIBLES, 'soul_shards', 1).config
 
     const m = generateMaze({ level: 1, seed: 777111, sandboxConfig: cfg })
-    const stalkerMeta = m.enemies.find((e) => e.type === 'stalker')
+    const stalkerMeta = m.enemies.find((e) => e.type === 'wraith')
     const shardMeta = m.collectibles.items.find((c) => c.type === 'soul_shards')
 
     // Simulated live engine returning all generated managers cleanly (matching real agent shapes)
@@ -2231,7 +2231,7 @@ try {
 
     const report = generateLiveVerificationReport(mockEngine, m, cfg)
     assert.equal(report.status, 'PASS')
-    assert.ok(report.comparisonRows.some((r) => r.itemId === 'stalker' && r.manual >= 1 && r.actual >= 1 && r.failed === 0))
+    assert.ok(report.comparisonRows.some((r) => r.itemId === 'wraith' && r.manual >= 1 && r.actual >= 1 && r.failed === 0))
     assert.ok(report.manualVerificationResults.every((mv) => mv.status === 'PASS'))
 
     // Now test relocation / missing manual entity detection -> FAIL
@@ -2241,7 +2241,7 @@ try {
     }
     const failReport = generateLiveVerificationReport(brokenEngine, m, cfg)
     assert.equal(failReport.status, 'FAIL')
-    assert.ok(failReport.manualVerificationResults.some((mv) => mv.itemId === 'stalker' && mv.status === 'FAIL'))
+    assert.ok(failReport.manualVerificationResults.some((mv) => mv.itemId === 'wraith' && mv.status === 'FAIL'))
   }
 
   // -----------------------------------------------------------------------

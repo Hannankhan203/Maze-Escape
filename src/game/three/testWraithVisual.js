@@ -48,7 +48,7 @@ disposeEnemyPools()
 // 1. Structural Anatomy, Bounding Height, Translucent Ghostly Materials & Shadow Flags
 console.log('Test 1: Wraith Procedural Anatomy, Pale Ghostly Skin, Torn Robes & Dissolving Mist')
 {
-  const wraith = buildEnemy({ id: 'wraith-inspect', type: 'stalker' })
+  const wraith = buildEnemy({ id: 'wraith-inspect', type: 'wraith' })
   const stats = countTrianglesAndValidate(wraith)
 
   assert.equal(stats.meshCount, 16, `Wraith builds 16 articulated meshes (got ${stats.meshCount})`)
@@ -128,7 +128,7 @@ console.log('Test 1: Wraith Procedural Anatomy, Pale Ghostly Skin, Torn Robes & 
 
   // Dynamic ocular state + sensor light toggle
   updateEnemyVisualState(wraith, ENEMY_STATES.CHASE)
-  assert.equal(eyeMat.color.getHex(), ENEMY_VISUAL_PRESETS.stalker.sensorChase)
+  assert.equal(eyeMat.color.getHex(), ENEMY_VISUAL_PRESETS.wraith.sensorChase)
   setEnemySensorLightEnabled(wraith, false)
   assert.equal(rig.sensorLight, null)
   setEnemySensorLightEnabled(wraith, true)
@@ -166,9 +166,9 @@ console.log('Test 1: Wraith Procedural Anatomy, Pale Ghostly Skin, Torn Robes & 
 console.log('Test 2: Wraith + Hunter + Brute Shared Pool Ceiling & Clean Disposal')
 {
   disposeEnemyPools()
-  const wraith = buildEnemy({ id: 'pool-s', type: 'stalker' })
-  const hunter = buildEnemy({ id: 'pool-h', type: 'hunter' })
-  const brute = buildEnemy({ id: 'pool-b', type: 'brute' })
+  const wraith = buildEnemy({ id: 'pool-s', type: 'wraith' })
+  const hunter = buildEnemy({ id: 'pool-h', type: 'phantom' })
+  const brute = buildEnemy({ id: 'pool-b', type: 'revenant' })
 
   const poolStats = getEnemyPoolStats()
   assert.ok(
@@ -190,7 +190,7 @@ console.log('Test 3: Wraith Articulated Procedural Animations & Preserved Gamepl
   const maze = generateMaze({ difficulty: 'small', seed: 777 })
   const agent = new EnemyAgent('wraith-ai-check', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
   const rig = agent.mesh.userData.rig
@@ -246,7 +246,7 @@ console.log('Test 3: Wraith Articulated Procedural Animations & Preserved Gamepl
   )
 
   // Attack multi-joint lunge, floor clearance & hit synchronization
-  assert.equal(ENEMY_ARCHETYPES.stalker.attackHitDelay, 0.38, 'Stalker attackHitDelay tuned to forward strike apex')
+  assert.equal(ENEMY_ARCHETYPES.wraith.attackHitDelay, 0.38, 'Stalker attackHitDelay tuned to forward strike apex')
   agent.resetAttackState()
   agent.state = ENEMY_STATES.ATTACK
   agent._animateAttack(0.25)
@@ -375,7 +375,7 @@ console.log('Test 3: Wraith Articulated Procedural Animations & Preserved Gamepl
   assert.equal(rig.headPivot.rotation.y, 0, 'resetAttackState zeroes residual head yaw')
   assert.equal(
     rig.materials.sensor.color.getHex(),
-    ENEMY_VISUAL_PRESETS.stalker.sensorNormal,
+    ENEMY_VISUAL_PRESETS.wraith.sensorNormal,
     'resetAttackState restores normal ocular color from attack crimson'
   )
 

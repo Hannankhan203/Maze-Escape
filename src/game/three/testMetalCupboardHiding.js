@@ -437,7 +437,7 @@ function runTests() {
     // Spawn a distant enemy well outside threat range
     const farEnemy = engineClear.enemyManager.spawnEnemy({
       id: 'far-stalker',
-      type: ENEMY_TYPES.STALKER,
+      type: ENEMY_TYPES.WRAITH,
       cell: { row: 3, col: 5 },
     })
     farEnemy.worldPos.x = spotClear.entryAnchor.x + 28
@@ -499,7 +499,7 @@ function runTests() {
 
     const closeEnemy = engineThreat.enemyManager.spawnEnemy({
       id: 'close-stalker',
-      type: ENEMY_TYPES.STALKER,
+      type: ENEMY_TYPES.WRAITH,
       cell: { row: 2, col: 4 },
     })
     closeEnemy.worldPos.x = spotThreat.entryAnchor.x + 3.5

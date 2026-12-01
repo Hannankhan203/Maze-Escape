@@ -363,7 +363,7 @@ export function generateMaze(options = {}) {
       perTypeQuantities: hidingPerTypeQuantities,
     }
 
-    const enabledEnemies = [ENEMY_TYPES.STALKER, ENEMY_TYPES.HUNTER, ENEMY_TYPES.BRUTE].filter((type) =>
+    const enabledEnemies = [ENEMY_TYPES.WRAITH, ENEMY_TYPES.PHANTOM, ENEMY_TYPES.REVENANT].filter((type) =>
       isSandboxItemEnabled(sandboxConfig, SANDBOX_CATEGORY_IDS.ENEMIES, type)
     )
     enemyConfig = {

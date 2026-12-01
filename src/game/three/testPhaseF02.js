@@ -165,8 +165,8 @@ assert(hazA.userData.tipMat !== hazB.userData.tipMat, 'Hazards keep instance-own
 disposeHazardMesh(hazA)
 disposeHazardMesh(hazB)
 
-const enemyA = buildEnemy({ id: 'e-1', type: 'stalker' })
-const enemyB = buildEnemy({ id: 'e-2', type: 'stalker' })
+const enemyA = buildEnemy({ id: 'e-1', type: 'wraith' })
+const enemyB = buildEnemy({ id: 'e-2', type: 'wraith' })
 assert(
   enemyA.userData.rig.materials.chassis === enemyB.userData.rig.materials.chassis,
   'Enemies of same archetype share chassis material'
@@ -363,7 +363,7 @@ disposeMazeGroup(gateMazeGroup)
 
 // 4. Enemy PointLight Budget, Low-Perf Rendering & Adaptive Frame Pacing
 console.log('Test 4: Enemy PointLight Budget, Low-Perf Scaling & Adaptive Frame Pacing')
-const noLightEnemy = buildEnemy({ id: 'e-nolight', type: 'hunter', sensorLightEnabled: false })
+const noLightEnemy = buildEnemy({ id: 'e-nolight', type: 'phantom', sensorLightEnabled: false })
 assert(noLightEnemy.userData.rig.sensorLight === null, 'Enemy omits PointLight when sensorLightEnabled=false')
 updateEnemyVisualState(noLightEnemy, 'chase')
 assert(

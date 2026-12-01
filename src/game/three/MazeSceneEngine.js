@@ -9,6 +9,7 @@ import {
   hasLineOfSightInMaze,
   isCellWalkable,
   moveWithSubsteps,
+  resolveGridCollision,
   resolveSafePushOut,
   sampleTraversableObstacleHeight,
 } from '../world/gridCollision.js'
@@ -24,6 +25,7 @@ import {
   syncEnvironmentToMaze,
   updateEnvironmentConfig,
 } from './buildEnvironment.js'
+import { ENEMY_TYPES } from './EnemyAgent.js'
 import {
   buildMazeMeshes,
   disposeMazeGroup,
@@ -150,7 +152,8 @@ export const LUMEN_VAULT_SCENE_COLORS = {
   chamberSurface: 0x1c283d,
 }
 
-export const WRATH_HIDING_DENIAL_MESSAGE = "WRATH IS NEARBY — YOU CAN'T HIDE!"
+export const WRAITH_HIDING_DENIAL_MESSAGE = "WRAITH IS NEARBY — YOU CAN'T HIDE!"
+export const REVENANT_HIDING_DENIAL_MESSAGE = "REVENANT HAS SPOTTED YOU — YOU CAN'T HIDE!"
 
 export const ACTIVE_FLASHLIGHT_INTENSITY = 11.5
 
@@ -798,6 +801,11 @@ export class MazeSceneEngine {
     })
     this.hazardManager = new HazardManager(this.scene)
     this.hidingSpotManager = new HidingSpotManager(this.scene)
+    this.hidingSpotManager.setEntryValidator((spot, options) =>
+      this._tryHandleHidingDenial(spot, {
+        revenantOnly: Boolean(options?.revenantOnly || this.isPlayerTransitioningHidingController()),
+      })
+    )
     this.audioEngine = new HorrorAudioEngine(this.config.audio)
 
     const initialFovRaw = Number(this.config.fov ?? this.config.camera?.fov ?? DEFAULT_CONFIG.fov)
@@ -1723,7 +1731,35 @@ export class MazeSceneEngine {
     if (this.isDisposed || !this.hidingSpotManager || !this._propCollisionIndex) {
       return { changed: false }
     }
-    return this.hidingSpotManager.syncCollidersToIndex(this._propCollisionIndex)
+    const res = this.hidingSpotManager.syncCollidersToIndex(this._propCollisionIndex)
+    // If a hiding spot collider was re-enabled (e.g. after exit/cancel) while an enemy stepped into
+    // the suppressed footprint, slide the enemy cleanly clear so it never gets trapped by the spot OBB.
+    if (res?.changed && this.enemyManager && this._currentMaze) {
+      const enemies = this.enemyManager.getEnemies?.() || []
+      for (let i = 0; i < enemies.length; i += 1) {
+        const enemy = enemies[i]
+        if (!enemy || enemy.isDisposed || !enemy.worldPos) continue
+        const radius = enemy.config?.radius || 0.64
+        const col = resolveGridCollision(enemy.worldPos.x, enemy.worldPos.z, this._currentMaze, {
+          radius,
+          propColliders: this._propCollisionIndex,
+        })
+        if (
+          Number.isFinite(col?.x) &&
+          Number.isFinite(col?.z) &&
+          Math.hypot(col.x - enemy.worldPos.x, col.z - enemy.worldPos.z) > 0.02
+        ) {
+          enemy.worldPos.x = col.x
+          enemy.worldPos.z = col.z
+          if (enemy.mesh) {
+            enemy.mesh.position.x = col.x
+            enemy.mesh.position.z = col.z
+          }
+          enemy._needsImmediateRepath = true
+        }
+      }
+    }
+    return res
   }
 
   syncHazardColliders(options = {}) {
@@ -2249,7 +2285,7 @@ export class MazeSceneEngine {
     return this.audioEngine ? this.audioEngine.getAuditionPresets() : []
   }
 
-  auditionCue(presetId = 'enemy_vocal_stalker') {
+  auditionCue(presetId = 'enemy_vocal_wraith') {
     if (this.isDisposed || !this.audioEngine) return null
     return this.audioEngine.auditionCue(presetId)
   }
@@ -2752,7 +2788,296 @@ export class MazeSceneEngine {
     this._soundTimer = Math.max(0.05, Number(duration) || 0.6)
   }
 
-  _wasPlayerSpottedEnteringHiding() {
+  _getSpottedDenialInfo(targetSpot = null, { revenantOnly = false } = {}) {
+    if (!this.enemyManager || !this._currentMaze || !this._playerWorldPos) {
+      return null
+    }
+    const isEnteringSpot = Boolean(
+      this.metalCupboardController?.isEntering?.() ||
+        this.elevatedPlatformController?.isEntering?.() ||
+        this.pipeCrawlspaceController?.isEntering?.() ||
+        this.machineryController?.isEntering?.() ||
+        this.wallAlcoveController?.isEntering?.() ||
+        this.heavyCurtainsController?.isEntering?.() ||
+        this.floorHatchController?.isEntering?.() ||
+        this.storageShelvesController?.isEntering?.()
+    )
+    const enemies = this.enemyManager.getEnemies?.() || []
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i]
+      if (!enemy || enemy.isDisposed) continue
+      if (enemy.isStunned || (enemy.stunTimer || 0) > 0) continue
+      const enemyType = enemy.getType?.() || enemy.type
+      const isRevenant = enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant'
+      const isWraith = enemyType === ENEMY_TYPES.WRAITH || enemyType === 'wraith'
+      if (revenantOnly ? !isRevenant : (!isRevenant && !isWraith)) continue
+      const dist = Math.hypot(
+        enemy.worldPos.x - this._playerWorldPos.x,
+        enemy.worldPos.z - this._playerWorldPos.z
+      )
+      const visionRange = enemy.config?.visionRange || 9
+      const closeProxRange = isRevenant
+        ? Math.max(enemy.config?.closeProximityRange || 2.0, (enemy.config?.attackRange || 2.05) + 0.55)
+        : (enemy.config?.closeProximityRange || 1.65)
+      const isActiveCombatThreat =
+        enemy.state === 'chase' || enemy.state === 'attack'
+      const isInvestigateOrSearch =
+        enemy.state === 'investigate' || enemy.state === 'search'
+      const spotThreshold = isRevenant
+        ? isActiveCombatThreat
+          ? Math.max(18.0, visionRange * 1.75)
+          : Math.max(7.5, visionRange)
+        : Math.max(3.5, closeProxRange * 2.15)
+
+      const entryAnchor = targetSpot?.entryAnchor || null
+      const distToEntryAnchor = entryAnchor
+        ? Math.hypot(enemy.worldPos.x - entryAnchor.x, enemy.worldPos.z - entryAnchor.z)
+        : dist
+      const effectiveDist = isEnteringSpot ? Math.min(dist, distToEntryAnchor) : dist
+
+      const hasPlayerLOS =
+        dist <= spotThreshold &&
+        hasLineOfSightInMaze(
+          enemy.worldPos.x,
+          enemy.worldPos.z,
+          this._playerWorldPos.x,
+          this._playerWorldPos.z,
+          this._currentMaze
+        )
+      const hasEntryAnchorLOS = Boolean(
+        isEnteringSpot &&
+          entryAnchor &&
+          distToEntryAnchor <= spotThreshold &&
+          hasLineOfSightInMaze(
+            enemy.worldPos.x,
+            enemy.worldPos.z,
+            entryAnchor.x,
+            entryAnchor.z,
+            this._currentMaze
+          )
+      )
+      const hasLOS = hasPlayerLOS || hasEntryAnchorLOS
+
+      const hasRevenantRecentThreatMemory =
+        isRevenant &&
+        ((enemy.awareness || 0) >= 0.45 ||
+          (enemy.loseSightTimer || 0) > 0 ||
+          (enemy._postAttackThreatTimer || 0) > 0 ||
+          (enemy._postExitThreatTimer || 0) > 0)
+
+      const isRevenantAlertedThreat =
+        isRevenant &&
+        (isInvestigateOrSearch || hasRevenantRecentThreatMemory)
+
+      const revenantSightTargetPos =
+        !hasPlayerLOS && hasEntryAnchorLOS && entryAnchor
+          ? entryAnchor
+          : this._playerWorldPos
+
+      const revenantVisualPerception =
+        isRevenant && hasLOS
+          ? enemy._checkPerception?.({
+              playerWorldPos: revenantSightTargetPos,
+              maze: this._currentMaze,
+            })
+          : null
+
+      const isRevenantActiveVisualSpot = Boolean(
+        isRevenant &&
+          hasLOS &&
+          (effectiveDist <= closeProxRange ||
+            ((enemy._hasLiveUpdate || (enemy.awareness || 0) > 0) &&
+              revenantVisualPerception?.canSee))
+      )
+
+      const isCompromisedSpotThreat = Boolean(
+        (isRevenant || isWraith) &&
+          targetSpot &&
+          ((targetSpot.compromisedCooldownSec || 0) > 0 || targetSpot.compromised) &&
+          hasLOS
+      )
+
+      if (
+        hasLOS &&
+        (isActiveCombatThreat ||
+          isRevenantAlertedThreat ||
+          isRevenantActiveVisualSpot ||
+          isCompromisedSpotThreat)
+      ) {
+        if (isRevenant) {
+          return {
+            reason: 'revenant_spotted',
+            message: REVENANT_HIDING_DENIAL_MESSAGE,
+          }
+        }
+        return {
+          reason: 'wraith_spotted',
+          message: WRAITH_HIDING_DENIAL_MESSAGE,
+        }
+      }
+
+      if (
+        isEnteringSpot &&
+        ((isRevenant && hasLOS && effectiveDist <= closeProxRange) ||
+          enemy._checkPerception?.({
+            playerWorldPos: revenantSightTargetPos,
+            maze: this._currentMaze,
+          })?.canSee)
+      ) {
+        if (isRevenant) {
+          return {
+            reason: 'revenant_spotted',
+            message: REVENANT_HIDING_DENIAL_MESSAGE,
+          }
+        }
+        return {
+          reason: 'wraith_spotted',
+          message: WRAITH_HIDING_DENIAL_MESSAGE,
+        }
+      }
+    }
+    return null
+  }
+
+  _tryHandleHidingDenial(targetSpot = null, options = {}) {
+    const resolvedSpot =
+      targetSpot && typeof targetSpot === 'object'
+        ? targetSpot.entryAnchor
+          ? targetSpot
+          : this.hidingSpotManager?.getHidingSpot?.(targetSpot.id) || targetSpot
+        : typeof targetSpot === 'string'
+          ? this.hidingSpotManager?.getHidingSpot?.(targetSpot) || null
+          : null
+    const denialInfo = this._getSpottedDenialInfo(resolvedSpot, options)
+    if (!denialInfo) return null
+    const denialResult = {
+      handled: true,
+      action: 'hide_denied',
+      reason: denialInfo.reason,
+      message: denialInfo.message,
+    }
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (now - this._lastHidingDenialNoticeTime > 1200) {
+      this._lastHidingDenialNoticeTime = now
+      this.audioEngine?.onHidingDenied?.(
+        denialInfo.reason,
+        resolvedSpot?.worldPos || this._playerWorldPos
+      )
+      this._onHidingDenied?.(denialResult)
+    }
+    return denialResult
+  }
+
+  _notifyEnemiesOnHidingExit(spot = null, { forced = false, exitWorldPos = null } = {}) {
+    if (this.isDisposed || !this.enemyManager || !this._currentMaze) return
+    const pos = exitWorldPos || this._playerWorldPos
+    if (!pos || !Number.isFinite(pos.x) || !Number.isFinite(pos.z)) return
+    const exitCell = worldToGrid(pos.x, pos.z, this._currentMaze)
+    const enemies = this.enemyManager.getEnemies?.() || []
+    for (let i = 0; i < enemies.length; i += 1) {
+      const enemy = enemies[i]
+      if (!enemy || enemy.isDisposed) continue
+      const enemyType = enemy.getType?.() || enemy.type
+      if (enemyType !== ENEMY_TYPES.REVENANT && enemyType !== 'revenant') continue
+      if (typeof enemy.onPlayerExitedHiding === 'function') {
+        enemy.onPlayerExitedHiding(pos, exitCell, {
+          forced: Boolean(forced),
+          spot: spot || null,
+        })
+      }
+    }
+  }
+
+  _getAllHidingControllers() {
+    return [
+      this.metalCupboardController,
+      this.elevatedPlatformController,
+      this.pipeCrawlspaceController,
+      this.machineryController,
+      this.wallAlcoveController,
+      this.heavyCurtainsController,
+      this.floorHatchController,
+      this.storageShelvesController,
+    ]
+  }
+
+  _abortAnyEnteringHidingController(reason = 'revenant_spotted_mid_entry') {
+    const controllers = this._getAllHidingControllers()
+    let aborted = false
+    for (let i = 0; i < controllers.length; i += 1) {
+      const ctrl = controllers[i]
+      if (ctrl?.isEntering?.()) {
+        ctrl.cancel({
+          immediate: true,
+          reason,
+          placeAtEntry: true,
+        })
+        aborted = true
+      }
+    }
+    if (aborted) {
+      this._syncHidingSpotColliders()
+      this._notifyStealthChange(true)
+    }
+    return aborted
+  }
+
+  _enforceMidEntryRevenantThreatCancellation() {
+    if (this.isDisposed || this.isGameOver || this.hasWon) return false
+    const controllers = this._getAllHidingControllers()
+    for (let i = 0; i < controllers.length; i += 1) {
+      const ctrl = controllers[i]
+      if (!ctrl?.isEntering?.()) continue
+      const spot = ctrl.activeSpot || ctrl.getActiveSpot?.() || null
+      const denial = this._tryHandleHidingDenial(spot, { revenantOnly: true })
+      if (denial) {
+        ctrl.cancel({
+          immediate: true,
+          reason: 'revenant_spotted_mid_entry',
+          placeAtEntry: true,
+        })
+        this._syncHidingSpotColliders()
+        this._notifyEnemiesOnHidingExit(spot, {
+          forced: true,
+          exitWorldPos: this._playerWorldPos,
+        })
+        this._notifyStealthChange(true)
+        return true
+      }
+    }
+    return false
+  }
+
+  isPlayerInActiveHidingController() {
+    return Boolean(
+      this.metalCupboardController?.isActive?.() ||
+        this.elevatedPlatformController?.isActive?.() ||
+        this.pipeCrawlspaceController?.isActive?.() ||
+        this.machineryController?.isActive?.() ||
+        this.wallAlcoveController?.isActive?.() ||
+        this.heavyCurtainsController?.isActive?.() ||
+        this.floorHatchController?.isActive?.() ||
+        this.storageShelvesController?.isActive?.()
+    )
+  }
+
+  isPlayerTransitioningHidingController() {
+    return Boolean(
+      this.metalCupboardController?.isTransitioning?.() ||
+        this.elevatedPlatformController?.isTransitioning?.() ||
+        this.pipeCrawlspaceController?.isTransitioning?.() ||
+        this.machineryController?.isTransitioning?.() ||
+        this.wallAlcoveController?.isTransitioning?.() ||
+        this.heavyCurtainsController?.isTransitioning?.() ||
+        this.floorHatchController?.isTransitioning?.() ||
+        this.storageShelvesController?.isTransitioning?.()
+    )
+  }
+
+  _wasPlayerSpottedEnteringHiding(targetSpot = null) {
+    if (this._getSpottedDenialInfo(targetSpot)) {
+      return true
+    }
     if (!this.enemyManager || !this._currentMaze || !this._playerWorldPos) {
       return false
     }
@@ -2760,14 +3085,15 @@ export class MazeSceneEngine {
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]
       if (!enemy || enemy.isDisposed) continue
+      if (enemy.isStunned || (enemy.stunTimer || 0) > 0) continue
       if (enemy.state === 'chase' || enemy.state === 'attack') {
         const dist = Math.hypot(
           enemy.worldPos.x - this._playerWorldPos.x,
           enemy.worldPos.z - this._playerWorldPos.z
         )
-        const spotThreshold = Math.max(5.5, (enemy.config?.visionRange || 9) * 0.72)
+        const visionRange = enemy.config?.visionRange || 9
         if (
-          dist <= spotThreshold &&
+          dist <= visionRange &&
           hasLineOfSightInMaze(
             enemy.worldPos.x,
             enemy.worldPos.z,
@@ -2778,12 +3104,8 @@ export class MazeSceneEngine {
         ) {
           return true
         }
-      } else if (
-        (this.elevatedPlatformController?.isEntering?.() ||
-          this.pipeCrawlspaceController?.isEntering?.() ||
-          this.machineryController?.isEntering?.() ||
-          this.floorHatchController?.isEntering?.() ||
-          this.storageShelvesController?.isEntering?.()) &&
+      }
+      if (
         enemy._checkPerception?.({
           playerWorldPos: this._playerWorldPos,
           maze: this._currentMaze,
@@ -2847,6 +3169,10 @@ export class MazeSceneEngine {
       exitRes.spotType || null,
       { x: landX, y: floorY, z: landZ }
     )
+    this._notifyEnemiesOnHidingExit(exitRes.spot || null, {
+      forced: Boolean(forced),
+      exitWorldPos: { x: landX, y: floorY, z: landZ },
+    })
     this._notifyStealthChange(true)
     return {
       handled: true,
@@ -3403,6 +3729,18 @@ export class MazeSceneEngine {
           reason: 'level_transition',
         })
       }
+      if (this.wallAlcoveController?.isActive?.()) {
+        this.wallAlcoveController.cancel({
+          immediate: true,
+          reason: 'level_transition',
+        })
+      }
+      if (this.heavyCurtainsController?.isActive?.()) {
+        this.heavyCurtainsController.cancel({
+          immediate: true,
+          reason: 'level_transition',
+        })
+      }
       if (this.floorHatchController?.isActive?.()) {
         this.floorHatchController.cancel({
           immediate: true,
@@ -3580,6 +3918,14 @@ export class MazeSceneEngine {
     return this.machineryController || null
   }
 
+  getWallAlcoveController() {
+    return this.wallAlcoveController || null
+  }
+
+  getHeavyCurtainsController() {
+    return this.heavyCurtainsController || null
+  }
+
   getFloorHatchController() {
     return this.floorHatchController || null
   }
@@ -3611,12 +3957,7 @@ export class MazeSceneEngine {
       this.waterTankController?.isActive?.() ||
       this.suspendedMachineryController?.isActive?.() ||
       this.ventilationDuctController?.isActive?.() ||
-      this.metalCupboardController?.isTransitioning?.() ||
-      this.elevatedPlatformController?.isTransitioning?.() ||
-      this.pipeCrawlspaceController?.isTransitioning?.() ||
-      this.machineryController?.isTransitioning?.() ||
-      this.floorHatchController?.isTransitioning?.() ||
-      this.storageShelvesController?.isTransitioning?.()
+      this.isPlayerTransitioningHidingController()
     ) {
       return { handled: false, action: null, reason: 'already_handling' }
     }
@@ -3624,12 +3965,7 @@ export class MazeSceneEngine {
     // exiting hiding is dedicated to right-click (handleSecondaryAction).
     if (
       this.hidingSpotManager?.isPlayerHiding?.() ||
-      this.metalCupboardController?.isActive?.() ||
-      this.elevatedPlatformController?.isActive?.() ||
-      this.pipeCrawlspaceController?.isActive?.() ||
-      this.machineryController?.isActive?.() ||
-      this.floorHatchController?.isActive?.() ||
-      this.storageShelvesController?.isActive?.()
+      this.isPlayerInActiveHidingController()
     ) {
       return { handled: false, action: null, reason: 'hiding_requires_secondary' }
     }
@@ -3757,22 +4093,12 @@ export class MazeSceneEngine {
         { propColliders: this._propCollisionIndex }
       )
       if (nearestSpot) {
-        if (this._wasPlayerSpottedEnteringHiding()) {
-          const denialResult = {
-            handled: true,
-            action: 'hide_denied',
-            reason: 'stalker_spotted',
-            message: WRATH_HIDING_DENIAL_MESSAGE,
-          }
-          const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-          if (now - this._lastHidingDenialNoticeTime > 1200) {
-            this._lastHidingDenialNoticeTime = now
-            this.audioEngine?.onHidingDenied?.('stalker_spotted', nearestSpot.worldPos || this._playerWorldPos)
-            this._onHidingDenied?.(denialResult)
-          }
+        const spotAgent = this.hidingSpotManager.getHidingSpot(nearestSpot.id)
+        const denialResult = this._tryHandleHidingDenial(spotAgent || nearestSpot)
+        if (denialResult) {
           return denialResult
         }
-        const spottedEntering = this._wasPlayerSpottedEnteringHiding()
+        const spottedEntering = this._wasPlayerSpottedEnteringHiding(spotAgent || nearestSpot)
         if (
           nearestSpot.type === HIDING_SPOT_TYPES.METAL_CUPBOARD &&
           this.metalCupboardController
@@ -4237,6 +4563,8 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.reset?.()
       this.pipeCrawlspaceController?.reset?.()
       this.machineryController?.reset?.()
+      this.wallAlcoveController?.reset?.()
+      this.heavyCurtainsController?.reset?.()
       this.floorHatchController?.reset?.()
       this.storageShelvesController?.reset?.()
       if (this._motionSample) {
@@ -4250,6 +4578,8 @@ export class MazeSceneEngine {
         this._motionSample.elevatedPlatform = null
         this._motionSample.pipeCrawlspace = null
         this._motionSample.machinery = null
+        this._motionSample.wallAlcove = null
+        this._motionSample.heavyCurtains = null
         this._motionSample.floorHatch = null
         this._motionSample.storageShelves = null
       }
@@ -4333,6 +4663,8 @@ export class MazeSceneEngine {
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
     this.machineryController?.reset?.()
+    this.wallAlcoveController?.reset?.()
+    this.heavyCurtainsController?.reset?.()
     this.floorHatchController?.reset?.()
     this.storageShelvesController?.reset?.()
     if (this._motionSample) {
@@ -4346,6 +4678,8 @@ export class MazeSceneEngine {
       this._motionSample.elevatedPlatform = null
       this._motionSample.pipeCrawlspace = null
       this._motionSample.machinery = null
+      this._motionSample.wallAlcove = null
+      this._motionSample.heavyCurtains = null
       this._motionSample.floorHatch = null
       this._motionSample.storageShelves = null
     }
@@ -4360,6 +4694,8 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearElevatedPlatformState?.()
     this._playerAnimator?.clearPipeCrawlspaceState?.()
     this._playerAnimator?.clearMachineryState?.()
+    this._playerAnimator?.clearWallAlcoveState?.()
+    this._playerAnimator?.clearHeavyCurtainsState?.()
     this._playerAnimator?.clearStorageShelvesState?.()
     this.enemyManager?.resetEnemyStates()
     this.hazardManager?.resetHazardStates()
@@ -4740,6 +5076,9 @@ export class MazeSceneEngine {
         wardingCharmsCount: wardingCount - 1,
       }
       this.damageImmunityTimer = this.damageImmunityDuration
+      if (meta?.enemyId) {
+        this._abortAnyEnteringHidingController('enemy_hit_during_entry')
+      }
       if (typeof this._onPlayerDamage === 'function') {
         this._onPlayerDamage({
           damage: dmg,
@@ -5291,12 +5630,7 @@ export class MazeSceneEngine {
       this._playerGroup &&
       !this.cameraRig.isFreeLookActive() &&
       !this.isExtractionSequenceActive() &&
-      !this.metalCupboardController?.isActive?.() &&
-      !this.elevatedPlatformController?.isActive?.() &&
-      !this.pipeCrawlspaceController?.isActive?.() &&
-      !this.machineryController?.isActive?.() &&
-      !this.floorHatchController?.isActive?.() &&
-      !this.storageShelvesController?.isActive?.()
+      !this.isPlayerInActiveHidingController()
     ) {
       const yawOffset = this.isSpawnSequenceActive()
         ? this._elevatorExitSequence._currentYawOffset || 0
@@ -5348,11 +5682,7 @@ export class MazeSceneEngine {
       this.isLevelTransitionActive() ||
       this._arrivalActive ||
       this.hidingSpotManager?.isPlayerHiding?.() ||
-      this.elevatedPlatformController?.isActive?.() ||
-      this.pipeCrawlspaceController?.isActive?.() ||
-      this.machineryController?.isActive?.() ||
-      this.floorHatchController?.isActive?.() ||
-      this.storageShelvesController?.isActive?.()
+      this.isPlayerInActiveHidingController()
     ) {
       return false
     }
@@ -5468,6 +5798,8 @@ export class MazeSceneEngine {
       this.elevatedPlatformController?.isBlockingMovement?.() ||
       this.pipeCrawlspaceController?.isBlockingMovement?.() ||
       this.machineryController?.isBlockingMovement?.() ||
+      this.wallAlcoveController?.isBlockingMovement?.() ||
+      this.heavyCurtainsController?.isBlockingMovement?.() ||
       this.floorHatchController?.isBlockingMovement?.() ||
       this.storageShelvesController?.isBlockingMovement?.() ||
       !this._currentMaze?.grid ||
@@ -6175,6 +6507,9 @@ export class MazeSceneEngine {
     this.clearEnemies()
     this.clearHazards()
     this.clearHidingSpots()
+    if (this._currentMaze && this._currentMaze.propColliders === this._propCollisionIndex) {
+      this._currentMaze.propColliders = null
+    }
     this.rubbleController?.reset?.()
     this.furnitureController?.reset?.()
     this.pipesController?.reset?.()
@@ -6189,6 +6524,8 @@ export class MazeSceneEngine {
     this.elevatedPlatformController?.reset?.()
     this.pipeCrawlspaceController?.reset?.()
     this.machineryController?.reset?.()
+    this.wallAlcoveController?.reset?.()
+    this.heavyCurtainsController?.reset?.()
     this.floorHatchController?.reset?.()
     this.storageShelvesController?.reset?.()
     if (this._motionSample) {
@@ -6202,6 +6539,8 @@ export class MazeSceneEngine {
       this._motionSample.elevatedPlatform = null
       this._motionSample.pipeCrawlspace = null
       this._motionSample.machinery = null
+      this._motionSample.wallAlcove = null
+      this._motionSample.heavyCurtains = null
       this._motionSample.floorHatch = null
       this._motionSample.storageShelves = null
     }
@@ -6213,6 +6552,8 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearElevatedPlatformState?.()
     this._playerAnimator?.clearPipeCrawlspaceState?.()
     this._playerAnimator?.clearMachineryState?.()
+    this._playerAnimator?.clearWallAlcoveState?.()
+    this._playerAnimator?.clearHeavyCurtainsState?.()
     this._playerAnimator?.clearFloorHatchState?.()
     this._playerAnimator?.clearStorageShelvesState?.()
     this._playerAnimator?.clearSuspendedMachineryState?.()
@@ -6317,6 +6658,7 @@ export class MazeSceneEngine {
     this._propCollisionIndex = buildPropCollisionIndex(maze, allColliders, {
       allowEmpty: true,
     })
+    maze.propColliders = this._propCollisionIndex
     if (this._moveCollisionOptions) {
       this._moveCollisionOptions.propColliders = this._propCollisionIndex
     }
@@ -7315,6 +7657,9 @@ export class MazeSceneEngine {
       ) {
         this.storageShelvesController.update(safeDelta)
       }
+      if (!this.isGameOver && !this.hasWon && !levelTransitionActive) {
+        this._enforceMidEntryRevenantThreatCancellation()
+      }
 
       this._motionSample.rubble =
         this.rubbleController?.getAnimatorPayload?.() || null
@@ -7610,11 +7955,17 @@ export class MazeSceneEngine {
       if (!sequenceProtected && enemyResult?.attackHits?.length > 0) {
         for (let i = 0; i < enemyResult.attackHits.length; i += 1) {
           const hit = enemyResult.attackHits[i]
+          if (hit.enemyType === ENEMY_TYPES.REVENANT || hit.enemyType === 'revenant') {
+            this._abortAnyEnteringHidingController('revenant_attack_during_entry')
+          }
           this.applyDamage(hit.damage, {
             enemyId: hit.enemyId,
             enemyType: hit.enemyType,
           })
         }
+      }
+      if (!sequenceProtected) {
+        this._enforceMidEntryRevenantThreatCancellation()
       }
     }
 

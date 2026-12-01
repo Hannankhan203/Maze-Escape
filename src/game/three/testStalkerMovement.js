@@ -61,7 +61,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-exhaust-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
 
@@ -84,7 +84,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-invalid-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
 
@@ -115,7 +115,7 @@ function createTestMaze() {
   engine.setMaze(maze)
   engine.cancelSpawnSequence?.({ syncYaw: false })
 
-  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.STALKER, spawnCell: { row: 1, col: 1 } })
+  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.WRAITH, spawnCell: { row: 1, col: 1 } })
   stalker.state = ENEMY_STATES.CHASE
   stalker.targetGridCell = { row: 1, col: 3 }
   stalker.lastKnownPlayerCell = { row: 1, col: 3 }
@@ -146,7 +146,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-fp-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
 
@@ -195,7 +195,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-recovery-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
 
@@ -244,7 +244,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-pursuit-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
 
@@ -275,7 +275,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-patrol-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
     patrolRoute: [
       { row: 1, col: 1 },
@@ -306,7 +306,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-corner-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
 
@@ -337,7 +337,7 @@ function createTestMaze() {
   function measureDisplacement(fps) {
     const agent = new EnemyAgent(`stalker-fps-${fps}`, {
       maze,
-      type: ENEMY_TYPES.STALKER,
+      type: ENEMY_TYPES.WRAITH,
       spawnCell: { row: 1, col: 1 },
     })
     const dt = 1.0 / fps
@@ -375,7 +375,7 @@ function createTestMaze() {
   const maze = createTestMaze()
   const agent = new EnemyAgent('stalker-lifecycle-test', {
     maze,
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 1 },
   })
 
@@ -444,7 +444,7 @@ function createTestMaze() {
   }
 
   // Spawn Stalker in CHASE with direct LOS
-  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.STALKER, spawnCell: { row: 1, col: 3 } })
+  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.WRAITH, spawnCell: { row: 1, col: 3 } })
   stalker.worldPos.x = spotAgent.entryAnchor.x
   stalker.worldPos.y = 0
   stalker.worldPos.z = spotAgent.entryAnchor.z - 1.5
@@ -452,7 +452,7 @@ function createTestMaze() {
 
   const res = engine.handlePrimaryAction()
   assert.equal(res.action, 'hide_denied', 'Hiding is denied during active chase')
-  assert.equal(res.reason, 'stalker_spotted', 'Reason is stalker_spotted')
+  assert.equal(res.reason, 'wraith_spotted', 'Reason is wraith_spotted')
   assert.equal(engine.hidingSpotManager.isPlayerHiding(), false, 'Player is not hidden')
 
   // When Stalker is set to PATROL, hiding is allowed

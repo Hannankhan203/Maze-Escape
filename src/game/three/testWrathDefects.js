@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { MazeSceneEngine, WRATH_HIDING_DENIAL_MESSAGE } from './MazeSceneEngine.js'
+import { MazeSceneEngine, WRAITH_HIDING_DENIAL_MESSAGE } from './MazeSceneEngine.js'
 import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent.js'
 import { HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
 import { gridToWorld } from '../world/worldCoords.js'
@@ -98,7 +98,7 @@ function createShelfCorridorMaze() {
 
   // Spawn Wrath close by with direct line of sight in CHASE
   const wrath = engine.spawnEnemy({
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 4 },
   })
   wrath.worldPos.x = entryX + 2.0
@@ -117,18 +117,18 @@ function createShelfCorridorMaze() {
   // 1. Return payload
   assert.equal(res.handled, true, 'Action is handled')
   assert.equal(res.action, 'hide_denied', 'Action is hide_denied')
-  assert.equal(res.reason, 'stalker_spotted', 'Reason is stalker_spotted')
-  assert.equal(res.message, WRATH_HIDING_DENIAL_MESSAGE, 'Message matches required constant')
-  assert.equal(res.message, "WRATH IS NEARBY — YOU CAN'T HIDE!", 'Message text matches specification')
+  assert.equal(res.reason, 'wraith_spotted', 'Reason is wraith_spotted')
+  assert.equal(res.message, WRAITH_HIDING_DENIAL_MESSAGE, 'Message matches required constant')
+  assert.equal(res.message, "WRAITH IS NEARBY — YOU CAN'T HIDE!", 'Message text matches specification')
 
   // 2. HUD callback notification
   assert.ok(notifiedDenial, 'onHidingDenied callback was invoked')
-  assert.equal(notifiedDenial.message, "WRATH IS NEARBY — YOU CAN'T HIDE!")
-  assert.equal(notifiedDenial.reason, 'stalker_spotted')
+  assert.equal(notifiedDenial.message, "WRAITH IS NEARBY — YOU CAN'T HIDE!")
+  assert.equal(notifiedDenial.reason, 'wraith_spotted')
 
   // 3. Audio subtitle notification
   assert.ok(
-    capturedSubtitles.includes("WRATH IS NEARBY — YOU CAN'T HIDE!"),
+    capturedSubtitles.includes("WRAITH IS NEARBY — YOU CAN'T HIDE!"),
     `Audio subtitles received required message: [${capturedSubtitles.join(', ')}]`
   )
 
@@ -165,7 +165,7 @@ function createShelfCorridorMaze() {
   engine.setPlayerWorldPosition(entryX, 0, entryZ, { immediate: true })
 
   const wrath = engine.spawnEnemy({
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 4 },
   })
   wrath.worldPos.x = entryX + 2.0
@@ -208,7 +208,7 @@ function createShelfCorridorMaze() {
 
   // Wrath is far away in PATROL state
   const wrath = engine.spawnEnemy({
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 6 },
   })
   wrath.state = ENEMY_STATES.PATROL
@@ -243,7 +243,7 @@ function createShelfCorridorMaze() {
 
   // Wrath starts in cell (1, 2) approaching player
   const wrath = engine.spawnEnemy({
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 2 },
   })
   wrath.worldPos.x = pPos.x - 2.8
@@ -324,7 +324,7 @@ function createShelfCorridorMaze() {
   engine.setPlayerWorldPosition(cellCenter.x, 0, cellCenter.z, { immediate: true })
 
   const wrath = engine.spawnEnemy({
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 2 },
   })
   wrath.worldPos.x = cellCenter.x - 1.2
@@ -382,7 +382,7 @@ function createShelfCorridorMaze() {
   const center = gridToWorld(1, 3, maze)
   // Wrath at center facing East (-PI/2)
   const wrath = engine.spawnEnemy({
-    type: ENEMY_TYPES.STALKER,
+    type: ENEMY_TYPES.WRAITH,
     spawnCell: { row: 1, col: 3 },
   })
   wrath.worldPos.x = center.x
@@ -421,16 +421,16 @@ function createShelfCorridorMaze() {
   engine.cancelSpawnSequence?.({ syncYaw: false })
 
   const hunter = engine.spawnEnemy({
-    type: ENEMY_TYPES.HUNTER,
+    type: ENEMY_TYPES.PHANTOM,
     spawnCell: { row: 1, col: 2 },
   })
   const brute = engine.spawnEnemy({
-    type: ENEMY_TYPES.BRUTE,
+    type: ENEMY_TYPES.REVENANT,
     spawnCell: { row: 1, col: 5 },
   })
 
-  assert.equal(hunter.type, ENEMY_TYPES.HUNTER)
-  assert.equal(brute.type, ENEMY_TYPES.BRUTE)
+  assert.equal(hunter.type, ENEMY_TYPES.PHANTOM)
+  assert.equal(brute.type, ENEMY_TYPES.REVENANT)
 
   // Step engine frames
   for (let f = 0; f < 10; f++) {

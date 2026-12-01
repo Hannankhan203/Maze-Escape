@@ -258,7 +258,7 @@ export class EnemyManager {
     const fallbackCount = Number.isInteger(explicitCount) ? explicitCount : 0
     for (let i = 0; i < fallbackCount; i += 1) {
       this.spawnEnemy({
-        id: `stalker-${i + 1}`,
+        id: `wraith-${i + 1}`,
         sensorLightEnabled: i < maxEnemyLights,
         config: options?.config,
       })

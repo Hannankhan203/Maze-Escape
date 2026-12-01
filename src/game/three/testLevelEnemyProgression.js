@@ -73,26 +73,26 @@ console.log('Test 1: Milestone levels enemy roster, Brute introduction rule & co
     const roster = maze.enemyAllocation.roster
     const counts = maze.enemyAllocation.archetypeCounts
 
-    // Rule A: Levels 1–5 contain only Stalkers and Hunters; NO Brutes before Level 11
+    // Rule A: Levels 1–5 contain only Wraiths and Phantoms; NO Revenants before Level 11
     if (level <= 10) {
       assert.equal(
-        maze.enemySelection.hasBrute,
+        maze.enemySelection.hasRevenant,
         false,
-        `Level ${level} roster excludes Brute`
+        `Level ${level} roster excludes Revenant`
       )
-      assert.equal(counts[ENEMY_TYPES.BRUTE] || 0, 0, `Level ${level} places 0 Brutes`)
+      assert.equal(counts[ENEMY_TYPES.REVENANT] || 0, 0, `Level ${level} places 0 Revenants`)
       assert.ok(
-        roster.every((t) => t === ENEMY_TYPES.STALKER || t === ENEMY_TYPES.HUNTER),
-        `Level ${level} has only Stalkers and Hunters`
+        roster.every((t) => t === ENEMY_TYPES.WRAITH || t === ENEMY_TYPES.PHANTOM),
+        `Level ${level} has only Wraiths and Phantoms`
       )
     }
 
-    // Rule B: Brutes introduced gradually at Level 11
+    // Rule B: Revenants introduced gradually at Level 11
     if (level === 11) {
-      assert.equal(maze.enemySelection.hasBrute, true, 'Level 11 introduces Brutes')
+      assert.equal(maze.enemySelection.hasRevenant, true, 'Level 11 introduces Revenants')
       assert.ok(
-        (counts[ENEMY_TYPES.BRUTE] || 0) >= 1 && (counts[ENEMY_TYPES.BRUTE] || 0) <= 2,
-        `Level 11 introduces Brutes gradually (got ${counts[ENEMY_TYPES.BRUTE]} Brute(s))`
+        (counts[ENEMY_TYPES.REVENANT] || 0) >= 1 && (counts[ENEMY_TYPES.REVENANT] || 0) <= 2,
+        `Level 11 introduces Revenants gradually (got ${counts[ENEMY_TYPES.REVENANT]} Revenant(s))`
       )
     }
 

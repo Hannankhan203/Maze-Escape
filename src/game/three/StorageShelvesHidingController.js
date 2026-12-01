@@ -345,6 +345,10 @@ export class StorageShelvesHidingController {
     if (!playerPos) {
       return { handled: false, action: null, reason: 'no_player' }
     }
+    const denial = this.engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    if (denial) {
+      return denial
+    }
 
     const spotOrigin = spot.worldPos || spot
     if (!Number.isFinite(spotOrigin?.x) || !Number.isFinite(spotOrigin?.z)) {
@@ -602,6 +606,10 @@ export class StorageShelvesHidingController {
       spot.entryAnchor || this._exitPos
     )
     this.engine.syncPlayerVisibility?.()
+    this.engine._notifyEnemiesOnHidingExit?.(spot, {
+      forced: this._forcedExit,
+      exitWorldPos: spot.entryAnchor || this._exitPos,
+    })
     this.engine._notifyStealthChange?.(true)
 
     return {
@@ -987,6 +995,16 @@ export class StorageShelvesHidingController {
       return
     }
 
+    const revenantDenial = engine._tryHandleHidingDenial?.(spot, { revenantOnly: true })
+    if (revenantDenial) {
+      this.cancel({
+        immediate: true,
+        reason: revenantDenial.reason || 'revenant_spotted',
+        placeAtEntry: true,
+      })
+      return
+    }
+
     if (!this._spottedEntering && engine._wasPlayerSpottedEnteringHiding?.()) {
       this._spottedEntering = true
     }
@@ -1137,6 +1155,10 @@ export class StorageShelvesHidingController {
       engine.syncPlayerVisibility?.()
       engine._syncFlashlightRig?.()
       engine._updateFlashlightShadowCache?.()
+      engine._notifyEnemiesOnHidingExit?.(spot, {
+        forced: false,
+        exitWorldPos: this._exitPos,
+      })
       engine._notifyStealthChange?.(true)
     }
   }

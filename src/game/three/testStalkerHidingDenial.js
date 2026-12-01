@@ -85,19 +85,19 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
     engine.setPlayerWorldPosition(spotAgent.entryAnchor.x, 0, spotAgent.entryAnchor.z, { immediate: true })
   }
 
-  // Spawn Stalker away and set patrol
-  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.STALKER, spawnCell: { row: 2, col: 2 } })
+  // Spawn Wraith away and set patrol
+  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.WRAITH, spawnCell: { row: 2, col: 2 } })
   stalker.state = ENEMY_STATES.PATROL
 
   const res = engine.handlePrimaryAction()
-  assert.equal(res.handled, true, 'Hiding succeeds when Stalker is patrolling')
+  assert.equal(res.handled, true, 'Hiding succeeds when Wraith is patrolling')
   console.log('  -> Patrol hiding success verified.')
   engine.dispose()
 }
 
-// Test 2: Hiding denied when Stalker is chasing with LOS
+// Test 2: Hiding denied when Wraith is chasing with LOS
 {
-  console.log('Test 2: Hiding denied when Stalker is actively chasing with line of sight...')
+  console.log('Test 2: Hiding denied when Wraith is actively chasing with line of sight...')
   const maze = createTestMazeWithSpot(HIDING_SPOT_TYPES.METAL_CUPBOARD)
   const engine = new MazeSceneEngine(createMockHost(), {
     createRenderer: () => createMockRenderer(),
@@ -112,8 +112,8 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
     engine.setPlayerWorldPosition(spotAgent.entryAnchor.x, 0, spotAgent.entryAnchor.z, { immediate: true })
   }
 
-  // Spawn Stalker nearby in CHASE state with clear line of sight
-  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.STALKER, spawnCell: { row: 1, col: 3 } })
+  // Spawn Wraith nearby in CHASE state with clear line of sight
+  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.WRAITH, spawnCell: { row: 1, col: 3 } })
   stalker.worldPos.x = spotAgent.entryAnchor.x
   stalker.worldPos.y = 0
   stalker.worldPos.z = spotAgent.entryAnchor.z - 1.5 // close, direct LOS
@@ -130,22 +130,21 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
 
   assert.equal(res.handled, true, 'Action handled (denied)')
   assert.equal(res.action, 'hide_denied', 'Action is hide_denied')
-  assert.equal(res.reason, 'stalker_spotted', 'Reason is stalker_spotted')
+  assert.equal(res.reason, 'wraith_spotted', 'Reason is wraith_spotted')
   assert.equal(engine.hidingSpotManager.isPlayerHiding(), false, 'Player is NOT hiding')
   assert.equal(engine._playerWorldPos.x, startX, 'Player X position did not change')
   assert.equal(engine._playerWorldPos.z, startZ, 'Player Z position did not change (no teleportation/entry side effects)')
   assert.ok(
-    subtitles.includes("WRATH IS NEARBY — YOU CAN'T HIDE!") ||
-    subtitles.includes('STALKER HAS SPOTTED YOU!'),
+    subtitles.includes("WRAITH IS NEARBY — YOU CAN'T HIDE!"),
     `Emits denial subtitle (got [${subtitles.join(', ')}])`
   )
-  console.log('  -> Stalker chase hiding denial & HUD message verified.')
+  console.log('  -> Wraith chase hiding denial & HUD message verified.')
   engine.dispose()
 }
 
-// Test 3: Hiding denied when Stalker is attacking with LOS
+// Test 3: Hiding denied when Wraith is attacking with LOS
 {
-  console.log('Test 3: Hiding denied when Stalker is actively attacking with line of sight...')
+  console.log('Test 3: Hiding denied when Wraith is actively attacking with line of sight...')
   const maze = createTestMazeWithSpot(HIDING_SPOT_TYPES.STORAGE_SHELVES)
   const engine = new MazeSceneEngine(createMockHost(), {
     createRenderer: () => createMockRenderer(),
@@ -160,7 +159,7 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
     engine.setPlayerWorldPosition(spotAgent.entryAnchor.x, 0, spotAgent.entryAnchor.z, { immediate: true })
   }
 
-  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.STALKER, spawnCell: { row: 1, col: 3 } })
+  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.WRAITH, spawnCell: { row: 1, col: 3 } })
   stalker.worldPos.x = spotAgent.entryAnchor.x
   stalker.worldPos.y = 0
   stalker.worldPos.z = spotAgent.entryAnchor.z - 1.5
@@ -175,17 +174,16 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
   assert.equal(res.action, 'hide_denied', 'Attack state denies hiding')
   assert.equal(engine.hidingSpotManager.isPlayerHiding(), false, 'Player remains unhidden')
   assert.ok(
-    subtitles.includes("WRATH IS NEARBY — YOU CAN'T HIDE!") ||
-    subtitles.includes('STALKER HAS SPOTTED YOU!'),
+    subtitles.includes("WRAITH IS NEARBY — YOU CAN'T HIDE!"),
     'Emits required HUD message on attack denial'
   )
-  console.log('  -> Stalker attack hiding denial verified.')
+  console.log('  -> Wraith attack hiding denial verified.')
   engine.dispose()
 }
 
-// Test 4: Hiding succeeds when Stalker is chasing but behind a wall (no LOS)
+// Test 4: Hiding succeeds when Wraith is chasing but behind a wall (no LOS)
 {
-  console.log('Test 4: Hiding succeeds when Stalker is chasing but occluded by wall (no LOS)...')
+  console.log('Test 4: Hiding succeeds when Wraith is chasing but occluded by wall (no LOS)...')
   const grid = [
     [1, 1, 1, 1, 1],
     [1, 0, 1, 0, 1], // Wall at (1, 2) blocks LOS between (1, 1) and (1, 3)
@@ -193,7 +191,7 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
     [1, 1, 1, 1, 1],
   ]
   const maze = {
-    id: 'stalker-denial-los-maze',
+    id: 'wraith-denial-los-maze',
     seed: 54321,
     rows: grid.length,
     cols: grid[0].length,
@@ -230,14 +228,14 @@ function createTestMazeWithSpot(spotType = HIDING_SPOT_TYPES.METAL_CUPBOARD) {
     engine.setPlayerWorldPosition(spotAgent.entryAnchor.x, 0, spotAgent.entryAnchor.z, { immediate: true })
   }
 
-  // Stalker is in CHASE state at (2, 3) separated by wall at (2, 2)
-  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.STALKER, spawnCell: { row: 2, col: 3 } })
+  // Wraith is in CHASE state at (2, 3) separated by wall at (2, 2)
+  const stalker = engine.spawnEnemy({ type: ENEMY_TYPES.WRAITH, spawnCell: { row: 2, col: 3 } })
   stalker.state = ENEMY_STATES.CHASE
 
   const res = engine.handlePrimaryAction()
-  assert.equal(res.handled, true, 'Hiding succeeds when Stalker is chased but blocked by wall (no LOS)')
+  assert.equal(res.handled, true, 'Hiding succeeds when Wraith is chasing but blocked by wall (no LOS)')
   console.log('  -> Wall occlusion bypass / hiding success verified.')
   engine.dispose()
 }
 
-console.log('\n=== ALL STALKER HIDING DENIAL TESTS PASSED ===')
+console.log('\n=== ALL WRAITH HIDING DENIAL TESTS PASSED ===')

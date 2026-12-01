@@ -461,7 +461,7 @@ const aiMaze = {
 }
 
 const enemyAgent = new EnemyAgent('stalker-hiding-test', {
-  type: ENEMY_TYPES.STALKER,
+  type: ENEMY_TYPES.WRAITH,
   maze: aiMaze,
   spawnCell: { row: corridorRow, col: 2 },
   patrolRoute: [

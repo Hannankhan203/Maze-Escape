@@ -509,7 +509,7 @@ export const ENEMY_AUDIO_PRIORITIES = Object.freeze({
 })
 
 export const ENEMY_ALERT_SPECS = Object.freeze({
-  stalker: Object.freeze({
+  wraith: Object.freeze({
     identity: 'spectral_chime',
     investigate: Object.freeze({
       durationSec: 0.14,
@@ -559,7 +559,7 @@ export const ENEMY_ALERT_SPECS = Object.freeze({
       ]),
     }),
   }),
-  hunter: Object.freeze({
+  phantom: Object.freeze({
     identity: 'dual_telemetry_ping',
     investigate: Object.freeze({
       durationSec: 0.15,
@@ -618,7 +618,7 @@ export const ENEMY_ALERT_SPECS = Object.freeze({
       ]),
     }),
   }),
-  brute: Object.freeze({
+  revenant: Object.freeze({
     identity: 'industrial_relay_pulse',
     investigate: Object.freeze({
       durationSec: 0.16,
@@ -674,7 +674,7 @@ export const ENEMY_ALERT_SPECS = Object.freeze({
 })
 
 function normalizeAlertEnemyType(enemyType) {
-  return enemyType === 'hunter' || enemyType === 'brute' ? enemyType : 'stalker'
+  return enemyType === 'phantom' || enemyType === 'revenant' ? enemyType : 'wraith'
 }
 
 /**
@@ -691,10 +691,10 @@ export function createEnemyCueHandle(
     lowpassHz = 0,
     durationSec = 0.5,
     kind = 'enemy_cue',
-    variant = 'stalker',
+    variant = 'wraith',
     category = ENEMY_AUDIO_CATEGORIES.VOCAL,
     enemyId = null,
-    enemyType = 'stalker',
+    enemyType = 'wraith',
     priority = 1,
     onComplete = null,
     onStop = null,
@@ -733,7 +733,7 @@ export function playEnemyPcmBufferCue(
     kind = 'enemy_vocal',
     variant = 'default',
     enemyId = null,
-    enemyType = 'stalker',
+    enemyType = 'wraith',
     priority = 2,
     onComplete = null,
     onStop = null,
@@ -779,17 +779,17 @@ export function triggerEnemyFootstep(
   dest,
   noiseBuffer,
   isChasing = false,
-  enemyType = 'stalker',
+  enemyType = 'wraith',
   options = {}
 ) {
   if (!ctx || !dest) return null
   const normalizedType = normalizeAlertEnemyType(enemyType)
   const durationSec =
-    normalizedType === 'brute'
+    normalizedType === 'revenant'
       ? isChasing
         ? 0.22
         : 0.28
-      : normalizedType === 'hunter'
+      : normalizedType === 'phantom'
         ? isChasing
           ? 0.09
           : 0.12
@@ -810,7 +810,7 @@ export function triggerEnemyFootstep(
     onComplete: options?.onComplete,
   })
 
-  if (normalizedType === 'brute') {
+  if (normalizedType === 'revenant') {
     // Lumbering heavy sub-bass stomp + concrete grit
     handle.track(
       playToneBurst(ctx, handle.target, {
@@ -834,7 +834,7 @@ export function triggerEnemyFootstep(
     return handle
   }
 
-  if (normalizedType === 'hunter') {
+  if (normalizedType === 'phantom') {
     // Quick sharp chitin/clawed metallic taps
     handle.track(
       playToneBurst(ctx, handle.target, {
@@ -858,7 +858,7 @@ export function triggerEnemyFootstep(
     return handle
   }
 
-  // Heavy metallic/concrete stalker step
+  // Heavy metallic/concrete wraith step
   handle.track(
     playToneBurst(ctx, handle.target, {
       type: 'triangle',
@@ -904,7 +904,7 @@ export function triggerEnemyAlertCue(
   ctx,
   dest,
   isChase = true,
-  enemyType = 'stalker',
+  enemyType = 'wraith',
   options = {}
 ) {
   if (!ctx || !dest) return null
@@ -947,15 +947,15 @@ export function triggerEnemyAttackCue(
   dest,
   noiseBuffer,
   isImpact = false,
-  enemyType = 'stalker',
+  enemyType = 'wraith',
   options = {}
 ) {
   if (!ctx || !dest) return null
   const normalizedType = normalizeAlertEnemyType(enemyType)
   const durationSec =
-    normalizedType === 'brute'
+    normalizedType === 'revenant'
       ? 0.38
-      : normalizedType === 'hunter'
+      : normalizedType === 'phantom'
         ? isImpact
           ? 0.21
           : 0.18
@@ -979,7 +979,7 @@ export function triggerEnemyAttackCue(
     onComplete: options?.onComplete,
   })
 
-  if (normalizedType === 'brute') {
+  if (normalizedType === 'revenant') {
     if (isImpact) {
       handle.track(
         playToneBurst(ctx, handle.target, {
@@ -1017,7 +1017,7 @@ export function triggerEnemyAttackCue(
     return handle
   }
 
-  if (normalizedType === 'hunter') {
+  if (normalizedType === 'phantom') {
     if (isImpact) {
       handle.track(
         playNoiseBurst(ctx, handle.target, noiseBuffer, {
@@ -1105,7 +1105,7 @@ export function triggerEnemyAttackCue(
 }
 
 export const ENEMY_VOCAL_SPECS = Object.freeze({
-  stalker: Object.freeze({
+  wraith: Object.freeze({
     identity: 'whisper_growl',
     variants: Object.freeze({
       growl: Object.freeze({
@@ -1168,7 +1168,7 @@ export const ENEMY_VOCAL_SPECS = Object.freeze({
       }),
     }),
   }),
-  hunter: Object.freeze({
+  phantom: Object.freeze({
     identity: 'raspy_snarl',
     variants: Object.freeze({
       growl: Object.freeze({
@@ -1229,7 +1229,7 @@ export const ENEMY_VOCAL_SPECS = Object.freeze({
       }),
     }),
   }),
-  brute: Object.freeze({
+  revenant: Object.freeze({
     identity: 'guttural_roar',
     variants: Object.freeze({
       growl: Object.freeze({
@@ -1299,13 +1299,13 @@ export function triggerEnemyVocalCue(
   ctx,
   dest,
   noiseBuffer,
-  enemyType = 'stalker',
+  enemyType = 'wraith',
   variant = 'growl',
   options = {}
 ) {
   if (!ctx || !dest) return null
   const normalizedType = normalizeAlertEnemyType(enemyType)
-  const archetypeSpec = ENEMY_VOCAL_SPECS[normalizedType] || ENEMY_VOCAL_SPECS.stalker
+  const archetypeSpec = ENEMY_VOCAL_SPECS[normalizedType] || ENEMY_VOCAL_SPECS.wraith
   const validVariant =
     archetypeSpec.variants && variant in archetypeSpec.variants ? variant : 'growl'
   const spec = archetypeSpec.variants[validVariant]
@@ -1335,9 +1335,9 @@ export function triggerEnemyVocalCue(
   handle.track(
     playNoiseBurst(ctx, handle.target, noiseBuffer, {
       duration: spec.durationSec * 0.85,
-      gain: normalizedType === 'brute' ? 0.22 : normalizedType === 'hunter' ? 0.16 : 0.12,
-      filterType: normalizedType === 'brute' ? 'lowpass' : 'bandpass',
-      filterFreq: normalizedType === 'brute' ? 380 : normalizedType === 'hunter' ? 1250 : 650,
+      gain: normalizedType === 'revenant' ? 0.22 : normalizedType === 'phantom' ? 0.16 : 0.12,
+      filterType: normalizedType === 'revenant' ? 'lowpass' : 'bandpass',
+      filterFreq: normalizedType === 'revenant' ? 380 : normalizedType === 'phantom' ? 1250 : 650,
       filterQ: 1.5,
       offset: Math.random() * 2.0,
     })
@@ -1347,7 +1347,7 @@ export function triggerEnemyVocalCue(
 }
 
 export const ENEMY_BREATH_SPECS = Object.freeze({
-  stalker: Object.freeze({
+  wraith: Object.freeze({
     durationSec: 0.48,
     layers: Object.freeze([
       Object.freeze({
@@ -1366,7 +1366,7 @@ export const ENEMY_BREATH_SPECS = Object.freeze({
     filterFreq: 450,
     filterType: 'bandpass',
   }),
-  hunter: Object.freeze({
+  phantom: Object.freeze({
     durationSec: 0.38,
     layers: Object.freeze([
       Object.freeze({
@@ -1385,7 +1385,7 @@ export const ENEMY_BREATH_SPECS = Object.freeze({
     filterFreq: 950,
     filterType: 'highpass',
   }),
-  brute: Object.freeze({
+  revenant: Object.freeze({
     durationSec: 0.62,
     layers: Object.freeze([
       Object.freeze({
@@ -1410,12 +1410,12 @@ export function triggerEnemyBreathCue(
   ctx,
   dest,
   noiseBuffer,
-  enemyType = 'stalker',
+  enemyType = 'wraith',
   options = {}
 ) {
   if (!ctx || !dest) return null
   const normalizedType = normalizeAlertEnemyType(enemyType)
-  const spec = ENEMY_BREATH_SPECS[normalizedType] || ENEMY_BREATH_SPECS.stalker
+  const spec = ENEMY_BREATH_SPECS[normalizedType] || ENEMY_BREATH_SPECS.wraith
 
   const handle = createEnemyCueHandle(ctx, dest, {
     cueGainValue:
