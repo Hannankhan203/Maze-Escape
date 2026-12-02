@@ -6,14 +6,23 @@ import {
 } from '../generation/environmentalPropPlacement.js'
 import {
   WALL_COLLAPSE_CONSTANTS,
+  placeCeilingCollapseDecoys,
+  placeElectricalWiringDecoys,
+  placeFallingPipesDecoys,
   placeHazards,
+  placeSteamPipeDecoys,
+  placeSuspendedMachineryDecoys,
+  placeVentilationDuctDecoys,
   placeWallCollapseDecoys,
+  placeWaterTankDecoys,
 } from '../generation/hazardPlacement.js'
 import { placeHidingSpots } from '../generation/hidingSpotPlacement.js'
 import { CELL_TYPES } from '../generation/mazeConfig.js'
 import { HIDING_SPOT_CONFIG, HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords.js'
+import { resolveElevatorShaftCutouts } from './buildElevatorShafts.js'
 import { getEnvironmentalPropTextureSet } from './buildEnvironmentalProps.js'
+import { MAZE_CEILING_CONFIG } from './buildMazeCeiling.js'
 import {
   getMazeSurfaceTextureSet,
   resolveTextureQualityPreset,
@@ -42,6 +51,19 @@ export const WALL_DAMAGE_FAMILIES = Object.freeze({
   MULTI_BRANCH_CRACK_NETWORK: 'multi_branch_crack_network',
 })
 
+export const CEILING_DAMAGE_FAMILIES = Object.freeze({
+  SOFFIT_SLAB_DELAMINATION: 'soffit_slab_delamination',
+  BEAM_EDGE_SPALL: 'beam_edge_spall',
+  RIB_SHEAR_FRACTURE: 'rib_shear_fracture',
+  CEILING_BRANCH_CRACK_NETWORK: 'ceiling_branch_crack_network',
+})
+
+export const CEILING_SURFACE_TYPES = Object.freeze({
+  SOFFIT: 'soffit',
+  BEAM: 'beam',
+  RIB: 'rib',
+})
+
 export const DETERIORATION_PROFILES = {
   HAIRLINE_BRANCH_CRACK: 'hairline_branch_crack',
   CHIPPED_EDGE_SPALL: 'chipped_edge_spall',
@@ -56,6 +78,8 @@ export const STRUCTURAL_DETERIORATION_PALETTE = {
   cavityInterior: 0x182130, // Darkened recessed concrete core / crushed aggregate
   fracturedCrack: 0x0f1520, // Matte shadowed fracture crevice
   exposedRebar: 0x452b20, // Heavily oxidized dark matte reinforcing steel
+  ceilingSpallConcrete: 0x28384f, // Matches MAZE_CEILING_PALETTE deck/beam slate concrete
+  ceilingCavityInterior: 0x151e2c, // Darkened ceiling aggregate cavity core
 }
 
 const WALL_FACE_DIRS = [
@@ -261,11 +285,59 @@ export function getStructuralDeteriorationMaterials(options = {}) {
     syncMaterialTextures(exposedRebar, propTexSet.rustMetal)
   }
 
+  let ceilingSpallConcrete = deteriorationMaterialPool.get(`${preset}:mat:ceilingSpallConcrete`)
+  if (!ceilingSpallConcrete) {
+    ceilingSpallConcrete = markSharedResource(
+      new THREE.MeshStandardMaterial({
+        color: STRUCTURAL_DETERIORATION_PALETTE.ceilingSpallConcrete,
+        map: surfaceSet.ceiling.map,
+        roughnessMap: surfaceSet.ceiling.roughnessMap,
+        bumpMap: surfaceSet.ceiling.bumpMap,
+        bumpScale: 0.058,
+        roughness: 0.95,
+        metalness: 0.015,
+        envMapIntensity: 0.36,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    )
+    deteriorationMaterialPool.set(`${preset}:mat:ceilingSpallConcrete`, ceilingSpallConcrete)
+  } else {
+    syncMaterialTextures(ceilingSpallConcrete, surfaceSet.ceiling)
+  }
+
+  let ceilingCavityInterior = deteriorationMaterialPool.get(`${preset}:mat:ceilingCavityInterior`)
+  if (!ceilingCavityInterior) {
+    ceilingCavityInterior = markSharedResource(
+      new THREE.MeshStandardMaterial({
+        color: STRUCTURAL_DETERIORATION_PALETTE.ceilingCavityInterior,
+        map: surfaceSet.ceiling.map,
+        roughnessMap: surfaceSet.ceiling.roughnessMap,
+        bumpMap: surfaceSet.ceiling.bumpMap,
+        bumpScale: 0.07,
+        roughness: 0.97,
+        metalness: 0.01,
+        envMapIntensity: 0.18,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    )
+    deteriorationMaterialPool.set(`${preset}:mat:ceilingCavityInterior`, ceilingCavityInterior)
+  } else {
+    syncMaterialTextures(ceilingCavityInterior, surfaceSet.ceiling)
+  }
+
   return {
     spallConcrete,
     cavityInterior,
     fracturedCrack,
     exposedRebar,
+    ceilingSpallConcrete,
+    ceilingCavityInterior,
   }
 }
 
@@ -3198,6 +3270,18 @@ export function buildStructuralDeterioration(maze, options = {}) {
     }
   }
 
+  // Stage 2: Procedural Ceiling Structural Deterioration (soffits, beams, ribs)
+  // Uses an independent RNG stream so Stage 1 side-wall generation stays 100% preserved.
+  const ceilingResult = buildCeilingStructuralDeterioration(maze, {
+    options,
+    worldSeed,
+    qualityPreset,
+    densityScale,
+    resolvedHazards: resolved.hazards,
+    chunkLayout,
+    mats,
+  })
+
   const group = new THREE.Group()
   group.name = 'maze-structural-deterioration'
 
@@ -3231,8 +3315,54 @@ export function buildStructuralDeterioration(maze, options = {}) {
     { castShadow: false, receiveShadow: true }
   )
 
+  const ceilingSpallMesh = ceilingResult
+    ? finalizeChunkedAccumulatorNode(
+        ceilingResult.spallAccs,
+        mats.ceilingSpallConcrete,
+        'deterioration-ceiling-spall',
+        chunkLayout,
+        { castShadow: false, receiveShadow: true }
+      )
+    : null
+  const ceilingCavityMesh = ceilingResult
+    ? finalizeChunkedAccumulatorNode(
+        ceilingResult.cavityAccs,
+        mats.ceilingCavityInterior,
+        'deterioration-ceiling-cavity',
+        chunkLayout,
+        { castShadow: false, receiveShadow: true }
+      )
+    : null
+  const ceilingCrackMesh = ceilingResult
+    ? finalizeChunkedAccumulatorNode(
+        ceilingResult.crackAccs,
+        mats.fracturedCrack,
+        'deterioration-ceiling-cracks',
+        chunkLayout,
+        { castShadow: false, receiveShadow: true }
+      )
+    : null
+  const ceilingRebarMesh = ceilingResult
+    ? finalizeChunkedAccumulatorNode(
+        ceilingResult.rebarAccs,
+        mats.exposedRebar,
+        'deterioration-ceiling-rebar',
+        chunkLayout,
+        { castShadow: false, receiveShadow: true }
+      )
+    : null
+
   const meshNames = []
-  for (const m of [spallMesh, cavityMesh, crackMesh, rebarMesh]) {
+  for (const m of [
+    spallMesh,
+    cavityMesh,
+    crackMesh,
+    rebarMesh,
+    ceilingSpallMesh,
+    ceilingCavityMesh,
+    ceilingCrackMesh,
+    ceilingRebarMesh,
+  ]) {
     if (m) {
       group.add(m)
       meshNames.push(m.name)
@@ -3252,10 +3382,2654 @@ export function buildStructuralDeterioration(maze, options = {}) {
     adjacentClusterPairs,
     rubbleChipCount,
     rebarRodCount,
+    ceilingTotalSites: ceilingResult?.totalSites || 0,
+    ceilingFamilyCounts: ceilingResult?.familyCounts || {
+      [CEILING_DAMAGE_FAMILIES.SOFFIT_SLAB_DELAMINATION]: 0,
+      [CEILING_DAMAGE_FAMILIES.BEAM_EDGE_SPALL]: 0,
+      [CEILING_DAMAGE_FAMILIES.RIB_SHEAR_FRACTURE]: 0,
+      [CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK]: 0,
+    },
+    ceilingSurfaceCounts: ceilingResult?.surfaceCounts || {
+      [CEILING_SURFACE_TYPES.SOFFIT]: 0,
+      [CEILING_SURFACE_TYPES.BEAM]: 0,
+      [CEILING_SURFACE_TYPES.RIB]: 0,
+    },
+    ceilingScaleTierCounts: ceilingResult?.scaleTierCounts || {
+      [WALL_SCALE_TIERS.SMALL]: 0,
+      [WALL_SCALE_TIERS.MEDIUM]: 0,
+      [WALL_SCALE_TIERS.LARGE]: 0,
+      [WALL_SCALE_TIERS.EXTRA_LARGE]: 0,
+    },
+    ceilingRebarRodCount: ceilingResult?.rebarRodCount || 0,
+    ceilingAggregateNoduleCount: ceilingResult?.aggregateNoduleCount || 0,
+    ceilingExclusionBoxCount: ceilingResult?.exclusionBoxCount || 0,
     meshNames,
   }
 
   return group
+}
+
+// ============================================================================
+// Stage 2: Procedural Ceiling Structural Deterioration (Soffits, Beams, Ribs)
+// ============================================================================
+
+const MAX_CEILING_SOFFIT_PROTRUSION = 0.032
+const MAX_CEILING_BEAM_PROTRUSION = 0.026
+const CEILING_MIN_CLEAR_HEIGHT = 3.01
+
+function createPlaneFrame(ox, oy, oz, ux, uy, uz, vx, vy, vz, nx, ny, nz) {
+  return { ox, oy, oz, ux, uy, uz, vx, vy, vz, nx, ny, nz }
+}
+
+function toPlaneWorld(plane, u, v, d) {
+  return [
+    plane.ox + plane.ux * u + plane.vx * v + plane.nx * d,
+    plane.oy + plane.uy * u + plane.vy * v + plane.ny * d,
+    plane.oz + plane.uz * u + plane.vz * v + plane.nz * d,
+  ]
+}
+
+function computePlaneWorldUv(wPt, plane) {
+  if (Math.abs(plane.ny) > 0.55) {
+    return [wPt[0] * 0.45, wPt[2] * 0.45]
+  }
+  if (Math.abs(plane.nz) > 0.55) {
+    return [wPt[0] * 0.45, wPt[1] * 0.45]
+  }
+  return [wPt[2] * 0.45, wPt[1] * 0.45]
+}
+
+function sampleCeilingCellTone(r, c, salt = 0) {
+  const hashA = ((((r + salt) * 73856093) ^ ((c + salt) * 19349663)) >>> 0) / 4294967295
+  const hashB = ((((r + salt) * 83492791) ^ ((c + salt) * 2971215073)) >>> 0) / 4294967295
+  const tone = 0.9 + hashA * 0.14
+  const chroma = (hashB - 0.5) * 0.04
+  return [
+    tone + chroma,
+    tone + (hashB > 0.6 ? 0.01 : 0),
+    tone - chroma * 0.5,
+  ]
+}
+
+function emitPlanePolygonSurface(
+  acc,
+  polyUV,
+  plane,
+  d,
+  backD,
+  faceTone,
+  edgeTone,
+  anchorDir = null
+) {
+  const ccw = ensureCCW2D(polyUV)
+  if (ccw.length < 3) return
+  const tris = triangulatePolygon2D(ccw)
+  if (tris.length === 0) return
+
+  const outDir = { x: plane.nx, y: plane.ny, z: plane.nz }
+  for (let i = 0; i < tris.length; i += 1) {
+    const [a, b, c] = tris[i]
+    const wA = toPlaneWorld(plane, a.t, a.y, d)
+    const wB = toPlaneWorld(plane, b.t, b.y, d)
+    const wC = toPlaneWorld(plane, c.t, c.y, d)
+    addTriangle(
+      acc,
+      wA[0], wA[1], wA[2],
+      wB[0], wB[1], wB[2],
+      wC[0], wC[1], wC[2],
+      computePlaneWorldUv(wA, plane),
+      computePlaneWorldUv(wB, plane),
+      computePlaneWorldUv(wC, plane),
+      faceTone,
+      faceTone,
+      faceTone,
+      outDir
+    )
+  }
+
+  if (backD !== null && backD !== d) {
+    const cx = ccw.reduce((s, p) => s + p.t, 0) / ccw.length
+    const cy = ccw.reduce((s, p) => s + p.y, 0) / ccw.length
+    for (let i = 0; i < ccw.length; i += 1) {
+      const a = ccw[i]
+      const b = ccw[(i + 1) % ccw.length]
+      const midU = (a.t + b.t) * 0.5 - cx
+      const midV = (a.y + b.y) * 0.5 - cy
+      const normHint = anchorDir || {
+        x: plane.nx * 0.55 + plane.ux * midU + plane.vx * midV,
+        y: plane.ny * 0.55 + plane.uy * midU + plane.vy * midV,
+        z: plane.nz * 0.55 + plane.uz * midU + plane.vz * midV,
+      }
+      const outA = toPlaneWorld(plane, a.t, a.y, d)
+      const outB = toPlaneWorld(plane, b.t, b.y, d)
+      const backA = toPlaneWorld(plane, a.t, a.y, backD)
+      const backB = toPlaneWorld(plane, b.t, b.y, backD)
+      addQuad(
+        acc,
+        backA,
+        backB,
+        outB,
+        outA,
+        computePlaneWorldUv(backA, plane),
+        computePlaneWorldUv(backB, plane),
+        computePlaneWorldUv(outB, plane),
+        computePlaneWorldUv(outA, plane),
+        edgeTone,
+        edgeTone,
+        faceTone,
+        faceTone,
+        normHint
+      )
+    }
+  }
+}
+
+function emitPlanePolygonRingBridge(
+  acc,
+  outerPoly,
+  innerPoly,
+  plane,
+  outerDepths,
+  innerDepths,
+  outerTone,
+  innerTone,
+  anchorCenter
+) {
+  const n = outerPoly.length
+  if (n < 3 || innerPoly.length !== n) return
+  for (let i = 0; i < n; i += 1) {
+    const next = (i + 1) % n
+    const oA = outerPoly[i]
+    const oB = outerPoly[next]
+    const iA = innerPoly[i]
+    const iB = innerPoly[next]
+    const dOA = Array.isArray(outerDepths) ? outerDepths[i] : outerDepths
+    const dOB = Array.isArray(outerDepths) ? outerDepths[next] : outerDepths
+    const dIA = Array.isArray(innerDepths) ? innerDepths[i] : innerDepths
+    const dIB = Array.isArray(innerDepths) ? innerDepths[next] : innerDepths
+
+    const midU = (oA.t + oB.t) * 0.5 - anchorCenter.t
+    const midV = (oA.y + oB.y) * 0.5 - anchorCenter.y
+    const bevelSign = dIA < dOA ? -1 : 1
+    const normalHint = {
+      x: plane.nx * 0.65 + bevelSign * (plane.ux * midU + plane.vx * midV),
+      y: plane.ny * 0.65 + bevelSign * (plane.uy * midU + plane.vy * midV),
+      z: plane.nz * 0.65 + bevelSign * (plane.uz * midU + plane.vz * midV),
+    }
+
+    const wOA = toPlaneWorld(plane, oA.t, oA.y, dOA)
+    const wOB = toPlaneWorld(plane, oB.t, oB.y, dOB)
+    const wIB = toPlaneWorld(plane, iB.t, iB.y, dIB)
+    const wIA = toPlaneWorld(plane, iA.t, iA.y, dIA)
+    addQuad(
+      acc,
+      wOA,
+      wOB,
+      wIB,
+      wIA,
+      computePlaneWorldUv(wOA, plane),
+      computePlaneWorldUv(wOB, plane),
+      computePlaneWorldUv(wIB, plane),
+      computePlaneWorldUv(wIA, plane),
+      outerTone,
+      outerTone,
+      innerTone,
+      innerTone,
+      normalHint
+    )
+  }
+}
+
+function emitPlaneAggregateNodules(
+  acc,
+  centerU,
+  centerV,
+  spanU,
+  spanV,
+  baseDepth,
+  maxDepth,
+  plane,
+  rng,
+  count
+) {
+  const nTone = [0.8, 0.82, 0.86]
+  const nBase = [0.54, 0.57, 0.62]
+  let emitted = 0
+  for (let n = 0; n < count; n += 1) {
+    const nu = centerU + (rng() - 0.5) * spanU * 0.68
+    const nv = centerV + (rng() - 0.5) * spanV * 0.68
+    const nr = 0.017 + rng() * 0.026
+    const ang = rng() * Math.PI * 2
+    const nDepth = clamp(baseDepth + 0.004 + rng() * 0.006, baseDepth, maxDepth)
+    const pL = toPlaneWorld(plane, nu + Math.cos(ang) * nr, nv + Math.sin(ang) * nr, baseDepth - 0.0004)
+    const pR = toPlaneWorld(plane, nu + Math.cos(ang + 2.1) * nr, nv + Math.sin(ang + 2.1) * nr, baseDepth - 0.0004)
+    const pT = toPlaneWorld(plane, nu + Math.cos(ang + 4.3) * nr, nv + Math.sin(ang + 4.3) * nr, baseDepth - 0.0004)
+    const pPeak = toPlaneWorld(plane, nu + (rng() - 0.5) * nr * 0.3, nv + (rng() - 0.5) * nr * 0.3, nDepth)
+    const outHintA = {
+      x: plane.nx + plane.ux * 0.35,
+      y: plane.ny + plane.uy * 0.35,
+      z: plane.nz + plane.uz * 0.35,
+    }
+    const outHintB = {
+      x: plane.nx - plane.vx * 0.35,
+      y: plane.ny - plane.vy * 0.35,
+      z: plane.nz - plane.vz * 0.35,
+    }
+    const outHintC = {
+      x: plane.nx + plane.vx * 0.35,
+      y: plane.ny + plane.vy * 0.35,
+      z: plane.nz + plane.vz * 0.35,
+    }
+    addTriangle(acc, pL[0], pL[1], pL[2], pR[0], pR[1], pR[2], pPeak[0], pPeak[1], pPeak[2], [0, 0], [0.2, 0], [0.1, 0.2], nBase, nBase, nTone, outHintA)
+    addTriangle(acc, pR[0], pR[1], pR[2], pT[0], pT[1], pT[2], pPeak[0], pPeak[1], pPeak[2], [0.2, 0], [0.1, 0.2], [0.1, 0.1], nBase, nBase, nTone, outHintB)
+    addTriangle(acc, pT[0], pT[1], pT[2], pL[0], pL[1], pL[2], pPeak[0], pPeak[1], pPeak[2], [0.1, 0.2], [0, 0], [0.1, 0.1], nBase, nBase, nTone, outHintC)
+    emitted += 1
+  }
+  return emitted
+}
+
+function emitPlaneCrackPath(crackAcc, spallAcc, cavityAcc, plane, rng, baseTone, spec) {
+  const {
+    startU,
+    startV,
+    angle,
+    segments,
+    stepLenMin,
+    stepLenMax,
+    baseHalfW,
+    minU,
+    maxU,
+    minV,
+    maxV,
+    kinkStrength = 0.95,
+    chipProbability = 0.34,
+  } = spec
+
+  let curU = clamp(startU, minU, maxU)
+  let curV = clamp(startV, minV, maxV)
+  let curAng = angle
+  const pts = [{ t: curU, y: curV }]
+
+  for (let i = 0; i < segments; i += 1) {
+    const isSharpKink = rng() < 0.36
+    const delta = isSharpKink
+      ? (rng() < 0.5 ? -1 : 1) * (0.48 + rng() * kinkStrength * 0.64)
+      : (rng() - 0.5) * 0.54
+    curAng += delta
+    const step = lerp(stepLenMin, stepLenMax, rng())
+    const nextU = clamp(curU + Math.cos(curAng) * step, minU, maxU)
+    const nextV = clamp(curV + Math.sin(curAng) * step, minV, maxV)
+    if (Math.hypot(nextU - curU, nextV - curV) > 0.014) {
+      curU = nextU
+      curV = nextV
+      pts.push({ t: curU, y: curV })
+    }
+    if (curU <= minU + 0.01 || curU >= maxU - 0.01 || curV <= minV + 0.01 || curV >= maxV - 0.01) {
+      if (rng() < 0.5) break
+      curAng += Math.PI * (0.38 + rng() * 0.35)
+    }
+  }
+
+  if (pts.length < 2) return pts
+
+  const outDir = { x: plane.nx, y: plane.ny, z: plane.nz }
+  const crackToneDark = [0.66, 0.7, 0.76]
+  const crackToneEdge = [0.92, 0.94, 0.98]
+  const lipTone = [baseTone[0] * 0.97, baseTone[1] * 0.97, baseTone[2] * 0.98]
+  const microCavityTone = [0.6, 0.63, 0.68]
+
+  const widths = pts.map((_, idx) => {
+    const u = idx / (pts.length - 1)
+    if (idx === pts.length - 1) return 0.0012
+    const rootBoost = idx === 0 ? 0.92 : 1.0
+    const decay = Math.pow(1 - u, 0.62)
+    const pulse = 0.68 + rng() * 0.65
+    return clamp(baseHalfW * rootBoost * decay * pulse, 0.002, 0.026)
+  })
+
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i]
+    const b = pts[i + 1]
+    const du = b.t - a.t
+    const dv = b.y - a.y
+    const len = Math.hypot(du, dv)
+    if (len < 1e-4) continue
+
+    const perpU = -dv / len
+    const perpV = du / len
+    const wA = widths[i]
+    const wB = widths[i + 1]
+
+    const depthCrevice = 0.0052
+    const depthEdge = 0.0022
+
+    const aL = toPlaneWorld(plane, a.t - perpU * wA, a.y - perpV * wA, depthEdge)
+    const aR = toPlaneWorld(plane, a.t + perpU * wA, a.y + perpV * wA, depthEdge)
+    const bL = toPlaneWorld(plane, b.t - perpU * wB, b.y - perpV * wB, depthEdge)
+    const bR = toPlaneWorld(plane, b.t + perpU * wB, b.y + perpV * wB, depthEdge)
+    const aM = toPlaneWorld(plane, a.t, a.y, depthCrevice)
+    const bM = toPlaneWorld(plane, b.t, b.y, depthCrevice)
+
+    addQuad(
+      crackAcc,
+      aL, aM, bM, bL,
+      [0, 0], [0.5, 0], [0.5, 1], [0, 1],
+      crackToneEdge, crackToneDark, crackToneDark, crackToneEdge,
+      outDir
+    )
+    addQuad(
+      crackAcc,
+      aM, aR, bR, bM,
+      [0.5, 0], [1, 0], [1, 1], [0.5, 1],
+      crackToneDark, crackToneEdge, crackToneEdge, crackToneDark,
+      outDir
+    )
+
+    if (spallAcc && i > 0 && i < pts.length - 2 && rng() < chipProbability) {
+      const side = rng() < 0.5 ? -1 : 1
+      const wMax = Math.max(wA, wB)
+      const lipU0 = clamp(a.t + perpU * side * wMax * 0.75, minU, maxU)
+      const lipV0 = clamp(a.y + perpV * side * wMax * 0.75, minV, maxV)
+      const lipU1 = clamp(b.t + perpU * side * wMax * 0.75, minU, maxU)
+      const lipV1 = clamp(b.y + perpV * side * wMax * 0.75, minV, maxV)
+      const peakOut = 0.03 + rng() * 0.052
+      const outerU = clamp((lipU0 + lipU1) * 0.5 + perpU * side * peakOut, minU, maxU)
+      const outerV = clamp((lipV0 + lipV1) * 0.5 + perpV * side * peakOut, minV, maxV)
+      const ridgeD = 0.0085 + rng() * 0.006
+
+      const pLip0 = toPlaneWorld(plane, lipU0, lipV0, ridgeD)
+      const pLip1 = toPlaneWorld(plane, lipU1, lipV1, ridgeD)
+      const pOut = toPlaneWorld(plane, outerU, outerV, 0.002)
+      addTriangle(
+        spallAcc,
+        pOut[0], pOut[1], pOut[2],
+        pLip1[0], pLip1[1], pLip1[2],
+        pLip0[0], pLip0[1], pLip0[2],
+        computePlaneWorldUv(pOut, plane),
+        computePlaneWorldUv(pLip1, plane),
+        computePlaneWorldUv(pLip0, plane),
+        lipTone, lipTone, lipTone,
+        outDir
+      )
+      if (rng() < 0.35 && cavityAcc) {
+        const pMid = toPlaneWorld(plane, (lipU0 + outerU) * 0.5, (lipV0 + outerV) * 0.5, 0.004)
+        addTriangle(
+          cavityAcc,
+          pLip0[0], pLip0[1], pLip0[2],
+          pLip1[0], pLip1[1], pLip1[2],
+          pMid[0], pMid[1], pMid[2],
+          [0, 0], [0.2, 0], [0.1, 0.2],
+          microCavityTone, microCavityTone, microCavityTone,
+          outDir
+        )
+      }
+    }
+  }
+
+  return pts
+}
+
+/**
+ * Ceiling Family D: Branching Ceiling Fracture Networks
+ * Long meandering soffit crack paths with acute kinks, Y/T forks, tapered hairlines,
+ * and optional localized angular spall pockets at high-stress crack junctions.
+ */
+function emitCeilingBranchCrackNetwork(crackAcc, spallAcc, cavityAcc, plane, rng, baseTone, spec) {
+  const { minU, maxU, minV, maxV, scaleMul } = spec
+  const spanU = maxU - minU
+  const spanV = maxV - minV
+  const trunkAnchorU = lerp(minU + spanU * 0.16, maxU - spanU * 0.16, rng())
+  const trunkAnchorV = lerp(minV + spanV * 0.16, maxV - spanV * 0.16, rng())
+  const trunkAngle =
+    rng() < 0.35
+      ? (rng() < 0.5 ? 0 : Math.PI) + (rng() - 0.5) * 0.45
+      : rng() < 0.7
+        ? Math.PI * 0.5 + (rng() - 0.5) * 0.45
+        : (rng() - 0.5) * Math.PI * 2
+
+  const trunkPts = emitPlaneCrackPath(crackAcc, spallAcc, cavityAcc, plane, rng, baseTone, {
+    startU: trunkAnchorU,
+    startV: trunkAnchorV,
+    angle: trunkAngle,
+    segments: Math.round(lerp(6, 13, clamp((scaleMul - 0.5) * 0.75, 0, 1))),
+    stepLenMin: 0.065 * scaleMul,
+    stepLenMax: 0.175 * scaleMul,
+    baseHalfW: (0.01 + rng() * 0.011) * Math.min(1.3, scaleMul),
+    minU,
+    maxU,
+    minV,
+    maxV,
+    kinkStrength: 1.05,
+    chipProbability: 0.4,
+  })
+
+  if (trunkPts.length < 3) return { nodules: 0 }
+
+  let nodules = 0
+  const branchCount = 2 + Math.floor(rng() * (scaleMul > 1.05 ? 4 : 3))
+  for (let b = 0; b < branchCount; b += 1) {
+    const nodeIdx = Math.min(
+      trunkPts.length - 2,
+      Math.max(1, Math.floor((0.16 + rng() * 0.7) * (trunkPts.length - 1)))
+    )
+    const origin = trunkPts[nodeIdx]
+    const nextPt = trunkPts[nodeIdx + 1]
+    const segAngle = Math.atan2(nextPt.y - origin.y, nextPt.t - origin.t)
+    const isTJunction = rng() < 0.46
+    const sign = rng() < 0.5 ? -1 : 1
+    const forkAngle = isTJunction
+      ? segAngle + sign * (1.26 + (rng() - 0.5) * 0.45)
+      : segAngle + sign * (0.42 + rng() * 0.56)
+
+    const branchPts = emitPlaneCrackPath(crackAcc, spallAcc, cavityAcc, plane, rng, baseTone, {
+      startU: origin.t,
+      startV: origin.y,
+      angle: forkAngle,
+      segments: 3 + Math.floor(rng() * 5),
+      stepLenMin: 0.05 * scaleMul,
+      stepLenMax: 0.13 * scaleMul,
+      baseHalfW: 0.0065 + rng() * 0.0065,
+      minU,
+      maxU,
+      minV,
+      maxV,
+      kinkStrength: 0.88,
+      chipProbability: 0.24,
+    })
+
+    // Optional localized junction spall pocket where major Y/T crack branches split
+    if (b === 0 && rng() < 0.48 && spanU > 0.36 && spanV > 0.34) {
+      const pSizeU = clamp(0.08 + rng() * 0.075, 0.07, spanU * 0.28)
+      const pSizeV = clamp(0.07 + rng() * 0.07, 0.06, spanV * 0.28)
+      const rawJunc = buildAngularBreakoutPolygon(rng, origin.t, origin.y, pSizeU, pSizeV, rng() * Math.PI, {
+        mode: 'notched_slab',
+      })
+      const juncPoly = fitPolygonInBounds(rawJunc, minU, maxU, minV, maxV)
+      if (juncPoly.length >= 4) {
+        const { inner: juncCore } = buildEccentricContainedPolygon(juncPoly, rng, 0.45, 0.45, 0.38, 0.66)
+        const coreValid = ensureCCW2D(juncCore)
+        const juncRimTone = [baseTone[0] * 1.02, baseTone[1] * 1.02, baseTone[2] * 1.0]
+        const juncBedTone = [baseTone[0] * 0.72, baseTone[1] * 0.74, baseTone[2] * 0.78]
+        const coreTone = [0.64, 0.67, 0.72]
+        if (coreValid.length === juncPoly.length) {
+          emitPlanePolygonRingBridge(
+            spallAcc,
+            juncPoly,
+            coreValid,
+            plane,
+            juncPoly.map(() => 0.002),
+            coreValid.map(() => 0.014 + rng() * 0.005),
+            juncBedTone,
+            juncRimTone,
+            { t: origin.t, y: origin.y }
+          )
+          emitPlanePolygonSurface(cavityAcc, coreValid, plane, 0.0045, null, coreTone, juncBedTone)
+          nodules += emitPlaneAggregateNodules(
+            cavityAcc,
+            origin.t,
+            origin.y,
+            pSizeU,
+            pSizeV,
+            0.0048,
+            0.011,
+            plane,
+            rng,
+            1
+          )
+        }
+      }
+    }
+
+    if (branchPts.length >= 3 && rng() < 0.58) {
+      const subNode = branchPts[1 + Math.floor(rng() * (branchPts.length - 2))]
+      emitPlaneCrackPath(crackAcc, spallAcc, null, plane, rng, baseTone, {
+        startU: subNode.t,
+        startV: subNode.y,
+        angle: forkAngle + (rng() < 0.5 ? 0.65 : -0.65),
+        segments: 2 + Math.floor(rng() * 3),
+        stepLenMin: 0.042,
+        stepLenMax: 0.09,
+        baseHalfW: 0.004 + rng() * 0.0028,
+        minU,
+        maxU,
+        minV,
+        maxV,
+        kinkStrength: 0.65,
+        chipProbability: 0,
+      })
+    }
+  }
+
+  return { nodules }
+}
+
+/**
+ * Ceiling Family A: Irregular Soffit Slab Delamination
+ * Medium to large asymmetric angular concrete peel regions on flat ceiling soffits (`y = 3.60`),
+ * with jagged contours, varied aspect ratios, stepped multi-depth recessed layers, eccentric
+ * darkened cavity cores, coarse aggregate detail, and occasional sagging peel flakes or rebar.
+ */
+function emitSoffitSlabDelamination(
+  spallAcc,
+  cavityAcc,
+  crackAcc,
+  rebarAcc,
+  plane,
+  rng,
+  baseTone,
+  spec
+) {
+  const { centerU, centerV, halfU, halfV, tiltAngle, minU, maxU, minV, maxV, includeRebar } = spec
+  const rawOuter = buildAngularBreakoutPolygon(rng, centerU, centerV, halfU, halfV, tiltAngle, {
+    mode: rng() < 0.58 ? 'notched_slab' : 'sheared_poly',
+  })
+  const outerPoly = fitPolygonInBounds(rawOuter, minU, maxU, minV, maxV)
+  if (outerPoly.length < 4) return { nodules: 0, rods: 0 }
+
+  const outerBedTone = [baseTone[0] * 0.78, baseTone[1] * 0.8, baseTone[2] * 0.84]
+  const outerRimTone = [baseTone[0] * 1.04, baseTone[1] * 1.03, baseTone[2] * 1.01]
+  const midStepTone = [baseTone[0] * 0.64, baseTone[1] * 0.66, baseTone[2] * 0.71]
+  const coreTone = [0.64, 0.67, 0.72]
+
+  const focalU = rng() < 0.5 ? 0.24 + rng() * 0.16 : 0.6 + rng() * 0.16
+  const focalV = rng() < 0.5 ? 0.25 + rng() * 0.16 : 0.58 + rng() * 0.16
+  const { anchor: anchorMid, inner: shelfOuter } = buildEccentricContainedPolygon(
+    outerPoly,
+    rng,
+    focalU,
+    focalV,
+    0.58,
+    0.84
+  )
+  const { anchor: anchorCore, inner: corePoly } = buildEccentricContainedPolygon(
+    shelfOuter,
+    rng,
+    clamp(focalU + (rng() - 0.5) * 0.2, 0.24, 0.76),
+    clamp(focalV + (rng() - 0.5) * 0.2, 0.24, 0.76),
+    0.34,
+    0.68
+  )
+
+  const shelfValid = ensureCCW2D(shelfOuter)
+  const coreValid = ensureCCW2D(corePoly)
+  let nodules = 0
+  let rods = 0
+
+  const dLipOuter = outerPoly.map(() => 0.0022)
+  const dRidge = shelfOuter.map(() =>
+    clamp(0.014 + rng() * 0.012, 0.011, MAX_CEILING_SOFFIT_PROTRUSION * 0.82)
+  )
+  const dCoreEdge = corePoly.map(() => 0.0055 + rng() * 0.002)
+  const dCoreFloor = 0.0042
+
+  if (shelfValid.length === outerPoly.length && coreValid.length === shelfOuter.length) {
+    emitPlanePolygonRingBridge(
+      spallAcc,
+      outerPoly,
+      shelfValid,
+      plane,
+      dLipOuter,
+      dRidge,
+      outerBedTone,
+      outerRimTone,
+      anchorMid
+    )
+    emitPlanePolygonRingBridge(
+      spallAcc,
+      shelfValid,
+      coreValid,
+      plane,
+      dRidge,
+      dCoreEdge,
+      outerRimTone,
+      midStepTone,
+      anchorCore
+    )
+
+    // Partial asymmetric intermediate ledge along one quadrant
+    if (rng() < 0.72 && coreValid.length >= 5) {
+      const startIdx = Math.floor(rng() * coreValid.length)
+      const spanNodes = Math.min(3, Math.floor(coreValid.length * 0.5))
+      for (let k = 0; k < spanNodes; k += 1) {
+        const i0 = (startIdx + k) % coreValid.length
+        const i1 = (i0 + 1) % coreValid.length
+        const o0 = shelfValid[i0]
+        const o1 = shelfValid[i1]
+        const c0 = coreValid[i0]
+        const c1 = coreValid[i1]
+        const mid0 = { t: lerp(o0.t, c0.t, 0.56), y: lerp(o0.y, c0.y, 0.56) }
+        const mid1 = { t: lerp(o1.t, c1.t, 0.56), y: lerp(o1.y, c1.y, 0.56) }
+        const dMidLedge = clamp(dCoreEdge[i0] + 0.005 + rng() * 0.003, 0.009, dRidge[i0] - 0.002)
+        const pM0 = toPlaneWorld(plane, mid0.t, mid0.y, dMidLedge)
+        const pM1 = toPlaneWorld(plane, mid1.t, mid1.y, dMidLedge)
+        const pC1 = toPlaneWorld(plane, c1.t, c1.y, dCoreEdge[i1])
+        const pC0 = toPlaneWorld(plane, c0.t, c0.y, dCoreEdge[i0])
+        addQuad(
+          spallAcc,
+          pM0, pM1, pC1, pC0,
+          computePlaneWorldUv(pM0, plane),
+          computePlaneWorldUv(pM1, plane),
+          computePlaneWorldUv(pC1, plane),
+          computePlaneWorldUv(pC0, plane),
+          midStepTone, midStepTone, coreTone, coreTone,
+          { x: plane.nx, y: plane.ny, z: plane.nz }
+        )
+      }
+    }
+
+    emitPlanePolygonSurface(
+      cavityAcc,
+      coreValid,
+      plane,
+      dCoreFloor,
+      null,
+      coreTone,
+      midStepTone
+    )
+
+    const coreBb = getPolygonBounds2D(coreValid)
+    const coreW = Math.max(0.08, coreBb.maxT - coreBb.minT)
+    const coreH = Math.max(0.08, coreBb.maxY - coreBb.minY)
+    const coreCu = (coreBb.minT + coreBb.maxT) * 0.5
+    const coreCv = (coreBb.minY + coreBb.maxY) * 0.5
+    nodules += emitPlaneAggregateNodules(
+      cavityAcc,
+      coreCu,
+      coreCv,
+      coreW,
+      coreH,
+      dCoreFloor + 0.0005,
+      dCoreFloor + 0.009,
+      plane,
+      rng,
+      2 + Math.floor(rng() * 3)
+    )
+
+    // Occasional exposed overhead soffit mesh rebar nested inside deep ceiling breaks
+    if (includeRebar && rebarAcc && coreW > 0.18 && coreH > 0.16) {
+      const alongU = coreW >= coreH ? rng() < 0.7 : rng() < 0.3
+      const rodCount = 2 + (rng() < 0.35 ? 1 : 0)
+      const rodRad = 0.009
+      const anchorD = dCoreFloor + 0.002
+      const bowMax = clamp(Math.max(...dRidge) * 0.9, 0.012, MAX_CEILING_SOFFIT_PROTRUSION * 0.8)
+      for (let b = 0; b < rodCount; b += 1) {
+        const frac = rodCount === 1 ? 0 : (b / (rodCount - 1) - 0.5) * 0.72
+        const bendOut = clamp(0.011 + rng() * 0.008, 0.01, bowMax)
+        if (alongU) {
+          const vBar = clamp(coreCv + frac * coreH * 0.58, minV + 0.04, maxV - 0.04)
+          const uL = clamp(coreCu - coreW * 0.42, minU + 0.03, maxU - 0.03)
+          const uR = clamp(coreCu + coreW * 0.42, minU + 0.03, maxU - 0.03)
+          if (uR - uL > 0.12) {
+            const uMid = lerp(uL, uR, 0.36 + rng() * 0.28)
+            emitRebarSegment(
+              rebarAcc,
+              toPlaneWorld(plane, uL, vBar, anchorD),
+              toPlaneWorld(plane, uMid, clamp(vBar + (rng() - 0.5) * 0.025, minV + 0.03, maxV - 0.03), bendOut),
+              rodRad,
+              5
+            )
+            emitRebarSegment(
+              rebarAcc,
+              toPlaneWorld(plane, uMid, clamp(vBar + (rng() - 0.5) * 0.025, minV + 0.03, maxV - 0.03), bendOut),
+              toPlaneWorld(plane, uR, vBar, anchorD),
+              rodRad,
+              5
+            )
+            rods += 1
+          }
+        } else {
+          const uBar = clamp(coreCu + frac * coreW * 0.58, minU + 0.04, maxU - 0.04)
+          const vB = clamp(coreCv - coreH * 0.42, minV + 0.03, maxV - 0.03)
+          const vT = clamp(coreCv + coreH * 0.42, minV + 0.03, maxV - 0.03)
+          if (vT - vB > 0.12) {
+            const vMid = lerp(vB, vT, 0.36 + rng() * 0.28)
+            emitRebarSegment(
+              rebarAcc,
+              toPlaneWorld(plane, uBar, vB, anchorD),
+              toPlaneWorld(plane, clamp(uBar + (rng() - 0.5) * 0.025, minU + 0.03, maxU - 0.03), vMid, bendOut),
+              rodRad,
+              5
+            )
+            emitRebarSegment(
+              rebarAcc,
+              toPlaneWorld(plane, clamp(uBar + (rng() - 0.5) * 0.025, minU + 0.03, maxU - 0.03), vMid, bendOut),
+              toPlaneWorld(plane, uBar, vT, anchorD),
+              rodRad,
+              5
+            )
+            rods += 1
+          }
+        }
+      }
+    }
+  } else {
+    const dSingle = 0.014 + rng() * 0.008
+    emitPlanePolygonSurface(spallAcc, outerPoly, plane, dSingle, 0.002, outerBedTone, outerRimTone)
+  }
+
+  // Occasional physically hinged partially delaminating concrete peel flake
+  if (rng() < 0.34 && outerPoly.length >= 5) {
+    const edgeIdx = Math.floor(rng() * outerPoly.length)
+    const hA = outerPoly[edgeIdx]
+    const hB = outerPoly[(edgeIdx + 1) % outerPoly.length]
+    const midU = (hA.t + hB.t) * 0.5
+    const midV = (hA.y + hB.y) * 0.5
+    const flapU = clamp(lerp(midU, anchorMid.t, 0.36 + rng() * 0.2), minU, maxU)
+    const flapV = clamp(lerp(midV, anchorMid.y, 0.36 + rng() * 0.2), minV, maxV)
+    const flapBaseD = 0.015
+    const flapTipD = clamp(flapBaseD + 0.011 + rng() * 0.008, 0.02, MAX_CEILING_SOFFIT_PROTRUSION)
+
+    const pH0 = toPlaneWorld(plane, hA.t, hA.y, flapBaseD)
+    const pH1 = toPlaneWorld(plane, hB.t, hB.y, flapBaseD)
+    const pTip = toPlaneWorld(plane, flapU, flapV, flapTipD)
+    const pTipBack = toPlaneWorld(plane, flapU, flapV, flapBaseD + 0.001)
+    const outDir = { x: plane.nx, y: plane.ny, z: plane.nz }
+    addTriangle(
+      spallAcc,
+      pH0[0], pH0[1], pH0[2],
+      pH1[0], pH1[1], pH1[2],
+      pTip[0], pTip[1], pTip[2],
+      computePlaneWorldUv(pH0, plane),
+      computePlaneWorldUv(pH1, plane),
+      computePlaneWorldUv(pTip, plane),
+      outerRimTone, outerRimTone, outerRimTone,
+      outDir
+    )
+    addTriangle(
+      cavityAcc,
+      pH1[0], pH1[1], pH1[2],
+      pTipBack[0], pTipBack[1], pTipBack[2],
+      pTip[0], pTip[1], pTip[2],
+      [0, 0], [0.2, 0], [0.1, 0.2],
+      coreTone, coreTone, midStepTone,
+      null
+    )
+  }
+
+  // Radiating tension cracks from 1-2 angular outer break corners
+  const crackBranches = rng() < 0.55 ? 2 : 1
+  for (let c = 0; c < crackBranches; c += 1) {
+    const corner = outerPoly[Math.floor(rng() * outerPoly.length)]
+    const dirAng = Math.atan2(corner.y - centerV, corner.t - centerU) + (rng() - 0.5) * 0.55
+    emitPlaneCrackPath(crackAcc, spallAcc, null, plane, rng, baseTone, {
+      startU: corner.t,
+      startV: corner.y,
+      angle: dirAng,
+      segments: 3 + Math.floor(rng() * 3),
+      stepLenMin: 0.06,
+      stepLenMax: 0.135,
+      baseHalfW: 0.009 + rng() * 0.005,
+      minU,
+      maxU,
+      minV,
+      maxV,
+      kinkStrength: 0.8,
+      chipProbability: 0.26,
+    })
+  }
+
+  return { nodules, rods }
+}
+
+/**
+ * Helper to resolve local axis vectors `(origin, uAxis, vAxis)` for an axis-aligned
+ * ceiling structural girder or rib (`alongAxis === 'x'` or `'z'`), keeping vertices
+ * in world-space exact bounds.
+ */
+function buildBeamBasis(beamSpec) {
+  const isX = beamSpec.alongAxis === 'x'
+  const uDir = isX ? { x: 1, y: 0, z: 0 } : { x: 0, y: 0, z: 1 }
+  const latDir = isX ? { x: 0, y: 0, z: 1 } : { x: 1, y: 0, z: 0 }
+  const halfW = isX ? beamSpec.sz * 0.5 : beamSpec.sx * 0.5
+  const bottomY = beamSpec.minY
+  const topY = beamSpec.maxY
+  const centerAlong = isX ? beamSpec.cx : beamSpec.cz
+  const halfAlong = (isX ? beamSpec.sx : beamSpec.sz) * 0.5
+  const centerLat = isX ? beamSpec.cz : beamSpec.cx
+
+  const toPoint = (alongOffset, latOffset, yVal) => [
+    beamSpec.cx + uDir.x * alongOffset + latDir.x * latOffset,
+    yVal,
+    beamSpec.cz + uDir.z * alongOffset + latDir.z * latOffset,
+  ]
+
+  return {
+    cx: beamSpec.cx,
+    cz: beamSpec.cz,
+    isX,
+    uDir,
+    latDir,
+    halfW,
+    bottomY,
+    topY,
+    centerAlong,
+    halfAlong,
+    centerLat,
+    toPoint,
+  }
+}
+
+/**
+ * Ceiling Family B: Precast Beam Edge & Arris Spalling
+ * Generates realistic stepped corner arris breakouts wrapping smoothly across BOTH
+ * girder underside (`y = beamBottomY`) and lateral girder cheek (`side = ±beamHalfW`),
+ * plus elongated beam soffit delamination pockets, coarse aggregate, diagonal cheek
+ * shear cracks, and occasional exposed stirrup legs or longitudinal tension rebar.
+ */
+function emitBeamEdgeSpall(
+  spallAcc,
+  cavityAcc,
+  crackAcc,
+  rebarAcc,
+  beamSpec,
+  rng,
+  baseTone,
+  spec
+) {
+  const {
+    alongStart,
+    alongEnd,
+    sideSign,
+    inwardReach,
+    upReach,
+    mode,
+    includeRebar,
+  } = spec
+
+  const basis = buildBeamBasis(beamSpec)
+  const spallLen = alongEnd - alongStart
+  if (spallLen < 0.24) return { nodules: 0, rods: 0 }
+
+  const rimTone = [baseTone[0] * 1.05, baseTone[1] * 1.04, baseTone[2] * 1.01]
+  const stepTone = [baseTone[0] * 0.72, baseTone[1] * 0.74, baseTone[2] * 0.78]
+  const coreTone = [0.62, 0.65, 0.71]
+  let nodules = 0
+  let rods = 0
+
+  if (mode === 'soffit_breakout') {
+    // Underside plane of the primary girder (`y = bottomY`, outward normal `-Y`)
+    const plane = createPlaneFrame(
+      basis.isX ? basis.cx : basis.cx,
+      basis.bottomY,
+      basis.isX ? basis.cz : basis.cz,
+      basis.uDir.x, basis.uDir.y, basis.uDir.z,
+      -basis.latDir.x, 0, -basis.latDir.z,
+      0, -1, 0
+    )
+    const midU = (alongStart + alongEnd) * 0.5
+    const halfU = spallLen * 0.48
+    const halfV = clamp(inwardReach * 0.5, 0.14, basis.halfW * 0.84)
+    const vCenter = (rng() - 0.5) * (basis.halfW - halfV) * 0.75
+    const rawOuter = buildAngularBreakoutPolygon(rng, midU, vCenter, halfU, halfV, (rng() - 0.5) * 0.32, {
+      mode: 'notched_slab',
+    })
+    const outerPoly = fitPolygonInBounds(
+      rawOuter,
+      alongStart,
+      alongEnd,
+      -basis.halfW + 0.03,
+      basis.halfW - 0.03
+    )
+    if (outerPoly.length < 4) return { nodules: 0, rods: 0 }
+
+    const { anchor, inner: innerPoly } = buildEccentricContainedPolygon(
+      outerPoly,
+      rng,
+      0.32 + rng() * 0.36,
+      0.35 + rng() * 0.3,
+      0.42,
+      0.72
+    )
+    const innerValid = ensureCCW2D(innerPoly)
+    const dRidge = outerPoly.map(() => clamp(0.013 + rng() * 0.009, 0.011, MAX_CEILING_BEAM_PROTRUSION * 0.84))
+    const dCore = 0.004
+
+    if (innerValid.length === outerPoly.length) {
+      emitPlanePolygonRingBridge(
+        spallAcc,
+        outerPoly,
+        innerValid,
+        plane,
+        outerPoly.map(() => 0.002),
+        dRidge,
+        stepTone,
+        rimTone,
+        anchor
+      )
+      emitPlanePolygonRingBridge(
+        spallAcc,
+        innerValid,
+        innerValid.map((p) => ({ t: lerp(anchor.t, p.t, 0.72), y: lerp(anchor.y, p.y, 0.72) })),
+        plane,
+        dRidge,
+        innerValid.map(() => dCore),
+        rimTone,
+        stepTone,
+        anchor
+      )
+      const deepCore = ensureCCW2D(
+        innerValid.map((p) => ({ t: lerp(anchor.t, p.t, 0.72), y: lerp(anchor.y, p.y, 0.72) }))
+      )
+      if (deepCore.length >= 3) {
+        emitPlanePolygonSurface(cavityAcc, deepCore, plane, dCore, null, coreTone, stepTone)
+        const cBb = getPolygonBounds2D(deepCore)
+        nodules += emitPlaneAggregateNodules(
+          cavityAcc,
+          (cBb.minT + cBb.maxT) * 0.5,
+          (cBb.minY + cBb.maxY) * 0.5,
+          Math.max(0.08, cBb.maxT - cBb.minT),
+          Math.max(0.06, cBb.maxY - cBb.minY),
+          dCore + 0.0005,
+          dCore + 0.008,
+          plane,
+          rng,
+          2
+        )
+        if (includeRebar && rebarAcc && cBb.maxT - cBb.minT > 0.24) {
+          const barV = clamp((cBb.minY + cBb.maxY) * 0.5 + (rng() - 0.5) * 0.05, -basis.halfW + 0.08, basis.halfW - 0.08)
+          const u0 = cBb.minT + 0.03
+          const u1 = cBb.maxT - 0.03
+          const uM = lerp(u0, u1, 0.35 + rng() * 0.3)
+          const sagD = dCore + 0.014
+          emitRebarSegment(rebarAcc, toPlaneWorld(plane, u0, barV, dCore + 0.002), toPlaneWorld(plane, uM, barV, sagD), 0.0085, 5)
+          emitRebarSegment(rebarAcc, toPlaneWorld(plane, uM, barV, sagD), toPlaneWorld(plane, u1, barV, dCore + 0.002), 0.0085, 5)
+          rods += 1
+        }
+      }
+    } else {
+      emitPlanePolygonSurface(spallAcc, outerPoly, plane, 0.014, 0.002, stepTone, rimTone)
+    }
+
+    // Longitudinal crack running from underside pocket
+    const corner = outerPoly[Math.floor(rng() * outerPoly.length)]
+    emitPlaneCrackPath(crackAcc, spallAcc, null, plane, rng, baseTone, {
+      startU: corner.t,
+      startV: corner.y,
+      angle: rng() < 0.5 ? (rng() - 0.5) * 0.45 : Math.PI + (rng() - 0.5) * 0.45,
+      segments: 3 + Math.floor(rng() * 3),
+      stepLenMin: 0.06,
+      stepLenMax: 0.13,
+      baseHalfW: 0.008 + rng() * 0.004,
+      minU: alongStart - 0.35,
+      maxU: alongEnd + 0.35,
+      minV: -basis.halfW + 0.03,
+      maxV: basis.halfW - 0.03,
+      kinkStrength: 0.78,
+      chipProbability: 0.25,
+    })
+
+    return { nodules, rods }
+  }
+
+  // Arris Corner Wrap Spall (`mode === 'arris_wrap'`):
+  // Spans along beam lower arris edge `[alongStart, alongEnd]` on lateral side `sideSign` (`±beamHalfW`),
+  // connecting jagged underside fracture shelf (`y = bottomY - d`) to vertical side cheek breakout (`lat = sideSign * (halfW + d)`).
+  const segCount = 5 + Math.floor(rng() * 3) // 5..7 jagged stations along arris
+  const latOutHint = {
+    x: basis.latDir.x * sideSign,
+    y: 0,
+    z: basis.latDir.z * sideSign,
+  }
+  const botOutHint = { x: 0, y: -1, z: 0 }
+  const cornerBevelHint = {
+    x: basis.latDir.x * sideSign * 0.7,
+    y: -0.7,
+    z: basis.latDir.z * sideSign * 0.7,
+  }
+
+  const stations = []
+  for (let s = 0; s <= segCount; s += 1) {
+    const frac = s / segCount
+    const u = lerp(alongStart, alongEnd, frac)
+    const endTaper = s === 0 || s === segCount ? 0.06 : Math.sin(frac * Math.PI) * (0.65 + rng() * 0.55)
+    const botReach = clamp(inwardReach * endTaper * (0.72 + rng() * 0.52), 0.035, basis.halfW * 1.15)
+    const sideReach = clamp(upReach * endTaper * (0.72 + rng() * 0.55), 0.035, (basis.topY - basis.bottomY) * 0.76)
+    const rimD = s === 0 || s === segCount
+      ? 0.0022
+      : clamp(0.012 + rng() * 0.009, 0.01, MAX_CEILING_BEAM_PROTRUSION * 0.85)
+    const coreScale = s === 0 || s === segCount ? 0.0 : clamp(0.45 + rng() * 0.24, 0.32, 0.74)
+
+    const isEnd = s === 0 || s === segCount
+    stations.push({
+      u,
+      botInwardLat: sideSign * (basis.halfW - botReach),
+      botRimLat: sideSign * (basis.halfW - botReach * 0.28),
+      sideTopY: clamp(basis.bottomY + sideReach, basis.bottomY + 0.025, basis.topY - 0.05),
+      sideMidY: clamp(basis.bottomY + sideReach * 0.3, basis.bottomY + 0.01, basis.topY - 0.07),
+      rimD,
+      coreBotLat: sideSign * (basis.halfW - botReach * coreScale),
+      coreSideTopY: clamp(basis.bottomY + sideReach * coreScale, basis.bottomY + 0.015, basis.topY - 0.08),
+      coreD: isEnd ? 0.0022 : 0.0042,
+    })
+  }
+
+  // Build connected faceted terraced geometry wrapping cleanly around bottom arris edge
+  for (let i = 0; i < stations.length - 1; i += 1) {
+    const a = stations[i]
+    const b = stations[i + 1]
+
+    // 1) Underside outer anchor -> jagged fractured rim ridge
+    const uAnchorA = basis.toPoint(a.u, a.botInwardLat, basis.bottomY - 0.002)
+    const uAnchorB = basis.toPoint(b.u, b.botInwardLat, basis.bottomY - 0.002)
+    const uRidgeA = basis.toPoint(a.u, a.botRimLat, basis.bottomY - a.rimD)
+    const uRidgeB = basis.toPoint(b.u, b.botRimLat, basis.bottomY - b.rimD)
+    addQuad(
+      spallAcc,
+      uAnchorA, uAnchorB, uRidgeB, uRidgeA,
+      computePlaneWorldUv(uAnchorA, { ny: -1, nz: 0 }),
+      computePlaneWorldUv(uAnchorB, { ny: -1, nz: 0 }),
+      computePlaneWorldUv(uRidgeB, { ny: -1, nz: 0 }),
+      computePlaneWorldUv(uRidgeA, { ny: -1, nz: 0 }),
+      stepTone, stepTone, rimTone, rimTone,
+      botOutHint
+    )
+
+    // 2) Underside fractured rim -> inner darkened aggregate core floor
+    const uCoreA = basis.toPoint(a.u, a.coreBotLat, basis.bottomY - a.coreD)
+    const uCoreB = basis.toPoint(b.u, b.coreBotLat, basis.bottomY - b.coreD)
+    const uEdgeA = basis.toPoint(a.u, sideSign * (basis.halfW + 0.001), basis.bottomY - a.coreD)
+    const uEdgeB = basis.toPoint(b.u, sideSign * (basis.halfW + 0.001), basis.bottomY - b.coreD)
+    addQuad(
+      spallAcc,
+      uRidgeA, uRidgeB, uCoreB, uCoreA,
+      computePlaneWorldUv(uRidgeA, { ny: -1, nz: 0 }),
+      computePlaneWorldUv(uRidgeB, { ny: -1, nz: 0 }),
+      computePlaneWorldUv(uCoreB, { ny: -1, nz: 0 }),
+      computePlaneWorldUv(uCoreA, { ny: -1, nz: 0 }),
+      rimTone, rimTone, stepTone, stepTone,
+      botOutHint
+    )
+    addQuad(
+      cavityAcc,
+      uCoreA, uCoreB, uEdgeB, uEdgeA,
+      [0, 0], [0.3, 0], [0.3, 0.3], [0, 0.3],
+      coreTone, coreTone, coreTone, coreTone,
+      botOutHint
+    )
+
+    // 3) Beveled corner arris cavity strip wrapping across the 90-degree beam edge
+    const cSideA = basis.toPoint(a.u, sideSign * (basis.halfW + a.coreD), basis.bottomY - 0.001)
+    const cSideB = basis.toPoint(b.u, sideSign * (basis.halfW + b.coreD), basis.bottomY - 0.001)
+    addQuad(
+      cavityAcc,
+      uEdgeA, uEdgeB, cSideB, cSideA,
+      [0, 0], [0.3, 0], [0.3, 0.3], [0, 0.3],
+      coreTone, coreTone, coreTone, coreTone,
+      cornerBevelHint
+    )
+
+    // 4) Vertical cheek outer anchor -> fractured side rim -> recessed dark core
+    const sAnchorA = basis.toPoint(a.u, sideSign * (basis.halfW + 0.002), a.sideTopY)
+    const sAnchorB = basis.toPoint(b.u, sideSign * (basis.halfW + 0.002), b.sideTopY)
+    const sRidgeA = basis.toPoint(a.u, sideSign * (basis.halfW + a.rimD), a.sideMidY)
+    const sRidgeB = basis.toPoint(b.u, sideSign * (basis.halfW + b.rimD), b.sideMidY)
+    const sCoreA = basis.toPoint(a.u, sideSign * (basis.halfW + a.coreD), a.coreSideTopY)
+    const sCoreB = basis.toPoint(b.u, sideSign * (basis.halfW + b.coreD), b.coreSideTopY)
+    const sidePlaneHint = { ny: 0, nz: basis.isX ? 1 : 0 }
+    addQuad(
+      spallAcc,
+      sAnchorA, sAnchorB, sRidgeB, sRidgeA,
+      computePlaneWorldUv(sAnchorA, sidePlaneHint),
+      computePlaneWorldUv(sAnchorB, sidePlaneHint),
+      computePlaneWorldUv(sRidgeB, sidePlaneHint),
+      computePlaneWorldUv(sRidgeA, sidePlaneHint),
+      stepTone, stepTone, rimTone, rimTone,
+      latOutHint
+    )
+    addQuad(
+      spallAcc,
+      sRidgeA, sRidgeB, sCoreB, sCoreA,
+      computePlaneWorldUv(sRidgeA, sidePlaneHint),
+      computePlaneWorldUv(sRidgeB, sidePlaneHint),
+      computePlaneWorldUv(sCoreB, sidePlaneHint),
+      computePlaneWorldUv(sCoreA, sidePlaneHint),
+      rimTone, rimTone, stepTone, stepTone,
+      latOutHint
+    )
+    addQuad(
+      cavityAcc,
+      sCoreA, sCoreB, cSideB, cSideA,
+      [0, 0], [0.3, 0], [0.3, 0.3], [0, 0.3],
+      coreTone, coreTone, coreTone, coreTone,
+      latOutHint
+    )
+  }
+
+  // Coarse aggregate pebbles nestled inside arris cavity
+  const cheekPlane = createPlaneFrame(
+    basis.cx + basis.latDir.x * sideSign * basis.halfW,
+    basis.bottomY,
+    basis.cz + basis.latDir.z * sideSign * basis.halfW,
+    basis.uDir.x, basis.uDir.y, basis.uDir.z,
+    0, 1, 0,
+    basis.latDir.x * sideSign, 0, basis.latDir.z * sideSign
+  )
+  const midU = (alongStart + alongEnd) * 0.5
+  nodules += emitPlaneAggregateNodules(
+    cavityAcc,
+    midU,
+    upReach * 0.28,
+    spallLen * 0.55,
+    upReach * 0.35,
+    0.0045,
+    0.011,
+    cheekPlane,
+    rng,
+    2 + Math.floor(rng() * 2)
+  )
+
+  // Occasional exposed steel stirrup U-leg & corner tension rebar inside deep arris break
+  if (includeRebar && rebarAcc && spallLen >= 0.44) {
+    const cornerRodD = 0.0115
+    const u0 = alongStart + spallLen * 0.16
+    const u1 = alongEnd - spallLen * 0.16
+    const uMid = lerp(u0, u1, 0.4 + rng() * 0.2)
+    const pCorner0 = basis.toPoint(u0, sideSign * (basis.halfW - 0.03), basis.bottomY - 0.006)
+    const pCornerMid = basis.toPoint(uMid, sideSign * (basis.halfW + cornerRodD * 0.65), basis.bottomY - cornerRodD)
+    const pCorner1 = basis.toPoint(u1, sideSign * (basis.halfW - 0.03), basis.bottomY - 0.006)
+    emitRebarSegment(rebarAcc, pCorner0, pCornerMid, 0.0085, 5)
+    emitRebarSegment(rebarAcc, pCornerMid, pCorner1, 0.0085, 5)
+    rods += 1
+
+    // Vertical exposed stirrup leg hooking up the side cheek
+    const uStir = lerp(alongStart + spallLen * 0.25, alongEnd - spallLen * 0.25, rng())
+    const pStir0 = basis.toPoint(uStir, sideSign * (basis.halfW + 0.008), basis.bottomY - 0.008)
+    const pStir1 = basis.toPoint(uStir, sideSign * (basis.halfW + 0.009), basis.bottomY + Math.min(upReach * 0.62, 0.18))
+    emitRebarSegment(rebarAcc, pStir0, pStir1, 0.007, 5)
+    rods += 1
+  }
+
+  // Diagonal shear cracks rising up the beam cheek & crossing the beam soffit from arris ends
+  const cheekCrackCount = 1 + (rng() < 0.65 ? 1 : 0)
+  for (let c = 0; c < cheekCrackCount; c += 1) {
+    const startU = c === 0 ? lerp(alongStart, alongEnd, 0.28 + rng() * 0.44) : alongStart + spallLen * 0.85
+    const startV = upReach * (0.28 + rng() * 0.22)
+    emitPlaneCrackPath(crackAcc, spallAcc, null, cheekPlane, rng, baseTone, {
+      startU,
+      startV,
+      angle: Math.PI * 0.5 + (rng() - 0.5) * 0.95,
+      segments: 3 + Math.floor(rng() * 3),
+      stepLenMin: 0.045,
+      stepLenMax: 0.1,
+      baseHalfW: 0.0075 + rng() * 0.004,
+      minU: alongStart - 0.28,
+      maxU: alongEnd + 0.28,
+      minV: 0.02,
+      maxV: basis.topY - basis.bottomY - 0.05,
+      kinkStrength: 0.85,
+      chipProbability: 0.22,
+    })
+  }
+
+  return { nodules, rods }
+}
+
+/**
+ * Ceiling Family C: Transverse Rib Shear Fractures
+ * Diagonal & branching shear cracks across transverse coffer rib undersides (`y = 3.38`)
+ * and vertical cheeks, paired with asymmetric chipped concrete loss along rib corners.
+ */
+function emitRibShearFracture(
+  spallAcc,
+  cavityAcc,
+  crackAcc,
+  ribSpec,
+  rng,
+  baseTone,
+  spec
+) {
+  const { alongStart, alongEnd, sideSign, diagTilt } = spec
+  const basis = buildBeamBasis(ribSpec)
+  const span = alongEnd - alongStart
+  if (span < 0.22) return { nodules: 0 }
+
+  const rimTone = [baseTone[0] * 1.04, baseTone[1] * 1.03, baseTone[2] * 1.0]
+  const stepTone = [baseTone[0] * 0.72, baseTone[1] * 0.74, baseTone[2] * 0.78]
+  const coreTone = [0.62, 0.65, 0.71]
+  let nodules = 0
+
+  // 1) Asymmetric diagonal shear breakout hugging one rib arris edge & sloping across rib underside
+  const midU = (alongStart + alongEnd) * 0.5
+  const shearLen = clamp(span * (0.48 + rng() * 0.28), 0.24, span * 0.82)
+  const sA = midU - shearLen * 0.5
+  const sB = midU + shearLen * 0.5
+
+  const botPlane = createPlaneFrame(
+    basis.cx,
+    basis.bottomY,
+    basis.cz,
+    1, 0, 0,
+    0, 0, -1,
+    0, -1, 0
+  )
+  const ribLatAnchor = sideSign * (basis.halfW - 0.02)
+  const shearWidth = clamp(0.16 + rng() * 0.16, 0.14, basis.halfW * 1.48)
+  const rawWedge = buildCornerShearWedgePolygon(
+    rng,
+    rng() < 0.5 ? sA : sB,
+    ribLatAnchor,
+    rng() < 0.5 ? 1 : -1,
+    -sideSign,
+    shearLen,
+    shearWidth,
+    rng() < 0.5 ? 'diagonal_wedge' : 'l_step'
+  )
+  const wedgePoly = fitPolygonInBounds(rawWedge, sA - 0.04, sB + 0.04, -basis.halfW + 0.02, basis.halfW - 0.02)
+  if (wedgePoly.length >= 4) {
+    const { anchor, inner: innerWedge } = buildEccentricContainedPolygon(
+      wedgePoly,
+      rng,
+      0.35 + rng() * 0.3,
+      sideSign > 0 ? 0.72 : 0.28,
+      0.34,
+      0.66
+    )
+    const innerValid = ensureCCW2D(innerWedge)
+    if (innerValid.length === wedgePoly.length) {
+      const dRim = innerValid.map(() => 0.011 + rng() * 0.006)
+      emitPlanePolygonRingBridge(
+        spallAcc,
+        wedgePoly,
+        innerValid,
+        botPlane,
+        wedgePoly.map(() => 0.002),
+        dRim,
+        stepTone,
+        rimTone,
+        anchor
+      )
+      emitPlanePolygonSurface(cavityAcc, innerValid, botPlane, 0.004, 0.011, coreTone, stepTone)
+      const bb = getPolygonBounds2D(innerValid)
+      nodules += emitPlaneAggregateNodules(
+        cavityAcc,
+        (bb.minT + bb.maxT) * 0.5,
+        (bb.minY + bb.maxY) * 0.5,
+        Math.max(0.06, bb.maxT - bb.minT),
+        Math.max(0.05, bb.maxY - bb.minY),
+        0.0045,
+        0.0095,
+        botPlane,
+        rng,
+        1 + Math.floor(rng() * 2)
+      )
+    } else {
+      emitPlanePolygonSurface(spallAcc, wedgePoly, botPlane, 0.011, 0.002, stepTone, rimTone)
+    }
+  }
+
+  // Asymmetric chipped cheek loss wrapping onto rib vertical flank (`y = 3.38 .. 3.56`)
+  const ribCheekPlane = createPlaneFrame(
+    basis.cx,
+    basis.bottomY,
+    basis.cz + sideSign * basis.halfW,
+    1, 0, 0,
+    0, 1, 0,
+    0, 0, sideSign
+  )
+  const ribHeight = basis.topY - basis.bottomY // 0.22m
+  const cheekCenterU = midU + (rng() - 0.5) * shearLen * 0.28
+  const rawCheekPoly = buildCornerShearWedgePolygon(
+    rng,
+    cheekCenterU - shearLen * 0.26,
+    0.01,
+    1,
+    1,
+    shearLen * 0.58,
+    clamp(0.09 + rng() * 0.08, 0.08, ribHeight * 0.78),
+    rng() < 0.5 ? 'vertical_corner_peel' : 'diagonal_wedge'
+  )
+  const cheekPoly = fitPolygonInBounds(rawCheekPoly, alongStart, alongEnd, 0.01, ribHeight - 0.03)
+  if (cheekPoly.length >= 4) {
+    const { anchor: cAnchor, inner: cInner } = buildEccentricContainedPolygon(cheekPoly, rng, 0.35, 0.25, 0.35, 0.65)
+    const cInnerValid = ensureCCW2D(cInner)
+    if (cInnerValid.length === cheekPoly.length) {
+      emitPlanePolygonRingBridge(
+        spallAcc,
+        cheekPoly,
+        cInnerValid,
+        ribCheekPlane,
+        cheekPoly.map(() => 0.002),
+        cInnerValid.map(() => 0.01 + rng() * 0.005),
+        stepTone,
+        rimTone,
+        cAnchor
+      )
+      emitPlanePolygonSurface(cavityAcc, cInnerValid, ribCheekPlane, 0.0038, 0.01, coreTone, stepTone)
+    }
+  }
+
+  // 2) Diagonal + branching shear crack cutting completely across the rib underside (`v: -0.19 .. +0.19`)
+  const startSideV = sideSign * (basis.halfW - 0.025)
+  const crossAngle =
+    (sideSign > 0 ? -Math.PI * 0.5 : Math.PI * 0.5) + diagTilt
+  const mainCrack = emitPlaneCrackPath(crackAcc, spallAcc, cavityAcc, botPlane, rng, baseTone, {
+    startU: midU - Math.cos(crossAngle) * 0.2,
+    startV: startSideV,
+    angle: crossAngle,
+    segments: 5 + Math.floor(rng() * 3),
+    stepLenMin: 0.045,
+    stepLenMax: 0.095,
+    baseHalfW: 0.0085 + rng() * 0.005,
+    minU: alongStart,
+    maxU: alongEnd,
+    minV: -basis.halfW + 0.02,
+    maxV: basis.halfW - 0.02,
+    kinkStrength: 0.9,
+    chipProbability: 0.32,
+  })
+
+  if (mainCrack.length >= 3) {
+    const forkNode = mainCrack[Math.floor(mainCrack.length * (0.35 + rng() * 0.3))]
+    emitPlaneCrackPath(crackAcc, spallAcc, null, botPlane, rng, baseTone, {
+      startU: forkNode.t,
+      startV: forkNode.y,
+      angle: crossAngle + (rng() < 0.5 ? 0.68 : -0.68),
+      segments: 3 + Math.floor(rng() * 2),
+      stepLenMin: 0.04,
+      stepLenMax: 0.085,
+      baseHalfW: 0.0055 + rng() * 0.0035,
+      minU: alongStart,
+      maxU: alongEnd,
+      minV: -basis.halfW + 0.02,
+      maxV: basis.halfW - 0.02,
+      kinkStrength: 0.72,
+      chipProbability: 0.18,
+    })
+  }
+
+  // Oblique shear crack climbing the vertical rib flank (`y = 3.38 .. 3.57`)
+  emitPlaneCrackPath(crackAcc, spallAcc, null, ribCheekPlane, rng, baseTone, {
+    startU: cheekCenterU,
+    startV: 0.02,
+    angle: Math.PI * 0.5 + (rng() < 0.5 ? 1 : -1) * (0.35 + rng() * 0.48),
+    segments: 3 + Math.floor(rng() * 2),
+    stepLenMin: 0.04,
+    stepLenMax: 0.075,
+    baseHalfW: 0.0065 + rng() * 0.003,
+    minU: alongStart,
+    maxU: alongEnd,
+    minV: 0.015,
+    maxV: ribHeight - 0.025,
+    kinkStrength: 0.75,
+    chipProbability: 0.2,
+  })
+
+  return { nodules }
+}
+
+// ============================================================================
+// World-Space Ceiling Structural Map & Complete Infrastructure Exclusions
+// ============================================================================
+
+function collectBoundsFromSceneObject(obj, kind, outList) {
+  if (!obj) return
+  if (
+    !obj.isMesh &&
+    !obj.isInstancedMesh &&
+    Array.isArray(obj.children) &&
+    obj.children.length > 0
+  ) {
+    for (let i = 0; i < obj.children.length; i += 1) {
+      collectBoundsFromSceneObject(obj.children[i], kind, outList)
+    }
+    return
+  }
+
+  if (obj.isInstancedMesh && obj.geometry) {
+    obj.geometry.computeBoundingBox()
+    const baseBox = obj.geometry.boundingBox
+    if (!baseBox) return
+    const mat = new THREE.Matrix4()
+    const tmpBox = new THREE.Box3()
+    for (let i = 0; i < obj.count; i += 1) {
+      obj.getMatrixAt(i, mat)
+      tmpBox.copy(baseBox).applyMatrix4(mat)
+      outList.push({
+        minX: tmpBox.min.x,
+        maxX: tmpBox.max.x,
+        minY: tmpBox.min.y,
+        maxY: tmpBox.max.y,
+        minZ: tmpBox.min.z,
+        maxZ: tmpBox.max.z,
+        kind,
+      })
+    }
+    return
+  }
+
+  const cachedBounds = obj.geometry?.userData?.boxBounds
+  if (Array.isArray(cachedBounds)) {
+    for (let i = 0; i < cachedBounds.length; i += 1) {
+      const b = cachedBounds[i]
+      if (!b) continue
+      outList.push({
+        minX: b.minX,
+        maxX: b.maxX,
+        minY: b.minY,
+        maxY: b.maxY,
+        minZ: b.minZ,
+        maxZ: b.maxZ,
+        kind,
+      })
+    }
+  }
+}
+
+function createBoxSpatialHash(boxes) {
+  const buckets = new Map()
+  if (!Array.isArray(boxes) || boxes.length === 0) return buckets
+  for (let i = 0; i < boxes.length; i += 1) {
+    const b = boxes[i]
+    if (!b) continue
+    const cx0 = Math.floor((b.minX - 0.5) / CELL_SIZE)
+    const cx1 = Math.floor((b.maxX + 0.5) / CELL_SIZE)
+    const cz0 = Math.floor((b.minZ - 0.5) / CELL_SIZE)
+    const cz1 = Math.floor((b.maxZ + 0.5) / CELL_SIZE)
+    for (let cx = cx0; cx <= cx1; cx += 1) {
+      for (let cz = cz0; cz <= cz1; cz += 1) {
+        const key = `${cx},${cz}`
+        let arr = buckets.get(key)
+        if (!arr) {
+          arr = []
+          buckets.set(key, arr)
+        }
+        arr.push(b)
+      }
+    }
+  }
+  return buckets
+}
+
+function doesWorldBoxOverlapHash(box, hashBuckets, pad = 0.06, ignoreId = null) {
+  if (!hashBuckets || hashBuckets.size === 0) return false
+  const cx0 = Math.floor((box.minX - pad - 0.5) / CELL_SIZE)
+  const cx1 = Math.floor((box.maxX + pad + 0.5) / CELL_SIZE)
+  const cz0 = Math.floor((box.minZ - pad - 0.5) / CELL_SIZE)
+  const cz1 = Math.floor((box.maxZ + pad + 0.5) / CELL_SIZE)
+  for (let cx = cx0; cx <= cx1; cx += 1) {
+    for (let cz = cz0; cz <= cz1; cz += 1) {
+      const arr = hashBuckets.get(`${cx},${cz}`)
+      if (!arr) continue
+      for (let i = 0; i < arr.length; i += 1) {
+        const o = arr[i]
+        if (ignoreId !== null && o.id === ignoreId) continue
+        if (
+          box.maxX + pad > o.minX &&
+          box.minX - pad < o.maxX &&
+          box.maxY + pad > o.minY &&
+          box.minY - pad < o.maxY &&
+          box.maxZ + pad > o.minZ &&
+          box.minZ - pad < o.maxZ
+        ) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+function addOrientedBoxAABB(outList, cx, cz, yaw, minLX, maxLX, minLZ, maxLZ, minY, maxY, kind) {
+  const cos = Math.cos(yaw || 0)
+  const sin = Math.sin(yaw || 0)
+  const corners = [
+    [minLX, minLZ],
+    [maxLX, minLZ],
+    [maxLX, maxLZ],
+    [minLX, maxLZ],
+  ]
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (let i = 0; i < 4; i += 1) {
+    const lx = corners[i][0]
+    const lz = corners[i][1]
+    const wx = cx + lx * cos + lz * sin
+    const wz = cz - lx * sin + lz * cos
+    if (wx < minX) minX = wx
+    if (wx > maxX) maxX = wx
+    if (wz < minZ) minZ = wz
+    if (wz > maxZ) maxZ = wz
+  }
+  outList.push({ minX, maxX, minY, maxY, minZ, maxZ, kind })
+}
+
+function collectCeilingDecoys(options = {}, maze = null, hazards = [], collectibles = null, hidingSpots = []) {
+  const result = []
+  const pushMap = (mapObj) => {
+    if (!mapObj || typeof mapObj !== 'object') return
+    if (Array.isArray(mapObj)) {
+      result.push(...mapObj)
+      return
+    }
+    const keys = [
+      'electricalWiringDecoys',
+      'steamPipeDecoys',
+      'waterTankDecoys',
+      'suspendedMachineryDecoys',
+      'ventilationDuctDecoys',
+      'ceilingCollapseDecoys',
+      'fallingPipesDecoys',
+    ]
+    for (let k = 0; k < keys.length; k += 1) {
+      if (Array.isArray(mapObj[keys[k]])) {
+        result.push(...mapObj[keys[k]])
+      }
+    }
+    if (Array.isArray(mapObj.decoys)) {
+      result.push(...mapObj.decoys)
+    }
+  }
+
+  if (options.decoys !== undefined) {
+    pushMap(options.decoys)
+    return result
+  }
+  if (maze?.hazardDecoys) {
+    pushMap(maze.hazardDecoys.byLayer || maze.hazardDecoys)
+    return result
+  }
+
+  // Standalone fallback (when caller invokes buildStructuralDeterioration directly without options.decoys)
+  const baseExcluded = Array.isArray(hidingSpots) ? [...hidingSpots] : []
+  const props = Array.isArray(options.props)
+    ? options.props
+    : Array.isArray(maze?.environmentalProps)
+      ? maze.environmentalProps
+      : []
+  const waterDecoys = placeWaterTankDecoys(maze, { hazards, collectibles, excludedCells: baseExcluded, placedProps: props })
+  const excl1 = [...baseExcluded, ...waterDecoys]
+  const machDecoys = placeSuspendedMachineryDecoys(maze, { hazards, collectibles, excludedCells: excl1, placedProps: props })
+  const excl2 = [...excl1, ...machDecoys]
+  const ductDecoys = placeVentilationDuctDecoys(maze, { hazards, collectibles, excludedCells: excl2, placedProps: props })
+  const excl3 = [...excl2, ...ductDecoys]
+  const ceilDecoys = placeCeilingCollapseDecoys(maze, { hazards, collectibles, excludedCells: excl3, placedProps: props })
+  const excl4 = [...excl3, ...ceilDecoys]
+  const elecDecoys = placeElectricalWiringDecoys(maze, { hazards, collectibles, excludedCells: excl4, placedProps: props })
+  const excl5 = [...excl4, ...elecDecoys]
+  const steamDecoys = placeSteamPipeDecoys(maze, { hazards, collectibles, excludedCells: excl5, placedProps: props })
+  const excl6 = [...excl5, ...steamDecoys]
+  const pipeDecoys = placeFallingPipesDecoys(maze, { hazards, collectibles, excludedCells: excl6, placedProps: props })
+
+  result.push(
+    ...waterDecoys,
+    ...machDecoys,
+    ...ductDecoys,
+    ...ceilDecoys,
+    ...elecDecoys,
+    ...steamDecoys,
+    ...pipeDecoys
+  )
+  return result
+}
+
+function buildCeilingArchitectureAndExclusions(maze, options = {}, resolvedHazards = []) {
+  const grid = maze?.grid
+  const rows = grid?.length || 0
+  const cols = grid?.[0]?.length || 0
+  const topLeft = gridToWorld(0, 0, maze)
+  const bottomRight = gridToWorld(rows - 1, cols - 1, maze)
+  const cfg = MAZE_CEILING_CONFIG
+  const soffitY = options.ceilingGroup?.userData?.soffitY ?? cfg.soffitY
+  const beamBottomY = options.ceilingGroup?.userData?.beamBottomY ?? cfg.beamBottomY
+  const beamWidth = cfg.beamWidth
+  const beamHalf = beamWidth * 0.5
+  const ribBottomY = cfg.ribBottomY
+  const ribWidth = cfg.ribWidth
+  const ribHalf = ribWidth * 0.5
+
+  const floorWidth = cols * CELL_SIZE
+  const floorDepth = rows * CELL_SIZE
+  const centerX = (topLeft.x + bottomRight.x) * 0.5
+  const centerZ = (topLeft.z + bottomRight.z) * 0.5
+  const innerSpanX = floorWidth - 0.7
+  const innerSpanZ = floorDepth - 0.7
+  const innerMinX = centerX - innerSpanX * 0.5
+  const innerMaxX = centerX + innerSpanX * 0.5
+  const innerMinZ = centerZ - innerSpanZ * 0.5
+  const innerMaxZ = centerZ + innerSpanZ * 0.5
+
+  const structuralBoxes = []
+  const beamSegments = []
+  const ribSegments = []
+
+  const evenRowZs = []
+  for (let r = 2; r <= rows - 3; r += 2) {
+    const wp = gridToWorld(r, 0, maze)
+    if (wp) evenRowZs.push({ r, z: wp.z })
+  }
+  const evenColXs = []
+  for (let c = 2; c <= cols - 3; c += 2) {
+    const wp = gridToWorld(0, c, maze)
+    if (wp) evenColXs.push({ c, x: wp.x })
+  }
+
+  // Primary X-girders split between adjacent Z-girders for local placement while keeping full beam AABB
+  const xBoundaries = [innerMinX]
+  for (let i = 0; i < evenColXs.length; i += 1) {
+    xBoundaries.push(evenColXs[i].x - beamHalf)
+    xBoundaries.push(evenColXs[i].x + beamHalf)
+  }
+  xBoundaries.push(innerMaxX)
+
+  const zBoundaries = [innerMinZ]
+  for (let i = 0; i < evenRowZs.length; i += 1) {
+    zBoundaries.push(evenRowZs[i].z - beamHalf)
+    zBoundaries.push(evenRowZs[i].z + beamHalf)
+  }
+  zBoundaries.push(innerMaxZ)
+
+  for (let i = 0; i < evenRowZs.length; i += 1) {
+    const { r, z } = evenRowZs[i]
+    const id = `x-girder-${r}`
+    structuralBoxes.push({
+      id,
+      kind: 'beam',
+      minX: innerMinX,
+      maxX: innerMaxX,
+      minY: beamBottomY,
+      maxY: soffitY,
+      minZ: z - beamHalf,
+      maxZ: z + beamHalf,
+    })
+    for (let s = 0; s < xBoundaries.length; s += 2) {
+      const xA = xBoundaries[s]
+      const xB = xBoundaries[s + 1]
+      const colCell = 1 + s
+      if (xB - xA < 0.7 || colCell < 1 || colCell >= cols - 1) continue
+      if (grid[r]?.[colCell] !== CELL_TYPES.PATH) continue
+      beamSegments.push({
+        id,
+        row: r,
+        col: colCell,
+        alongAxis: 'x',
+        cx: (xA + xB) * 0.5,
+        cy: (beamBottomY + soffitY) * 0.5,
+        cz: z,
+        sx: xB - xA,
+        sy: soffitY - beamBottomY,
+        sz: beamWidth,
+        minX: xA,
+        maxX: xB,
+        minY: beamBottomY,
+        maxY: soffitY,
+        minZ: z - beamHalf,
+        maxZ: z + beamHalf,
+      })
+    }
+  }
+
+  for (let cIdx = 0; cIdx < evenColXs.length; cIdx += 1) {
+    const { c, x } = evenColXs[cIdx]
+    for (let s = 0; s < zBoundaries.length; s += 2) {
+      const zA = zBoundaries[s]
+      const zB = zBoundaries[s + 1]
+      const segLen = zB - zA
+      if (segLen <= 0.05) continue
+      const rowCell = 1 + s
+      const id = `z-girder-${c}-${rowCell}`
+      const box = {
+        id,
+        kind: 'beam',
+        minX: x - beamHalf,
+        maxX: x + beamHalf,
+        minY: beamBottomY,
+        maxY: soffitY,
+        minZ: zA,
+        maxZ: zB,
+      }
+      structuralBoxes.push(box)
+      if (segLen >= 0.7 && rowCell >= 1 && rowCell < rows - 1 && grid[rowCell]?.[c] === CELL_TYPES.PATH) {
+        beamSegments.push({
+          id,
+          row: rowCell,
+          col: c,
+          alongAxis: 'z',
+          cx: x,
+          cy: (beamBottomY + soffitY) * 0.5,
+          cz: (zA + zB) * 0.5,
+          sx: beamWidth,
+          sy: soffitY - beamBottomY,
+          sz: segLen,
+          ...box,
+        })
+      }
+    }
+  }
+
+  // Secondary transverse X-ribs
+  for (let r = 1; r <= rows - 2; r += 2) {
+    const wp = gridToWorld(r, 0, maze)
+    if (!wp) continue
+    for (let s = 0; s < xBoundaries.length; s += 2) {
+      const xA = xBoundaries[s]
+      const xB = xBoundaries[s + 1]
+      const segLen = xB - xA
+      if (segLen <= 0.05) continue
+      const colCell = 1 + s
+      const id = `x-rib-${r}-${colCell}`
+      const box = {
+        id,
+        kind: 'rib',
+        minX: xA,
+        maxX: xB,
+        minY: ribBottomY,
+        maxY: soffitY,
+        minZ: wp.z - ribHalf,
+        maxZ: wp.z + ribHalf,
+      }
+      structuralBoxes.push(box)
+      if (segLen >= 0.65 && colCell >= 1 && colCell < cols - 1 && grid[r]?.[colCell] === CELL_TYPES.PATH) {
+        ribSegments.push({
+          id,
+          row: r,
+          col: colCell,
+          alongAxis: 'x',
+          cx: (xA + xB) * 0.5,
+          cy: (ribBottomY + soffitY) * 0.5,
+          cz: wp.z,
+          sx: segLen,
+          sy: soffitY - ribBottomY,
+          sz: ribWidth,
+          ...box,
+        })
+      }
+    }
+  }
+
+  // Drop panels & exposed corner pilaster capitals
+  const isPathAt = (r, c) =>
+    r >= 0 && r < rows && c >= 0 && c < cols && grid[r][c] === CELL_TYPES.PATH
+  const cornerOffCap = CELL_SIZE * 0.5 - 0.24 + 0.12
+  const dropH = 0.24
+  const offDrop = beamHalf + 0.22
+
+  for (let r = 0; r < rows; r += 2) {
+    for (let c = 0; c < cols; c += 2) {
+      if (grid[r][c] !== CELL_TYPES.WALL) continue
+      const wp = gridToWorld(r, c, maze)
+      if (!wp) continue
+
+      if (r >= 2 && r <= rows - 3 && c >= 2 && c <= cols - 3) {
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const cx = wp.x + sx * offDrop
+            const cz = wp.z + sz * offDrop
+            structuralBoxes.push({
+              id: `drop-${r}-${c}-${sx}-${sz}`,
+              kind: 'drop_panel',
+              minX: cx - 0.22,
+              maxX: cx + 0.22,
+              minY: soffitY - dropH,
+              maxY: soffitY,
+              minZ: cz - 0.22,
+              maxZ: cz + 0.22,
+            })
+          }
+        }
+      }
+
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          if (!isPathAt(r + sz, c) && !isPathAt(r, c + sx) && !isPathAt(r + sz, c + sx)) {
+            continue
+          }
+          const cx = wp.x + sx * cornerOffCap
+          const cz = wp.z + sz * cornerOffCap
+          structuralBoxes.push({
+            id: `pilaster-cap-${r}-${c}-${sx}-${sz}`,
+            kind: 'pilaster_cap',
+            minX: cx - 0.33,
+            maxX: cx + 0.33,
+            minY: cfg.pilasterShaftTopY,
+            maxY: cfg.pilasterCapitalTopY,
+            minZ: cz - 0.33,
+            maxZ: cz + 0.33,
+          })
+        }
+      }
+    }
+  }
+
+  // Infrastructure & hazard exclusions
+  const infraBoxes = []
+
+  // 1) Elevator shaft cutouts + start/exit protection
+  const shaftCutouts =
+    options.shaftCutouts ||
+    options.ceilingGroup?.userData?.shaftCutouts ||
+    resolveElevatorShaftCutouts(maze)
+  if (Array.isArray(shaftCutouts)) {
+    for (let i = 0; i < shaftCutouts.length; i += 1) {
+      const cut = shaftCutouts[i]
+      if (!cut) continue
+      infraBoxes.push({
+        minX: cut.minX - 0.16,
+        maxX: cut.maxX + 0.16,
+        minY: 0,
+        maxY: soffitY + 0.5,
+        minZ: cut.minZ - 0.16,
+        maxZ: cut.maxZ + 0.16,
+        kind: 'shaft_cutout',
+      })
+    }
+  }
+  for (const anchor of [maze.start, maze.exit]) {
+    if (!anchor || !Number.isInteger(anchor.row) || !Number.isInteger(anchor.col)) continue
+    const aw = gridToWorld(anchor.row, anchor.col, maze)
+    if (!aw) continue
+    infraBoxes.push({
+      minX: aw.x - CELL_HALF - 0.1,
+      maxX: aw.x + CELL_HALF + 0.1,
+      minY: 2.5,
+      maxY: soffitY + 0.3,
+      minZ: aw.z - CELL_HALF - 0.1,
+      maxZ: aw.z + CELL_HALF + 0.1,
+      kind: 'elevator_cell',
+    })
+  }
+
+  // 2) Live Ceiling Lights (housings, diffusers, halos, fixture canopies)
+  const lightsGroup =
+    options.ceilingLightsGroup || options.ceilingGroup?.userData?.ceilingLightsGroup || null
+  if (lightsGroup) {
+    const lu = lightsGroup.userData || {}
+    collectBoundsFromSceneObject(lu.housingMesh, 'light_housing', infraBoxes)
+    collectBoundsFromSceneObject(lu.diffuserMesh, 'light_diffuser', infraBoxes)
+    if (Array.isArray(lu.fixtures)) {
+      for (let i = 0; i < lu.fixtures.length; i += 1) {
+        const f = lu.fixtures[i]
+        if (!f || !Number.isFinite(f.x) || !Number.isFinite(f.z)) continue
+        const hw = Math.max(0.32, (f.haloW || 0.56) * 0.52)
+        const hd = Math.max(0.32, (f.haloD || 0.56) * 0.52)
+        const ex = (f.yaw90 ? hd : hw) + 0.1
+        const ez = (f.yaw90 ? hw : hd) + 0.1
+        infraBoxes.push({
+          minX: f.x - ex,
+          maxX: f.x + ex,
+          minY: Math.min(f.minY || soffitY - 0.18, soffitY - 0.16) - 0.04,
+          maxY: soffitY + 0.05,
+          minZ: f.z - ez,
+          maxZ: f.z + ez,
+          kind: 'light_fixture',
+        })
+      }
+    }
+  }
+
+  // 3) Live Ceiling Ventilation Ducts, Hangers, Grilles, Cavities
+  const ventsGroup =
+    options.ceilingVentsGroup || options.ceilingGroup?.userData?.ceilingVentsGroup || null
+  if (ventsGroup) {
+    const vu = ventsGroup.userData || {}
+    collectBoundsFromSceneObject(vu.ductMesh, 'vent_duct', infraBoxes)
+    collectBoundsFromSceneObject(vu.ductHardwareMesh, 'vent_hardware', infraBoxes)
+    collectBoundsFromSceneObject(vu.ventCavityMesh, 'vent_cavity', infraBoxes)
+    if (Array.isArray(vu.ventMetadata)) {
+      for (let i = 0; i < vu.ventMetadata.length; i += 1) {
+        const v = vu.ventMetadata[i]
+        if (!v || !Number.isFinite(v.x) || !Number.isFinite(v.z)) continue
+        const hw = Math.max(0.38, (v.width || 0.55) * 0.6)
+        const hd = Math.max(0.38, (v.depth || 0.55) * 0.6)
+        infraBoxes.push({
+          minX: v.x - hw,
+          maxX: v.x + hw,
+          minY: Math.min(v.minY || soffitY - 0.2, soffitY - 0.15) - 0.04,
+          maxY: soffitY + 0.05,
+          minZ: v.z - hd,
+          maxZ: v.z + hd,
+          kind: 'vent_grille',
+        })
+      }
+    }
+  }
+
+  // 4) Live Ceiling Electrical Conduits, Trays, Junction Boxes & Exposed Cables
+  const electricalGroup =
+    options.ceilingElectricalGroup || options.ceilingGroup?.userData?.ceilingElectricalGroup || null
+  if (electricalGroup) {
+    const eu = electricalGroup.userData || {}
+    collectBoundsFromSceneObject(eu.conduitMesh, 'electrical_conduit', infraBoxes)
+    collectBoundsFromSceneObject(eu.hardwareMesh, 'electrical_hardware', infraBoxes)
+    collectBoundsFromSceneObject(eu.cableMesh, 'electrical_cable', infraBoxes)
+    if (Array.isArray(eu.electricalMetadata)) {
+      for (let i = 0; i < eu.electricalMetadata.length; i += 1) {
+        const e = eu.electricalMetadata[i]
+        if (!e || !Number.isFinite(e.x) || !Number.isFinite(e.z)) continue
+        infraBoxes.push({
+          minX: e.x - 0.36,
+          maxX: e.x + 0.36,
+          minY: 2.88,
+          maxY: soffitY + 0.05,
+          minZ: e.z - 0.36,
+          maxZ: e.z + 0.36,
+          kind: 'electrical_meta',
+        })
+      }
+    }
+  }
+
+  // 5) Ceiling hazards & decoys
+  const hidingSpots = Array.isArray(options.hidingSpots)
+    ? options.hidingSpots
+    : Array.isArray(maze.hidingSpots)
+      ? maze.hidingSpots
+      : []
+  const decoys = collectCeilingDecoys(
+    options,
+    maze,
+    resolvedHazards,
+    options.collectibles ?? maze.collectibles,
+    hidingSpots
+  )
+
+  const registerOverheadHazardOrDecoy = (item, isDecoy) => {
+    if (!item || !Number.isInteger(item.row) || !Number.isInteger(item.col)) return
+    const cw = gridToWorld(item.row, item.col, maze)
+    if (!cw) return
+    const type = item.type || ''
+    const id = typeof item.id === 'string' ? item.id : ''
+    const tag = isDecoy ? `decoy:${id || type}` : `hazard:${type}`
+
+    if (type === 'ceiling_collapse' || id.startsWith('ceiling-collapse')) {
+      const hw = (item.rubbleHalfW || 1.84) + 0.16
+      const minLZ = (item.rubbleMinLocalZ ?? -(item.rubbleHalfD || 1.84)) - 0.16
+      const maxLZ = (item.rubbleMaxLocalZ ?? (item.rubbleHalfD || 1.84)) + 0.16
+      addOrientedBoxAABB(
+        infraBoxes,
+        cw.x,
+        cw.z,
+        item.collapseYaw || 0,
+        -hw,
+        hw,
+        minLZ,
+        maxLZ,
+        2.9,
+        soffitY + 0.1,
+        tag
+      )
+    } else if (type === 'falling_water_tank' || id.startsWith('water-tank')) {
+      infraBoxes.push({
+        minX: cw.x - 1.55,
+        maxX: cw.x + 1.55,
+        minY: 2.75,
+        maxY: soffitY + 0.1,
+        minZ: cw.z - 1.55,
+        maxZ: cw.z + 1.55,
+        kind: tag,
+      })
+    } else if (type === 'falling_suspended_machinery' || id.startsWith('suspended-machinery')) {
+      infraBoxes.push({
+        minX: cw.x - 1.65,
+        maxX: cw.x + 1.65,
+        minY: 2.75,
+        maxY: soffitY + 0.1,
+        minZ: cw.z - 1.65,
+        maxZ: cw.z + 1.65,
+        kind: tag,
+      })
+    } else if (type === 'ventilation_duct_collapse' || id.startsWith('ventilation-duct')) {
+      infraBoxes.push({
+        minX: cw.x - 1.48,
+        maxX: cw.x + 1.48,
+        minY: 2.75,
+        maxY: soffitY + 0.1,
+        minZ: cw.z - 1.48,
+        maxZ: cw.z + 1.48,
+        kind: tag,
+      })
+    } else if (type === 'falling_pipes_fixtures' || id.startsWith('falling-pipes')) {
+      const pipeHalfW = Math.max(2.02, (item.dangerHalfW || 1.92) + 0.15)
+      const pipeHalfD = Math.max(1.15, (item.dangerHalfD || 0.68) + 0.45)
+      addOrientedBoxAABB(
+        infraBoxes,
+        cw.x,
+        cw.z,
+        item.pipeYaw || 0,
+        -pipeHalfW,
+        pipeHalfW,
+        -pipeHalfD,
+        pipeHalfD,
+        2.85,
+        soffitY + 0.1,
+        tag
+      )
+    } else if (type === 'exposed_electrical_wiring' || id.startsWith('electrical-wiring')) {
+      if (item.mountType === 'ceiling') {
+        infraBoxes.push({
+          minX: cw.x - 1.48,
+          maxX: cw.x + 1.48,
+          minY: 2.75,
+          maxY: soffitY + 0.1,
+          minZ: cw.z - 1.48,
+          maxZ: cw.z + 1.48,
+          kind: tag,
+        })
+      } else {
+        // Wall-mounted riser conduit ties into overhead soffit/beam edge
+        addOrientedBoxAABB(
+          infraBoxes,
+          cw.x,
+          cw.z,
+          item.wallYaw || 0,
+          -1.15,
+          1.15,
+          -2.05,
+          -1.2,
+          2.92,
+          soffitY + 0.1,
+          tag
+        )
+      }
+    } else if (type === 'steam_pipe_burst' || id.startsWith('steam-pipe')) {
+      if (item.mountType === 'ceiling') {
+        infraBoxes.push({
+          minX: cw.x - 1.62,
+          maxX: cw.x + 1.62,
+          minY: 2.85,
+          maxY: soffitY + 0.1,
+          minZ: cw.z - 1.62,
+          maxZ: cw.z + 1.62,
+          kind: tag,
+        })
+      } else {
+        addOrientedBoxAABB(
+          infraBoxes,
+          cw.x,
+          cw.z,
+          item.steamYaw || 0,
+          -1.25,
+          1.25,
+          -2.05,
+          -1.25,
+          2.92,
+          soffitY + 0.1,
+          tag
+        )
+      }
+    }
+  }
+
+  for (let i = 0; i < resolvedHazards.length; i += 1) {
+    registerOverheadHazardOrDecoy(resolvedHazards[i], false)
+  }
+  for (let i = 0; i < decoys.length; i += 1) {
+    registerOverheadHazardOrDecoy(decoys[i], true)
+  }
+
+  // Compute unobstructed open soffit sub-panels inside walkable cells
+  const soffitBays = []
+  for (let r = 1; r < rows - 1; r += 1) {
+    for (let c = 1; c < cols - 1; c += 1) {
+      if (grid[r][c] !== CELL_TYPES.PATH) continue
+      const wp = gridToWorld(r, c, maze)
+      if (!wp) continue
+
+      const xSlices =
+        c % 2 === 0
+          ? [
+              [Math.max(innerMinX, wp.x - CELL_HALF), wp.x - beamHalf - 0.04],
+              [wp.x + beamHalf + 0.04, Math.min(innerMaxX, wp.x + CELL_HALF)],
+            ]
+          : [
+              [
+                Math.max(innerMinX + 0.04, wp.x - CELL_HALF + (c === 1 ? 0.04 : beamHalf + 0.04)),
+                Math.min(innerMaxX - 0.04, wp.x + CELL_HALF - (c === cols - 2 ? 0.04 : beamHalf + 0.04)),
+              ],
+            ]
+
+      const zSlices =
+        r % 2 === 1
+          ? [
+              [
+                Math.max(innerMinZ + 0.04, wp.z - CELL_HALF + (r === 1 ? 0.04 : beamHalf + 0.04)),
+                wp.z - ribHalf - 0.04,
+              ],
+              [
+                wp.z + ribHalf + 0.04,
+                Math.min(innerMaxZ - 0.04, wp.z + CELL_HALF - (r === rows - 2 ? 0.04 : beamHalf + 0.04)),
+              ],
+            ]
+          : [
+              [Math.max(innerMinZ + 0.04, wp.z - CELL_HALF), wp.z - beamHalf - 0.04],
+              [wp.z + beamHalf + 0.04, Math.min(innerMaxZ - 0.04, wp.z + CELL_HALF)],
+            ]
+
+      for (let xi = 0; xi < xSlices.length; xi += 1) {
+        const [x0, x1] = xSlices[xi]
+        if (x1 - x0 < 0.68) continue
+        for (let zi = 0; zi < zSlices.length; zi += 1) {
+          const [z0, z1] = zSlices[zi]
+          if (z1 - z0 < 0.65) continue
+          soffitBays.push({
+            key: `soffit-${r}-${c}-${xi}-${zi}`,
+            row: r,
+            col: c,
+            minX: x0,
+            maxX: x1,
+            minZ: z0,
+            maxZ: z1,
+            widthX: x1 - x0,
+            depthZ: z1 - z0,
+          })
+        }
+      }
+    }
+  }
+
+  return {
+    soffitY,
+    beamBottomY,
+    ribBottomY,
+    structuralBoxes,
+    structuralHash: createBoxSpatialHash(structuralBoxes),
+    infraBoxes,
+    infraHash: createBoxSpatialHash(infraBoxes),
+    soffitBays,
+    beamSegments,
+    ribSegments,
+  }
+}
+
+function buildCeilingStructuralDeterioration(
+  maze,
+  { options = {}, worldSeed = 0, qualityPreset = 'high', densityScale = 1.0, resolvedHazards = [], chunkLayout }
+) {
+  const grid = maze?.grid
+  if (!Array.isArray(grid) || grid.length === 0) return null
+  const rows = grid.length
+  const cols = grid[0]?.length || 0
+  if (cols === 0) return null
+
+  const ceilingRng = createRng(`${worldSeed}-ceiling-structural-deterioration-v1`)
+  const ceilingSeedNum = normalizeSeedNumber(`${worldSeed}-ceiling`)
+  const ctx = buildCeilingArchitectureAndExclusions(maze, options, resolvedHazards)
+
+  const placedBoxes = []
+  const placedHash = new Map()
+  const addPlacedBox = (b) => {
+    placedBoxes.push(b)
+    const cx0 = Math.floor((b.minX - 0.5) / CELL_SIZE)
+    const cx1 = Math.floor((b.maxX + 0.5) / CELL_SIZE)
+    const cz0 = Math.floor((b.minZ - 0.5) / CELL_SIZE)
+    const cz1 = Math.floor((b.maxZ + 0.5) / CELL_SIZE)
+    for (let cx = cx0; cx <= cx1; cx += 1) {
+      for (let cz = cz0; cz <= cz1; cz += 1) {
+        const key = `${cx},${cz}`
+        let arr = placedHash.get(key)
+        if (!arr) {
+          arr = []
+          placedHash.set(key, arr)
+        }
+        arr.push(b)
+      }
+    }
+  }
+
+  const spallAccs = createGeometryAccumulatorArray(chunkLayout.totalChunks)
+  const cavityAccs = createGeometryAccumulatorArray(chunkLayout.totalChunks)
+  const crackAccs = createGeometryAccumulatorArray(chunkLayout.totalChunks)
+  const rebarAccs = createGeometryAccumulatorArray(chunkLayout.totalChunks)
+
+  const familyCounts = {
+    [CEILING_DAMAGE_FAMILIES.SOFFIT_SLAB_DELAMINATION]: 0,
+    [CEILING_DAMAGE_FAMILIES.BEAM_EDGE_SPALL]: 0,
+    [CEILING_DAMAGE_FAMILIES.RIB_SHEAR_FRACTURE]: 0,
+    [CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK]: 0,
+  }
+  const surfaceCounts = {
+    [CEILING_SURFACE_TYPES.SOFFIT]: 0,
+    [CEILING_SURFACE_TYPES.BEAM]: 0,
+    [CEILING_SURFACE_TYPES.RIB]: 0,
+  }
+  const scaleTierCounts = {
+    [WALL_SCALE_TIERS.SMALL]: 0,
+    [WALL_SCALE_TIERS.MEDIUM]: 0,
+    [WALL_SCALE_TIERS.LARGE]: 0,
+    [WALL_SCALE_TIERS.EXTRA_LARGE]: 0,
+  }
+
+  // Score all candidate sites across the 3 ceiling surface types using an independent regional stress field
+  const candidates = []
+
+  for (let i = 0; i < ctx.soffitBays.length; i += 1) {
+    const bay = ctx.soffitBays[i]
+    const stress = sampleRegionalDamageField(bay.row, bay.col, rows, cols, ceilingSeedNum)
+    const regionalWeight = stress < 0.28 ? stress * 0.34 : stress * 0.72
+    candidates.push({
+      surface: CEILING_SURFACE_TYPES.SOFFIT,
+      key: bay.key,
+      bay,
+      row: bay.row,
+      col: bay.col,
+      stress,
+      score: regionalWeight + ceilingRng() * 0.34,
+    })
+  }
+
+  for (let i = 0; i < ctx.beamSegments.length; i += 1) {
+    const beam = ctx.beamSegments[i]
+    const stress = sampleRegionalDamageField(beam.row, beam.col, rows, cols, ceilingSeedNum)
+    const regionalWeight = stress < 0.28 ? stress * 0.38 : stress * 0.76
+    candidates.push({
+      surface: CEILING_SURFACE_TYPES.BEAM,
+      key: `${beam.id}-${beam.row}-${beam.col}`,
+      beam,
+      row: beam.row,
+      col: beam.col,
+      stress,
+      score: regionalWeight + 0.07 + ceilingRng() * 0.32,
+    })
+  }
+
+  for (let i = 0; i < ctx.ribSegments.length; i += 1) {
+    const rib = ctx.ribSegments[i]
+    const stress = sampleRegionalDamageField(rib.row, rib.col, rows, cols, ceilingSeedNum)
+    const regionalWeight = stress < 0.28 ? stress * 0.34 : stress * 0.72
+    candidates.push({
+      surface: CEILING_SURFACE_TYPES.RIB,
+      key: rib.id,
+      rib,
+      row: rib.row,
+      col: rib.col,
+      stress,
+      score: regionalWeight + 0.02 + ceilingRng() * 0.32,
+    })
+  }
+
+  if (candidates.length === 0) return null
+
+  candidates.sort((a, b) => b.score - a.score)
+
+  const seedDensityFactor = 0.86 + ceilingRng() * 0.3
+  const targetCount = clamp(
+    Math.round(candidates.length * 0.14 * seedDensityFactor * densityScale),
+    Math.min(6, candidates.length),
+    Math.round(82 * densityScale)
+  )
+
+  const selected = []
+  const usedKeys = new Set()
+  const cellCeilingCount = new Map()
+  const surfaceSelected = {
+    [CEILING_SURFACE_TYPES.SOFFIT]: 0,
+    [CEILING_SURFACE_TYPES.BEAM]: 0,
+    [CEILING_SURFACE_TYPES.RIB]: 0,
+  }
+
+  // Phase A: Guarantee organic representation across soffits, beams, and ribs without crowding any cell
+  const minQuota = {
+    [CEILING_SURFACE_TYPES.BEAM]: Math.min(ctx.beamSegments.length, Math.max(2, Math.floor(targetCount * 0.22))),
+    [CEILING_SURFACE_TYPES.RIB]: Math.min(ctx.ribSegments.length, Math.max(2, Math.floor(targetCount * 0.18))),
+    [CEILING_SURFACE_TYPES.SOFFIT]: Math.min(ctx.soffitBays.length, Math.max(3, Math.floor(targetCount * 0.4))),
+  }
+
+  const pickCandidate = (cand) => {
+    if (usedKeys.has(cand.key)) return false
+    const cKey = `${cand.row},${cand.col}`
+    const maxPerCell = cand.stress > 0.56 ? 2 : 1
+    if ((cellCeilingCount.get(cKey) || 0) >= maxPerCell) return false
+    usedKeys.add(cand.key)
+    cellCeilingCount.set(cKey, (cellCeilingCount.get(cKey) || 0) + 1)
+    surfaceSelected[cand.surface] += 1
+    selected.push(cand)
+    return true
+  }
+
+  for (const surf of [CEILING_SURFACE_TYPES.BEAM, CEILING_SURFACE_TYPES.RIB, CEILING_SURFACE_TYPES.SOFFIT]) {
+    for (let i = 0; i < candidates.length && surfaceSelected[surf] < minQuota[surf] && selected.length < targetCount; i += 1) {
+      if (candidates[i].surface === surf) {
+        pickCandidate(candidates[i])
+      }
+    }
+  }
+
+  for (let i = 0; i < candidates.length && selected.length < targetCount; i += 1) {
+    pickCandidate(candidates[i])
+  }
+
+  if (selected.length === 0) return null
+
+  // Shuffle emission order deterministically so family selection never tracks score sort order
+  const processOrder = selected.slice()
+  for (let i = processOrder.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(ceilingRng() * (i + 1))
+    const tmp = processOrder[i]
+    processOrder[i] = processOrder[j]
+    processOrder[j] = tmp
+  }
+
+  const missingSoffitFamilies = new Set([
+    CEILING_DAMAGE_FAMILIES.SOFFIT_SLAB_DELAMINATION,
+    CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK,
+  ])
+
+  let emittedSites = 0
+  let rebarRodCount = 0
+  let aggregateNoduleCount = 0
+  const maxRebarSites = Math.max(1, Math.floor(targetCount * 0.18))
+
+  for (let i = 0; i < processOrder.length; i += 1) {
+    const item = processOrder[i]
+    const baseTone = sampleCeilingCellTone(item.row, item.col, 17)
+    const scaleRoll = ceilingRng()
+    const scaleTier =
+      item.stress > 0.52 && scaleRoll < 0.24
+        ? WALL_SCALE_TIERS.EXTRA_LARGE
+        : scaleRoll < 0.5
+          ? WALL_SCALE_TIERS.LARGE
+          : scaleRoll < 0.8
+            ? WALL_SCALE_TIERS.MEDIUM
+            : WALL_SCALE_TIERS.SMALL
+
+    const scaleMul =
+      scaleTier === WALL_SCALE_TIERS.SMALL
+        ? 0.58 + ceilingRng() * 0.16
+        : scaleTier === WALL_SCALE_TIERS.MEDIUM
+          ? 0.84 + ceilingRng() * 0.22
+          : scaleTier === WALL_SCALE_TIERS.LARGE
+            ? 1.12 + ceilingRng() * 0.24
+            : 1.38 + ceilingRng() * 0.28
+
+    if (item.surface === CEILING_SURFACE_TYPES.SOFFIT) {
+      const bay = item.bay
+      const preferCrack = missingSoffitFamilies.has(CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK) && ceilingRng() < 0.65
+      const preferDelam = missingSoffitFamilies.has(CEILING_DAMAGE_FAMILIES.SOFFIT_SLAB_DELAMINATION) && ceilingRng() < 0.65
+      const family = preferCrack
+        ? CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK
+        : preferDelam
+          ? CEILING_DAMAGE_FAMILIES.SOFFIT_SLAB_DELAMINATION
+          : ceilingRng() < 0.52
+            ? CEILING_DAMAGE_FAMILIES.SOFFIT_SLAB_DELAMINATION
+            : CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK
+
+      let placement = null
+      for (let attempt = 0; attempt < 4 && !placement; attempt += 1) {
+        const shrink = attempt === 0 ? 1 : attempt === 1 ? 0.78 : attempt === 2 ? 0.6 : 0.45
+        if (family === CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK) {
+          const hw = clamp(0.42 * scaleMul * shrink, 0.2, bay.widthX * 0.44)
+          const hd = clamp(0.38 * scaleMul * shrink, 0.18, bay.depthZ * 0.44)
+          const cx = lerp(bay.minX + hw + 0.04, bay.maxX - hw - 0.04, ceilingRng())
+          const cz = lerp(bay.minZ + hd + 0.04, bay.maxZ - hd - 0.04, ceilingRng())
+          const box = {
+            minX: cx - hw,
+            maxX: cx + hw,
+            minY: ctx.soffitY - MAX_CEILING_SOFFIT_PROTRUSION,
+            maxY: ctx.soffitY + 0.01,
+            minZ: cz - hd,
+            maxZ: cz + hd,
+          }
+          if (
+            !doesWorldBoxOverlapHash(box, ctx.infraHash, 0.06) &&
+            !doesWorldBoxOverlapHash(box, ctx.structuralHash, 0.05) &&
+            !doesWorldBoxOverlapHash(box, placedHash, 0.08)
+          ) {
+            placement = { cx, cz, hw, hd, box, scaleMul: scaleMul * shrink }
+          }
+        } else {
+          const aspect =
+            ceilingRng() < 0.34
+              ? 0.44 + ceilingRng() * 0.3
+              : ceilingRng() < 0.72
+                ? 0.85 + ceilingRng() * 0.68
+                : 1.65 + ceilingRng() * 1.45
+          const halfU = clamp(0.24 * scaleMul * shrink * Math.sqrt(aspect), 0.15, bay.widthX * 0.42)
+          const halfV = clamp(0.24 * scaleMul * shrink / Math.sqrt(aspect), 0.14, bay.depthZ * 0.42)
+          const cx = lerp(bay.minX + halfU * 1.15 + 0.04, bay.maxX - halfU * 1.15 - 0.04, ceilingRng())
+          const cz = lerp(bay.minZ + halfV * 1.15 + 0.04, bay.maxZ - halfV * 1.15 - 0.04, ceilingRng())
+          const tiltAngle = (ceilingRng() - 0.5) * Math.PI * 1.8
+          const rotExtent = Math.hypot(halfU, halfV) * 1.05
+          const box = {
+            minX: clamp(cx - rotExtent, bay.minX, bay.maxX),
+            maxX: clamp(cx + rotExtent, bay.minX, bay.maxX),
+            minY: ctx.soffitY - MAX_CEILING_SOFFIT_PROTRUSION,
+            maxY: ctx.soffitY + 0.01,
+            minZ: clamp(cz - rotExtent, bay.minZ, bay.maxZ),
+            maxZ: clamp(cz + rotExtent, bay.minZ, bay.maxZ),
+          }
+          if (box.maxX - box.minX < 0.24 || box.maxZ - box.minZ < 0.24) continue
+          if (
+            !doesWorldBoxOverlapHash(box, ctx.infraHash, 0.06) &&
+            !doesWorldBoxOverlapHash(box, ctx.structuralHash, 0.05) &&
+            !doesWorldBoxOverlapHash(box, placedHash, 0.08)
+          ) {
+            placement = { cx, cz, halfU, halfV, tiltAngle, box }
+          }
+        }
+      }
+      if (!placement) continue
+
+      const chunkIdx = chunkLayout.getChunkIndex(placement.cx, placement.cz)
+      const plane = createPlaneFrame(0, ctx.soffitY, 0, 1, 0, 0, 0, 0, -1, 0, -1, 0)
+      const minU = placement.box.minX
+      const maxU = placement.box.maxX
+      // Since vDir = (0, 0, -1), world z = -v => v = -z
+      const minV = -placement.box.maxZ
+      const maxV = -placement.box.minZ
+
+      if (family === CEILING_DAMAGE_FAMILIES.CEILING_BRANCH_CRACK_NETWORK) {
+        const res = emitCeilingBranchCrackNetwork(
+          crackAccs[chunkIdx],
+          spallAccs[chunkIdx],
+          cavityAccs[chunkIdx],
+          plane,
+          ceilingRng,
+          baseTone,
+          { minU, maxU, minV, maxV, scaleMul: placement.scaleMul }
+        )
+        aggregateNoduleCount += res.nodules
+      } else {
+        const allowRebar =
+          qualityPreset !== 'performance' &&
+          item.stress > 0.5 &&
+          ceilingRebarCountCheck(rebarRodCount, maxRebarSites) &&
+          ceilingRng() < 0.34
+        const res = emitSoffitSlabDelamination(
+          spallAccs[chunkIdx],
+          cavityAccs[chunkIdx],
+          crackAccs[chunkIdx],
+          rebarAccs[chunkIdx],
+          plane,
+          ceilingRng,
+          baseTone,
+          {
+            centerU: placement.cx,
+            centerV: -placement.cz,
+            halfU: placement.halfU,
+            halfV: placement.halfV,
+            tiltAngle: placement.tiltAngle,
+            minU,
+            maxU,
+            minV,
+            maxV,
+            includeRebar: allowRebar,
+          }
+        )
+        aggregateNoduleCount += res.nodules
+        rebarRodCount += res.rods
+      }
+
+      addPlacedBox(placement.box)
+      emittedSites += 1
+      missingSoffitFamilies.delete(family)
+      familyCounts[family] += 1
+      surfaceCounts[CEILING_SURFACE_TYPES.SOFFIT] += 1
+      scaleTierCounts[scaleTier] += 1
+    } else if (item.surface === CEILING_SURFACE_TYPES.BEAM) {
+      const beam = item.beam
+      const basis = buildBeamBasis(beam)
+      const availAlong = basis.halfAlong * 2 - 0.56
+      if (availAlong < 0.42) continue
+
+      let placement = null
+      for (let attempt = 0; attempt < 4 && !placement; attempt += 1) {
+        const shrink = attempt === 0 ? 1 : 0.72
+        const mode = ceilingRng() < 0.72 ? 'arris_wrap' : 'soffit_breakout'
+        const spallLen = clamp((0.46 + ceilingRng() * 0.62) * scaleMul * shrink, 0.34, availAlong * 0.72)
+        const minCenter = -availAlong * 0.5 + spallLen * 0.5
+        const maxCenter = availAlong * 0.5 - spallLen * 0.5
+        if (maxCenter < minCenter) continue
+        const cAlong = lerp(minCenter, maxCenter, ceilingRng())
+        const a0 = cAlong - spallLen * 0.5
+        const a1 = cAlong + spallLen * 0.5
+        const sideSign = ceilingRng() < 0.5 ? -1 : 1
+        const inwardReach = clamp(0.18 + ceilingRng() * 0.22, 0.14, basis.halfW * 1.1)
+        const upReach = clamp(0.15 + ceilingRng() * 0.18, 0.12, 0.34)
+
+        const wMinA = a0 - 0.08
+        const wMaxA = a1 + 0.08
+        const minLat = mode === 'arris_wrap' ? sideSign * (basis.halfW - inwardReach) - 0.04 : -basis.halfW
+        const maxLat = mode === 'arris_wrap' ? sideSign * (basis.halfW + MAX_CEILING_BEAM_PROTRUSION) + 0.04 : basis.halfW
+        const loLat = Math.min(minLat, maxLat)
+        const hiLat = Math.max(minLat, maxLat)
+
+        const box = basis.isX
+          ? {
+              minX: beam.cx + wMinA,
+              maxX: beam.cx + wMaxA,
+              minY: Math.max(CEILING_MIN_CLEAR_HEIGHT, beam.minY - MAX_CEILING_BEAM_PROTRUSION),
+              maxY: mode === 'arris_wrap' ? beam.minY + upReach + 0.12 : beam.minY + 0.04,
+              minZ: beam.cz + loLat,
+              maxZ: beam.cz + hiLat,
+            }
+          : {
+              minX: beam.cx + loLat,
+              maxX: beam.cx + hiLat,
+              minY: Math.max(CEILING_MIN_CLEAR_HEIGHT, beam.minY - MAX_CEILING_BEAM_PROTRUSION),
+              maxY: mode === 'arris_wrap' ? beam.minY + upReach + 0.12 : beam.minY + 0.04,
+              minZ: beam.cz + wMinA,
+              maxZ: beam.cz + wMaxA,
+            }
+
+        if (
+          !doesWorldBoxOverlapHash(box, ctx.infraHash, 0.06) &&
+          !doesWorldBoxOverlapHash(box, ctx.structuralHash, 0.04, beam.id) &&
+          !doesWorldBoxOverlapHash(box, placedHash, 0.08)
+        ) {
+          placement = { a0, a1, sideSign, inwardReach, upReach, mode, box }
+        }
+      }
+      if (!placement) continue
+
+      const chunkIdx = chunkLayout.getChunkIndex(
+        (placement.box.minX + placement.box.maxX) * 0.5,
+        (placement.box.minZ + placement.box.maxZ) * 0.5
+      )
+      const allowRebar =
+        qualityPreset !== 'performance' &&
+        item.stress > 0.45 &&
+        ceilingRebarCountCheck(rebarRodCount, maxRebarSites) &&
+        ceilingRng() < 0.42
+
+      const res = emitBeamEdgeSpall(
+        spallAccs[chunkIdx],
+        cavityAccs[chunkIdx],
+        crackAccs[chunkIdx],
+        rebarAccs[chunkIdx],
+        beam,
+        ceilingRng,
+        baseTone,
+        {
+          alongStart: placement.a0,
+          alongEnd: placement.a1,
+          sideSign: placement.sideSign,
+          inwardReach: placement.inwardReach,
+          upReach: placement.upReach,
+          mode: placement.mode,
+          includeRebar: allowRebar,
+        }
+      )
+      aggregateNoduleCount += res.nodules
+      rebarRodCount += res.rods
+
+      addPlacedBox(placement.box)
+      emittedSites += 1
+      familyCounts[CEILING_DAMAGE_FAMILIES.BEAM_EDGE_SPALL] += 1
+      surfaceCounts[CEILING_SURFACE_TYPES.BEAM] += 1
+      scaleTierCounts[scaleTier] += 1
+    } else if (item.surface === CEILING_SURFACE_TYPES.RIB) {
+      const rib = item.rib
+      const basis = buildBeamBasis(rib)
+      const availAlong = basis.halfAlong * 2 - 0.42
+      if (availAlong < 0.36) continue
+
+      let placement = null
+      for (let attempt = 0; attempt < 4 && !placement; attempt += 1) {
+        const shrink = attempt === 0 ? 1 : 0.72
+        const shearLen = clamp((0.36 + ceilingRng() * 0.48) * scaleMul * shrink, 0.28, availAlong * 0.72)
+        const minCenter = -availAlong * 0.5 + shearLen * 0.5
+        const maxCenter = availAlong * 0.5 - shearLen * 0.5
+        if (maxCenter < minCenter) continue
+        const cAlong = lerp(minCenter, maxCenter, ceilingRng())
+        const a0 = cAlong - shearLen * 0.5
+        const a1 = cAlong + shearLen * 0.5
+        const sideSign = ceilingRng() < 0.5 ? -1 : 1
+        const diagTilt = (ceilingRng() - 0.5) * 0.85
+
+        const box = {
+          minX: rib.cx + a0 - 0.05,
+          maxX: rib.cx + a1 + 0.05,
+          minY: rib.minY - 0.02,
+          maxY: rib.maxY - 0.015,
+          minZ: rib.cz - basis.halfW - 0.02,
+          maxZ: rib.cz + basis.halfW + 0.02,
+        }
+        if (
+          !doesWorldBoxOverlapHash(box, ctx.infraHash, 0.06) &&
+          !doesWorldBoxOverlapHash(box, ctx.structuralHash, 0.04, rib.id) &&
+          !doesWorldBoxOverlapHash(box, placedHash, 0.08)
+        ) {
+          placement = { a0, a1, sideSign, diagTilt, box }
+        }
+      }
+      if (!placement) continue
+
+      const chunkIdx = chunkLayout.getChunkIndex(
+        (placement.box.minX + placement.box.maxX) * 0.5,
+        (placement.box.minZ + placement.box.maxZ) * 0.5
+      )
+      const res = emitRibShearFracture(
+        spallAccs[chunkIdx],
+        cavityAccs[chunkIdx],
+        crackAccs[chunkIdx],
+        rib,
+        ceilingRng,
+        baseTone,
+        {
+          alongStart: placement.a0,
+          alongEnd: placement.a1,
+          sideSign: placement.sideSign,
+          diagTilt: placement.diagTilt,
+        }
+      )
+      aggregateNoduleCount += res.nodules
+
+      addPlacedBox(placement.box)
+      emittedSites += 1
+      familyCounts[CEILING_DAMAGE_FAMILIES.RIB_SHEAR_FRACTURE] += 1
+      surfaceCounts[CEILING_SURFACE_TYPES.RIB] += 1
+      scaleTierCounts[scaleTier] += 1
+    }
+  }
+
+  return {
+    totalSites: emittedSites,
+    familyCounts,
+    surfaceCounts,
+    scaleTierCounts,
+    rebarRodCount,
+    aggregateNoduleCount,
+    exclusionBoxCount: ctx.infraBoxes.length + ctx.structuralBoxes.length,
+    spallAccs,
+    cavityAccs,
+    crackAccs,
+    rebarAccs,
+  }
+}
+
+function ceilingRebarCountCheck(rebarRodCount, maxRebarSites) {
+  return rebarRodCount < maxRebarSites * 2
 }
 
 export function syncStructuralDeteriorationQuality(deteriorationGroup, qualityPreset = 'high') {
@@ -3268,6 +6042,10 @@ export function syncStructuralDeteriorationQuality(deteriorationGroup, qualityPr
     'deterioration-cavity-core': mats.cavityInterior,
     'deterioration-crack-fissures': mats.fracturedCrack,
     'deterioration-exposed-rebar': mats.exposedRebar,
+    'deterioration-ceiling-spall': mats.ceilingSpallConcrete,
+    'deterioration-ceiling-cavity': mats.ceilingCavityInterior,
+    'deterioration-ceiling-cracks': mats.fracturedCrack,
+    'deterioration-ceiling-rebar': mats.exposedRebar,
   }
   deteriorationGroup.traverse((node) => {
     if (!node.isMesh) return

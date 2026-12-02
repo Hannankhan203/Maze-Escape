@@ -682,10 +682,10 @@ export function buildMazeMeshes(
     root.add(elevatorShaftsGroup)
   }
 
-  // 6. Procedural structural concrete deterioration (localized cracks, spalling, cavities, sparse rebar)
+  // 6. Procedural structural concrete deterioration (side walls + overhead ceiling architecture)
   const bodyHeight = Math.max(0.5, WALL_HEIGHT - WALL_CAP_HEIGHT)
   const structuralDeteriorationGroup =
-    wallPositions.length > 0 &&
+    (wallPositions.length > 0 || ceilingGroup !== null) &&
     isEnvEnabled(ENVIRONMENTAL_OBJECT_TYPES.STRUCTURAL_DETERIORATION)
       ? buildStructuralDeterioration(maze, {
           qualityPreset,
@@ -699,12 +699,19 @@ export function buildMazeMeshes(
           propDensity,
           propCount,
           props: resolvedProps,
+          ceilingGroup,
+          ceilingLightsGroup: ceilingGroup?.userData?.ceilingLightsGroup || null,
+          ceilingVentsGroup: ceilingGroup?.userData?.ceilingVentsGroup || null,
+          ceilingElectricalGroup: ceilingGroup?.userData?.ceilingElectricalGroup || null,
+          shaftCutouts: ceilingGroup?.userData?.shaftCutouts || null,
           decoys: {
             wallCollapseDecoys: resolvedWallCollapseDecoys,
             electricalWiringDecoys: resolvedElectricalWiringDecoys,
             steamPipeDecoys: resolvedSteamPipeDecoys,
             waterTankDecoys: resolvedWaterTankDecoys,
+            suspendedMachineryDecoys: resolvedSuspendedMachineryDecoys,
             ventilationDuctDecoys: resolvedVentilationDuctDecoys,
+            ceilingCollapseDecoys: resolvedCeilingCollapseDecoys,
             fallingPipesDecoys: resolvedFallingPipesDecoys,
           },
         })
