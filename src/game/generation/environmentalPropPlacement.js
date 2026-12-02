@@ -264,7 +264,7 @@ export const PROP_COLLIDER_SPECS = {
     { kind: 'obb', x: 0, z: 0, halfW: 0.282, halfD: 0.282, yaw: 0, height: 0.562, blocksVision: false, partRole: 'carcass' },
   ],
   [PROP_TYPES.TOOLBOX]: [
-    { kind: 'obb', x: 0, z: 0, halfW: 0.22, halfD: 0.135, yaw: 0 },
+    { kind: 'obb', x: 0, z: 0, halfW: 0.225, halfD: 0.135, yaw: 0, height: 0.275, blocksVision: false, partRole: 'body' },
   ],
   [PROP_TYPES.ELECTRICAL_PANEL]: [],
   [PROP_TYPES.DEBRIS_PILE]: [],
@@ -1818,6 +1818,910 @@ function tryBuildCornerSupportedChairPlacement(
       }
     }
   }
+  return null
+}
+
+// ============================================================================
+// Procedural Toolbox System (canonical PROP_TYPES.TOOLBOX)
+// ============================================================================
+
+const TOOLBOX_DAMAGE_PRESETS = Object.freeze([
+  { id: 'intact_industrial', weight: 14 },
+  { id: 'worn_scratched', weight: 16 },
+  { id: 'dented_panels', weight: 15 },
+  { id: 'deep_impact_dent', weight: 12 },
+  { id: 'crushed_corner', weight: 11 },
+  { id: 'warped_bent_lid', weight: 11 },
+  { id: 'broken_latch_bent_handle', weight: 11 },
+  { id: 'severely_damaged', weight: 10 },
+])
+
+const TOOLBOX_HANDLE_STATES = Object.freeze([
+  { id: 'intact', weight: 52 },
+  { id: 'bent', weight: 30 },
+  { id: 'missing', weight: 18 },
+])
+
+const TOOLBOX_LATCH_STATES = Object.freeze([
+  { id: 'intact', weight: 42 },
+  { id: 'broken_unlatched', weight: 38 },
+  { id: 'missing', weight: 20 },
+])
+
+const TOOLBOX_LAYOUT_MODES = Object.freeze([
+  { id: 'wall_backed', family: 'upright', weight: 20 },
+  { id: 'angled_wall', family: 'upright', weight: 14 },
+  { id: 'rotated_end_out', family: 'upright', weight: 11 },
+  { id: 'corner_supported', family: 'upright', weight: 12 },
+  { id: 'tilted_wall', family: 'leaning', weight: 10 },
+  { id: 'corner_tilted', family: 'leaning', weight: 9 },
+  { id: 'lying_horizontal_side', family: 'overturned', weight: 9 },
+  { id: 'overturned_spilled', family: 'overturned', weight: 9 },
+  { id: 'upside_down', family: 'overturned', weight: 6 },
+])
+
+const TOOLBOX_LID_STATES = Object.freeze([
+  { id: 'sealed_closed', weight: 18 },
+  { id: 'slightly_ajar', weight: 18 },
+  { id: 'partially_open', weight: 19 },
+  { id: 'fully_open', weight: 17 },
+  { id: 'crooked_damaged_lid', weight: 14 },
+  { id: 'detached_lid_nearby', weight: 14 },
+])
+
+const TOOLBOX_CONTENT_STATES = Object.freeze([
+  { id: 'empty_dark', weight: 22 },
+  { id: 'organized_tools', weight: 28 },
+  { id: 'partially_emptied', weight: 26 },
+  { id: 'overflowing_tools', weight: 24 },
+])
+
+const TOOLBOX_FINISH_PRESETS = Object.freeze([
+  { id: 'faded_industrial_red', weight: 24 },
+  { id: 'weathered_hazard_ochre', weight: 20 },
+  { id: 'chipped_slate_blue', weight: 20 },
+  { id: 'oxidized_olive', weight: 18 },
+  { id: 'dark_shop_gunmetal', weight: 18 },
+])
+
+const TOOLBOX_OVERTURNED_FALLBACKS = Object.freeze([
+  'lying_horizontal_side',
+  'overturned_spilled',
+  'upside_down',
+])
+
+const TOOLBOX_DETACHED_LID_CANDIDATES = Object.freeze([
+  { sideSign: 1, mode: 'floor_flat', dx: 0.36, dz: 0.14, yaw: 0.28 },
+  { sideSign: -1, mode: 'floor_flat', dx: -0.36, dz: 0.14, yaw: -0.32 },
+  { sideSign: 1, mode: 'floor_flat', dx: 0.1, dz: 0.34, yaw: 0.16 },
+  { sideSign: -1, mode: 'floor_flat', dx: -0.1, dz: 0.34, yaw: -0.22 },
+  { sideSign: 1, mode: 'tilted_against_body', dx: 0.29, dz: 0.08, yaw: 0.12 },
+  { sideSign: -1, mode: 'tilted_against_body', dx: -0.29, dz: 0.08, yaw: -0.12 },
+])
+
+const TOOLBOX_SPILL_CANDIDATES = Object.freeze([
+  { dx: 0.02, dz: 0.28, yaw: 0.14 },
+  { dx: 0.26, dz: 0.22, yaw: 0.42 },
+  { dx: -0.26, dz: 0.22, yaw: -0.46 },
+  { dx: 0.34, dz: 0.04, yaw: 1.05 },
+  { dx: -0.34, dz: 0.04, yaw: -1.05 },
+])
+
+function resolveToolboxMetadata(rng) {
+  const layoutEntry = pickWeightedEntry(rng, TOOLBOX_LAYOUT_MODES)
+  let damagePreset = pickWeightedEntry(rng, TOOLBOX_DAMAGE_PRESETS).id
+  let handleState = pickWeightedEntry(rng, TOOLBOX_HANDLE_STATES).id
+  let latchState = pickWeightedEntry(rng, TOOLBOX_LATCH_STATES).id
+  let lidState = pickWeightedEntry(rng, TOOLBOX_LID_STATES).id
+  let contentState = pickWeightedEntry(rng, TOOLBOX_CONTENT_STATES).id
+  const finishPreset = pickWeightedEntry(rng, TOOLBOX_FINISH_PRESETS).id
+
+  const poseFamily = layoutEntry.family
+  const preferredLayout = layoutEntry.id
+  const isOverturned = poseFamily === 'overturned'
+  const turnSign = rng() < 0.5 ? -1 : 1
+  const toolboxTint = Math.round((0.9 + rng() * 0.16) * 1000) / 1000
+  const jitterNorm = (rng() - 0.5) * 2
+  const angleRoll = rng()
+  const lidRoll = rng()
+  const spillRoll = rng()
+  const hasDividerTray = rng() < 0.62
+
+  // Coherent hardware & structural couplings
+  if (damagePreset === 'broken_latch_bent_handle') {
+    handleState = angleRoll < 0.72 ? 'bent' : 'missing'
+    latchState = lidRoll < 0.68 ? 'broken_unlatched' : 'missing'
+  } else if (damagePreset === 'severely_damaged') {
+    if (handleState === 'intact' && angleRoll < 0.75) {
+      handleState = angleRoll < 0.4 ? 'bent' : 'missing'
+    }
+    if (latchState === 'intact') {
+      latchState = lidRoll < 0.55 ? 'broken_unlatched' : 'missing'
+    }
+  } else if (damagePreset === 'intact_industrial') {
+    if (handleState === 'missing') handleState = 'intact'
+    if (latchState === 'missing') latchState = 'intact'
+  }
+
+  if (damagePreset === 'warped_bent_lid' && lidState === 'sealed_closed') {
+    lidState = lidRoll < 0.55 ? 'crooked_damaged_lid' : 'slightly_ajar'
+  }
+  if (damagePreset === 'severely_damaged' && lidState === 'sealed_closed') {
+    lidState =
+      lidRoll < 0.4
+        ? 'crooked_damaged_lid'
+        : lidRoll < 0.72
+          ? 'detached_lid_nearby'
+          : 'partially_open'
+  }
+
+  if (lidState === 'sealed_closed' && latchState === 'broken_unlatched' && damagePreset === 'intact_industrial') {
+    latchState = 'intact'
+  } else if (
+    (lidState === 'partially_open' || lidState === 'fully_open' || lidState === 'detached_lid_nearby') &&
+    latchState === 'intact' &&
+    damagePreset !== 'intact_industrial' &&
+    damagePreset !== 'worn_scratched'
+  ) {
+    latchState = lidRoll < 0.65 ? 'broken_unlatched' : 'missing'
+  }
+
+  // Coherent overturned_spilled & content rules
+  if (preferredLayout === 'overturned_spilled') {
+    if (lidState === 'sealed_closed') {
+      lidState =
+        lidRoll < 0.35
+          ? 'partially_open'
+          : lidRoll < 0.65
+            ? 'fully_open'
+            : lidRoll < 0.85
+              ? 'crooked_damaged_lid'
+              : 'detached_lid_nearby'
+    }
+    if (contentState === 'empty_dark' && spillRoll < 0.78) {
+      contentState = spillRoll < 0.4 ? 'partially_emptied' : 'overflowing_tools'
+    }
+  }
+
+  return {
+    poseFamily,
+    isOverturned,
+    preferredLayout,
+    fallenPose: isOverturned ? preferredLayout : null,
+    damagePreset,
+    handleState,
+    latchState,
+    lidState,
+    contentState,
+    finishPreset,
+    toolboxTint,
+    hasDividerTray,
+    turnSign,
+    jitterNorm,
+    angleRoll,
+    lidRoll,
+    spillRoll,
+  }
+}
+
+function sanitizeToolboxLidForPose(tbMeta, poseFamily, activePose, hasDetachedLid) {
+  let lidState = tbMeta.lidState
+  if (lidState === 'detached_lid_nearby' && !hasDetachedLid) {
+    lidState =
+      tbMeta.damagePreset === 'warped_bent_lid' || tbMeta.damagePreset === 'severely_damaged'
+        ? 'crooked_damaged_lid'
+        : 'fully_open'
+  }
+  if (activePose === 'upside_down') {
+    if (lidState === 'partially_open' || lidState === 'fully_open') {
+      lidState = hasDetachedLid
+        ? 'detached_lid_nearby'
+        : tbMeta.lidRoll < 0.45
+          ? 'sealed_closed'
+          : tbMeta.lidRoll < 0.78
+            ? 'slightly_ajar'
+            : 'crooked_damaged_lid'
+    }
+  } else if (activePose === 'overturned_spilled') {
+    if (lidState === 'sealed_closed') {
+      lidState = tbMeta.lidRoll < 0.45 ? 'partially_open' : 'fully_open'
+    }
+  } else if (poseFamily === 'leaning') {
+    // Leaning rear wall contact makes 105-deg backward lid physically blocked by wall
+    if (lidState === 'fully_open') {
+      lidState = tbMeta.lidRoll < 0.55 ? 'partially_open' : 'slightly_ajar'
+    }
+  }
+  return lidState
+}
+
+function getToolboxLidRotationEuler(lidState, turnSign = 1) {
+  const s = turnSign >= 0 ? 1 : -1
+  switch (lidState) {
+    case 'slightly_ajar':
+      return { rx: -0.244, ry: 0, rz: 0 } // ~14 deg around rear hinge
+    case 'partially_open':
+      return { rx: -0.908, ry: 0, rz: 0 } // ~52 deg around rear hinge
+    case 'fully_open':
+      return { rx: -1.833, ry: 0, rz: 0 } // ~105 deg around rear hinge
+    case 'crooked_damaged_lid':
+      return { rx: -0.49, ry: s * 0.08, rz: s * 0.11 }
+    case 'sealed_closed':
+    default:
+      return { rx: 0, ry: 0, rz: 0 }
+  }
+}
+
+function rotatePointXYZ(x, y, z, rx, ry, rz) {
+  // Apply Euler XYZ (Rz * Ry * Rx) matching THREE.Euler(..., 'XYZ')
+  const cx = Math.cos(rx)
+  const sx = Math.sin(rx)
+  const y1 = y * cx - z * sx
+  const z1 = y * sx + z * cx
+  const x1 = x
+
+  const cy = Math.cos(ry)
+  const sy = Math.sin(ry)
+  const x2 = x1 * cy + z1 * sy
+  const z2 = -x1 * sy + z1 * cy
+  const y2 = y1
+
+  const cz = Math.cos(rz)
+  const sz = Math.sin(rz)
+  return [x2 * cz - y2 * sz, x2 * sz + y2 * cz, z2]
+}
+
+function rotatePointYXZ(x, y, z, rx, rz) {
+  // Matches THREE.Euler(rx, 0, rz, 'YXZ') => Rx(rx) * Rz(rz)
+  const cz = Math.cos(rz)
+  const sz = Math.sin(rz)
+  const x1 = x * cz - y * sz
+  const y1 = x * sz + y * cz
+  const z1 = z
+
+  const cx = Math.cos(rx)
+  const sx = Math.sin(rx)
+  return [x1, y1 * cx - z1 * sx, y1 * sx + z1 * cx]
+}
+
+function getToolboxPoseSpec(tbMeta, poseFamily, activePose, lidState) {
+  const turnSign = tbMeta.turnSign >= 0 ? 1 : -1
+  const isWarped =
+    tbMeta.damagePreset === 'warped_bent_lid' || tbMeta.damagePreset === 'severely_damaged'
+  const dmgPad = tbMeta.damagePreset === 'severely_damaged' ? 0.008 : isWarped ? 0.005 : 0
+
+  // Exact base sheet-metal tray + rolled lip + hinge + front latches hull
+  let minX = -0.223 - dmgPad
+  let maxX = 0.223 + dmgPad
+  let minY = 0
+  let maxY = 0.149
+  let minZ = -0.131 - dmgPad
+  let maxZ = 0.134 + dmgPad
+
+  // Project attached lid + mounted carry handle around rear hinge (0, 0.144, -0.120)
+  if (lidState !== 'detached_lid_nearby') {
+    const lidRot = getToolboxLidRotationEuler(lidState, turnSign)
+    const lidMaxY = tbMeta.handleState === 'missing' ? 0.222 : tbMeta.handleState === 'bent' ? 0.276 : 0.273
+    const lxVals = [-0.224 - dmgPad, 0.224 + dmgPad]
+    const lyVals = [0.142, lidMaxY + dmgPad]
+    const lzVals = [-0.126 - dmgPad, 0.126 + dmgPad]
+    const hingeY = 0.144
+    const hingeZ = -0.12
+
+    for (let ix = 0; ix < 2; ix += 1) {
+      for (let iy = 0; iy < 2; iy += 1) {
+        for (let iz = 0; iz < 2; iz += 1) {
+          const [rxp, ryp, rzp] = rotatePointXYZ(
+            lxVals[ix],
+            lyVals[iy] - hingeY,
+            lzVals[iz] - hingeZ,
+            lidRot.rx,
+            lidRot.ry,
+            lidRot.rz
+          )
+          const px = rxp
+          const py = ryp + hingeY
+          const pz = rzp + hingeZ
+          if (px < minX) minX = px
+          if (px > maxX) maxX = px
+          if (py < minY) minY = py
+          if (py > maxY) maxY = py
+          if (pz < minZ) minZ = pz
+          if (pz > maxZ) maxZ = pz
+        }
+      }
+    }
+  }
+
+  let rx = 0
+  let rz = 0
+  let centerXZ = false
+
+  if (poseFamily === 'leaning') {
+    centerXZ = true
+    if (activePose === 'corner_tilted') {
+      rx = -0.22
+      rz = turnSign * 0.18
+    } else {
+      rx = -0.26
+      rz = 0
+    }
+  } else if (poseFamily === 'overturned') {
+    centerXZ = true
+    if (activePose === 'upside_down') {
+      rx = Math.PI
+      rz = 0
+    } else if (activePose === 'overturned_spilled') {
+      rx = Math.PI * 0.5 + 0.14
+      rz = turnSign * 0.1
+    } else {
+      // lying_horizontal_side
+      rx = Math.PI * 0.5
+      rz = 0
+    }
+  }
+
+  if (!centerXZ) {
+    const cx = (minX + maxX) * 0.5
+    const cz = (minZ + maxZ) * 0.5
+    const halfW = (maxX - minX) * 0.5 + 0.004
+    const halfD = (maxZ - minZ) * 0.5 + 0.004
+    const height = maxY - Math.min(0, minY) + 0.004
+    return {
+      offsetX: Math.round(cx * 10000) / 10000,
+      offsetZ: Math.round(cz * 10000) / 10000,
+      halfW: Math.round(halfW * 10000) / 10000,
+      halfD: Math.round(halfD * 10000) / 10000,
+      height: Math.round(height * 10000) / 10000,
+      yaw: 0,
+    }
+  }
+
+  let rMinX = Infinity
+  let rMaxX = -Infinity
+  let rMinY = Infinity
+  let rMaxY = -Infinity
+  let rMinZ = Infinity
+  let rMaxZ = -Infinity
+  const xs = [minX, maxX]
+  const ys = [minY, maxY]
+  const zs = [minZ, maxZ]
+  for (let ix = 0; ix < 2; ix += 1) {
+    for (let iy = 0; iy < 2; iy += 1) {
+      for (let iz = 0; iz < 2; iz += 1) {
+        const [px, py, pz] = rotatePointYXZ(xs[ix], ys[iy], zs[iz], rx, rz)
+        if (px < rMinX) rMinX = px
+        if (px > rMaxX) rMaxX = px
+        if (py < rMinY) rMinY = py
+        if (py > rMaxY) rMaxY = py
+        if (pz < rMinZ) rMinZ = pz
+        if (pz > rMaxZ) rMaxZ = pz
+      }
+    }
+  }
+
+  return {
+    offsetX: 0,
+    offsetZ: 0,
+    halfW: Math.round(((rMaxX - rMinX) * 0.5 + 0.004) * 10000) / 10000,
+    halfD: Math.round(((rMaxZ - rMinZ) * 0.5 + 0.004) * 10000) / 10000,
+    height: Math.round((rMaxY - rMinY + 0.004) * 10000) / 10000,
+    yaw: 0,
+  }
+}
+
+function buildToolboxColliderShapes(tbMeta, poseFamily, activePose, allowDetachedLid = false) {
+  const effectiveLid = sanitizeToolboxLidForPose(tbMeta, poseFamily, activePose, allowDetachedLid)
+  const poseSpec = getToolboxPoseSpec(tbMeta, poseFamily, activePose, effectiveLid)
+
+  // Authoritative gameplay collider: primary toolbox body OBB ONLY, strictly non-vision-blocking.
+  const bodyShape = {
+    kind: 'obb',
+    x: poseSpec.offsetX || 0,
+    z: poseSpec.offsetZ || 0,
+    halfW: poseSpec.halfW,
+    halfD: poseSpec.halfD,
+    yaw: poseSpec.yaw || 0,
+    height: poseSpec.height,
+    blocksVision: false,
+    partRole: 'body',
+  }
+  const shapes = [bodyShape]
+  const validationShapes = [bodyShape]
+
+  let detachedLidPlacement = null
+  if (allowDetachedLid && effectiveLid === 'detached_lid_nearby') {
+    const startIdx = Math.floor(tbMeta.lidRoll * TOOLBOX_DETACHED_LID_CANDIDATES.length)
+    const cand = TOOLBOX_DETACHED_LID_CANDIDATES[startIdx % TOOLBOX_DETACHED_LID_CANDIDATES.length]
+    const lx = Math.round(cand.dx * 1000) / 1000
+    const lz = Math.round(cand.dz * 1000) / 1000
+    const lidYaw = Math.round(cand.yaw * 1000) / 1000
+    detachedLidPlacement = {
+      lx,
+      lz,
+      yaw: lidYaw,
+      mode: cand.mode,
+      sideSign: cand.sideSign,
+    }
+    // Validation-only footprint for detached lid (never pushed into gameplay `shapes`)
+    validationShapes.push({
+      kind: 'obb',
+      x: lx,
+      z: lz,
+      halfW: cand.mode === 'tilted_against_body' ? 0.14 : 0.23,
+      halfD: cand.mode === 'tilted_against_body' ? 0.16 : 0.14,
+      yaw: lidYaw,
+      height: 0.18,
+      blocksVision: false,
+      partRole: 'detached_lid_validation',
+    })
+  }
+
+  return { shapes, validationShapes, detachedLidPlacement, effectiveLid, poseSpec }
+}
+
+function resolveToolboxDecorativeSpill(
+  grid,
+  row,
+  col,
+  worldX,
+  worldZ,
+  worldYaw,
+  scale,
+  tbMeta,
+  activePose,
+  effectiveLid,
+  detachedLidPlacement,
+  placedProps
+) {
+  const wantsSpill =
+    tbMeta.contentState !== 'empty_dark' &&
+    effectiveLid !== 'sealed_closed' &&
+    (activePose === 'overturned_spilled' ||
+      tbMeta.contentState === 'partially_emptied' ||
+      tbMeta.contentState === 'overflowing_tools')
+
+  if (!wantsSpill) {
+    return { spillPlacement: null }
+  }
+
+  const occupied = []
+  if (detachedLidPlacement) {
+    occupied.push({
+      kind: 'obb',
+      x: detachedLidPlacement.lx,
+      z: detachedLidPlacement.lz,
+      halfW: 0.23,
+      halfD: 0.14,
+      yaw: detachedLidPlacement.yaw || 0,
+    })
+  }
+
+  const startIdx = Math.floor(tbMeta.spillRoll * TOOLBOX_SPILL_CANDIDATES.length)
+  const spillHalfW =
+    activePose === 'overturned_spilled' || tbMeta.contentState === 'overflowing_tools' ? 0.19 : 0.14
+  const spillHalfD =
+    activePose === 'overturned_spilled' || tbMeta.contentState === 'overflowing_tools' ? 0.14 : 0.11
+
+  for (let i = 0; i < TOOLBOX_SPILL_CANDIDATES.length; i += 1) {
+    const cand = TOOLBOX_SPILL_CANDIDATES[(startIdx + i) % TOOLBOX_SPILL_CANDIDATES.length]
+    const localObb = {
+      kind: 'obb',
+      x: cand.dx,
+      z: cand.dz,
+      halfW: spillHalfW,
+      halfD: spillHalfD,
+      yaw: cand.yaw,
+    }
+    const worldObb = getWorldTransformForDescriptorShapes([localObb], worldX, worldZ, worldYaw, scale)
+    if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldObb, 0.02)) continue
+    if (
+      !checkCellCorridorClearanceForWorldShapes(
+        grid,
+        row,
+        col,
+        worldObb,
+        MIN_CORRIDOR_PASSAGE_WIDTH
+      )
+    ) {
+      continue
+    }
+    if (overlapsPlacedProps2D(worldObb, row, col, placedProps, null, 0.02)) continue
+    let hitsLocal = false
+    for (let k = 0; k < occupied.length; k += 1) {
+      const occ = occupied[k]
+      if (Math.hypot(occ.x - cand.dx, occ.z - cand.dz) < 0.24) {
+        hitsLocal = true
+        break
+      }
+    }
+    if (hitsLocal) continue
+
+    return {
+      spillPlacement: {
+        lx: Math.round(cand.dx * 1000) / 1000,
+        lz: Math.round(cand.dz * 1000) / 1000,
+        yaw: Math.round(cand.yaw * 1000) / 1000,
+      },
+    }
+  }
+
+  return { spillPlacement: null }
+}
+
+function buildToolboxDescriptorObject({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  worldYaw,
+  scale,
+  tbMeta,
+  poseFamily,
+  activePose,
+  effectiveLid,
+  detachedLidPlacement,
+  spillPlacement,
+  supportType,
+  shapes,
+}) {
+  const isOverturned = poseFamily === 'overturned'
+  const detachedParts = []
+  if (detachedLidPlacement) {
+    detachedParts.push({ kind: 'detached_lid', ...detachedLidPlacement })
+  }
+
+  return {
+    id,
+    type: PROP_TYPES.TOOLBOX,
+    row,
+    col,
+    wallSide,
+    wallMounted: false,
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+    scale: Math.round(scale * 10000) / 10000,
+    poseFamily,
+    isOverturned,
+    layoutMode: activePose,
+    fallenPose: isOverturned ? activePose : null,
+    damagePreset: tbMeta.damagePreset,
+    handleState: tbMeta.handleState,
+    latchState: tbMeta.latchState,
+    lidState: effectiveLid,
+    contentState: tbMeta.contentState,
+    finishPreset: tbMeta.finishPreset,
+    hasDividerTray: tbMeta.hasDividerTray,
+    toolboxTint: tbMeta.toolboxTint,
+    turnSign: tbMeta.turnSign,
+    supportType,
+    ...(detachedParts.length > 0 ? { detachedParts } : null),
+    ...(detachedLidPlacement ? { detachedLidPlacement } : null),
+    ...(spillPlacement ? { spillPlacement } : null),
+    shapes,
+  }
+}
+
+function tryBuildCornerToolboxPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  tbMeta,
+  poseFamily,
+  activePose,
+  rng,
+  placedProps,
+  id
+) {
+  const cornerPairs = findPerpendicularWallPairs(wallNeighbors)
+  if (cornerPairs.length === 0) return null
+
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.TOOLBOX]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  const orderedPairs = shuffleWithRng(cornerPairs, rng)
+  const detachAttempts = tbMeta.lidState === 'detached_lid_nearby' ? [true, false] : [false]
+
+  for (let cp = 0; cp < orderedPairs.length; cp += 1) {
+    const [wallA, wallB] = orderedPairs[cp]
+    const cnx = wallA.nx + wallB.nx
+    const cnz = wallA.nz + wallB.nz
+    const invDiag = Math.SQRT1_2
+    const inX = -cnx * invDiag
+    const inZ = -cnz * invDiag
+    const cornerX = cellCx + cnx * CELL_HALF
+    const cornerZ = cellCz + cnz * CELL_HALF
+    const worldYaw = Math.atan2(-cnx, -cnz) + tbMeta.jitterNorm * 0.1
+
+    const distSteps =
+      activePose === 'corner_tilted' ? [0.34, 0.42, 0.52, 0.62] : [0.32, 0.4, 0.5, 0.6]
+
+    for (let da = 0; da < detachAttempts.length; da += 1) {
+      const { shapes, validationShapes, detachedLidPlacement, effectiveLid } =
+        buildToolboxColliderShapes(tbMeta, poseFamily, activePose, detachAttempts[da])
+
+      for (let dIdx = 0; dIdx < distSteps.length; dIdx += 1) {
+        const dist = distSteps[dIdx] * scale
+        const worldX = cornerX + inX * dist
+        const worldZ = cornerZ + inZ * dist
+        const validationWorldShapes = getWorldTransformForDescriptorShapes(
+          validationShapes,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale
+        )
+        const worldShapes = [validationWorldShapes[0]]
+        if (!checkChairCellWallAndPilasterClearance(grid, row, col, validationWorldShapes, 0.015)) {
+          continue
+        }
+        if (
+          !checkCellCorridorClearanceForWorldShapes(
+            grid,
+            row,
+            col,
+            worldShapes,
+            MIN_CORRIDOR_PASSAGE_WIDTH
+          )
+        ) {
+          continue
+        }
+        if (overlapsPlacedProps2D(validationWorldShapes, row, col, placedProps, null, 0.025)) {
+          continue
+        }
+
+        const { spillPlacement } = resolveToolboxDecorativeSpill(
+          grid,
+          row,
+          col,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale,
+          tbMeta,
+          activePose,
+          effectiveLid,
+          detachedLidPlacement,
+          placedProps
+        )
+        const primary = worldShapes[0]
+        const descriptor = buildToolboxDescriptorObject({
+          id,
+          row,
+          col,
+          wallSide: wallA.name,
+          offsetX: worldX - cellCx,
+          offsetZ: worldZ - cellCz,
+          worldYaw,
+          scale,
+          tbMeta,
+          poseFamily,
+          activePose,
+          effectiveLid,
+          detachedLidPlacement,
+          spillPlacement,
+          supportType: activePose === 'corner_tilted' ? 'corner_lean' : 'corner',
+          shapes,
+        })
+        return {
+          descriptor,
+          worldX,
+          worldZ,
+          boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.05,
+          boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.05,
+          worldShapes,
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function tryBuildToolboxPlacement(grid, row, col, wallNeighbors, rng, placedProps, id) {
+  const tbMeta = resolveToolboxMetadata(rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.TOOLBOX]
+  const orderedWalls = shuffleWithRng(wallNeighbors, rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+
+  const attemptOrder = []
+  if (tbMeta.poseFamily === 'overturned') {
+    attemptOrder.push({ family: 'overturned', pose: tbMeta.preferredLayout })
+    for (let i = 0; i < TOOLBOX_OVERTURNED_FALLBACKS.length; i += 1) {
+      const fb = TOOLBOX_OVERTURNED_FALLBACKS[i]
+      if (fb !== tbMeta.preferredLayout) {
+        attemptOrder.push({ family: 'overturned', pose: fb })
+      }
+    }
+    attemptOrder.push({ family: 'upright', pose: 'wall_backed' })
+  } else if (tbMeta.poseFamily === 'leaning') {
+    attemptOrder.push({ family: 'leaning', pose: tbMeta.preferredLayout })
+    if (tbMeta.preferredLayout !== 'tilted_wall') {
+      attemptOrder.push({ family: 'leaning', pose: 'tilted_wall' })
+    }
+    attemptOrder.push({ family: 'upright', pose: 'wall_backed' })
+  } else {
+    attemptOrder.push({ family: 'upright', pose: tbMeta.preferredLayout })
+    if (tbMeta.preferredLayout !== 'wall_backed') {
+      attemptOrder.push({ family: 'upright', pose: 'wall_backed' })
+    }
+  }
+
+  const detachOrder = tbMeta.lidState === 'detached_lid_nearby' ? [true, false] : [false]
+
+  for (let aIdx = 0; aIdx < attemptOrder.length; aIdx += 1) {
+    const { family: poseFamily, pose: activePose } = attemptOrder[aIdx]
+
+    if (activePose === 'corner_supported' || activePose === 'corner_tilted') {
+      const cornerRes = tryBuildCornerToolboxPlacement(
+        grid,
+        row,
+        col,
+        wallNeighbors,
+        tbMeta,
+        poseFamily,
+        activePose,
+        rng,
+        placedProps,
+        id
+      )
+      if (cornerRes) return cornerRes
+      continue
+    }
+
+    const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+
+    for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+      const wall = orderedWalls[wIdx]
+      const { minT, maxT } = computeWallLateralBounds(grid, row, col, wall)
+      const spanT = maxT - minT
+      if (spanT <= 0.16) continue
+
+      let yawDelta = 0
+      if (activePose === 'wall_backed') {
+        yawDelta = tbMeta.jitterNorm * 0.08
+      } else if (activePose === 'angled_wall') {
+        yawDelta = tbMeta.turnSign * (0.28 + tbMeta.angleRoll * 0.34)
+      } else if (activePose === 'rotated_end_out') {
+        yawDelta = tbMeta.turnSign * (Math.PI * 0.5) + tbMeta.jitterNorm * 0.08
+      } else if (activePose === 'tilted_wall') {
+        yawDelta = tbMeta.jitterNorm * 0.06
+      } else if (activePose === 'lying_horizontal_side' || activePose === 'overturned_spilled') {
+        yawDelta = tbMeta.jitterNorm * 0.22
+      } else if (activePose === 'upside_down') {
+        yawDelta = tbMeta.turnSign * (0.14 + tbMeta.angleRoll * 0.48)
+      }
+      const worldYaw = wall.yaw + yawDelta
+
+      const absCosY = Math.abs(Math.cos(yawDelta))
+      const absSinY = Math.abs(Math.sin(yawDelta))
+
+      for (let da = 0; da < detachOrder.length; da += 1) {
+        const { shapes, validationShapes, detachedLidPlacement, effectiveLid, poseSpec } =
+          buildToolboxColliderShapes(tbMeta, poseFamily, activePose, detachOrder[da])
+
+        const projHalfW = (poseSpec.halfW * absCosY + poseSpec.halfD * absSinY) * scale
+        // Account for non-zero local OBB center offsetZ when open lid extends behind hinge
+        const backExtentLocal =
+          Math.abs(poseSpec.offsetX || 0) * absSinY +
+          Math.abs(poseSpec.offsetZ || 0) * absCosY +
+          poseSpec.halfD * absCosY +
+          poseSpec.halfW * absSinY
+        const projBackD = backExtentLocal * scale
+        const minAllowedT = minT + projHalfW
+        const maxAllowedT = maxT - projHalfW
+        if (minAllowedT > maxAllowedT) continue
+
+        const centerT = (minAllowedT + maxAllowedT) * 0.5
+        const slackT = maxAllowedT - minAllowedT
+        const slideSteps =
+          slackT > 0.04
+            ? [
+                centerT + (rng() - 0.5) * Math.min(slackT, 1.05),
+                centerT,
+                minAllowedT + slackT * 0.2,
+                minAllowedT + slackT * 0.8,
+              ]
+            : [centerT]
+
+        const baseGap = activePose === 'tilted_wall' ? 0.018 : 0.032
+        const extraOffsets = activePose === 'tilted_wall' ? [0, 0.025] : [0, 0.06, 0.14]
+
+        for (let so = 0; so < slideSteps.length; so += 1) {
+          const lateralT = slideSteps[so]
+          for (let eo = 0; eo < extraOffsets.length; eo += 1) {
+            const normalDist = CELL_HALF - baseGap - extraOffsets[eo] * scale - projBackD
+            const offsetX = wall.nx * normalDist + wall.tx * lateralT
+            const offsetZ = wall.nz * normalDist + wall.tz * lateralT
+            const worldX = cellCx + offsetX
+            const worldZ = cellCz + offsetZ
+
+            const validationWorldShapes = getWorldTransformForDescriptorShapes(
+              validationShapes,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale
+            )
+            const worldShapes = [validationWorldShapes[0]]
+
+            if (!checkChairCellWallAndPilasterClearance(grid, row, col, validationWorldShapes, 0.015)) {
+              continue
+            }
+            if (
+              !checkCellCorridorClearanceForWorldShapes(
+                grid,
+                row,
+                col,
+                worldShapes,
+                MIN_CORRIDOR_PASSAGE_WIDTH
+              )
+            ) {
+              continue
+            }
+            if (overlapsPlacedProps2D(validationWorldShapes, row, col, placedProps, null, 0.025)) {
+              continue
+            }
+
+            const { spillPlacement } = resolveToolboxDecorativeSpill(
+              grid,
+              row,
+              col,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale,
+              tbMeta,
+              activePose,
+              effectiveLid,
+              detachedLidPlacement,
+              placedProps
+            )
+            const primary = worldShapes[0]
+            const supportType =
+              activePose === 'tilted_wall'
+                ? 'wall_lean'
+                : poseFamily === 'overturned'
+                  ? 'floor'
+                  : 'wall_floor'
+            const descriptor = buildToolboxDescriptorObject({
+              id,
+              row,
+              col,
+              wallSide: wall.name,
+              offsetX,
+              offsetZ,
+              worldYaw,
+              scale,
+              tbMeta,
+              poseFamily,
+              activePose,
+              effectiveLid,
+              detachedLidPlacement,
+              spillPlacement,
+              supportType,
+              shapes,
+            })
+            return {
+              descriptor,
+              worldX,
+              worldZ,
+              boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.05,
+              boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.05,
+              worldShapes,
+            }
+          }
+        }
+      }
+    }
+  }
+
   return null
 }
 
@@ -8427,6 +9331,18 @@ function tryBuildPropPlacement(
       placedProps,
       id,
       options
+    )
+  }
+
+  if (propType === PROP_TYPES.TOOLBOX) {
+    return tryBuildToolboxPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      rng,
+      placedProps,
+      id
     )
   }
 

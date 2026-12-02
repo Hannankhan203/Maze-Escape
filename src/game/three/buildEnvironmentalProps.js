@@ -479,6 +479,18 @@ export function getEnvironmentalPropMaterials(options = {}) {
       texSet.steelGrime
     ),
     warningYellow: getPooledPropMaterial(`${preset}:mat:warningYellow`, PROP_MATERIAL_PALETTE.warningYellow, texSet.agedPaint),
+    toolboxPaint: getPooledPropMaterial(
+      `${preset}:mat:toolboxPaint`,
+      {
+        color: 0xffffff,
+        roughness: 0.78,
+        metalness: 0.34,
+        envMapIntensity: 0.36,
+        bumpScale: 0.02,
+        vertexColors: true,
+      },
+      texSet.agedPaint
+    ),
     paperWhite: getPooledPropMaterial(`${preset}:mat:paperWhite`, PROP_MATERIAL_PALETTE.paperWhite, texSet.stainedPaper),
     debrisConcrete: debrisMat,
     cableBlack: getPooledPropMaterial(`${preset}:mat:cableBlack`, PROP_MATERIAL_PALETTE.cableBlack, texSet.steelGrime),
@@ -499,6 +511,8 @@ export function disposeEnvironmentalPropPools() {
   barrelDetachedLidPoseCache.clear()
   cratePoseTransformCache.clear()
   crateDetachedPartPoseCache.clear()
+  toolboxPoseTransformCache.clear()
+  toolboxDetachedPartPoseCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -537,6 +551,8 @@ export function getEnvironmentalPropPoolStats() {
     barrelDetachedLidCache: barrelDetachedLidPoseCache.size,
     cratePoseCache: cratePoseTransformCache.size,
     crateDetachedPartCache: crateDetachedPartPoseCache.size,
+    toolboxPoseCache: toolboxPoseTransformCache.size,
+    toolboxDetachedPartCache: toolboxDetachedPartPoseCache.size,
   }
 }
 
@@ -9721,49 +9737,1097 @@ function buildWoodenCrate(materials = getEnvironmentalPropMaterials(), desc = nu
   return group
 }
 
-function buildToolbox(materials = getEnvironmentalPropMaterials()) {
+// ===========================================================================
+// PROCEDURAL TOOLBOX GEOMETRY & POOLING (`toolbox`)
+// ===========================================================================
+
+const toolboxPoseTransformCache = new Map()
+const toolboxDetachedPartPoseCache = new Map()
+
+const TOOLBOX_FINISH_PALETTES = Object.freeze({
+  faded_industrial_red: {
+    baseR: 0.46,
+    baseG: 0.145,
+    baseB: 0.125,
+    chipR: 0.25,
+    chipG: 0.14,
+    chipB: 0.115,
+    edgeR: 0.56,
+    edgeG: 0.21,
+    edgeB: 0.175,
+    cavityScale: 0.34,
+    seed: 8101,
+  },
+  weathered_hazard_ochre: {
+    baseR: 0.54,
+    baseG: 0.39,
+    baseB: 0.135,
+    chipR: 0.29,
+    chipG: 0.21,
+    chipB: 0.12,
+    edgeR: 0.64,
+    edgeG: 0.48,
+    edgeB: 0.19,
+    cavityScale: 0.36,
+    seed: 8209,
+  },
+  chipped_slate_blue: {
+    baseR: 0.21,
+    baseG: 0.285,
+    baseB: 0.36,
+    chipR: 0.15,
+    chipG: 0.18,
+    chipB: 0.21,
+    edgeR: 0.29,
+    edgeG: 0.37,
+    edgeB: 0.45,
+    cavityScale: 0.35,
+    seed: 8317,
+  },
+  oxidized_olive: {
+    baseR: 0.26,
+    baseG: 0.305,
+    baseB: 0.21,
+    chipR: 0.175,
+    chipG: 0.19,
+    chipB: 0.14,
+    edgeR: 0.34,
+    edgeG: 0.39,
+    edgeB: 0.275,
+    cavityScale: 0.35,
+    seed: 8423,
+  },
+  dark_shop_gunmetal: {
+    baseR: 0.22,
+    baseG: 0.23,
+    baseB: 0.245,
+    chipR: 0.14,
+    chipG: 0.145,
+    chipB: 0.155,
+    edgeR: 0.31,
+    edgeG: 0.32,
+    edgeB: 0.34,
+    cavityScale: 0.32,
+    seed: 8539,
+  },
+})
+
+function applyToolboxPaintVertexColors(
+  geo,
+  finishPreset = 'faded_industrial_red',
+  damagePreset = 'intact_industrial',
+  isLid = false
+) {
+  const pal =
+    TOOLBOX_FINISH_PALETTES[finishPreset] || TOOLBOX_FINISH_PALETTES.faded_industrial_red
+  const posAttr = geo.attributes.position
+  const normAttr = geo.attributes.normal
+  const count = posAttr.count
+  const colors = new Float32Array(count * 3)
+
+  const wearStrength =
+    damagePreset === 'severely_damaged' || damagePreset === 'crushed_corner'
+      ? 0.68
+      : damagePreset === 'deep_impact_dent' ||
+          damagePreset === 'warped_bent_lid' ||
+          damagePreset === 'broken_latch_bent_handle'
+        ? 0.52
+        : damagePreset === 'dented_panels' || damagePreset === 'worn_scratched'
+          ? 0.36
+          : 0.18
+
+  for (let i = 0; i < count; i += 1) {
+    const x = posAttr.getX(i)
+    const y = posAttr.getY(i)
+    const z = posAttr.getZ(i)
+    const nx = normAttr ? normAttr.getX(i) : 0
+    const ny = normAttr ? normAttr.getY(i) : 1
+    const nz = normAttr ? normAttr.getZ(i) : 0
+
+    // Interior cavity faces (facing inward inside the hollow steel tray or underside of lid)
+    const isInteriorCavity =
+      !isLid &&
+      Math.abs(x) < 0.198 &&
+      Math.abs(z) < 0.108 &&
+      y > 0.01 &&
+      y < 0.136 &&
+      (nx * x < -0.01 || nz * z < -0.01 || ny > 0.5)
+
+    const n1 = Math.sin(x * 31.7 + y * 23.3 + z * 29.1 + pal.seed) * 0.5 + 0.5
+    const n2 = Math.cos(x * 53.1 - y * 41.9 + z * 47.7 + pal.seed * 0.37) * 0.5 + 0.5
+    const cornerDist = Math.max(Math.abs(x) / 0.215, Math.abs(z) / 0.125)
+    const chipMask = Math.max(0, Math.min(1, (cornerDist - 0.72) * 2.4 + (n1 - 0.45) * wearStrength))
+    const grimeBottom = isLid ? 0.94 : 0.76 + 0.24 * Math.min(1, Math.max(0, y / 0.12))
+
+    let r = pal.baseR * (1 - chipMask * 0.55) + pal.chipR * (chipMask * 0.55)
+    let g = pal.baseG * (1 - chipMask * 0.55) + pal.chipG * (chipMask * 0.55)
+    let b = pal.baseB * (1 - chipMask * 0.55) + pal.chipB * (chipMask * 0.55)
+
+    if (y > 0.132 && !isInteriorCavity) {
+      const edgeHighlight = Math.max(0, (n2 - 0.5) * 0.22)
+      r += (pal.edgeR - r) * edgeHighlight
+      g += (pal.edgeG - g) * edgeHighlight
+      b += (pal.edgeB - b) * edgeHighlight
+    }
+
+    const cavityFactor = isInteriorCavity ? pal.cavityScale : 1.0
+    const grain = 0.92 + (n1 * 0.6 + n2 * 0.4) * 0.16
+    const mult = grimeBottom * cavityFactor * grain
+
+    colors[i * 3] = Math.max(0.03, Math.min(1, r * mult))
+    colors[i * 3 + 1] = Math.max(0.03, Math.min(1, g * mult))
+    colors[i * 3 + 2] = Math.max(0.03, Math.min(1, b * mult))
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return geo
+}
+
+function getPooledToolboxBodyGeometry(
+  damagePreset = 'intact_industrial',
+  finishPreset = 'faded_industrial_red'
+) {
+  const key = `toolbox:body:${damagePreset}:${finishPreset}`
+  return getPooledPropGeometry(key, () => {
+    const parts = []
+    const isDented =
+      damagePreset === 'dented_panels' ||
+      damagePreset === 'deep_impact_dent' ||
+      damagePreset === 'severely_damaged'
+    const isCrushedCorner =
+      damagePreset === 'crushed_corner' || damagePreset === 'severely_damaged'
+    const isWarped =
+      damagePreset === 'warped_bent_lid' ||
+      damagePreset === 'broken_latch_bent_handle' ||
+      damagePreset === 'severely_damaged'
+
+    // 1. Bottom base sheet-metal plate + corner skid embossing (y = 0..0.014)
+    parts.push(createBoxPart(0.424, 0.014, 0.244, { y: 0.007 }))
+
+    // 2. Rear sheet-metal wall (z = -0.116, leaving hollow interior z in [-0.109, +0.109])
+    parts.push(
+      createBoxPart(0.424, 0.128, 0.014, {
+        y: 0.078,
+        z: -0.115,
+        rx: isWarped ? -0.018 : 0,
+      })
+    )
+
+    // 3. Front sheet-metal wall segmented for realistic impact dents (z = +0.115)
+    if (damagePreset === 'deep_impact_dent' || damagePreset === 'severely_damaged') {
+      // Left and right front wall segments + inward-caved middle impact section
+      parts.push(createBoxPart(0.135, 0.126, 0.014, { x: -0.144, y: 0.077, z: 0.115 }))
+      parts.push(
+        createBoxPart(0.155, 0.122, 0.014, {
+          x: 0.0,
+          y: 0.075,
+          z: 0.104,
+          rx: -0.085,
+          ry: 0.03,
+        })
+      )
+      parts.push(
+        createBoxPart(0.135, 0.124, 0.014, {
+          x: 0.144,
+          y: 0.076,
+          z: isCrushedCorner ? 0.108 : 0.115,
+          ry: isCrushedCorner ? -0.06 : 0,
+        })
+      )
+    } else if (isDented) {
+      parts.push(createBoxPart(0.21, 0.128, 0.014, { x: -0.106, y: 0.078, z: 0.115 }))
+      parts.push(
+        createBoxPart(0.214, 0.126, 0.014, {
+          x: 0.105,
+          y: 0.077,
+          z: 0.111,
+          rx: -0.04,
+          ry: -0.025,
+        })
+      )
+    } else {
+      parts.push(createBoxPart(0.424, 0.128, 0.014, { y: 0.078, z: 0.115 }))
+    }
+
+    // 4. Left & right end panels (x = +/-0.205, leaving hollow interior x in [-0.198, +0.198])
+    parts.push(
+      createBoxPart(0.014, 0.128, 0.216, {
+        x: -0.205,
+        y: 0.078,
+        z: 0,
+        rz: isDented ? 0.03 : 0,
+      })
+    )
+    parts.push(
+      createBoxPart(0.014, 0.124, 0.216, {
+        x: isCrushedCorner ? 0.198 : 0.205,
+        y: isCrushedCorner ? 0.074 : 0.078,
+        z: 0,
+        rz: isCrushedCorner ? -0.095 : 0,
+        ry: isCrushedCorner ? -0.05 : 0,
+      })
+    )
+
+    // 5. Folded/rolled upper perimeter rim around the hollow cavity opening (y = 0.136..0.147)
+    // Four perimeter rim bars keep the central opening (0.386m x 0.206m) 100% open & hollow!
+    parts.push(createBoxPart(0.436, 0.011, 0.018, { y: 0.1415, z: -0.116 }))
+    parts.push(
+      createBoxPart(0.436, 0.011, 0.018, {
+        y: isCrushedCorner ? 0.138 : 0.1415,
+        z: damagePreset === 'deep_impact_dent' ? 0.111 : 0.116,
+        rz: isCrushedCorner ? -0.035 : 0,
+      })
+    )
+    parts.push(createBoxPart(0.018, 0.011, 0.214, { x: -0.209, y: 0.1415, z: 0 }))
+    parts.push(
+      createBoxPart(0.018, 0.011, 0.214, {
+        x: isCrushedCorner ? 0.202 : 0.209,
+        y: isCrushedCorner ? 0.137 : 0.1415,
+        z: 0,
+        rx: isCrushedCorner ? 0.04 : 0,
+      })
+    )
+
+    // 6. Embossed horizontal reinforcement ribs on front and rear walls
+    parts.push(createBoxPart(0.36, 0.012, 0.006, { y: 0.068, z: -0.123 }))
+    if (damagePreset !== 'deep_impact_dent' && damagePreset !== 'severely_damaged') {
+      parts.push(createBoxPart(0.36, 0.012, 0.006, { y: 0.068, z: 0.123 }))
+    }
+
+    const merged = mergePartGeometries(parts)
+    merged.computeBoundingBox()
+    if (merged.boundingBox && merged.boundingBox.min.y !== 0) {
+      merged.translate(0, -merged.boundingBox.min.y, 0)
+    }
+    return applyToolboxPaintVertexColors(merged, finishPreset, damagePreset, false)
+  })
+}
+
+function getPooledToolboxDividerTrayGeometry(damagePreset = 'intact_industrial') {
+  const isTilted =
+    damagePreset === 'crushed_corner' ||
+    damagePreset === 'deep_impact_dent' ||
+    damagePreset === 'severely_damaged'
+  const key = `toolbox:divider_tray:${isTilted ? 'tilted' : 'level'}`
+  return getPooledPropGeometry(key, () => {
+    const tiltRz = isTilted ? -0.055 : 0
+    // Upper cantilevered half-depth organizer shelf sitting inside rear half of hollow cavity (y ~ 0.088..0.122, z in [-0.102, -0.008])
+    const parts = [
+      // Tray floor plate
+      createBoxPart(0.382, 0.008, 0.092, { y: 0.092, z: -0.056, rz: tiltRz }),
+      // Front divider lip of cantilevered tray
+      createBoxPart(0.382, 0.028, 0.008, { y: 0.106, z: -0.012, rz: tiltRz }),
+      // Two internal compartment dividers
+      createBoxPart(0.008, 0.026, 0.086, { x: -0.065, y: 0.105, z: -0.056, rz: tiltRz }),
+      createBoxPart(0.008, 0.026, 0.086, { x: 0.065, y: 0.105, z: -0.056, rz: tiltRz }),
+      // Lower bay vertical partition in front half
+      createBoxPart(0.008, 0.062, 0.098, { x: 0.045, y: 0.045, z: 0.052 }),
+    ]
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledToolboxLidGeometry(
+  lidVariant = 'intact',
+  finishPreset = 'faded_industrial_red',
+  damagePreset = 'intact_industrial'
+) {
+  const isWarped =
+    lidVariant === 'warped' ||
+    damagePreset === 'warped_bent_lid' ||
+    damagePreset === 'crushed_corner' ||
+    damagePreset === 'severely_damaged'
+  const mode = lidVariant === 'detached' ? 'detached' : isWarped ? 'warped' : 'intact'
+  const key = `toolbox:lid:${mode}:${finishPreset}:${damagePreset}`
+  return getPooledPropGeometry(key, () => {
+    const parts = []
+    if (mode === 'detached') {
+      // Hollow hipped sheet-metal lid centered at y = 0..0.076 for independent floor grounding
+      parts.push(createBoxPart(0.432, 0.012, 0.016, { y: 0.016, z: -0.115 }))
+      parts.push(createBoxPart(0.432, 0.012, 0.016, { y: 0.016, z: 0.115 }))
+      parts.push(createBoxPart(0.016, 0.012, 0.214, { x: -0.208, y: 0.016, z: 0 }))
+      parts.push(createBoxPart(0.016, 0.012, 0.214, { x: 0.208, y: 0.016, z: 0 }))
+      // Lower skirt & upper hipped crown
+      parts.push(createBoxPart(0.434, 0.032, 0.246, { y: 0.034 }))
+      parts.push(createBoxPart(0.368, 0.026, 0.176, { y: 0.061 }))
+    } else {
+      const warpRz = isWarped ? -0.045 : 0
+      const warpRx = isWarped ? 0.03 : 0
+      // Hollow lid rim flanges seating onto tray lip at y = 0.145..0.158
+      parts.push(createBoxPart(0.434, 0.014, 0.016, { y: 0.152, z: -0.115 }))
+      parts.push(
+        createBoxPart(0.434, 0.014, 0.016, {
+          y: isWarped ? 0.156 : 0.152,
+          z: 0.115,
+          rz: warpRz,
+        })
+      )
+      parts.push(createBoxPart(0.016, 0.014, 0.214, { x: -0.209, y: 0.152, z: 0 }))
+      parts.push(
+        createBoxPart(0.016, 0.014, 0.214, {
+          x: 0.209,
+          y: isWarped ? 0.155 : 0.152,
+          z: 0,
+          rx: warpRx,
+        })
+      )
+      // Outer hipped sheet-metal lid shell & raised central crown (y = 0.158..0.218)
+      parts.push(
+        createBoxPart(0.434, 0.032, 0.246, {
+          y: 0.174,
+          rz: warpRz * 0.7,
+          rx: warpRx * 0.7,
+        })
+      )
+      parts.push(
+        createBoxPart(0.368, 0.028, 0.176, {
+          y: 0.202,
+          rz: warpRz,
+          rx: warpRx,
+        })
+      )
+    }
+    const merged = mergePartGeometries(parts)
+    if (mode === 'detached') {
+      merged.computeBoundingBox()
+      if (merged.boundingBox && merged.boundingBox.min.y !== 0) {
+        merged.translate(0, -merged.boundingBox.min.y, 0)
+      }
+    }
+    return applyToolboxPaintVertexColors(merged, finishPreset, damagePreset, true)
+  })
+}
+
+function getPooledToolboxBodyHardwareGeometry(
+  latchState = 'intact',
+  damagePreset = 'intact_industrial'
+) {
+  const isSeverelyDamaged =
+    damagePreset === 'severely_damaged' || damagePreset === 'crushed_corner'
+  const key = `toolbox:body_hardware:${latchState}:${isSeverelyDamaged ? 'dmg' : 'std'}`
+  return getPooledPropGeometry(key, () => {
+    const parts = [
+      // Rear continuous piano-hinge spine & 3 hinge knuckles along (y = 0.144, z = -0.124)
+      createBoxPart(0.34, 0.016, 0.012, { y: 0.144, z: -0.124 }),
+      createCylPart(0.008, 0.008, 0.048, 6, { x: -0.12, y: 0.144, z: -0.125, rz: Math.PI / 2 }),
+      createCylPart(0.008, 0.008, 0.048, 6, { x: 0, y: 0.144, z: -0.125, rz: Math.PI / 2 }),
+      createCylPart(0.008, 0.008, 0.048, 6, { x: 0.12, y: 0.144, z: -0.125, rz: Math.PI / 2 }),
+      // Central padlock hasp staple on front upper tray rim
+      createBoxPart(0.022, 0.024, 0.014, { x: 0, y: 0.132, z: 0.124 }),
+    ]
+
+    if (latchState === 'intact') {
+      // Left and right front toggle latch bases & closed vertical clasps
+      parts.push(createBoxPart(0.028, 0.048, 0.014, { x: -0.125, y: 0.138, z: 0.125 }))
+      parts.push(createBoxPart(0.028, 0.048, 0.014, { x: 0.125, y: 0.138, z: 0.125 }))
+    } else if (latchState === 'broken_unlatched') {
+      // Left latch hanging crooked and unlatched; right latch twisted or snapped half
+      parts.push(
+        createBoxPart(0.028, 0.046, 0.014, {
+          x: -0.125,
+          y: 0.128,
+          z: 0.127,
+          rx: 0.28,
+          rz: -0.22,
+        })
+      )
+      parts.push(
+        createBoxPart(0.026, 0.024, 0.013, {
+          x: 0.125,
+          y: 0.124,
+          z: isSeverelyDamaged ? 0.118 : 0.125,
+          rz: 0.34,
+        })
+      )
+    } else {
+      // 'missing': only small torn rivet backing plates remain on lower front tray
+      parts.push(createBoxPart(0.024, 0.016, 0.006, { x: -0.125, y: 0.122, z: 0.123 }))
+      parts.push(createBoxPart(0.024, 0.016, 0.006, { x: 0.125, y: 0.122, z: 0.123 }))
+    }
+
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledToolboxHandleGeometry(
+  handleState = 'intact',
+  isDetachedLid = false
+) {
+  const key = `toolbox:handle:${handleState}:${isDetachedLid ? 'det' : 'att'}`
+  return getPooledPropGeometry(key, () => {
+    const yBase = isDetachedLid ? 0.074 : 0.216
+    const parts = [
+      // Left and right handle mount brackets bolted to top of lid crown
+      createBoxPart(0.026, 0.014, 0.032, { x: -0.096, y: yBase + 0.005, z: 0 }),
+      createBoxPart(0.026, 0.014, 0.032, { x: 0.096, y: yBase + 0.005, z: 0 }),
+    ]
+
+    if (handleState === 'intact') {
+      parts.push(createBoxPart(0.016, 0.042, 0.02, { x: -0.096, y: yBase + 0.028, z: 0 }))
+      parts.push(createBoxPart(0.016, 0.042, 0.02, { x: 0.096, y: yBase + 0.028, z: 0 }))
+      parts.push(
+        createCylPart(0.012, 0.012, 0.212, 6, {
+          y: yBase + 0.05,
+          rz: Math.PI / 2,
+        })
+      )
+    } else if (handleState === 'bent') {
+      // Crooked, wrenched carry handle with one collapsed post and skewed grip bar
+      parts.push(
+        createBoxPart(0.016, 0.04, 0.02, {
+          x: -0.094,
+          y: yBase + 0.025,
+          z: 0.006,
+          rx: 0.24,
+          rz: 0.18,
+        })
+      )
+      parts.push(
+        createBoxPart(0.016, 0.032, 0.02, {
+          x: 0.092,
+          y: yBase + 0.018,
+          z: -0.008,
+          rx: -0.32,
+          rz: 0.28,
+        })
+      )
+      parts.push(
+        createCylPart(0.012, 0.012, 0.21, 6, {
+          x: 0.004,
+          y: yBase + 0.041,
+          z: 0.004,
+          rz: Math.PI / 2 - 0.11,
+          ry: 0.16,
+        })
+      )
+    } else {
+      // 'missing': only the sheared mount brackets and a short broken pin stub remain
+      parts.push(createBoxPart(0.014, 0.014, 0.016, { x: -0.096, y: yBase + 0.014, z: 0, rz: 0.25 }))
+    }
+
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledToolboxInteriorContentParts(
+  contentState = 'organized_tools',
+  hasDividerTray = true,
+  activePose = 'wall_backed'
+) {
+  if (contentState === 'empty_dark') {
+    return []
+  }
+  const isSpilledPose = activePose === 'overturned_spilled'
+  const key = `toolbox:interior:${contentState}:${hasDividerTray ? 'tray' : 'notray'}:${isSpilledPose ? 'spilled' : 'std'}`
+
+  const steelGeo = getPooledPropGeometry(`${key}:steel`, () => {
+    const parts = []
+    // Lower tray tools (y ~ 0.024..0.065 in front bay or full floor)
+    // Heavy box wrench & open-end spanner
+    parts.push(
+      createBoxPart(0.22, 0.01, 0.022, {
+        x: -0.04,
+        y: 0.022,
+        z: isSpilledPose ? 0.075 : 0.048,
+        ry: isSpilledPose ? 0.28 : 0.08,
+      })
+    )
+    parts.push(
+      createCylPart(0.018, 0.018, 0.01, 6, {
+        x: -0.145,
+        y: 0.022,
+        z: isSpilledPose ? 0.045 : 0.039,
+      })
+    )
+    // Hammer head & steel shaft
+    parts.push(
+      createBoxPart(0.032, 0.028, 0.076, {
+        x: 0.11,
+        y: 0.03,
+        z: isSpilledPose ? 0.068 : 0.042,
+        ry: isSpilledPose ? -0.35 : -0.12,
+      })
+    )
+
+    if (contentState === 'organized_tools' || contentState === 'overflowing_tools') {
+      // Upper divider tray or second layer spanners, sockets & screwdriver shafts
+      const upperY = hasDividerTray ? 0.104 : 0.044
+      const upperZ = hasDividerTray ? -0.055 : -0.042
+      parts.push(
+        createBoxPart(0.16, 0.008, 0.018, {
+          x: -0.08,
+          y: upperY,
+          z: isSpilledPose ? upperZ + 0.035 : upperZ,
+          ry: isSpilledPose ? -0.24 : 0.03,
+        })
+      )
+      parts.push(
+        createCylPart(0.005, 0.005, 0.13, 6, {
+          x: 0.07,
+          y: upperY,
+          z: upperZ + 0.01,
+          rz: Math.PI / 2,
+          ry: isSpilledPose ? 0.3 : -0.05,
+        })
+      )
+      // Socket cylinders
+      parts.push(createCylPart(0.011, 0.011, 0.026, 6, { x: 0.01, y: upperY + 0.006, z: upperZ - 0.015 }))
+      parts.push(createCylPart(0.009, 0.009, 0.024, 6, { x: 0.035, y: upperY + 0.005, z: upperZ + 0.012 }))
+    }
+
+    if (contentState === 'overflowing_tools') {
+      // Extra angled pry bar & pliers jaw protruding near upper rim
+      const topY = hasDividerTray ? 0.118 : 0.068
+      parts.push(
+        createBoxPart(0.24, 0.012, 0.02, {
+          x: 0.02,
+          y: topY,
+          z: isSpilledPose ? 0.082 : 0.025,
+          ry: 0.34,
+          rz: isSpilledPose ? -0.18 : 0.09,
+        })
+      )
+      parts.push(
+        createBoxPart(0.14, 0.01, 0.024, {
+          x: -0.06,
+          y: topY - 0.006,
+          z: 0.055,
+          ry: -0.42,
+        })
+      )
+    }
+
+    return mergePartGeometries(parts)
+  })
+
+  const accentGeo = getPooledPropGeometry(`${key}:accent`, () => {
+    const parts = []
+    const upperY = hasDividerTray ? 0.106 : 0.042
+    const upperZ = hasDividerTray ? -0.052 : -0.038
+    // Screwdriver grip, hammer handle & small maintenance coil/parts
+    parts.push(
+      createBoxPart(0.17, 0.018, 0.02, {
+        x: 0.025,
+        y: 0.028,
+        z: isSpilledPose ? 0.064 : 0.044,
+        ry: isSpilledPose ? -0.35 : -0.12,
+      })
+    )
+    parts.push(
+      createCylPart(0.012, 0.012, 0.075, 6, {
+        x: 0.115,
+        y: upperY,
+        z: upperZ + 0.01,
+        rz: Math.PI / 2,
+        ry: isSpilledPose ? 0.3 : -0.05,
+      })
+    )
+    if (contentState === 'overflowing_tools' || contentState === 'organized_tools') {
+      parts.push(
+        createBoxPart(0.085, 0.016, 0.032, {
+          x: -0.125,
+          y: upperY + 0.004,
+          z: upperZ - 0.01,
+          ry: 0.18,
+        })
+      )
+    }
+    return mergePartGeometries(parts)
+  })
+
+  const identity = new THREE.Matrix4()
+  const out = [
+    {
+      name: 'toolbox-interior-tools',
+      geometry: steelGeo,
+      materialKey: 'darkSteel',
+      castShadow: false,
+      localMatrix: identity,
+    },
+    {
+      name: 'toolbox-interior-handles',
+      geometry: accentGeo,
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: identity,
+    },
+  ]
+
+  if (contentState === 'overflowing_tools') {
+    const cableGeo = getPooledPropGeometry(`${key}:cable`, () => {
+      const cy = hasDividerTray ? 0.116 : 0.062
+      return mergePartGeometries([
+        createCylPart(0.042, 0.042, 0.018, 8, {
+          x: 0.12,
+          y: cy,
+          z: isSpilledPose ? 0.072 : 0.045,
+          rx: 0.22,
+        }),
+      ])
+    })
+    out.push({
+      name: 'toolbox-interior-cable',
+      geometry: cableGeo,
+      materialKey: 'cableBlack',
+      castShadow: false,
+      localMatrix: identity,
+    })
+  }
+
+  return out
+}
+
+function getPooledToolboxSpillParts(
+  contentState = 'partially_emptied',
+  activePose = 'wall_backed'
+) {
+  const isDense =
+    activePose === 'overturned_spilled' || contentState === 'overflowing_tools'
+  const mode = isDense ? 'dense' : 'sparse'
+  const key = `toolbox:spill:${mode}`
+
+  const steelGeo = getPooledPropGeometry(`${key}:steel`, () => {
+    const parts = [
+      // Spilled open-end wrench lying flat on floor
+      createBoxPart(0.19, 0.009, 0.022, { x: -0.035, y: 0.0045, z: 0.015, ry: 0.38 }),
+      createCylPart(0.017, 0.017, 0.009, 6, { x: -0.118, y: 0.0045, z: -0.018 }),
+      // Screwdriver blade
+      createCylPart(0.0045, 0.0045, 0.11, 6, {
+        x: 0.055,
+        y: 0.008,
+        z: -0.025,
+        rz: Math.PI / 2,
+        ry: -0.52,
+      }),
+    ]
+    if (isDense) {
+      // Spilled hammer head, pliers jaws & hex sockets
+      parts.push(
+        createBoxPart(0.032, 0.026, 0.074, { x: 0.095, y: 0.013, z: 0.045, ry: 0.74 }),
+        createBoxPart(0.13, 0.009, 0.024, { x: -0.085, y: 0.0045, z: -0.055, ry: -0.82 }),
+        createCylPart(0.011, 0.011, 0.026, 6, {
+          x: 0.01,
+          y: 0.011,
+          z: 0.068,
+          rz: Math.PI / 2,
+          ry: 0.44,
+        })
+      )
+    }
+    const merged = mergePartGeometries(parts)
+    merged.computeBoundingBox()
+    if (merged.boundingBox && merged.boundingBox.min.y !== 0) {
+      merged.translate(0, -merged.boundingBox.min.y, 0)
+    }
+    return merged
+  })
+
+  const gripGeo = getPooledPropGeometry(`${key}:grip`, () => {
+    const parts = [
+      // Screwdriver handle resting on floor
+      createCylPart(0.011, 0.011, 0.072, 6, {
+        x: 0.098,
+        y: 0.011,
+        z: -0.049,
+        rz: Math.PI / 2,
+        ry: -0.52,
+      }),
+    ]
+    if (isDense) {
+      // Hammer shaft & small maintenance parts box/cable coil
+      parts.push(
+        createBoxPart(0.165, 0.016, 0.02, { x: 0.032, y: 0.008, z: 0.012, ry: 0.74 }),
+        createCylPart(0.044, 0.044, 0.018, 8, { x: -0.095, y: 0.009, z: 0.052 })
+      )
+    }
+    const merged = mergePartGeometries(parts)
+    merged.computeBoundingBox()
+    if (merged.boundingBox && merged.boundingBox.min.y !== 0) {
+      merged.translate(0, -merged.boundingBox.min.y, 0)
+    }
+    return merged
+  })
+
+  const identity = new THREE.Matrix4()
+  return [
+    {
+      name: 'toolbox-spill-tools',
+      geometry: steelGeo,
+      materialKey: 'darkSteel',
+      castShadow: false,
+      localMatrix: identity,
+    },
+    {
+      name: 'toolbox-spill-grips',
+      geometry: gripGeo,
+      materialKey: isDense ? 'cableBlack' : 'rustyMetal',
+      castShadow: false,
+      localMatrix: identity,
+    },
+  ]
+}
+
+function resolveToolboxPoseRotationSpec(desc) {
+  const poseFamily = desc?.poseFamily || (desc?.isOverturned ? 'overturned' : 'upright')
+  const activePose =
+    poseFamily === 'overturned'
+      ? desc?.fallenPose || desc?.layoutMode || 'lying_horizontal_side'
+      : desc?.layoutMode || 'wall_backed'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+
+  if (poseFamily === 'leaning') {
+    if (activePose === 'corner_tilted') {
+      return { rx: -0.22, ry: 0, rz: turnSign * 0.18, centerXZ: true }
+    }
+    return { rx: -0.26, ry: 0, rz: 0, centerXZ: true }
+  }
+
+  if (poseFamily === 'overturned') {
+    if (activePose === 'upside_down') {
+      return { rx: Math.PI, ry: 0, rz: 0, centerXZ: true }
+    }
+    if (activePose === 'overturned_spilled') {
+      return { rx: Math.PI * 0.5 + 0.14, ry: 0, rz: turnSign * 0.1, centerXZ: true }
+    }
+    // lying_horizontal_side
+    return { rx: Math.PI * 0.5, ry: 0, rz: 0, centerXZ: true }
+  }
+
+  return { rx: 0, ry: 0, rz: 0, centerXZ: false }
+}
+
+function getToolboxPoseTransformData(desc, hullParts, cacheKey) {
+  const cached = toolboxPoseTransformCache.get(cacheKey)
+  if (cached) return cached
+
+  const rotSpec = resolveToolboxPoseRotationSpec(desc)
+  const euler = new THREE.Euler(rotSpec.rx, rotSpec.ry, rotSpec.rz, 'YXZ')
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(euler)
+  const tmpMat = new THREE.Matrix4()
+  const v = new THREE.Vector3()
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let i = 0; i < hullParts.length; i += 1) {
+    const part = hullParts[i]
+    tmpMat.multiplyMatrices(rotMat, part.localMatrix)
+    const posAttr = part.geometry.attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(tmpMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const shiftX = rotSpec.centerXZ && Number.isFinite(minX) ? -(minX + maxX) * 0.5 : 0
+  const shiftY = Number.isFinite(minY) ? -minY : 0
+  const shiftZ = rotSpec.centerXZ && Number.isFinite(minZ) ? -(minZ + maxZ) * 0.5 : 0
+
+  const poseMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    poseMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  toolboxPoseTransformCache.set(cacheKey, result)
+  return result
+}
+
+function getToolboxDetachedLidFitData(
+  mode = 'floor_flat',
+  sideSign = 1,
+  finishPreset = 'faded_industrial_red',
+  damagePreset = 'intact_industrial',
+  handleState = 'intact'
+) {
+  const s = sideSign >= 0 ? 1 : -1
+  const key = `toolbox_det_lid:${mode}:${s}:${handleState}`
+  const cached = toolboxDetachedPartPoseCache.get(key)
+  if (cached) return cached
+
+  const lidGeo = getPooledToolboxLidGeometry('detached', finishPreset, damagePreset)
+  const handleGeo = getPooledToolboxHandleGeometry(handleState, true)
+  const geos = [lidGeo, handleGeo]
+
+  const rotEuler =
+    mode === 'tilted_against_body'
+      ? new THREE.Euler(0, 0, s * (Math.PI * 0.5 - 0.22), 'YXZ')
+      : new THREE.Euler(0, 0, 0, 'YXZ')
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(rotEuler)
+  const v = new THREE.Vector3()
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let g = 0; g < geos.length; g += 1) {
+    const posAttr = geos[g].attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(rotMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const shiftX = -(minX + maxX) * 0.5
+  const shiftY = -minY
+  const shiftZ = -(minZ + maxZ) * 0.5
+  const localFitMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    localFitMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  toolboxDetachedPartPoseCache.set(key, result)
+  return result
+}
+
+function getToolboxDescriptorParts(desc = null) {
+  const poseFamily = desc?.poseFamily || (desc?.isOverturned ? 'overturned' : 'upright')
+  const isOverturned = Boolean(desc?.isOverturned) || poseFamily === 'overturned'
+  const activePose = isOverturned
+    ? desc?.fallenPose || desc?.layoutMode || 'lying_horizontal_side'
+    : desc?.layoutMode || 'wall_backed'
+  const damagePreset = desc?.damagePreset || 'intact_industrial'
+  const handleState = desc?.handleState || 'intact'
+  const latchState = desc?.latchState || 'intact'
+  const lidState = desc?.lidState || 'sealed_closed'
+  const contentState = desc?.contentState || 'organized_tools'
+  const finishPreset = desc?.finishPreset || 'faded_industrial_red'
+  const hasDividerTray = desc?.hasDividerTray !== undefined ? Boolean(desc.hasDividerTray) : true
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+
+  const identityMat = new THREE.Matrix4()
+  const localParts = []
+  const hullParts = []
+
+  // 1. Hollow sheet-metal lower tray body with folded upper rim
+  const bodyEntry = {
+    name: 'toolbox-body',
+    geometry: getPooledToolboxBodyGeometry(damagePreset, finishPreset),
+    materialKey: 'toolboxPaint',
+    castShadow: true,
+    localMatrix: identityMat,
+  }
+  localParts.push(bodyEntry)
+  hullParts.push(bodyEntry)
+
+  // 2. Rear hinge spine & front latch hardware
+  const latchesEntry = {
+    name: 'toolbox-latches',
+    geometry: getPooledToolboxBodyHardwareGeometry(latchState, damagePreset),
+    materialKey: 'rustyMetal',
+    castShadow: false,
+    localMatrix: identityMat,
+  }
+  localParts.push(latchesEntry)
+  hullParts.push(latchesEntry)
+
+  // 3. Optional stepped/cantilevered interior divider tray inside the hollow cavity
+  if (hasDividerTray) {
+    const trayEntry = {
+      name: 'toolbox-divider-tray',
+      geometry: getPooledToolboxDividerTrayGeometry(damagePreset),
+      materialKey: 'darkSteel',
+      castShadow: false,
+      localMatrix: identityMat,
+    }
+    localParts.push(trayEntry)
+  }
+
+  // 4. Articulated top lid + top carry handle around rear hinge pivot (0, 0.144, -0.120)
+  let lidKey = 'detached'
+  if (lidState !== 'detached_lid_nearby') {
+    let lidRx = 0
+    let lidRy = 0
+    let lidRz = 0
+    if (lidState === 'slightly_ajar') {
+      lidRx = -0.244 // ~14 degrees
+    } else if (lidState === 'partially_open') {
+      lidRx = -0.908 // ~52 degrees
+    } else if (lidState === 'fully_open') {
+      lidRx = -1.833 // ~105 degrees
+    } else if (lidState === 'crooked_damaged_lid') {
+      lidRx = -0.49
+      lidRy = turnSign * 0.08
+      lidRz = turnSign * 0.11
+    }
+
+    const lidRotMat = new THREE.Matrix4().makeRotationFromEuler(
+      new THREE.Euler(lidRx, lidRy, lidRz, 'XYZ')
+    )
+    const lidMat = new THREE.Matrix4()
+      .makeTranslation(0, 0.144, -0.12)
+      .multiply(lidRotMat)
+      .multiply(new THREE.Matrix4().makeTranslation(0, -0.144, 0.12))
+
+    const isWarpedLid =
+      lidState === 'crooked_damaged_lid' ||
+      damagePreset === 'warped_bent_lid' ||
+      damagePreset === 'severely_damaged'
+
+    const lidEntry = {
+      name: 'toolbox-lid',
+      geometry: getPooledToolboxLidGeometry(
+        isWarpedLid ? 'warped' : 'intact',
+        finishPreset,
+        damagePreset
+      ),
+      materialKey: 'toolboxPaint',
+      castShadow: true,
+      localMatrix: lidMat,
+    }
+    localParts.push(lidEntry)
+    hullParts.push(lidEntry)
+
+    const handleEntry = {
+      name: 'toolbox-handle',
+      geometry: getPooledToolboxHandleGeometry(handleState, false),
+      materialKey: 'darkSteel',
+      castShadow: false,
+      localMatrix: lidMat,
+    }
+    localParts.push(handleEntry)
+    hullParts.push(handleEntry)
+
+    lidKey = `${lidState}:${handleState}:${turnSign}`
+  }
+
+  // 5. Interior tools arranged inside hollow tray (transformed coherently with toolbox body)
+  if (contentState !== 'empty_dark') {
+    const contentParts = getPooledToolboxInteriorContentParts(
+      contentState,
+      hasDividerTray,
+      activePose
+    )
+    for (let i = 0; i < contentParts.length; i += 1) {
+      localParts.push(contentParts[i])
+    }
+  }
+
+  // 6. Unified pose & floor-grounding transform M_pose
+  const poseCacheKey = [
+    poseFamily,
+    activePose,
+    damagePreset,
+    latchState,
+    lidKey,
+    turnSign,
+  ].join(':')
+  const { poseMat } = getToolboxPoseTransformData(desc, hullParts, poseCacheKey)
+
+  const parts = []
+  for (let i = 0; i < localParts.length; i += 1) {
+    const lp = localParts[i]
+    parts.push({
+      name: lp.name,
+      geometry: lp.geometry,
+      materialKey: lp.materialKey,
+      castShadow: lp.castShadow,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, lp.localMatrix),
+    })
+  }
+
+  // 7. Independently grounded detached lid + its carry handle at world y = 0
+  const detLid = desc?.detachedLidPlacement
+  if (
+    lidState === 'detached_lid_nearby' &&
+    detLid &&
+    Number.isFinite(detLid.lx) &&
+    Number.isFinite(detLid.lz)
+  ) {
+    const fitData = getToolboxDetachedLidFitData(
+      detLid.mode || 'floor_flat',
+      detLid.sideSign ?? 1,
+      finishPreset,
+      damagePreset,
+      handleState
+    )
+    const detPlaceMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(detLid.lx, 0, detLid.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, detLid.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    const finalDetMat = new THREE.Matrix4().multiplyMatrices(detPlaceMat, fitData.localFitMat)
+    parts.push({
+      name: 'toolbox-detached-lid',
+      geometry: getPooledToolboxLidGeometry('detached', finishPreset, damagePreset),
+      materialKey: 'toolboxPaint',
+      castShadow: true,
+      localMatrix: finalDetMat,
+    })
+    parts.push({
+      name: 'toolbox-detached-handle',
+      geometry: getPooledToolboxHandleGeometry(handleState, true),
+      materialKey: 'darkSteel',
+      castShadow: false,
+      localMatrix: finalDetMat,
+    })
+  }
+
+  // 8. Independently grounded decorative floor tool spill (zero gameplay collision)
+  const sp = desc?.spillPlacement
+  if (contentState !== 'empty_dark' && sp && Number.isFinite(sp.lx) && Number.isFinite(sp.lz)) {
+    const spillMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(sp.lx, 0, sp.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, sp.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    const spillParts = getPooledToolboxSpillParts(contentState, activePose)
+    for (let i = 0; i < spillParts.length; i += 1) {
+      const spPart = spillParts[i]
+      parts.push({
+        name: spPart.name,
+        geometry: spPart.geometry,
+        materialKey: spPart.materialKey,
+        castShadow: false,
+        localMatrix: new THREE.Matrix4().multiplyMatrices(spillMat, spPart.localMatrix),
+      })
+    }
+  }
+
+  return parts
+}
+
+function buildToolbox(materials = getEnvironmentalPropMaterials(), desc = null) {
   const group = new THREE.Group()
-  group.name = 'prop-toolbox'
-
-  // Stepped steel lower tray (`toolbox-body`), footprint +/-0.21 x +/-0.12
-  const bodyGeo = getPooledPropGeometry('toolbox:body', () =>
-    mergePartGeometries([
-      createBoxPart(0.42, 0.135, 0.24, { y: 0.0675 }),
-      // Upper rolled tray lip
-      createBoxPart(0.435, 0.018, 0.254, { y: 0.138 }),
-    ])
-  )
-  group.add(makePropMesh(bodyGeo, materials.warningYellow, 'toolbox-body'))
-
-  // Hipped/cantilevered top lid (`toolbox-lid`)
-  const lidGeo = getPooledPropGeometry('toolbox:lid', () =>
-    mergePartGeometries([
-      createBoxPart(0.43, 0.055, 0.25, { y: 0.175 }),
-      createBoxPart(0.36, 0.036, 0.17, { y: 0.22 }),
-    ])
-  )
-  group.add(makePropMesh(lidGeo, materials.darkSteel, 'toolbox-lid'))
-
-  // Front clasp latches & rear hinge spine (`toolbox-latches`)
-  const latchesGeo = getPooledPropGeometry('toolbox:latches', () =>
-    mergePartGeometries([
-      createBoxPart(0.028, 0.052, 0.016, { x: -0.115, y: 0.145, z: 0.128 }),
-      createBoxPart(0.028, 0.052, 0.016, { x: 0.115, y: 0.145, z: 0.128 }),
-      createBoxPart(0.32, 0.018, 0.014, { y: 0.146, z: -0.126 }),
-    ])
-  )
-  group.add(makePropMesh(latchesGeo, materials.rustyMetal, 'toolbox-latches'))
-
-  // Top U-shaped steel carry handle (`toolbox-handle`)
-  const handleGeo = getPooledPropGeometry('toolbox:handle', () =>
-    mergePartGeometries([
-      createBoxPart(0.018, 0.048, 0.022, { x: -0.095, y: 0.26 }),
-      createBoxPart(0.018, 0.048, 0.022, { x: 0.095, y: 0.26 }),
-      createCylPart(0.013, 0.013, 0.21, 6, { y: 0.285, rz: Math.PI / 2 }),
-    ])
-  )
-  group.add(makePropMesh(handleGeo, materials.darkSteel, 'toolbox-handle'))
-
+  group.name = desc?.isOverturned ? 'prop-toolbox-overturned' : 'prop-toolbox'
+  const parts = getToolboxDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.toolboxPaint || materials.darkSteel
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -9953,6 +11017,9 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.WOODEN_CRATE) {
     return buildWoodenCrate(materials, desc)
   }
+  if (propType === PROP_TYPES.TOOLBOX) {
+    return buildToolbox(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -9996,6 +11063,9 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.WOODEN_CRATE) {
     return getWoodenCrateDescriptorParts(desc)
+  }
+  if (propType === PROP_TYPES.TOOLBOX) {
+    return getToolboxDescriptorParts(desc)
   }
 
   let cached = propPrototypeCache.get(propType)
@@ -10184,6 +11254,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.crateTint > 0
         ? desc.crateTint
         : 1.0
+    const isToolboxTintedProp = desc.type === PROP_TYPES.TOOLBOX
+    const toolboxTint =
+      isToolboxTintedProp &&
+      Number.isFinite(desc.toolboxTint) &&
+      desc.toolboxTint > 0
+        ? desc.toolboxTint
+        : 1.0
 
     const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
@@ -10230,6 +11307,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
         matKey === 'barrelPaint' && Math.abs(barrelTint - 1.0) > 1e-3
       const applyCrateTint =
         matKey === 'crateWood' && Math.abs(crateTint - 1.0) > 1e-3
+      const applyToolboxTint =
+        matKey === 'toolboxPaint' && Math.abs(toolboxTint - 1.0) > 1e-3
       const activeTint = applyWoodTint
         ? woodTint
         : applyCabinetTint
@@ -10240,9 +11319,18 @@ export function buildEnvironmentalProps(maze, options = {}) {
               ? barrelTint
               : applyCrateTint
                 ? crateTint
-                : 1.0
+                : applyToolboxTint
+                  ? toolboxTint
+                  : 1.0
       bucket.chunkTints[chunkIdx].push(activeTint)
-      if (applyWoodTint || applyCabinetTint || applyShelfTint || applyBarrelTint || applyCrateTint) {
+      if (
+        applyWoodTint ||
+        applyCabinetTint ||
+        applyShelfTint ||
+        applyBarrelTint ||
+        applyCrateTint ||
+        applyToolboxTint
+      ) {
         bucket.hasTint[chunkIdx] = true
       }
 
@@ -10313,6 +11401,10 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.leakagePreset ? { leakagePreset: desc.leakagePreset } : null),
       ...(Number.isFinite(desc.barrelTint) ? { barrelTint: desc.barrelTint } : null),
       ...(Number.isFinite(desc.crateTint) ? { crateTint: desc.crateTint } : null),
+      ...(Number.isFinite(desc.toolboxTint) ? { toolboxTint: desc.toolboxTint } : null),
+      ...(desc.handleState ? { handleState: desc.handleState } : null),
+      ...(desc.latchState ? { latchState: desc.latchState } : null),
+      ...(typeof desc.hasDividerTray === 'boolean' ? { hasDividerTray: desc.hasDividerTray } : null),
       ...(desc.tierOrPanelStates ? { tierOrPanelStates: desc.tierOrPanelStates } : null),
       ...(desc.detachedLidPlacement ? { detachedLidPlacement: desc.detachedLidPlacement } : null),
       ...(Array.isArray(desc.detachedPlankPlacements) ? { detachedPlankPlacements: desc.detachedPlankPlacements } : null),
