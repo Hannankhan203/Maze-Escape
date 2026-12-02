@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { gridToWorld } from '../world/worldCoords.js'
 import {
+  getDebrisPileFootprintSpec,
   getElectricalPanelFootprintSpec,
   placeEnvironmentalProps,
   PROP_TYPES,
@@ -416,6 +417,26 @@ export function getEnvironmentalPropMaterials(options = {}) {
     debrisMat.needsUpdate = true
   }
 
+  const debrisMasonryMat = getPooledPropMaterial(
+    `${preset}:mat:debrisMasonry`,
+    {
+      ...PROP_MATERIAL_PALETTE.debrisConcrete,
+      color: 0xffffff,
+      vertexColors: true,
+    },
+    archSurfaceSet.wall
+  )
+  if (
+    debrisMasonryMat.map !== archSurfaceSet.wall.map ||
+    debrisMasonryMat.roughnessMap !== archSurfaceSet.wall.roughnessMap ||
+    debrisMasonryMat.bumpMap !== archSurfaceSet.wall.bumpMap
+  ) {
+    debrisMasonryMat.map = archSurfaceSet.wall.map
+    debrisMasonryMat.roughnessMap = archSurfaceSet.wall.roughnessMap
+    debrisMasonryMat.bumpMap = archSurfaceSet.wall.bumpMap
+    debrisMasonryMat.needsUpdate = true
+  }
+
   return {
     rustyMetal: getPooledPropMaterial(`${preset}:mat:rustyMetal`, PROP_MATERIAL_PALETTE.rustyMetal, texSet.rustMetal),
     darkSteel: getPooledPropMaterial(`${preset}:mat:darkSteel`, PROP_MATERIAL_PALETTE.darkSteel, texSet.steelGrime),
@@ -509,6 +530,7 @@ export function getEnvironmentalPropMaterials(options = {}) {
     ),
     paperWhite: getPooledPropMaterial(`${preset}:mat:paperWhite`, PROP_MATERIAL_PALETTE.paperWhite, texSet.stainedPaper),
     debrisConcrete: debrisMat,
+    debrisMasonry: debrisMasonryMat,
     cableBlack: getPooledPropMaterial(`${preset}:mat:cableBlack`, PROP_MATERIAL_PALETTE.cableBlack, texSet.steelGrime),
   }
 }
@@ -531,6 +553,7 @@ export function disposeEnvironmentalPropPools() {
   toolboxDetachedPartPoseCache.clear()
   electricalPanelPoseTransformCache.clear()
   electricalPanelDetachedDoorCache.clear()
+  debrisPileLayoutCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -573,6 +596,7 @@ export function getEnvironmentalPropPoolStats() {
     toolboxDetachedPartCache: toolboxDetachedPartPoseCache.size,
     electricalPanelPoseCache: electricalPanelPoseTransformCache.size,
     electricalPanelDetachedDoorCache: electricalPanelDetachedDoorCache.size,
+    debrisPileLayoutCache: debrisPileLayoutCache.size,
   }
 }
 
@@ -810,9 +834,10 @@ export const NON_SHADOW_CASTING_PROP_PARTS = new Set([
   'panel-door-hardware',
   'panel-warning',
   'panel-cables',
+  'debris-slabs',
+  'debris-scree',
   'debris-rebar',
   'debris-cable',
-  'debris-papers',
 ])
 
 function makePropMesh(geo, material, name) {
@@ -12429,60 +12454,644 @@ function buildElectricalPanel(
   return group
 }
 
-function buildDebrisPile(materials = getEnvironmentalPropMaterials()) {
+const debrisPileLayoutCache = new Map()
+const _debrisIdentityMat = new THREE.Matrix4()
+
+const DEBRIS_FINISH_PALETTES = Object.freeze({
+  dark_damp_concrete: {
+    concrete: [0.155, 0.205, 0.278],
+    masonry: [0.18, 0.228, 0.296],
+    plaster: [0.228, 0.268, 0.322],
+    mortar: [0.195, 0.225, 0.266],
+    scree: [0.168, 0.206, 0.258],
+  },
+  soot_charred_masonry: {
+    concrete: [0.122, 0.152, 0.202],
+    masonry: [0.145, 0.178, 0.228],
+    plaster: [0.188, 0.214, 0.254],
+    mortar: [0.162, 0.184, 0.218],
+    scree: [0.135, 0.158, 0.196],
+  },
+  aged_grey_mortar: {
+    concrete: [0.182, 0.232, 0.3],
+    masonry: [0.208, 0.254, 0.316],
+    plaster: [0.258, 0.286, 0.324],
+    mortar: [0.224, 0.248, 0.282],
+    scree: [0.196, 0.224, 0.264],
+  },
+  oxidized_dust_plaster: {
+    concrete: [0.178, 0.218, 0.272],
+    masonry: [0.212, 0.238, 0.278],
+    plaster: [0.264, 0.262, 0.268],
+    mortar: [0.228, 0.224, 0.232],
+    scree: [0.192, 0.204, 0.228],
+  },
+})
+
+function hashStringToSeedInt(str) {
+  let h = 2166136261 >>> 0
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i)
+    h = Math.imul(h, 16777619) >>> 0
+  }
+  return (h % 900000) + 10001
+}
+
+function clampVertexToDebrisObb(geo, obb, pad = 0.012) {
+  const pos = geo.attributes.position
+  const cosY = Math.cos(obb.yaw || 0)
+  const sinY = Math.sin(obb.yaw || 0)
+  const maxU = Math.max(0.02, obb.halfW - pad)
+  const maxV = Math.max(0.02, obb.halfD - pad)
+
+  let minY = Infinity
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i)
+    const y = pos.getY(i)
+    const z = pos.getZ(i)
+    const dx = x - obb.x
+    const dz = z - obb.z
+    const u = clamp(dx * cosY - dz * sinY, -maxU, maxU)
+    const v = clamp(dx * sinY + dz * cosY, -maxV, maxV)
+    const wx = obb.x + u * cosY + v * sinY
+    const wz = obb.z - u * sinY + v * cosY
+    pos.setXYZ(i, wx, y, wz)
+    if (y < minY) minY = y
+  }
+  if (Number.isFinite(minY) && Math.abs(minY) > 1e-6) {
+    geo.translate(0, -minY, 0)
+  }
+}
+
+function applyDebrisMasonryVertexColors(geo, baseRgb, seed) {
+  geo.computeBoundingBox()
+  const pos = geo.attributes.position
+  const minY = geo.boundingBox ? geo.boundingBox.min.y : 0
+  const spanY = Math.max(0.01, (geo.boundingBox ? geo.boundingBox.max.y : 0.1) - minY)
+  const colors = new Float32Array(pos.count * 3)
+  const cTmp = new THREE.Color()
+
+  for (let i = 0; i < pos.count; i += 1) {
+    const y = pos.getY(i)
+    const hNorm = clamp((y - minY) / spanY, 0, 1)
+    const facetJitter = (hash2i(i, 17, seed) - 0.5) * 0.11
+    const dustMix = (hash2i(i, 31, seed) - 0.5) * 0.06
+    const shade = 0.84 + hNorm * 0.21 + facetJitter
+    const r = clamp(baseRgb[0] * shade + dustMix, 0.06, 0.42)
+    const g = clamp(baseRgb[1] * shade + dustMix * 0.9, 0.07, 0.44)
+    const b = clamp(baseRgb[2] * shade + dustMix * 0.75, 0.08, 0.48)
+    cTmp.setRGB(r, g, b, THREE.SRGBColorSpace)
+    colors[i * 3] = cTmp.r
+    colors[i * 3 + 1] = cTmp.g
+    colors[i * 3 + 2] = cTmp.b
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+}
+
+function createGroundedDebrisChunkPiece(seed, rx, ry, rz, baseRgb, obb, uNorm, vNorm, rotOpts = {}) {
+  const safeRx = clamp(rx, 0.008, 0.215)
+  const safeRz = clamp(rz, 0.008, 0.215)
+  const safeRy = clamp(ry, 0.008, 0.218)
+  const geo = createIrregularConcreteGeometry(seed, safeRx, safeRy, safeRz)
+
+  const rxA = rotOpts.rx || 0
+  const ryA = rotOpts.ry || 0
+  const rzA = rotOpts.rz || 0
+  if (rxA !== 0 || ryA !== 0 || rzA !== 0) {
+    _partEuler.set(rxA, ryA, rzA, 'XYZ')
+    _partQuat.setFromEuler(_partEuler)
+    _partMat4.makeRotationFromQuaternion(_partQuat)
+    geo.applyMatrix4(_partMat4)
+  }
+
+  geo.computeBoundingBox()
+  if (geo.boundingBox) {
+    const curMinY = geo.boundingBox.min.y
+    const curMaxY = geo.boundingBox.max.y
+    const curH = curMaxY - curMinY
+    if (curH > 0.236) {
+      const sy = 0.236 / curH
+      geo.scale(1, sy, 1)
+      geo.computeBoundingBox()
+    }
+    geo.translate(0, -geo.boundingBox.min.y, 0)
+  }
+
+  const elemR = Math.max(safeRx, safeRz) * 1.08 + 0.016
+  const availU = Math.max(0.015, obb.halfW - elemR)
+  const availV = Math.max(0.015, obb.halfD - elemR)
+  const u = clamp(uNorm, -1, 1) * availU
+  const v = clamp(vNorm, -1, 1) * availV
+  const cosY = Math.cos(obb.yaw || 0)
+  const sinY = Math.sin(obb.yaw || 0)
+  const px = obb.x + u * cosY + v * sinY
+  const pz = obb.z - u * sinY + v * cosY
+
+  geo.translate(px, 0, pz)
+  clampVertexToDebrisObb(geo, obb, 0.01)
+  geo.computeVertexNormals()
+  applyDebrisMasonryVertexColors(geo, baseRgb, seed)
+  return [geo, {}]
+}
+
+function createGroundedDebrisSlabPiece(seed, rx, thickness, rz, baseRgb, obb, uNorm, vNorm, rotOpts = {}) {
+  const safeThickness = clamp(thickness, 0.014, 0.038)
+  const safeRx = clamp(rx, 0.055, 0.175)
+  const safeRz = clamp(rz, 0.05, 0.155)
+  const sides = 6
+  const baseRing = []
+  const topRing = []
+
+  for (let i = 0; i < sides; i += 1) {
+    const angle = (i / sides) * Math.PI * 2 + (hash2i(i, 1, seed) - 0.5) * 0.34
+    const radBot = 0.74 + hash2i(i, 2, seed) * 0.3
+    const radTop = radBot * (0.88 + hash2i(i, 3, seed) * 0.12)
+    const hTop = safeThickness * (0.86 + hash2i(i, 4, seed) * 0.22)
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    baseRing.push([cos * safeRx * radBot, 0, sin * safeRz * radBot])
+    topRing.push([cos * safeRx * radTop, hTop, sin * safeRz * radTop])
+  }
+
+  const centerBot = [0, 0, 0]
+  const centerTop = [0, safeThickness, 0]
+  const positions = []
+  const normals = []
+  const uvs = []
+  const indices = []
+
+  const pushV = (pt, nx, ny, nz) => {
+    const idx = positions.length / 3
+    positions.push(pt[0], pt[1], pt[2])
+    normals.push(nx, ny, nz)
+    uvs.push(pt[0] * 1.8 + 0.5, pt[2] * 1.8 + 0.5)
+    return idx
+  }
+
+  const botCenterIdx = pushV(centerBot, 0, -1, 0)
+  const botRingIdx = []
+  for (let i = 0; i < sides; i += 1) {
+    botRingIdx.push(pushV(baseRing[i], 0, -1, 0))
+  }
+  for (let i = 0; i < sides; i += 1) {
+    indices.push(botCenterIdx, botRingIdx[i], botRingIdx[(i + 1) % sides])
+  }
+
+  const pushTri = (a, b, c) => {
+    const ux = b[0] - a[0]
+    const uy = b[1] - a[1]
+    const uz = b[2] - a[2]
+    const vx = c[0] - a[0]
+    const vy = c[1] - a[1]
+    const vz = c[2] - a[2]
+    let nx = uy * vz - uz * vy
+    let ny = uz * vx - ux * vz
+    let nz = ux * vy - uy * vx
+    const len = Math.hypot(nx, ny, nz) || 1
+    nx /= len
+    ny /= len
+    nz /= len
+    const ia = pushV(a, nx, ny, nz)
+    const ib = pushV(b, nx, ny, nz)
+    const ic = pushV(c, nx, ny, nz)
+    indices.push(ia, ib, ic)
+  }
+
+  for (let i = 0; i < sides; i += 1) {
+    const next = (i + 1) % sides
+    pushTri(centerTop, topRing[next], topRing[i])
+    pushTri(baseRing[i], topRing[i], topRing[next])
+    pushTri(baseRing[i], topRing[next], baseRing[next])
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  geo.setIndex(indices)
+
+  const rxA = clamp(rotOpts.rx || 0, -0.22, 0.22)
+  const ryA = rotOpts.ry || 0
+  const rzA = clamp(rotOpts.rz || 0, -0.22, 0.22)
+  if (rxA !== 0 || ryA !== 0 || rzA !== 0) {
+    _partEuler.set(rxA, ryA, rzA, 'XYZ')
+    _partQuat.setFromEuler(_partEuler)
+    _partMat4.makeRotationFromQuaternion(_partQuat)
+    geo.applyMatrix4(_partMat4)
+  }
+
+  geo.computeBoundingBox()
+  if (geo.boundingBox) {
+    geo.translate(0, -geo.boundingBox.min.y, 0)
+  }
+
+  const elemR = Math.max(safeRx, safeRz) * 1.08 + 0.016
+  const availU = Math.max(0.015, obb.halfW - elemR)
+  const availV = Math.max(0.015, obb.halfD - elemR)
+  const u = clamp(uNorm, -1, 1) * availU
+  const v = clamp(vNorm, -1, 1) * availV
+  const cosY = Math.cos(obb.yaw || 0)
+  const sinY = Math.sin(obb.yaw || 0)
+  const px = obb.x + u * cosY + v * sinY
+  const pz = obb.z - u * sinY + v * cosY
+
+  geo.translate(px, 0, pz)
+  clampVertexToDebrisObb(geo, obb, 0.01)
+  geo.computeVertexNormals()
+  applyDebrisMasonryVertexColors(geo, baseRgb, seed)
+  return [geo, {}]
+}
+
+function getDebrisPileDescriptorParts(desc = null) {
+  const spreadPattern = desc?.spreadPattern || desc?.variant || 'elongated_wall_strip'
+  const footprintScale = desc?.footprintScale || 'medium_1_tile'
+  const densityPreset = desc?.densityPreset || 'moderate_rubble'
+  const compositionTheme = desc?.compositionTheme || 'broken_concrete_plaster'
+  const finishPreset = desc?.finishPreset || 'dark_damp_concrete'
+  const turnSign = desc?.turnSign === -1 ? -1 : 1
+  const clusterVariant = Number.isInteger(desc?.clusterVariant)
+    ? clamp(desc.clusterVariant, 0, 3)
+    : 0
+
+  const cacheKey = `${spreadPattern}:${footprintScale}:${densityPreset}:${compositionTheme}:${finishPreset}:${turnSign}:${clusterVariant}`
+  let cached = debrisPileLayoutCache.get(cacheKey)
+  if (cached) {
+    return cached
+  }
+
+  const footSpec = getDebrisPileFootprintSpec(spreadPattern, footprintScale, turnSign)
+  const obbs = footSpec.obbSpecs
+  const palette =
+    DEBRIS_FINISH_PALETTES[finishPreset] || DEBRIS_FINISH_PALETTES.dark_damp_concrete
+  const baseSeed = hashStringToSeedInt(cacheKey)
+
+  const scaleMult =
+    footprintScale === 'large_1p5_tile'
+      ? 1.35
+      : footprintScale === 'medium_1_tile'
+        ? 1.0
+        : 0.72
+  const densityMult =
+    densityPreset === 'heavy_masonry_fall'
+      ? 1.28
+      : densityPreset === 'dense_collapse'
+        ? 1.12
+        : densityPreset === 'sparse_scatter'
+          ? 0.78
+          : 0.95
+
+  // Main chunks (radius 0.14-0.22m, height 0.16-0.24m max) + medium masonry + mortar clusters
+  const mainChunkCount = Math.max(
+    5,
+    Math.min(14, Math.round(7 * scaleMult * densityMult))
+  )
+  const medFragmentCount = Math.max(
+    8,
+    Math.min(24, Math.round(13 * scaleMult * densityMult))
+  )
+  const mortarClusterCount = Math.max(
+    6,
+    Math.min(18, Math.round(10 * scaleMult * densityMult))
+  )
+  const slabCount = Math.max(
+    5,
+    Math.min(
+      16,
+      Math.round(
+        (compositionTheme === 'spalled_wall_slabs_mortar' ||
+        compositionTheme === 'crumbled_ceiling_plaster'
+          ? 10
+          : 7) *
+          scaleMult *
+          densityMult
+      )
+    )
+  )
+  // 15-35 perimeter scree chips (radius 0.008-0.055m) adjusted by density
+  const screeChipCount =
+    densityPreset === 'heavy_masonry_fall'
+      ? 34
+      : densityPreset === 'dense_collapse'
+        ? 28
+        : densityPreset === 'moderate_rubble'
+          ? 22
+          : 16
+
+  const chunksGeo = getPooledPropGeometry(`debris_pile:chunks:${cacheKey}`, () => {
+    const specs = []
+
+    // 1. Underlying main rubble chunks (radius 0.14-0.215m, height 0.16-0.235m)
+    for (let i = 0; i < mainChunkCount; i += 1) {
+      const pieceSeed = baseSeed + i * 131 + 17
+      const obb = obbs[i % obbs.length]
+      const rx = 0.142 + hash2i(i, 1, pieceSeed) * 0.072
+      const rz = 0.14 + hash2i(i, 2, pieceSeed) * 0.074
+      const ry = 0.162 + hash2i(i, 3, pieceSeed) * 0.058
+      let uNorm = (hash2i(i, 4, pieceSeed) - 0.5) * 1.48
+      let vNorm = -0.78 + hash2i(i, 5, pieceSeed) * 1.32
+      if (i < obbs.length) {
+        uNorm = i === 0 ? 0 : (i % 2 === 1 ? -0.68 : 0.68) * turnSign
+        vNorm = -0.35 + (i % 3) * 0.28
+      }
+      const ryA = (hash2i(i, 6, pieceSeed) - 0.5) * Math.PI * 2
+      const colorRgb = i % 3 === 0 ? palette.concrete : palette.masonry
+      specs.push(
+        createGroundedDebrisChunkPiece(pieceSeed, rx, ry, rz, colorRgb, obb, uNorm, vNorm, {
+          ry: ryA,
+        })
+      )
+    }
+
+    // 2. Medium broken concrete, plaster, and masonry fragments (radius 0.075-0.135m, height 0.065-0.145m)
+    for (let i = 0; i < medFragmentCount; i += 1) {
+      const pieceSeed = baseSeed + 2000 + i * 149
+      const obb = obbs[(i + 1) % obbs.length]
+      const rx = 0.076 + hash2i(i, 1, pieceSeed) * 0.058
+      const rz = 0.074 + hash2i(i, 2, pieceSeed) * 0.058
+      const ry = 0.066 + hash2i(i, 3, pieceSeed) * 0.076
+      let uNorm = (hash2i(i, 4, pieceSeed) - 0.5) * 1.82
+      let vNorm = (hash2i(i, 5, pieceSeed) - 0.5) * 1.72
+      // Anchor outer lobe extremes so rubble spans the full major/minor footprint naturally
+      if (i < obbs.length * 2) {
+        const lobeIdx = Math.floor(i / 2) % obbs.length
+        const endSign = i % 2 === 0 ? -1 : 1
+        uNorm = endSign * (0.86 + hash2i(i, 7, pieceSeed) * 0.1)
+        vNorm = (hash2i(i, 8, pieceSeed) - 0.5) * 1.25
+        specs.push(
+          createGroundedDebrisChunkPiece(
+            pieceSeed,
+            rx,
+            ry,
+            rz,
+            i % 2 === 0 ? palette.masonry : palette.plaster,
+            obbs[lobeIdx],
+            uNorm,
+            vNorm,
+            { ry: hash2i(i, 6, pieceSeed) * Math.PI * 2 }
+          )
+        )
+        continue
+      }
+      const colorRgb =
+        compositionTheme === 'crumbled_ceiling_plaster' && i % 2 === 0
+          ? palette.plaster
+          : i % 3 === 0
+            ? palette.plaster
+            : palette.masonry
+      specs.push(
+        createGroundedDebrisChunkPiece(pieceSeed, rx, ry, rz, colorRgb, obb, uNorm, vNorm, {
+          ry: hash2i(i, 6, pieceSeed) * Math.PI * 2,
+        })
+      )
+    }
+
+    // 3. Small mortar clusters (radius 0.042-0.072m, height 0.030-0.062m)
+    for (let i = 0; i < mortarClusterCount; i += 1) {
+      const pieceSeed = baseSeed + 4000 + i * 163
+      const obb = obbs[i % obbs.length]
+      const rx = 0.042 + hash2i(i, 1, pieceSeed) * 0.028
+      const rz = 0.04 + hash2i(i, 2, pieceSeed) * 0.03
+      const ry = 0.03 + hash2i(i, 3, pieceSeed) * 0.032
+      const uNorm = (hash2i(i, 4, pieceSeed) - 0.5) * 1.88
+      const vNorm = (hash2i(i, 5, pieceSeed) - 0.5) * 1.84
+      specs.push(
+        createGroundedDebrisChunkPiece(
+          pieceSeed,
+          rx,
+          ry,
+          rz,
+          palette.mortar,
+          obb,
+          uNorm,
+          vNorm,
+          { ry: hash2i(i, 6, pieceSeed) * Math.PI * 2 }
+        )
+      )
+    }
+
+    return mergePartGeometries(specs)
+  })
+
+  // Thin broken wall or ceiling slabs (thickness 0.014-0.038m)
+  const slabsGeo = getPooledPropGeometry(`debris_pile:slabs:${cacheKey}`, () => {
+    const specs = []
+    for (let i = 0; i < slabCount; i += 1) {
+      const pieceSeed = baseSeed + 6000 + i * 179
+      const obb = obbs[i % obbs.length]
+      const rx = 0.078 + hash2i(i, 1, pieceSeed) * 0.088
+      const rz = 0.068 + hash2i(i, 2, pieceSeed) * 0.078
+      const thickness = 0.014 + hash2i(i, 3, pieceSeed) * 0.024
+      const uNorm = (hash2i(i, 4, pieceSeed) - 0.5) * 1.74
+      const vNorm = (hash2i(i, 5, pieceSeed) - 0.5) * 1.66
+      const tiltMag = i % 3 === 0 ? 0.03 : 0.08 + hash2i(i, 6, pieceSeed) * 0.11
+      const tiltDir = hash2i(i, 7, pieceSeed) * Math.PI * 2
+      const rxA = Math.cos(tiltDir) * tiltMag
+      const rzA = Math.sin(tiltDir) * tiltMag
+      const ryA = hash2i(i, 8, pieceSeed) * Math.PI * 2
+      const slabColor =
+        i % 2 === 0 ? palette.plaster : i % 3 === 1 ? palette.concrete : palette.mortar
+      specs.push(
+        createGroundedDebrisSlabPiece(
+          pieceSeed,
+          rx,
+          thickness,
+          rz,
+          slabColor,
+          obb,
+          uNorm,
+          vNorm,
+          { rx: rxA, ry: ryA, rz: rzA }
+        )
+      )
+    }
+    return mergePartGeometries(specs)
+  })
+
+  // Perimeter scree chips (16-34 chips, dimensions 0.008-0.055m)
+  const screeGeo = getPooledPropGeometry(`debris_pile:scree:${cacheKey}`, () => {
+    const specs = []
+    for (let i = 0; i < screeChipCount; i += 1) {
+      const pieceSeed = baseSeed + 8000 + i * 197
+      const obb = obbs[i % obbs.length]
+      const rx = 0.014 + hash2i(i, 1, pieceSeed) * 0.034
+      const rz = 0.012 + hash2i(i, 2, pieceSeed) * 0.036
+      const ry = 0.009 + hash2i(i, 3, pieceSeed) * 0.032
+
+      // Bias scree chips toward the perimeter of each lobe so they thin out toward the edges
+      let uNorm
+      let vNorm
+      if (i < obbs.length * 4) {
+        const cornerIdx = i % 4
+        const su = cornerIdx < 2 ? -1 : 1
+        const sv = cornerIdx % 2 === 0 ? -1 : 1
+        uNorm = su * (0.88 + hash2i(i, 4, pieceSeed) * 0.11)
+        vNorm = sv * (0.86 + hash2i(i, 5, pieceSeed) * 0.12)
+      } else {
+        const perimAngle = (i / screeChipCount) * Math.PI * 2 + hash2i(i, 4, pieceSeed) * 0.45
+        const perimRad = 0.72 + hash2i(i, 5, pieceSeed) * 0.27
+        uNorm = clamp(Math.cos(perimAngle) * perimRad, -0.98, 0.98)
+        vNorm = clamp(Math.sin(perimAngle) * perimRad, -0.98, 0.98)
+      }
+
+      const chipColor =
+        i % 3 === 0 ? palette.scree : i % 3 === 1 ? palette.mortar : palette.plaster
+      specs.push(
+        createGroundedDebrisChunkPiece(
+          pieceSeed,
+          rx,
+          ry,
+          rz,
+          chipColor,
+          obb,
+          uNorm,
+          vNorm,
+          { ry: hash2i(i, 6, pieceSeed) * Math.PI * 2 }
+        )
+      )
+    }
+    return mergePartGeometries(specs)
+  })
+
+  // Occasional short exposed rebar pieces (rustyMetal) grounded at y = 0
+  const rebarCount =
+    compositionTheme === 'rebar_reinforced_masonry'
+      ? 4
+      : compositionTheme === 'mixed_structural_scree'
+        ? 3
+        : 2
+  const rebarGeo = getPooledPropGeometry(`debris_pile:rebar:${cacheKey}`, () => {
+    const specs = []
+    for (let i = 0; i < rebarCount; i += 1) {
+      const pieceSeed = baseSeed + 10000 + i * 211
+      const obb = obbs[i % obbs.length]
+      const len = 0.18 + hash2i(i, 1, pieceSeed) * 0.14
+      const rad = 0.009 + hash2i(i, 2, pieceSeed) * 0.003
+      const yaw = (hash2i(i, 3, pieceSeed) - 0.5) * Math.PI * 1.6
+      const pitch = 1.24 + hash2i(i, 4, pieceSeed) * 0.26
+      const uNorm = (hash2i(i, 5, pieceSeed) - 0.5) * 1.1
+      const vNorm = (hash2i(i, 6, pieceSeed) - 0.5) * 0.9
+      const elemR = len * 0.55 + 0.02
+      const availU = Math.max(0.02, obb.halfW - elemR)
+      const availV = Math.max(0.02, obb.halfD - elemR)
+      const u = clamp(uNorm, -1, 1) * availU
+      const v = clamp(vNorm, -1, 1) * availV
+      const cosY = Math.cos(obb.yaw || 0)
+      const sinY = Math.sin(obb.yaw || 0)
+      const px = obb.x + u * cosY + v * sinY
+      const pz = obb.z - u * sinY + v * cosY
+
+      const cyl = new THREE.CylinderGeometry(rad, rad, len, 6)
+      _partEuler.set(pitch, yaw, (hash2i(i, 7, pieceSeed) - 0.5) * 0.4, 'XYZ')
+      _partQuat.setFromEuler(_partEuler)
+      _partMat4.makeRotationFromQuaternion(_partQuat)
+      cyl.applyMatrix4(_partMat4)
+      cyl.computeBoundingBox()
+      if (cyl.boundingBox) {
+        cyl.translate(px, -cyl.boundingBox.min.y, pz)
+      }
+      clampVertexToDebrisObb(cyl, obb, 0.015)
+      cyl.computeVertexNormals()
+      specs.push([cyl, {}])
+    }
+    return mergePartGeometries(specs)
+  })
+
+  const parts = [
+    {
+      name: 'debris-chunks',
+      geometry: chunksGeo,
+      materialKey: 'debrisMasonry',
+      castShadow: true,
+      localMatrix: _debrisIdentityMat,
+    },
+    {
+      name: 'debris-slabs',
+      geometry: slabsGeo,
+      materialKey: 'debrisMasonry',
+      castShadow: false,
+      localMatrix: _debrisIdentityMat,
+    },
+    {
+      name: 'debris-scree',
+      geometry: screeGeo,
+      materialKey: 'debrisMasonry',
+      castShadow: false,
+      localMatrix: _debrisIdentityMat,
+    },
+    {
+      name: 'debris-rebar',
+      geometry: rebarGeo,
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: _debrisIdentityMat,
+    },
+  ]
+
+  const includeCable =
+    compositionTheme === 'rebar_reinforced_masonry' ||
+    compositionTheme === 'mixed_structural_scree' ||
+    compositionTheme === 'broken_concrete_plaster'
+  if (includeCable) {
+    const cableGeo = getPooledPropGeometry(`debris_pile:cable:${cacheKey}`, () => {
+      const obb = obbs[0]
+      const cosY = Math.cos(obb.yaw || 0)
+      const sinY = Math.sin(obb.yaw || 0)
+      const spanU = Math.min(0.28, obb.halfW * 0.55)
+      const spanV = Math.min(0.16, obb.halfD * 0.48)
+      const s = turnSign
+      const toW = (u, v, y) =>
+        new THREE.Vector3(
+          obb.x + u * cosY + v * sinY,
+          y,
+          obb.z - u * sinY + v * cosY
+        )
+      const curve = new THREE.CatmullRomCurve3([
+        toW(-s * spanU, -spanV * 0.3, 0.011),
+        toW(-s * spanU * 0.3, spanV * 0.45, 0.011),
+        toW(s * spanU * 0.35, spanV * 0.65, 0.011),
+        toW(s * spanU * 0.85, spanV * 0.15, 0.011),
+      ])
+      const tube = new THREE.TubeGeometry(curve, 8, 0.011, 5, false)
+      tube.computeBoundingBox()
+      if (tube.boundingBox) {
+        tube.translate(0, -tube.boundingBox.min.y, 0)
+      }
+      clampVertexToDebrisObb(tube, obb, 0.015)
+      tube.computeVertexNormals()
+      return tube
+    })
+
+    parts.push({
+      name: 'debris-cable',
+      geometry: cableGeo,
+      materialKey: 'cableBlack',
+      castShadow: false,
+      localMatrix: _debrisIdentityMat,
+    })
+  }
+
+  debrisPileLayoutCache.set(cacheKey, parts)
+  return parts
+}
+
+function buildDebrisPile(
+  materials = getEnvironmentalPropMaterials(),
+  desc = null
+) {
   const group = new THREE.Group()
   group.name = 'prop-debris-pile'
-
-  // Faceted irregular concrete rubble chunks (`debris-chunks`), min.y === 0, bounds inside +/-0.42 x [-0.33..0.28]
-  const chunksGeo = getPooledPropGeometry('debris_pile:chunks', () =>
-    mergePartGeometries([
-      [createIrregularConcreteGeometry(7103, 0.19, 0.18, 0.16), { x: -0.03, y: 0, z: -0.02, ry: 0.4 }],
-      [createIrregularConcreteGeometry(7211, 0.15, 0.12, 0.14), { x: 0.21, y: 0, z: -0.13, ry: -0.65 }],
-      [createIrregularConcreteGeometry(7307, 0.12, 0.09, 0.11), { x: -0.2, y: 0, z: -0.15, ry: 1.1 }],
-    ])
-  )
-  group.add(makePropMesh(chunksGeo, materials.debrisConcrete, 'debris-chunks'))
-
-  // Short bent rusted rebar / scrap angle resting against main rubble (`debris-rebar`)
-  const rebarGeo = getPooledPropGeometry('debris_pile:rebar', () => {
-    const merged = mergePartGeometries([
-      createCylPart(0.012, 0.012, 0.34, 6, { x: 0.06, y: 0.09, z: 0.06, rx: 1.05, rz: -0.52 }),
-      createCylPart(0.011, 0.011, 0.14, 6, { x: 0.15, y: 0.16, z: 0.01, rx: 0.35, rz: -1.1 }),
-    ])
-    merged.computeBoundingBox()
-    if (merged.boundingBox.min.y < 0.005) {
-      merged.translate(0, 0.005 - merged.boundingBox.min.y, 0)
-    }
-    return merged
-  })
-  group.add(makePropMesh(rebarGeo, materials.rustyMetal, 'debris-rebar'))
-
-  // Subtle coiled matte rubber cable snippet resting on floor (`debris-cable`)
-  const cableGeo = getPooledPropGeometry('debris_pile:cable', () => {
-    const curve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.34, 0.013, 0.04),
-      new THREE.Vector3(-0.22, 0.013, 0.16),
-      new THREE.Vector3(-0.04, 0.013, 0.19),
-      new THREE.Vector3(0.14, 0.013, 0.13),
-    ])
-    const tube = new THREE.TubeGeometry(curve, 8, 0.012, 5, false)
-    tube.computeBoundingBox()
-    if (tube.boundingBox.min.y < 0.001) {
-      tube.translate(0, 0.001 - tube.boundingBox.min.y, 0)
-    }
-    return tube
-  })
-  group.add(makePropMesh(cableGeo, materials.cableBlack, 'debris-cable'))
-
-  // Loose creased papers lying along floor edge (`debris-papers`)
-  const papersGeo = getPooledPropGeometry('debris_pile:papers', () =>
-    mergePartGeometries([
-      [createCreasedPaperGeometry(0.22, 0.16, 0.004, 0.006), { x: -0.24, y: 0.001, z: 0.14, ry: 0.85 }],
-      [createCreasedPaperGeometry(0.18, 0.14, 0.004, 0.005), { x: 0.25, y: 0.001, z: 0.11, ry: -0.45 }],
-    ])
-  )
-  group.add(makePropMesh(papersGeo, materials.paperWhite, 'debris-papers'))
-
+  const parts = getDebrisPileDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat =
+      materials[part.materialKey] ||
+      materials.debrisMasonry ||
+      materials.debrisConcrete
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -12542,8 +13151,11 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.ELECTRICAL_PANEL) {
     return buildElectricalPanel(materials, desc)
   }
+  if (propType === PROP_TYPES.DEBRIS_PILE) {
+    return buildDebrisPile(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
-  return builder(materials)
+  return builder(materials, desc)
 }
 
 const _instPos = new THREE.Vector3()
@@ -12591,6 +13203,9 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.ELECTRICAL_PANEL) {
     return getElectricalPanelDescriptorParts(desc)
+  }
+  if (propType === PROP_TYPES.DEBRIS_PILE) {
+    return getDebrisPileDescriptorParts(desc)
   }
 
   let cached = propPrototypeCache.get(propType)
@@ -12793,6 +13408,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.panelTint > 0
         ? desc.panelTint
         : 1.0
+    const isDebrisTintedProp = desc.type === PROP_TYPES.DEBRIS_PILE
+    const debrisTint =
+      isDebrisTintedProp &&
+      Number.isFinite(desc.debrisTint) &&
+      desc.debrisTint > 0
+        ? desc.debrisTint
+        : 1.0
 
     const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
@@ -12843,6 +13465,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
         matKey === 'toolboxPaint' && Math.abs(toolboxTint - 1.0) > 1e-3
       const applyPanelTint =
         matKey === 'panelPaint' && Math.abs(panelTint - 1.0) > 1e-3
+      const applyDebrisTint =
+        matKey === 'debrisMasonry' && Math.abs(debrisTint - 1.0) > 1e-3
       const activeTint = applyWoodTint
         ? woodTint
         : applyCabinetTint
@@ -12857,7 +13481,9 @@ export function buildEnvironmentalProps(maze, options = {}) {
                   ? toolboxTint
                   : applyPanelTint
                     ? panelTint
-                    : 1.0
+                    : applyDebrisTint
+                      ? debrisTint
+                      : 1.0
       bucket.chunkTints[chunkIdx].push(activeTint)
       if (
         applyWoodTint ||
@@ -12866,7 +13492,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
         applyBarrelTint ||
         applyCrateTint ||
         applyToolboxTint ||
-        applyPanelTint
+        applyPanelTint ||
+        applyDebrisTint
       ) {
         bucket.hasTint[chunkIdx] = true
       }
@@ -12902,6 +13529,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       rotationYaw: yaw,
       scale,
       ...(desc.variant ? { variant: desc.variant } : null),
+      ...(desc.spreadPattern ? { spreadPattern: desc.spreadPattern } : null),
+      ...(desc.footprintScale ? { footprintScale: desc.footprintScale } : null),
+      ...(desc.densityPreset ? { densityPreset: desc.densityPreset } : null),
+      ...(desc.compositionTheme ? { compositionTheme: desc.compositionTheme } : null),
+      ...(Number.isInteger(desc.turnSign) ? { turnSign: desc.turnSign } : null),
+      ...(Number.isInteger(desc.clusterVariant) ? { clusterVariant: desc.clusterVariant } : null),
+      ...(Number.isFinite(desc.debrisTint) ? { debrisTint: desc.debrisTint } : null),
       ...(desc.fallenPose ? { fallenPose: desc.fallenPose } : null),
       ...(Number.isInteger(desc.poseSubVariant) ? { poseSubVariant: desc.poseSubVariant } : null),
       ...(desc.collapseLevel ? { collapseLevel: desc.collapseLevel } : null),

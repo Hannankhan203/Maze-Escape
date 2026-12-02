@@ -1563,7 +1563,7 @@ function overlapsPlacedProps2D(candidateShapes, row, col, placedProps, ignorePro
     const other = placedProps[pIdx]
     const otherId = other.descriptor?.id || null
     if (ignorePropId && otherId === ignorePropId) continue
-    if (Math.abs(other.descriptor.row - row) > 1 || Math.abs(other.descriptor.col - col) > 1) {
+    if (Math.abs(other.descriptor.row - row) > 2 || Math.abs(other.descriptor.col - col) > 2) {
       continue
     }
     const otherShapes = getWorldShapesForPlacedEntry(other)
@@ -9801,6 +9801,876 @@ function tryBuildWoodenCratePlacement(
   return null
 }
 
+// ---------------------------------------------------------------------------
+// Debris Pile Procedural Variation, Multi-OBB Footprints & Dedicated Placement
+// ---------------------------------------------------------------------------
+
+export const DEBRIS_PILE_SPREAD_PATTERNS = Object.freeze([
+  { id: 'elongated_wall_strip', weight: 18 },
+  { id: 'extended_wall_skirt_1p5', weight: 20 },
+  { id: 'corner_fan_collapse', weight: 14 },
+  { id: 'diagonal_rubble_streak', weight: 13 },
+  { id: 'transverse_spill_tongue', weight: 12 },
+  { id: 'twin_lobe_scatter', weight: 13 },
+  { id: 'compact_wall_pocket', weight: 10 },
+])
+
+export const DEBRIS_PILE_FOOTPRINT_SCALES = Object.freeze([
+  { id: 'large_1p5_tile', weight: 62 },
+  { id: 'medium_1_tile', weight: 25 },
+  { id: 'confined_sub_tile', weight: 13 },
+])
+
+export const DEBRIS_PILE_DENSITY_PRESETS = Object.freeze([
+  { id: 'sparse_scatter', weight: 18 },
+  { id: 'moderate_rubble', weight: 32 },
+  { id: 'dense_collapse', weight: 30 },
+  { id: 'heavy_masonry_fall', weight: 20 },
+])
+
+export const DEBRIS_PILE_COMPOSITION_THEMES = Object.freeze([
+  { id: 'broken_concrete_plaster', weight: 24 },
+  { id: 'spalled_wall_slabs_mortar', weight: 22 },
+  { id: 'rebar_reinforced_masonry', weight: 18 },
+  { id: 'crumbled_ceiling_plaster', weight: 18 },
+  { id: 'mixed_structural_scree', weight: 18 },
+])
+
+export const DEBRIS_PILE_FINISH_PRESETS = Object.freeze([
+  { id: 'dark_damp_concrete', weight: 30 },
+  { id: 'soot_charred_masonry', weight: 24 },
+  { id: 'aged_grey_mortar', weight: 24 },
+  { id: 'oxidized_dust_plaster', weight: 22 },
+])
+
+function resolveDebrisPileMetadata(rng) {
+  const spreadPattern = pickWeightedEntry(rng, DEBRIS_PILE_SPREAD_PATTERNS).id
+  let preferredScale = pickWeightedEntry(rng, DEBRIS_PILE_FOOTPRINT_SCALES).id
+  if (spreadPattern === 'extended_wall_skirt_1p5') {
+    preferredScale = 'large_1p5_tile'
+  }
+  const densityPreset = pickWeightedEntry(rng, DEBRIS_PILE_DENSITY_PRESETS).id
+  const compositionTheme = pickWeightedEntry(rng, DEBRIS_PILE_COMPOSITION_THEMES).id
+  const finishPreset = pickWeightedEntry(rng, DEBRIS_PILE_FINISH_PRESETS).id
+  const debrisTint = Math.round((0.88 + rng() * 0.16) * 1000) / 1000
+  const turnSign = rng() < 0.5 ? -1 : 1
+  const clusterVariant = Math.floor(rng() * 4)
+  const jitterNorm = (rng() - 0.5) * 2
+  const lateralRoll = rng()
+
+  return {
+    spreadPattern,
+    preferredScale,
+    densityPreset,
+    compositionTheme,
+    finishPreset,
+    debrisTint,
+    turnSign,
+    clusterVariant,
+    jitterNorm,
+    lateralRoll,
+  }
+}
+
+/**
+ * Returns authoritative unscaled local-space dimensions and multi-OBB lobe specifications
+ * for a procedural `debris_pile` layout.
+ * Local -Z faces toward the supporting wall (`backRef = 0.28m`); local +Z faces into the corridor.
+ * Outer lateral wings step their rear edge to `z >= -0.165m` so they pass cleanly in front of
+ * any 0.08m corner pilaster plinths along continuous multi-cell wall segments.
+ */
+export function getDebrisPileFootprintSpec(
+  spreadPattern = 'elongated_wall_strip',
+  footprintScale = 'medium_1_tile',
+  turnSign = 1
+) {
+  const sign = turnSign < 0 ? -1 : 1
+  const scaleKey =
+    footprintScale === 'large_1p5_tile' ||
+    footprintScale === 'medium_1_tile' ||
+    footprintScale === 'confined_sub_tile'
+      ? footprintScale
+      : 'medium_1_tile'
+
+  const backRef = 0.28
+  let majorSpan
+  let maxDepthFront
+  let obbSpecs
+
+  if (spreadPattern === 'extended_wall_skirt_1p5') {
+    majorSpan =
+      scaleKey === 'large_1p5_tile'
+        ? 4.96
+        : scaleKey === 'medium_1_tile'
+          ? 3.56
+          : 2.24
+    const halfSpan = majorSpan * 0.5
+    const coreFront = scaleKey === 'large_1p5_tile' ? 0.56 : scaleKey === 'medium_1_tile' ? 0.5 : 0.42
+    const longFront = scaleKey === 'large_1p5_tile' ? 0.48 : scaleKey === 'medium_1_tile' ? 0.44 : 0.36
+    const shortFront = scaleKey === 'large_1p5_tile' ? 0.4 : scaleKey === 'medium_1_tile' ? 0.36 : 0.32
+    maxDepthFront = coreFront
+    const coreHW = Math.min(0.68, halfSpan * 0.34)
+    obbSpecs = [
+      {
+        x: -sign * 0.12,
+        z: (-0.265 + coreFront) * 0.5,
+        halfW: coreHW,
+        halfD: (coreFront + 0.265) * 0.5,
+        yaw: 0,
+        role: 'core',
+      },
+      {
+        x: sign * (halfSpan * 0.52),
+        z: (-0.16 + longFront) * 0.5,
+        halfW: halfSpan * 0.47,
+        halfD: (longFront + 0.16) * 0.5,
+        yaw: sign * 0.04,
+        role: 'long_skirt',
+      },
+      {
+        x: -sign * (halfSpan * 0.56),
+        z: (-0.16 + shortFront) * 0.5,
+        halfW: halfSpan * 0.43,
+        halfD: (shortFront + 0.16) * 0.5,
+        yaw: -sign * 0.035,
+        role: 'short_skirt',
+      },
+    ]
+  } else if (spreadPattern === 'corner_fan_collapse') {
+    majorSpan =
+      scaleKey === 'large_1p5_tile'
+        ? 4.44
+        : scaleKey === 'medium_1_tile'
+          ? 3.24
+          : 1.98
+    const halfSpan = majorSpan * 0.5
+    const fanFront = scaleKey === 'large_1p5_tile' ? 0.84 : scaleKey === 'medium_1_tile' ? 0.74 : 0.58
+    const rootFront = scaleKey === 'large_1p5_tile' ? 0.46 : scaleKey === 'medium_1_tile' ? 0.42 : 0.36
+    const tailFront = scaleKey === 'large_1p5_tile' ? 0.38 : scaleKey === 'medium_1_tile' ? 0.34 : 0.3
+    maxDepthFront = fanFront
+    const coreHW = Math.min(0.68, halfSpan * 0.38)
+    obbSpecs = [
+      {
+        x: 0,
+        z: (-0.265 + rootFront) * 0.5,
+        halfW: coreHW,
+        halfD: (rootFront + 0.265) * 0.5,
+        yaw: 0,
+        role: 'core',
+      },
+      {
+        x: sign * (halfSpan * 0.49),
+        z: (-0.14 + fanFront) * 0.5,
+        halfW: halfSpan * 0.48,
+        halfD: (fanFront + 0.14) * 0.5,
+        yaw: sign * 0.15,
+        role: 'corner_fan',
+      },
+      {
+        x: -sign * (halfSpan * 0.54),
+        z: (-0.16 + tailFront) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (tailFront + 0.16) * 0.5,
+        yaw: -sign * 0.04,
+        role: 'wall_tail',
+      },
+    ]
+  } else if (spreadPattern === 'diagonal_rubble_streak') {
+    majorSpan =
+      scaleKey === 'large_1p5_tile'
+        ? 4.52
+        : scaleKey === 'medium_1_tile'
+          ? 3.3
+          : 2.04
+    const halfSpan = majorSpan * 0.5
+    const streakFront = scaleKey === 'large_1p5_tile' ? 0.82 : scaleKey === 'medium_1_tile' ? 0.72 : 0.56
+    const midFront = scaleKey === 'large_1p5_tile' ? 0.58 : scaleKey === 'medium_1_tile' ? 0.5 : 0.42
+    const rootFront = scaleKey === 'large_1p5_tile' ? 0.38 : scaleKey === 'medium_1_tile' ? 0.34 : 0.3
+    maxDepthFront = streakFront
+    const coreHW = Math.min(0.68, halfSpan * 0.38)
+    obbSpecs = [
+      {
+        x: -sign * (halfSpan * 0.22),
+        z: (-0.265 + rootFront) * 0.5,
+        halfW: coreHW,
+        halfD: (rootFront + 0.265) * 0.5,
+        yaw: 0,
+        role: 'wall_root',
+      },
+      {
+        x: -sign * (halfSpan * 0.54),
+        z: (-0.16 + rootFront) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (rootFront + 0.16) * 0.5,
+        yaw: -sign * 0.05,
+        role: 'rear_tail',
+      },
+      {
+        x: sign * (halfSpan * 0.12),
+        z: (-0.12 + midFront) * 0.5,
+        halfW: halfSpan * 0.44,
+        halfD: (midFront + 0.12) * 0.5,
+        yaw: sign * 0.17,
+        role: 'mid_streak',
+      },
+      {
+        x: sign * (halfSpan * 0.53),
+        z: (0.04 + streakFront) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (streakFront - 0.04) * 0.5,
+        yaw: sign * 0.19,
+        role: 'streak_toe',
+      },
+    ]
+  } else if (spreadPattern === 'transverse_spill_tongue') {
+    majorSpan =
+      scaleKey === 'large_1p5_tile'
+        ? 4.4
+        : scaleKey === 'medium_1_tile'
+          ? 3.2
+          : 1.92
+    const halfSpan = majorSpan * 0.5
+    const tongueFront = scaleKey === 'large_1p5_tile' ? 0.92 : scaleKey === 'medium_1_tile' ? 0.8 : 0.64
+    const baseFront = scaleKey === 'large_1p5_tile' ? 0.44 : scaleKey === 'medium_1_tile' ? 0.38 : 0.34
+    const wingFront = scaleKey === 'large_1p5_tile' ? 0.36 : scaleKey === 'medium_1_tile' ? 0.32 : 0.28
+    maxDepthFront = tongueFront
+    const coreHW = Math.min(0.68, halfSpan * 0.38)
+    const tongueHW = Math.min(0.62, halfSpan * 0.34)
+    obbSpecs = [
+      {
+        x: 0,
+        z: (-0.265 + baseFront) * 0.5,
+        halfW: coreHW,
+        halfD: (baseFront + 0.265) * 0.5,
+        yaw: 0,
+        role: 'core',
+      },
+      {
+        x: -halfSpan * 0.54,
+        z: (-0.16 + wingFront) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (wingFront + 0.16) * 0.5,
+        yaw: -0.04,
+        role: 'left_wing',
+      },
+      {
+        x: halfSpan * 0.54,
+        z: (-0.16 + wingFront) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (wingFront + 0.16) * 0.5,
+        yaw: 0.04,
+        role: 'right_wing',
+      },
+      {
+        x: sign * 0.14,
+        z: (0.14 + tongueFront) * 0.5,
+        halfW: tongueHW,
+        halfD: (tongueFront - 0.14) * 0.5,
+        yaw: sign * 0.07,
+        role: 'spill_tongue',
+      },
+    ]
+  } else if (spreadPattern === 'twin_lobe_scatter') {
+    majorSpan =
+      scaleKey === 'large_1p5_tile'
+        ? 4.74
+        : scaleKey === 'medium_1_tile'
+          ? 3.44
+          : 2.16
+    const halfSpan = majorSpan * 0.5
+    const lobeFrontA = scaleKey === 'large_1p5_tile' ? 0.58 : scaleKey === 'medium_1_tile' ? 0.5 : 0.42
+    const lobeFrontB = scaleKey === 'large_1p5_tile' ? 0.5 : scaleKey === 'medium_1_tile' ? 0.44 : 0.38
+    const saddleFront = scaleKey === 'large_1p5_tile' ? 0.32 : scaleKey === 'medium_1_tile' ? 0.28 : 0.24
+    maxDepthFront = Math.max(lobeFrontA, lobeFrontB)
+    const coreHW = Math.min(0.64, halfSpan * 0.34)
+    obbSpecs = [
+      {
+        x: 0,
+        z: (-0.265 + saddleFront) * 0.5,
+        halfW: coreHW,
+        halfD: (saddleFront + 0.265) * 0.5,
+        yaw: 0,
+        role: 'saddle',
+      },
+      {
+        x: -sign * (halfSpan * 0.54),
+        z: (-0.16 + lobeFrontA) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (lobeFrontA + 0.16) * 0.5,
+        yaw: -sign * 0.05,
+        role: 'primary_lobe',
+      },
+      {
+        x: sign * (halfSpan * 0.54),
+        z: (-0.16 + lobeFrontB) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (lobeFrontB + 0.16) * 0.5,
+        yaw: sign * 0.05,
+        role: 'secondary_lobe',
+      },
+    ]
+  } else if (spreadPattern === 'compact_wall_pocket') {
+    majorSpan =
+      scaleKey === 'large_1p5_tile'
+        ? 4.32
+        : scaleKey === 'medium_1_tile'
+          ? 3.12
+          : 1.84
+    const halfSpan = majorSpan * 0.5
+    const coreFront = scaleKey === 'large_1p5_tile' ? 0.54 : scaleKey === 'medium_1_tile' ? 0.48 : 0.4
+    const wingFront = scaleKey === 'large_1p5_tile' ? 0.4 : scaleKey === 'medium_1_tile' ? 0.36 : 0.3
+    maxDepthFront = coreFront
+    const coreHW = Math.min(0.68, halfSpan * 0.42)
+    obbSpecs = [
+      {
+        x: 0,
+        z: (-0.265 + coreFront) * 0.5,
+        halfW: coreHW,
+        halfD: (coreFront + 0.265) * 0.5,
+        yaw: 0,
+        role: 'core',
+      },
+      {
+        x: -halfSpan * 0.53,
+        z: (-0.16 + wingFront) * 0.5,
+        halfW: halfSpan * 0.46,
+        halfD: (wingFront + 0.16) * 0.5,
+        yaw: -0.04,
+        role: 'left_pocket',
+      },
+      {
+        x: halfSpan * 0.53,
+        z: (-0.16 + wingFront) * 0.5,
+        halfW: halfSpan * 0.46,
+        halfD: (wingFront + 0.16) * 0.5,
+        yaw: 0.04,
+        role: 'right_pocket',
+      },
+    ]
+  } else {
+    // elongated_wall_strip (default)
+    majorSpan =
+      scaleKey === 'large_1p5_tile'
+        ? 4.6
+        : scaleKey === 'medium_1_tile'
+          ? 3.36
+          : 2.08
+    const halfSpan = majorSpan * 0.5
+    const coreFront = scaleKey === 'large_1p5_tile' ? 0.52 : scaleKey === 'medium_1_tile' ? 0.46 : 0.38
+    const wingFront = scaleKey === 'large_1p5_tile' ? 0.42 : scaleKey === 'medium_1_tile' ? 0.38 : 0.32
+    maxDepthFront = coreFront
+    const coreHW = Math.min(0.68, halfSpan * 0.4)
+    obbSpecs = [
+      {
+        x: 0,
+        z: (-0.265 + coreFront) * 0.5,
+        halfW: coreHW,
+        halfD: (coreFront + 0.265) * 0.5,
+        yaw: 0,
+        role: 'core',
+      },
+      {
+        x: -halfSpan * 0.54,
+        z: (-0.16 + wingFront) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (wingFront + 0.16) * 0.5,
+        yaw: -0.035,
+        role: 'left_strip',
+      },
+      {
+        x: halfSpan * 0.54,
+        z: (-0.16 + wingFront) * 0.5,
+        halfW: halfSpan * 0.45,
+        halfD: (wingFront + 0.16) * 0.5,
+        yaw: 0.035,
+        role: 'right_strip',
+      },
+    ]
+  }
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (let i = 0; i < obbSpecs.length; i += 1) {
+    const obb = obbSpecs[i]
+    const c = Math.abs(Math.cos(obb.yaw || 0))
+    const s = Math.abs(Math.sin(obb.yaw || 0))
+    const ex = obb.halfW * c + obb.halfD * s
+    const ez = obb.halfD * c + obb.halfW * s
+    if (obb.x - ex < minX) minX = obb.x - ex
+    if (obb.x + ex > maxX) maxX = obb.x + ex
+    if (obb.z - ez < minZ) minZ = obb.z - ez
+    if (obb.z + ez > maxZ) maxZ = obb.z + ez
+  }
+
+  return {
+    spreadPattern,
+    footprintScale: scaleKey,
+    turnSign: sign,
+    majorSpan,
+    backRef,
+    maxDepthFront,
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    obbSpecs,
+  }
+}
+
+/**
+ * Builds separate placement-validation shapes and empty gameplay collision shapes (`shapes: []`)
+ * for `debris_pile`.
+ */
+export function buildDebrisPileValidationShapes(
+  spreadPattern = 'elongated_wall_strip',
+  footprintScale = 'medium_1_tile',
+  turnSign = 1
+) {
+  const footSpec = getDebrisPileFootprintSpec(spreadPattern, footprintScale, turnSign)
+  const validationShapes = footSpec.obbSpecs.map((obb) => ({
+    kind: 'obb',
+    x: Math.round(obb.x * 10000) / 10000,
+    z: Math.round(obb.z * 10000) / 10000,
+    halfW: Math.round(obb.halfW * 10000) / 10000,
+    halfD: Math.round(obb.halfD * 10000) / 10000,
+    yaw: Math.round((obb.yaw || 0) * 10000) / 10000,
+    height: 0.24,
+    blocksVision: false,
+    partRole: obb.role || 'rubble_lobe',
+  }))
+
+  return {
+    shapes: [],
+    validationShapes,
+    footSpec,
+  }
+}
+
+function checkDebrisPileWallPilasterAndCorridorClearance(
+  grid,
+  anchorRow,
+  anchorCol,
+  wallDir,
+  validationWorldShapes,
+  wallPad = 0.014
+) {
+  if (!Array.isArray(validationWorldShapes) || validationWorldShapes.length === 0) {
+    return false
+  }
+  if (grid[anchorRow]?.[anchorCol] !== CELL_TYPES.PATH) {
+    return false
+  }
+
+  const cellCx = anchorCol * CELL_SIZE
+  const cellCz = anchorRow * CELL_SIZE
+
+  // Primary anchor OBB center must stay inside the anchor cell
+  const primary = validationWorldShapes[0]
+  if (
+    Math.abs(primary.cx - cellCx) > CELL_HALF - 0.04 ||
+    Math.abs(primary.cz - cellCz) > CELL_HALF - 0.04
+  ) {
+    return false
+  }
+
+  // 1. Check all wall cells and even-even wall corner pilaster plinths in a 5x5 neighborhood
+  for (let i = 0; i < validationWorldShapes.length; i += 1) {
+    const sh = validationWorldShapes[i]
+    for (let dr = -2; dr <= 2; dr += 1) {
+      for (let dc = -2; dc <= 2; dc += 1) {
+        const nr = anchorRow + dr
+        const nc = anchorCol + dc
+        if (!isWallAt(grid, nr, nc)) continue
+        const wMinX = nc * CELL_SIZE - CELL_HALF
+        const wMaxX = nc * CELL_SIZE + CELL_HALF
+        const wMinZ = nr * CELL_SIZE - CELL_HALF
+        const wMaxZ = nr * CELL_SIZE + CELL_HALF
+        if (shapeOverlapsAABB2D(sh, wMinX, wMaxX, wMinZ, wMaxZ, wallPad)) {
+          return false
+        }
+        if (isEvenWallNode(grid, nr, nc)) {
+          const nodeCx = nc * CELL_SIZE
+          const nodeCz = nr * CELL_SIZE
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const px = nodeCx + sx * 1.81
+              const pz = nodeCz + sz * 1.81
+              const pHalf = 0.27 + wallPad + 0.012
+              if (shapeOverlapsAABB2D(sh, px - pHalf, px + pHalf, pz - pHalf, pz + pHalf, 0)) {
+                return false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Verify every OBB sample point lies inside a walkable cell with continuous supporting wall
+  const touchedCells = new Map()
+  for (let i = 0; i < validationWorldShapes.length; i += 1) {
+    const sh = validationWorldShapes[i]
+    const samplePts = [
+      [sh.cx, sh.cz],
+      [sh.cx + sh.ux * sh.halfW + sh.vx * sh.halfD, sh.cz + sh.uz * sh.halfW + sh.vz * sh.halfD],
+      [sh.cx + sh.ux * sh.halfW - sh.vx * sh.halfD, sh.cz + sh.uz * sh.halfW - sh.vz * sh.halfD],
+      [sh.cx - sh.ux * sh.halfW + sh.vx * sh.halfD, sh.cz - sh.uz * sh.halfW + sh.vz * sh.halfD],
+      [sh.cx - sh.ux * sh.halfW - sh.vx * sh.halfD, sh.cz - sh.uz * sh.halfW - sh.vz * sh.halfD],
+    ]
+    for (let p = 0; p < samplePts.length; p += 1) {
+      const [px, pz] = samplePts[p]
+      const cc = Math.floor((px + CELL_HALF) / CELL_SIZE)
+      const cr = Math.floor((pz + CELL_HALF) / CELL_SIZE)
+      if (isWallAt(grid, cr, cc)) {
+        return false
+      }
+      const dRow = cr - anchorRow
+      const dCol = cc - anchorCol
+      // Never cross into a cell along the wall-normal axis
+      if (dCol * wallDir.nx !== 0 || dRow * wallDir.nz !== 0) {
+        return false
+      }
+      if (dRow !== 0 || dCol !== 0) {
+        if (Math.abs(dRow) + Math.abs(dCol) > 1) {
+          return false
+        }
+        // Supporting wall must be continuous behind any adjacent cell entered by the rubble
+        if (!isWallAt(grid, cr + wallDir.dRow, cc + wallDir.dCol)) {
+          return false
+        }
+      }
+      const cKey = `${cr},${cc}`
+      if (!touchedCells.has(cKey)) {
+        touchedCells.set(cKey, { row: cr, col: cc })
+      }
+    }
+  }
+
+  // 3. Enforce >= 1.90m navigable corridor passage width across every touched cell
+  for (const cell of touchedCells.values()) {
+    const cr = cell.row
+    const cc = cell.col
+    const cCx = cc * CELL_SIZE
+    const cCz = cr * CELL_SIZE
+    const cMinX = cCx - CELL_HALF
+    const cMaxX = cCx + CELL_HALF
+    const cMinZ = cCz - CELL_HALF
+    const cMaxZ = cCz + CELL_HALF
+
+    let aggMinX = Infinity
+    let aggMaxX = -Infinity
+    let aggMinZ = Infinity
+    let aggMaxZ = -Infinity
+    for (let i = 0; i < validationWorldShapes.length; i += 1) {
+      const sh = validationWorldShapes[i]
+      if (sh.maxX < cMinX || sh.minX > cMaxX || sh.maxZ < cMinZ || sh.minZ > cMaxZ) {
+        continue
+      }
+      const clampedMinX = Math.max(cMinX, sh.minX)
+      const clampedMaxX = Math.min(cMaxX, sh.maxX)
+      const clampedMinZ = Math.max(cMinZ, sh.minZ)
+      const clampedMaxZ = Math.min(cMaxZ, sh.maxZ)
+      if (clampedMinX < aggMinX) aggMinX = clampedMinX
+      if (clampedMaxX > aggMaxX) aggMaxX = clampedMaxX
+      if (clampedMinZ < aggMinZ) aggMinZ = clampedMinZ
+      if (clampedMaxZ > aggMaxZ) aggMaxZ = clampedMaxZ
+    }
+    if (!Number.isFinite(aggMinX)) continue
+
+    const wallN = isWallAt(grid, cr - 1, cc)
+    const wallS = isWallAt(grid, cr + 1, cc)
+    const wallW = isWallAt(grid, cr, cc - 1)
+    const wallE = isWallAt(grid, cr, cc + 1)
+    const pilN = wallN && isEvenWallNode(grid, cr - 1, cc) ? PILASTER_PLINTH_OUTER_REACH : 0
+    const pilS = wallS && isEvenWallNode(grid, cr + 1, cc) ? PILASTER_PLINTH_OUTER_REACH : 0
+    const pilW = wallW && isEvenWallNode(grid, cr, cc - 1) ? PILASTER_PLINTH_OUTER_REACH : 0
+    const pilE = wallE && isEvenWallNode(grid, cr, cc + 1) ? PILASTER_PLINTH_OUTER_REACH : 0
+
+    let clearNormal = CELL_SIZE
+    if (wallDir.name === 'north') {
+      clearNormal = cMaxZ - pilS - aggMaxZ
+    } else if (wallDir.name === 'south') {
+      clearNormal = aggMinZ - (cMinZ + pilN)
+    } else if (wallDir.name === 'west') {
+      clearNormal = cMaxX - pilE - aggMaxX
+    } else if (wallDir.name === 'east') {
+      clearNormal = aggMinX - (cMinX + pilW)
+    }
+
+    if (clearNormal + 1e-4 < MIN_CORRIDOR_PASSAGE_WIDTH) {
+      return false
+    }
+  }
+
+  return true
+}
+
+export function buildDebrisPileDescriptorObject({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  worldYaw,
+  scale,
+  debrisMeta,
+  spreadPattern,
+  footprintScale,
+  turnSign,
+  supportType,
+  validationShapes,
+  worldShapes,
+}) {
+  return {
+    id,
+    type: PROP_TYPES.DEBRIS_PILE,
+    row,
+    col,
+    wallSide,
+    wallMounted: false,
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+    scale: Math.round(scale * 10000) / 10000,
+    variant: spreadPattern,
+    spreadPattern,
+    footprintScale,
+    densityPreset: debrisMeta.densityPreset,
+    compositionTheme: debrisMeta.compositionTheme,
+    finishPreset: debrisMeta.finishPreset,
+    debrisTint: debrisMeta.debrisTint,
+    turnSign,
+    clusterVariant: debrisMeta.clusterVariant,
+    layoutMode: spreadPattern,
+    supportType: supportType || 'wall_skirt',
+    blocksVision: false,
+    shapes: [],
+    validationShapes: Array.isArray(validationShapes) ? validationShapes : [],
+    worldShapes: Array.isArray(worldShapes) ? worldShapes : [],
+  }
+}
+
+export function tryBuildDebrisPilePlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  rng,
+  placedProps,
+  id
+) {
+  if (!Array.isArray(wallNeighbors) || wallNeighbors.length === 0) {
+    return null
+  }
+
+  const debrisMeta = resolveDebrisPileMetadata(rng)
+  const orderedWalls = shuffleWithRng([...wallNeighbors], rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  const scale = 0.98 + rng() * 0.05
+
+  // Scale fallback chain: large_1p5_tile -> medium_1_tile -> confined_sub_tile
+  const scaleSequence =
+    debrisMeta.preferredScale === 'large_1p5_tile'
+      ? ['large_1p5_tile', 'medium_1_tile', 'confined_sub_tile']
+      : debrisMeta.preferredScale === 'medium_1_tile'
+        ? ['medium_1_tile', 'confined_sub_tile']
+        : ['confined_sub_tile']
+
+  const patternSequence = [
+    debrisMeta.spreadPattern,
+    ...(debrisMeta.spreadPattern !== 'elongated_wall_strip' ? ['elongated_wall_strip'] : []),
+    ...(debrisMeta.spreadPattern !== 'compact_wall_pocket' ? ['compact_wall_pocket'] : []),
+  ]
+
+  for (let pIdx = 0; pIdx < patternSequence.length; pIdx += 1) {
+    const activePattern = patternSequence[pIdx]
+    const activeScales =
+      pIdx === 0 ? scaleSequence : ['medium_1_tile', 'confined_sub_tile']
+
+    for (let sIdx = 0; sIdx < activeScales.length; sIdx += 1) {
+      const activeScale = activeScales[sIdx]
+
+      for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+        const wall = orderedWalls[wIdx]
+        const leftRow = row - wall.tz
+        const leftCol = col - wall.tx
+        const rightRow = row + wall.tz
+        const rightCol = col + wall.tx
+
+        const leftWalkable = !isWallAt(grid, leftRow, leftCol)
+        const rightWalkable = !isWallAt(grid, rightRow, rightCol)
+        const leftWallContinuous =
+          leftWalkable && isWallAt(grid, leftRow + wall.dRow, leftCol + wall.dCol)
+        const rightWallContinuous =
+          rightWalkable && isWallAt(grid, rightRow + wall.dRow, rightCol + wall.dCol)
+
+        // large_1p5_tile requires continuous wall support into at least one adjacent cell
+        if (
+          activeScale === 'large_1p5_tile' &&
+          !leftWallContinuous &&
+          !rightWallContinuous
+        ) {
+          continue
+        }
+
+        const signCandidates =
+          leftWallContinuous && !rightWallContinuous
+            ? [-1, 1]
+            : rightWallContinuous && !leftWallContinuous
+              ? [1, -1]
+              : [debrisMeta.turnSign, -debrisMeta.turnSign]
+
+        for (let sg = 0; sg < signCandidates.length; sg += 1) {
+          const activeTurnSign = signCandidates[sg]
+          const { validationShapes, footSpec } = buildDebrisPileValidationShapes(
+            activePattern,
+            activeScale,
+            activeTurnSign
+          )
+
+          const boundNegT = leftWallContinuous ? -3.85 : -1.91
+          const boundPosT = rightWallContinuous ? 3.85 : 1.91
+          const minAllowedT = Math.max(-1.45, boundNegT - footSpec.minX * scale)
+          const maxAllowedT = Math.min(1.45, boundPosT - footSpec.maxX * scale)
+          if (minAllowedT > maxAllowedT) {
+            continue
+          }
+
+          const midT = (minAllowedT + maxAllowedT) * 0.5
+          const slackT = maxAllowedT - minAllowedT
+          const jitterT = clampPlacement(
+            midT + (debrisMeta.lateralRoll - 0.5) * Math.min(slackT, 0.8),
+            minAllowedT,
+            maxAllowedT
+          )
+          const candidateTs = [jitterT, midT]
+          if (minAllowedT <= 0 && maxAllowedT >= 0) {
+            candidateTs.push(0)
+          }
+          if (slackT > 0.12) {
+            candidateTs.push(
+              minAllowedT + slackT * 0.22,
+              minAllowedT + slackT * 0.78,
+              minAllowedT + 0.02,
+              maxAllowedT - 0.02
+            )
+          }
+
+          const yawJitter =
+            activePattern === 'corner_fan_collapse' ||
+            activePattern === 'extended_wall_skirt_1p5'
+              ? debrisMeta.jitterNorm * 0.02
+              : debrisMeta.jitterNorm * 0.035
+          const worldYaw = wall.yaw + yawJitter
+
+          for (let tIdx = 0; tIdx < candidateTs.length; tIdx += 1) {
+            const lateralT = candidateTs[tIdx]
+            const gapSteps =
+              Math.abs(lateralT) <= 0.62 ? [0.036, 0.108] : [0.108, 0.128]
+
+            for (let gIdx = 0; gIdx < gapSteps.length; gIdx += 1) {
+              const wallGap = gapSteps[gIdx]
+              const normalDist = CELL_HALF - wallGap - footSpec.backRef * scale
+              const offsetX = wall.nx * normalDist + wall.tx * lateralT
+              const offsetZ = wall.nz * normalDist + wall.tz * lateralT
+              const worldX = cellCx + offsetX
+              const worldZ = cellCz + offsetZ
+
+              const validationWorldShapes = getWorldTransformForDescriptorShapes(
+                validationShapes,
+                worldX,
+                worldZ,
+                worldYaw,
+                scale
+              )
+
+              if (
+                !checkDebrisPileWallPilasterAndCorridorClearance(
+                  grid,
+                  row,
+                  col,
+                  wall,
+                  validationWorldShapes,
+                  0.014
+                )
+              ) {
+                continue
+              }
+
+              if (
+                overlapsPlacedProps2D(
+                  validationWorldShapes,
+                  row,
+                  col,
+                  placedProps,
+                  null,
+                  0.03
+                )
+              ) {
+                continue
+              }
+
+              let aggMinX = Infinity
+              let aggMaxX = -Infinity
+              let aggMinZ = Infinity
+              let aggMaxZ = -Infinity
+              for (let ws = 0; ws < validationWorldShapes.length; ws += 1) {
+                const sh = validationWorldShapes[ws]
+                if (sh.minX < aggMinX) aggMinX = sh.minX
+                if (sh.maxX > aggMaxX) aggMaxX = sh.maxX
+                if (sh.minZ < aggMinZ) aggMinZ = sh.minZ
+                if (sh.maxZ > aggMaxZ) aggMaxZ = sh.maxZ
+              }
+
+              const supportType =
+                activeScale === 'large_1p5_tile'
+                  ? 'continuous_wall_skirt'
+                  : activePattern === 'corner_fan_collapse'
+                    ? 'corner_wall_skirt'
+                    : 'wall_skirt'
+
+              const descriptor = buildDebrisPileDescriptorObject({
+                id,
+                row,
+                col,
+                wallSide: wall.name,
+                offsetX,
+                offsetZ,
+                worldYaw,
+                scale,
+                debrisMeta,
+                spreadPattern: activePattern,
+                footprintScale: activeScale,
+                turnSign: activeTurnSign,
+                supportType,
+                validationShapes,
+                worldShapes: validationWorldShapes,
+              })
+
+              return {
+                descriptor,
+                worldX,
+                worldZ,
+                boundHalfX:
+                  Math.max(Math.abs(aggMaxX - worldX), Math.abs(worldX - aggMinX)) + 0.04,
+                boundHalfZ:
+                  Math.max(Math.abs(aggMaxZ - worldZ), Math.abs(worldZ - aggMinZ)) + 0.04,
+                worldShapes: validationWorldShapes,
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
 /**
  * Evaluates a candidate prop placement inside `(row, col)` against wall geometry,
  * pilaster zones, navigable corridor width, and nearby placed props.
@@ -9975,6 +10845,18 @@ function tryBuildPropPlacement(
 
   if (propType === PROP_TYPES.ELECTRICAL_PANEL) {
     return tryBuildElectricalPanelPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      rng,
+      placedProps,
+      id
+    )
+  }
+
+  if (propType === PROP_TYPES.DEBRIS_PILE) {
+    return tryBuildDebrisPilePlacement(
       grid,
       row,
       col,
@@ -10405,15 +11287,8 @@ function tryBuildPropPlacement(
         let overlapsNearby = false
         for (let pIdx = 0; pIdx < placedProps.length; pIdx += 1) {
           const other = placedProps[pIdx]
-          if (Math.abs(other.descriptor.row - row) > 1 || Math.abs(other.descriptor.col - col) > 1) {
+          if (Math.abs(other.descriptor.row - row) > 2 || Math.abs(other.descriptor.col - col) > 2) {
             continue
-          }
-          if (
-            Math.abs(worldX - other.worldX) < boundHalfX + other.boundHalfX &&
-            Math.abs(worldZ - other.worldZ) < boundHalfZ + other.boundHalfZ
-          ) {
-            overlapsNearby = true
-            break
           }
           if (
             Array.isArray(other.descriptor?.validationShapes) &&
@@ -10436,6 +11311,12 @@ function tryBuildPropPlacement(
               }
             }
             if (overlapsNearby) break
+          } else if (
+            Math.abs(worldX - other.worldX) < boundHalfX + other.boundHalfX &&
+            Math.abs(worldZ - other.worldZ) < boundHalfZ + other.boundHalfZ
+          ) {
+            overlapsNearby = true
+            break
           }
         }
         if (overlapsNearby) continue
