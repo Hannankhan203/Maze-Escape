@@ -1,5 +1,10 @@
 // Multi-agent 3D enemy lifecycle manager for Wraith, Phantom, and Revenant archetypes.
-import { normalizeEnemyType, placeEnemies } from '../generation/enemyPlacement.js'
+import {
+  ENEMY_TYPES,
+  getEnemyNavigationClearanceRadius,
+  normalizeEnemyType,
+  placeEnemies,
+} from '../generation/enemyPlacement.js'
 import { exploreReachableCells } from '../generation/pathfinder.js'
 import { isCellWalkable, isPointClearInMaze } from '../world/gridCollision.js'
 import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords.js'
@@ -14,7 +19,6 @@ const EMPTY_ENEMY_ATTACK_HITS = Object.freeze([])
 const EMPTY_ENEMY_UPDATE_RESULT = Object.freeze({
   attackHits: EMPTY_ENEMY_ATTACK_HITS,
 })
-const FALLBACK_SPAWN_CLEARANCE_RADIUS = 0.36
 
 /**
  * Manages multiple 3D enemy agents in the Three.js scene.
@@ -36,6 +40,7 @@ export class EnemyManager {
     this.enemies = new Map()
     this.isDisposed = false
     this._nextEnemyId = 1
+    this._nextEnemyTypeCounters = new Map()
     this._repathBudget = { remaining: 1 }
     this._appliedEchoPulseIds = new Set()
     this._runtimeFrameOptions = {
@@ -61,7 +66,7 @@ export class EnemyManager {
    * Selects a deterministic fallback spawn cell for an enemy that is walkable,
    * collision-clear, safely distant from the player start, and never on maze.exit.
    */
-  _pickSpawnCell(maze, preferredMinDistance = 6) {
+  _pickSpawnCell(maze, preferredMinDistance = 6, enemyType = ENEMY_TYPES.WRAITH) {
     if (!maze?.grid?.length || !maze.grid[0]?.length) return null
 
     const start = maze.start || { row: 1, col: 1 }
@@ -69,6 +74,8 @@ export class EnemyManager {
     const minDist = Number.isFinite(preferredMinDistance)
       ? Math.max(1, preferredMinDistance)
       : 6
+    const normType = normalizeEnemyType(enemyType)
+    const clearanceRadius = getEnemyNavigationClearanceRadius(normType)
 
     const isForbiddenCell = (row, col) =>
       (row === start.row && col === start.col) ||
@@ -80,25 +87,37 @@ export class EnemyManager {
       const existingPos = existing.getPosition?.()
       if (existingPos && Number.isFinite(existingPos.x) && Number.isFinite(existingPos.z)) {
         const cell = worldToGrid(existingPos.x, existingPos.z, maze)
-        occupiedKeys.add(`${cell.row},${cell.col}`)
+        if (cell) {
+          occupiedKeys.add(`${cell.row},${cell.col}`)
+        }
       } else if (existing.spawnCell) {
         occupiedKeys.add(`${existing.spawnCell.row},${existing.spawnCell.col}`)
       }
     }
 
-    const propOptions =
-      Array.isArray(maze.propColliders) && maze.propColliders.length > 0
-        ? { propColliders: maze.propColliders, ignoreTraversable: true }
-        : null
+    const hasPropColliders = Boolean(
+      maze.propColliders &&
+        (Array.isArray(maze.propColliders.colliders)
+          ? maze.propColliders.colliders.length > 0
+          : Array.isArray(maze.propColliders) && maze.propColliders.length > 0)
+    )
+    const propOptions = hasPropColliders
+      ? {
+          propColliders: maze.propColliders,
+          ignoreTraversable: true,
+          includeEnemyOnly: true,
+        }
+      : null
 
     const isCollisionClear = (row, col) => {
       if (!isCellWalkable(row, col, maze)) return false
       const world = gridToWorld(row, col, maze)
+      if (!world) return false
       return isPointClearInMaze(
         world.x,
         world.z,
         maze,
-        FALLBACK_SPAWN_CLEARANCE_RADIUS,
+        clearanceRadius,
         propOptions
       )
     }
@@ -113,11 +132,6 @@ export class EnemyManager {
       const tiers = [
         (c) => !c.occupied && c.clear && c.dist >= minDist,
         (c) => !c.occupied && c.clear,
-        (c) => c.clear && c.dist >= minDist,
-        (c) => c.clear,
-        (c) => !c.occupied && c.dist >= minDist,
-        (c) => !c.occupied,
-        () => true,
       ]
 
       for (let t = 0; t < tiers.length; t += 1) {
@@ -187,10 +201,25 @@ export class EnemyManager {
     if (this.isDisposed) return null
 
     const enemyType = normalizeEnemyType(options?.type || options?.archetype)
-    const id = options?.id || `${enemyType}-${this._nextEnemyId++}`
     const spawnCell =
       options?.spawnCell ||
-      (this.maze ? this._pickSpawnCell(this.maze) : null)
+      (!options?.position && this.maze
+        ? this._pickSpawnCell(this.maze, 6, enemyType)
+        : null)
+    if (this.maze && !options?.spawnCell && !options?.position && !spawnCell) {
+      return null
+    }
+
+    let id = options?.id
+    if (!id) {
+      let nextIdx = (this._nextEnemyTypeCounters.get(enemyType) || 0) + 1
+      while (this.enemies.has(`${enemyType}-${nextIdx}`)) {
+        nextIdx += 1
+      }
+      this._nextEnemyTypeCounters.set(enemyType, nextIdx)
+      id = `${enemyType}-${nextIdx}`
+      this._nextEnemyId = Math.max(this._nextEnemyId + 1, nextIdx + 1)
+    }
 
     const explicitLightSetting =
       typeof options?.sensorLightEnabled === 'boolean'
@@ -281,6 +310,7 @@ export class EnemyManager {
     this.clear()
     this.maze = maze || null
     this._nextEnemyId = 1
+    this._nextEnemyTypeCounters.clear()
 
     if (typeof options?.particlesEnabled === 'boolean') {
       this.config.particlesEnabled = options.particlesEnabled
@@ -348,9 +378,20 @@ export class EnemyManager {
 
     // Fallback for tiny test mazes with explicit positive count
     const fallbackCount = Number.isInteger(explicitCount) ? explicitCount : 0
+    const rawFallbackArchetypes =
+      Array.isArray(options?.archetypes) && options.archetypes.length > 0
+        ? options.archetypes
+        : Array.isArray(this.config.archetypes) && this.config.archetypes.length > 0
+          ? this.config.archetypes
+          : [ENEMY_TYPES.WRAITH]
+    const fallbackArchetypes = rawFallbackArchetypes.map(normalizeEnemyType)
+    const fallbackTypeCounts = {}
     for (let i = 0; i < fallbackCount; i += 1) {
+      const fallbackType = fallbackArchetypes[i % fallbackArchetypes.length]
+      fallbackTypeCounts[fallbackType] = (fallbackTypeCounts[fallbackType] || 0) + 1
       this.spawnEnemy({
-        id: `wraith-${i + 1}`,
+        id: `${fallbackType}-${fallbackTypeCounts[fallbackType]}`,
+        type: fallbackType,
         sensorLightEnabled: i < maxEnemyLights,
         config: options?.config,
       })

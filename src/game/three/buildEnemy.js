@@ -97,6 +97,12 @@ export const ENEMY_VISUAL_PRESETS = {
   },
 }
 
+export const ENEMY_ARCHETYPE_MODEL_RADII = Object.freeze({
+  wraith: 0.55,
+  phantom: 0.5,
+  revenant: 0.64,
+})
+
 export const DEFAULT_ENEMY_MODEL_CONFIG = {
   height: 2.15,
   eyeHeight: 1.88,
@@ -1192,8 +1198,12 @@ export function buildEnemy(options = {}) {
       : 'wraith'
   const preset = ENEMY_VISUAL_PRESETS[enemyType]
 
+  const archetypeRadius =
+    ENEMY_ARCHETYPE_MODEL_RADII[enemyType] ?? DEFAULT_ENEMY_MODEL_CONFIG.radius
+
   const config = {
     ...DEFAULT_ENEMY_MODEL_CONFIG,
+    radius: archetypeRadius,
     lightIntensity: preset.lightIntensity,
     lightDistance: preset.lightDistance,
     ...(options?.config || {}),
@@ -1257,7 +1267,7 @@ export function buildEnemy(options = {}) {
     enemyType,
     id: options?.id || enemyType,
     height: modelHeight,
-    radius: config.radius * preset.scaleX,
+    radius: Number.isFinite(config.radius) ? config.radius : archetypeRadius,
     typePalette: preset,
     lightConfig: {
       intensity: config.lightIntensity,

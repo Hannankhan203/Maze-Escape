@@ -36,6 +36,7 @@ export const TIME_FRAGMENT_SPEED_MULTIPLIER = 0.5
 export const WATCHERS_EYE_RADIUS_TILES = 10
 export const ECHO_PULSE_RADIUS_TILES = 6
 export const ECHO_PULSE_STUN_DURATION_SEC = 2.0
+export const VERTICAL_AWARENESS_THRESHOLD = 1.15
 
 export const ENEMY_STATES = {
   IDLE: 'idle',
@@ -695,9 +696,12 @@ export class EnemyAgent {
       return false
     }
 
+    const isWithinVertical =
+      this.type !== ENEMY_TYPES.REVENANT || this._isWithinVerticalAwareness(playerWorldPos)
     const hasLOS =
+      isWithinVertical &&
       checkLineOfSight(this.worldPos, playerWorldPos, this.maze) &&
-      (this.type !== ENEMY_TYPES.PHANTOM ||
+      ((this.type !== ENEMY_TYPES.PHANTOM && this.type !== ENEMY_TYPES.REVENANT) ||
         !this.maze?.propColliders ||
         hasUnobstructedPropVisionLineOfSight(
           this.worldPos.x,
@@ -711,7 +715,7 @@ export class EnemyAgent {
         ))
     const closeExitRange =
       this.type === ENEMY_TYPES.REVENANT
-        ? Math.max(this.config.closeProximityRange || 2.0, (this.config.attackRange || 2.05) * 1.85)
+        ? (this.config.closeProximityRange || 1.5)
         : (this.config.closeProximityRange || 2.0)
 
     let isVisualSpot = false
@@ -851,6 +855,58 @@ export class EnemyAgent {
     const key = this._getHeardSoundKey(playerContext, perception)
     this._lastInvestigatedSoundKey = key
     this._lastInvestigatedSoundEvent = playerContext?.soundEvent || null
+  }
+
+  _isWithinVerticalAwareness(targetWorldPos, threshold = VERTICAL_AWARENESS_THRESHOLD) {
+    if (!targetWorldPos) return true
+    const targetY = Number.isFinite(targetWorldPos.y) ? targetWorldPos.y : 0
+    const selfY = Number.isFinite(this.worldPos?.y) ? this.worldPos.y : 0
+    return Math.abs(targetY - selfY) < threshold
+  }
+
+  _hasClearRevenantVisionLOS(targetWorldPos, ignoreOwnerId = null) {
+    if (!this.maze || !targetWorldPos) return false
+    if (!checkLineOfSight(this.worldPos, targetWorldPos, this.maze)) return false
+    if (!this.maze.propColliders) return true
+    return hasUnobstructedPropVisionLineOfSight(
+      this.worldPos.x,
+      this.worldPos.z,
+      targetWorldPos.x,
+      targetWorldPos.z,
+      this.maze.propColliders,
+      ignoreOwnerId
+        ? { ignoreOwnerId, includeEnemyOnly: true }
+        : { includeEnemyOnly: true }
+    )
+  }
+
+  _canRevenantCloseSense(playerContext, dist = null, isHidden = false) {
+    if (this.type !== ENEMY_TYPES.REVENANT || isHidden) return false
+    const targetPos = playerContext?.playerWorldPos
+    if (!targetPos) return false
+    const maxRange = Number.isFinite(this.config?.closeProximityRange)
+      ? Math.max(0, this.config.closeProximityRange)
+      : 1.5
+    const measuredDist = Number.isFinite(dist)
+      ? dist
+      : Math.hypot(targetPos.x - this.worldPos.x, targetPos.z - this.worldPos.z)
+    if (measuredDist > maxRange) return false
+    const ey = Number.isFinite(this.worldPos?.y) ? this.worldPos.y : 0
+    const py = Number.isFinite(targetPos.y) ? targetPos.y : 0
+    if (Math.abs(py - ey) >= VERTICAL_AWARENESS_THRESHOLD) return false
+    const hidingSpot = playerContext?.hidingSpot
+    if (
+      Boolean(hidingSpot?.active) &&
+      Number.isFinite(hidingSpot?.verticalElevation) &&
+      Math.abs(hidingSpot.verticalElevation - ey) >= VERTICAL_AWARENESS_THRESHOLD
+    ) {
+      return false
+    }
+    const ignoreOwnerId =
+      hidingSpot?.active && hidingSpot?.compromised && hidingSpot?.spotId
+        ? hidingSpot.spotId
+        : null
+    return this._hasClearRevenantVisionLOS(targetPos, ignoreOwnerId)
   }
 
   _getNavigationClearanceRadius() {
@@ -1855,7 +1911,10 @@ export class EnemyAgent {
       if (!checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)) {
         return false
       }
-      if (this.type === ENEMY_TYPES.PHANTOM && this.maze?.propColliders) {
+      if (
+        (this.type === ENEMY_TYPES.PHANTOM || this.type === ENEMY_TYPES.REVENANT) &&
+        this.maze?.propColliders
+      ) {
         return hasUnobstructedPropVisionLineOfSight(
           ex,
           ez,
@@ -1984,13 +2043,26 @@ export class EnemyAgent {
           ? hidingSpot.spotId
           : null
       // Ground-level close-proximity omnidirectional sense does not pierce a 1.88m overhead deck
-      // when the enemy's back is turned unless the hiding spot was compromised or the player is at ground level.
+      // or a sub-floor (-1.24m) hatch when uncompromised.
+      const withinVerticalEnvelope =
+        this.type === ENEMY_TYPES.REVENANT
+          ? Math.abs(verticalDelta) < VERTICAL_AWARENESS_THRESHOLD && !isElevatedAboveEnemy
+          : verticalDelta < VERTICAL_AWARENESS_THRESHOLD
+      const isBlockedByVerticalDeckOrFloor =
+        this.type === ENEMY_TYPES.REVENANT &&
+        !spotCompromised &&
+        (verticalDelta <= -VERTICAL_AWARENESS_THRESHOLD ||
+          (verticalDelta >= VERTICAL_AWARENESS_THRESHOLD &&
+            (isElevatedAboveEnemy || dist <= 2.4)))
       const canOmniSenseClose =
-        (dist <= this.config.closeProximityRange && verticalDelta < 1.15) ||
+        (dist <= this.config.closeProximityRange && withinVerticalEnvelope) ||
         spotCompromised
       if (canOmniSenseClose) {
         canSee = hasClearVisionLOS(ignoreCompromisedSpotId)
-      } else if (isInVisionConeAndLOS(ignoreCompromisedSpotId)) {
+      } else if (
+        !isBlockedByVerticalDeckOrFloor &&
+        isInVisionConeAndLOS(ignoreCompromisedSpotId)
+      ) {
         canSee = true
       }
     }
@@ -3533,7 +3605,9 @@ export class EnemyAgent {
         distToPlayer <= this.config.attackRange &&
         this.attackCooldownTimer > 0 &&
         (!playerContext?.playerWorldPos ||
-          (checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze) &&
+          ((this.type !== ENEMY_TYPES.REVENANT ||
+            this._isWithinVerticalAwareness(playerContext.playerWorldPos)) &&
+            checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze) &&
             ((this.type !== ENEMY_TYPES.PHANTOM && this.type !== ENEMY_TYPES.REVENANT) ||
               !this.maze?.propColliders ||
               hasUnobstructedPropLineOfSight(
@@ -3544,11 +3618,6 @@ export class EnemyAgent {
                 this.maze.propColliders,
                 { includeEnemyOnly: true }
               ))))
-    )
-
-    const hasDirectLOSPreCheck = Boolean(
-      playerContext?.playerWorldPos &&
-        checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
     )
 
     const hasActiveMovementPath =
@@ -3617,12 +3686,37 @@ export class EnemyAgent {
           this._avoidanceSide = this._avoidanceSide !== 0 ? -this._avoidanceSide : 1
           this._avoidanceSideTimer = 0.85
 
+          const isStuckHiddenPre = Boolean(
+            playerContext?.playerHidden ||
+              playerContext?.isHidden ||
+              playerContext?.hidingSpot?.active ||
+              playerContext?.phantomVeilActive ||
+              (activeEffects?.phantomVeilRemainingMs || 0) > 0
+          )
+          let revenantConeLOS = false
+          if (
+            this.type === ENEMY_TYPES.REVENANT &&
+            !isStuckHiddenPre &&
+            playerContext?.playerWorldPos &&
+            distToPlayer <= 4.8 &&
+            distToPlayer > 1e-5 &&
+            this._isWithinVerticalAwareness(playerContext.playerWorldPos) &&
+            this._hasClearRevenantVisionLOS(playerContext.playerWorldPos)
+          ) {
+            const lookYawPre = this._getPerceptionLookYaw()
+            const fX = -Math.sin(lookYawPre)
+            const fZ = -Math.cos(lookYawPre)
+            const dotPre =
+              (fX * (playerContext.playerWorldPos.x - this.worldPos.x) +
+                fZ * (playerContext.playerWorldPos.z - this.worldPos.z)) /
+              distToPlayer
+            revenantConeLOS = dotPre >= Math.cos(this.config.visionFov / 2)
+          }
           const revenantVisibleClosePlayer = Boolean(
             this.type === ENEMY_TYPES.REVENANT &&
-              !playerContext?.playerHidden &&
-              !playerContext?.hidingSpot?.active &&
-              hasDirectLOSPreCheck &&
-              distToPlayer <= 4.8
+              !isStuckHiddenPre &&
+              (this._canRevenantCloseSense(playerContext, distToPlayer, isStuckHiddenPre) ||
+                revenantConeLOS)
           )
 
           if (this.state === ENEMY_STATES.CHASE) {
@@ -3711,9 +3805,13 @@ export class EnemyAgent {
             this.state = ENEMY_STATES.CHASE
             if (
               perceptionNow.canSee ||
-              (playerContext?.playerWorldPos &&
-                distToPlayer <= Math.max(this.config.attackRange * 1.75, 3.6) &&
-                checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze))
+              (this.type === ENEMY_TYPES.REVENANT
+                ? this._canRevenantCloseSense(playerContext, distToPlayer, perceptionNow.isHidden)
+                : Boolean(
+                    playerContext?.playerWorldPos &&
+                      distToPlayer <= Math.max(this.config.attackRange * 1.75, 3.6) &&
+                      checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
+                  ))
             ) {
               this.awareness = 1.0
               this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
@@ -3933,16 +4031,14 @@ export class EnemyAgent {
           this._chaseStuckCount = 0
           this._postAttackThreatTimer = 3.0
 
-          const closeCombatReacquireRange =
+          const hasPostAttackCloseSense =
             this.type === ENEMY_TYPES.REVENANT
-              ? Math.max(effectiveAttackRange * 1.75, 3.6)
-              : this.config.closeProximityRange
+              ? this._canRevenantCloseSense(playerContext, distToPlayer, isHidden)
+              : distToPlayer <= this.config.closeProximityRange && hasDirectPlayerLOS
 
           if (
             !isHidden &&
-            (perception.canSee ||
-              (distToPlayer <= closeCombatReacquireRange && hasDirectPlayerLOS) ||
-              this.loseSightTimer > 0)
+            (perception.canSee || hasPostAttackCloseSense || this.loseSightTimer > 0)
           ) {
             this.state = ENEMY_STATES.CHASE
             this.awareness = 1.0
@@ -3974,12 +4070,12 @@ export class EnemyAgent {
       case ENEMY_STATES.CHASE: {
         const closeCombatFaceRange = Math.max(effectiveAttackRange * 1.85, this.config.closeProximityRange || 2.0)
         const hasLiveCombatVisual = Boolean(
-          (this.type === ENEMY_TYPES.WRAITH ||
-            this.type === ENEMY_TYPES.PHANTOM ||
-            this.type === ENEMY_TYPES.REVENANT) &&
-            !isHidden &&
+          !isHidden &&
             playerContext?.playerWorldPos &&
-            (perception.canSee || (distToPlayer <= closeCombatFaceRange && hasDirectPlayerLOS))
+            (this.type === ENEMY_TYPES.REVENANT
+              ? perception.canSee || this._canRevenantCloseSense(playerContext, distToPlayer, isHidden)
+              : (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.PHANTOM) &&
+                (perception.canSee || (distToPlayer <= closeCombatFaceRange && hasDirectPlayerLOS)))
         )
 
         // Smoothly face the player whenever visible or in close combat proximity
@@ -4086,11 +4182,10 @@ export class EnemyAgent {
           break
         }
 
-        const revenantCloseCombatVisible = Boolean(
-          this.type === ENEMY_TYPES.REVENANT &&
-            !isHidden &&
-            hasDirectPlayerLOS &&
-            distToPlayer <= Math.max(effectiveAttackRange * 1.85, 3.8)
+        const revenantCloseCombatVisible = this._canRevenantCloseSense(
+          playerContext,
+          distToPlayer,
+          isHidden
         )
 
         if (perception.canSee || revenantCloseCombatVisible) {
@@ -4298,11 +4393,10 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.INVESTIGATE: {
-        const revenantCloseVisibleInv = Boolean(
-          this.type === ENEMY_TYPES.REVENANT &&
-            !isHidden &&
-            hasDirectPlayerLOS &&
-            distToPlayer <= Math.max(this.config.attackRange * 1.6, 3.3)
+        const revenantCloseVisibleInv = this._canRevenantCloseSense(
+          playerContext,
+          distToPlayer,
+          isHidden
         )
 
         if (
@@ -4317,10 +4411,10 @@ export class EnemyAgent {
         }
 
         const isCloseCombatInvestigate =
-          (this.type === ENEMY_TYPES.WRAITH ||
-            this.type === ENEMY_TYPES.PHANTOM ||
-            this.type === ENEMY_TYPES.REVENANT) &&
-          distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
+          this.type === ENEMY_TYPES.REVENANT
+            ? this._canRevenantCloseSense(playerContext, distToPlayer, isHidden)
+            : (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.PHANTOM) &&
+              distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
 
         if (
           !isHidden &&
@@ -4410,11 +4504,10 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.SEARCH: {
-        const revenantCloseVisibleSearch = Boolean(
-          this.type === ENEMY_TYPES.REVENANT &&
-            !isHidden &&
-            hasDirectPlayerLOS &&
-            distToPlayer <= Math.max(this.config.attackRange * 1.6, 3.3)
+        const revenantCloseVisibleSearch = this._canRevenantCloseSense(
+          playerContext,
+          distToPlayer,
+          isHidden
         )
 
         if (
@@ -4429,10 +4522,10 @@ export class EnemyAgent {
         }
 
         const isCloseCombatSearch =
-          (this.type === ENEMY_TYPES.WRAITH ||
-            this.type === ENEMY_TYPES.PHANTOM ||
-            this.type === ENEMY_TYPES.REVENANT) &&
-          distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
+          this.type === ENEMY_TYPES.REVENANT
+            ? this._canRevenantCloseSense(playerContext, distToPlayer, isHidden)
+            : (this.type === ENEMY_TYPES.WRAITH || this.type === ENEMY_TYPES.PHANTOM) &&
+              distToPlayer <= Math.max(this.config.attackRange * 1.6, (this.config.closeProximityRange || 2.0))
 
         if (
           !isHidden &&
@@ -4455,10 +4548,10 @@ export class EnemyAgent {
         }
 
         // If Revenant or Phantom hears a fresh sound while searching, investigate it immediately
-        // (Phantom deduplicates stale/duplicate sound events so it does not loop on the sound it just reached)
+        // (deduplicating stale/duplicate sound events so it does not loop on the sound it just reached)
         if (
-          (this.type === ENEMY_TYPES.REVENANT ||
-            (this.type === ENEMY_TYPES.PHANTOM && this._isFreshHeardSound(playerContext, perception))) &&
+          (this.type === ENEMY_TYPES.REVENANT || this.type === ENEMY_TYPES.PHANTOM) &&
+          this._isFreshHeardSound(playerContext, perception) &&
           perception.canHear &&
           perception.heardCell
         ) {
@@ -4500,11 +4593,10 @@ export class EnemyAgent {
       }
 
       case ENEMY_STATES.IDLE: {
-        const revenantCloseSenseIdle = Boolean(
-          this.type === ENEMY_TYPES.REVENANT &&
-            !isHidden &&
-            hasDirectPlayerLOS &&
-            distToPlayer <= Math.max(this.config.closeProximityRange || 2.0, effectiveAttackRange * 1.15)
+        const revenantCloseSenseIdle = this._canRevenantCloseSense(
+          playerContext,
+          distToPlayer,
+          isHidden
         )
         if (
           !isHidden &&
@@ -4582,11 +4674,10 @@ export class EnemyAgent {
 
       case ENEMY_STATES.PATROL:
       default: {
-        const revenantCloseSensePatrol = Boolean(
-          this.type === ENEMY_TYPES.REVENANT &&
-            !isHidden &&
-            hasDirectPlayerLOS &&
-            distToPlayer <= Math.max(this.config.closeProximityRange || 2.0, effectiveAttackRange * 1.15)
+        const revenantCloseSensePatrol = this._canRevenantCloseSense(
+          playerContext,
+          distToPlayer,
+          isHidden
         )
         if (
           !isHidden &&

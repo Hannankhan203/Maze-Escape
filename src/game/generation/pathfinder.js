@@ -8,7 +8,7 @@ import {
 } from '../world/gridCollision.js'
 
 const MAX_BFS_GENERATION = 0xfffffff0
-const SUBCELL_DIVISIONS = 9
+const SUBCELL_DIVISIONS = 15
 const SUBCELL_SQRT2 = Math.SQRT2
 const SUBCELL_DIRS = [
   [-1, 0, 1],
@@ -644,9 +644,9 @@ function computeStraightCorridorLateral(x, z, grid, rows, cols, originX, originZ
 /**
  * Deterministic, collision- and prop-aware sub-cell A* route planner.
  *
- * Uses a 9x9 sub-cell navigation grid per 4m maze tile (sub-step = 4/9 ~= 0.4444m),
- * placing outer sub-nodes at +/-1.333m from tile center (0.667m wall clearance),
- * intermediate lanes at +/-0.889m and +/-0.444m, and exact center at 0.0m.
+ * Uses a 15x15 sub-cell navigation grid per 4m maze tile (sub-step = 4/15 ~= 0.2667m),
+ * keeping maximum quantization offset <= 0.1333m so Revenant (0.66m clearance radius)
+ * can reliably traverse every valid >= 1.60m passage including pilaster/prop offsets.
  * Every visited node, diagonal transition, and smoothed segment is validated
  * against the exact authoritative clearanceRadius used by physical movement.
  */
@@ -685,10 +685,10 @@ export function findCollisionAwarePath(maze, startWorldPos, targetWorldPos, opti
   const preserveOffCenterLane = Boolean(options?.preserveOffCenterLane)
   const maxExpansionsScoped = Number.isInteger(options?.maxExpansionsScoped)
     ? Math.max(500, options.maxExpansionsScoped)
-    : 7500
+    : 15000
   const maxExpansionsFull = Number.isInteger(options?.maxExpansionsFull)
     ? Math.max(1000, options.maxExpansionsFull)
-    : 18000
+    : 35000
   const includeEnemyOnly = options?.includeEnemyOnly !== false
   const clearanceOpts = { includeEnemyOnly }
 
@@ -780,7 +780,7 @@ export function findCollisionAwarePath(maze, startWorldPos, targetWorldPos, opti
     const snapAnchorNode = (rawSr, rawSc, worldPt, isStart) => {
       let bestIdx = -1
       let bestScore = Infinity
-      const maxRing = 6
+      const maxRing = 9
       const graceOpts = isStart
         ? { startGraceRadius: physicalRadius, startGraceDist: 0.22, includeEnemyOnly }
         : clearanceOpts

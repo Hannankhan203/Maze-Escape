@@ -4,7 +4,7 @@ import { CELL_SIZE, PLAYER_RADIUS, gridToWorld } from './worldCoords.js'
 
 export const COLLIDER_KIND_OBB = 1
 export const COLLIDER_KIND_CIRCLE = 2
-export const MIN_HAZARD_NAVIGABLE_CLEARANCE = 1.25
+export const MIN_HAZARD_NAVIGABLE_CLEARANCE = 1.6
 export const VISION_OCCLUSION_MIN_HEIGHT = 1.25
 
 const TALL_VISION_BLOCKING_PROP_TYPES = new Set([
@@ -832,11 +832,17 @@ function computeLargestFreeInterval(spanMin, spanMax, intervals) {
 /**
  * Validates that a candidate hazard collider sits inside a walkable corridor
  * cell without wall violations and preserves at least `minClearance` (default
- * 1.25m) of navigable passage so a single obstacle can never soft-lock the maze.
+ * 1.6m) of navigable passage so neither players nor Revenant can be soft-locked.
  */
 export function validateHazardColliderPlacement(maze, colliderSpec, options = {}) {
+  const archetypeMinClearance =
+    Number.isFinite(options?.enemyNavigationRadius) && options.enemyNavigationRadius > 0
+      ? options.enemyNavigationRadius * 2 + 0.1
+      : 0
   const minClearance = Math.max(
     PLAYER_RADIUS * 2 + 0.1,
+    MIN_HAZARD_NAVIGABLE_CLEARANCE,
+    archetypeMinClearance,
     Number.isFinite(options?.minClearance)
       ? options.minClearance
       : MIN_HAZARD_NAVIGABLE_CLEARANCE

@@ -1,7 +1,9 @@
 // Canonical enemy archetypes (Wraith, Phantom, Revenant) and deterministic placement engine.
 import { createRng, shuffleWithRng } from '../../utils/rng.js'
+import { getNavigationClearanceRadius, isPointClearInMaze } from '../world/gridCollision.js'
+import { gridToWorld } from '../world/worldCoords.js'
 import { CELL_TYPES } from './mazeConfig.js'
-import { exploreReachableCells } from './pathfinder.js'
+import { exploreReachableCells, findCollisionAwarePath } from './pathfinder.js'
 import { sortCandidatesByPreference } from './placementPreferences.js'
 
 export const ENEMY_TYPES = {
@@ -89,6 +91,50 @@ export function normalizeEnemyType(rawType) {
     return rawType
   }
   return ENEMY_TYPES.WRAITH
+}
+
+export function getEnemyNavigationClearanceRadius(type = ENEMY_TYPES.WRAITH) {
+  const normType = normalizeEnemyType(type)
+  const physicalRadius = ENEMY_ARCHETYPES[normType]?.radius ?? 0.55
+  return getNavigationClearanceRadius(physicalRadius)
+}
+
+function hasActiveMazePropColliders(maze) {
+  if (!maze?.propColliders) return false
+  if (Array.isArray(maze.propColliders.colliders)) {
+    return maze.propColliders.colliders.some((c) => c && c.enabled !== false)
+  }
+  return Array.isArray(maze.propColliders) && maze.propColliders.length > 0
+}
+
+export function isSpawnCellNavigableForArchetype(maze, cell, type = ENEMY_TYPES.WRAITH) {
+  if (!maze?.grid || !cell) return false
+  if (maze.grid[cell.row]?.[cell.col] !== CELL_TYPES.PATH) return false
+  if (!hasActiveMazePropColliders(maze)) return true
+
+  const normType = normalizeEnemyType(type)
+  const physRadius = ENEMY_ARCHETYPES[normType]?.radius ?? 0.55
+  const navClearance = getEnemyNavigationClearanceRadius(normType)
+  const targetWorld = gridToWorld(cell.row, cell.col, maze)
+  if (!targetWorld) return false
+
+  if (
+    !isPointClearInMaze(targetWorld.x, targetWorld.z, maze, navClearance, {
+      ignoreTraversable: true,
+      includeEnemyOnly: true,
+    })
+  ) {
+    return false
+  }
+
+  const startWorld = maze.start ? gridToWorld(maze.start.row, maze.start.col, maze) : null
+  if (!startWorld) return true
+  const reachRes = findCollisionAwarePath(maze, startWorld, targetWorld, {
+    clearanceRadius: navClearance,
+    physicalRadius: physRadius,
+    includeEnemyOnly: true,
+  })
+  return Boolean(reachRes?.found)
 }
 
 export function resolveEnemyAiConfigForLevel(level = 1, type = ENEMY_TYPES.WRAITH, config = {}) {
@@ -662,6 +708,22 @@ export function placeEnemiesWithReport(maze, options = {}) {
       continue
     }
 
+    if (!isSpawnCellNavigableForArchetype(maze, { row: req.row, col: req.col }, normType)) {
+      failures.push({
+        type: normType,
+        archetype: normType,
+        row: req.row,
+        col: req.col,
+        manualId: req.id || null,
+        isManual: true,
+        placementOrigin: 'manual',
+        stage: 'manual_validation',
+        reason: 'insufficient_navigation_clearance',
+        instanceIndex: i,
+      })
+      continue
+    }
+
     usedKeys.add(key)
     typeCounters[normType] = (typeCounters[normType] || 0) + 1
     const id = `${normType}-${typeCounters[normType]}`
@@ -717,13 +779,20 @@ export function placeEnemiesWithReport(maze, options = {}) {
     const poolForPref =
       pref === 'auto' || pref === 'far_start' ? candidatePool : preferenceCandidatePool
     const availablePool = poolForPref.filter((c) => !usedKeys.has(c.key))
+    const hasPropColliders = hasActiveMazePropColliders(maze)
+    const canOccupyWithNavClearance = (cell) =>
+      !hasPropColliders || isSpawnCellNavigableForArchetype(maze, cell, type)
 
     let chosen
     let usedFallback = false
+    let failedClearance = false
     if (pref === 'auto') {
       chosen =
-        shuffledSpawns.find((c) => !usedKeys.has(c.key)) ||
-        availablePool[0]
+        shuffledSpawns.find((c) => !usedKeys.has(c.key) && canOccupyWithNavClearance(c)) ||
+        availablePool.find((c) => canOccupyWithNavClearance(c))
+      if (!chosen && hasPropColliders && availablePool.length > 0) {
+        failedClearance = true
+      }
     } else {
       const prefRes = sortCandidatesByPreference(
         availablePool,
@@ -740,9 +809,12 @@ export function placeEnemiesWithReport(maze, options = {}) {
           allowFallback,
         }
       )
-      chosen = prefRes.sortedCandidates[0]
+      chosen = prefRes.sortedCandidates.find((c) => canOccupyWithNavClearance(c))
       usedFallback = Boolean(prefRes.fallbackUsed || prefRes.preferredCount === 0)
       if (!chosen) {
+        if (hasPropColliders && prefRes.sortedCandidates.length > 0) {
+          failedClearance = true
+        }
         preferenceStats[type].failedCount += 1
         failures.push({
           type,
@@ -750,11 +822,12 @@ export function placeEnemiesWithReport(maze, options = {}) {
           isManual: false,
           placementOrigin: 'automatic',
           stage: 'preference_placement',
-          reason:
-            prefRes.reason ||
-            (availablePool.length === 0
-              ? 'insufficient_valid_cells'
-              : `strict_preference_${pref}_unavailable`),
+          reason: failedClearance
+            ? 'insufficient_navigation_clearance'
+            : prefRes.reason ||
+              (availablePool.length === 0
+                ? 'insufficient_valid_cells'
+                : `strict_preference_${pref}_unavailable`),
           instanceIndex: i,
         })
         continue
@@ -769,7 +842,7 @@ export function placeEnemiesWithReport(maze, options = {}) {
         isManual: false,
         placementOrigin: 'automatic',
         stage: 'candidate_allocation',
-        reason: 'insufficient_valid_cells',
+        reason: failedClearance ? 'insufficient_navigation_clearance' : 'insufficient_valid_cells',
         instanceIndex: i,
       })
       continue

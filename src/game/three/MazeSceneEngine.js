@@ -684,6 +684,7 @@ export class MazeSceneEngine {
     // Interaction & Sound State (real-time loop updates kept outside React state)
     this._soundEvent = null
     this._soundTimer = 0
+    this._nextSoundEventId = 0
     this._stealthSnapshot = {
       canInteract: false,
       nearbyInteractableKind: null,
@@ -2792,7 +2793,9 @@ export class MazeSceneEngine {
     const sz = Number(position.z)
     if (!Number.isFinite(sx) || !Number.isFinite(sz)) return
 
+    this._nextSoundEventId = (this._nextSoundEventId || 0) + 1
     this._soundEvent = {
+      id: this._nextSoundEventId,
       position: { x: sx, y: 0, z: sz },
       cell: worldToGrid(sx, sz, this._currentMaze),
       range: Math.max(0, Number(range) || 5.5),
@@ -2850,7 +2853,7 @@ export class MazeSceneEngine {
       )
       const visionRange = enemy.config?.visionRange || 9
       const closeProxRange = isRevenant
-        ? Math.max(enemy.config?.closeProximityRange || 2.0, (enemy.config?.attackRange || 2.05) + 0.55)
+        ? (enemy.config?.closeProximityRange ?? 1.5)
         : isPhantom
           ? Math.max(enemy.config?.closeProximityRange || 2.0, (enemy.config?.attackRange || 1.95) + 0.45)
           : (enemy.config?.closeProximityRange || 1.65)
@@ -2894,7 +2897,7 @@ export class MazeSceneEngine {
           this._playerWorldPos.z,
           this._currentMaze
         ) &&
-        (!isPhantom ||
+        (!(isPhantom || isRevenant) ||
           !this._currentMaze?.propColliders ||
           hasUnobstructedPropVisionLineOfSight(
             enemy.worldPos.x,
@@ -2915,7 +2918,7 @@ export class MazeSceneEngine {
             entryAnchor.z,
             this._currentMaze
           ) &&
-          (!isPhantom ||
+          (!(isPhantom || isRevenant) ||
             !this._currentMaze?.propColliders ||
             hasUnobstructedPropVisionLineOfSight(
               enemy.worldPos.x,
@@ -2967,10 +2970,27 @@ export class MazeSceneEngine {
             })
           : null
 
+      const isRevenantClosePlayerMatch = Boolean(
+        hasPlayerLOS &&
+          dist <= closeProxRange &&
+          (!isRevenant ||
+            Math.abs((this._playerWorldPos?.y || 0) - (enemy.worldPos?.y || 0)) < 1.15)
+      )
+      const isRevenantCloseEntryMatch = Boolean(
+        isEnteringSpot &&
+          hasEntryAnchorLOS &&
+          entryAnchor &&
+          distToEntryAnchor <= closeProxRange &&
+          (!isRevenant ||
+            Math.abs((entryAnchor.y || 0) - (enemy.worldPos?.y || 0)) < 1.15)
+      )
+      const isRevenantCloseProximityMatch =
+        isRevenantClosePlayerMatch || isRevenantCloseEntryMatch
+
       const isRevenantActiveVisualSpot = Boolean(
         isRevenant &&
           hasLOS &&
-          (effectiveDist <= closeProxRange ||
+          (isRevenantCloseProximityMatch ||
             ((enemy._hasLiveUpdate || (enemy.awareness || 0) > 0) &&
               visualPerception?.canSee))
       )
@@ -3024,7 +3044,9 @@ export class MazeSceneEngine {
 
       if (
         isEnteringSpot &&
-        (((isRevenant || isPhantom) && hasLOS && effectiveDist <= closeProxRange) ||
+        ((isRevenant
+          ? isRevenantCloseProximityMatch
+          : isPhantom && hasLOS && effectiveDist <= closeProxRange) ||
           (hasLOS &&
             enemy._checkPerception?.({
               playerWorldPos: sightTargetPos,
@@ -3181,24 +3203,37 @@ export class MazeSceneEngine {
   }
 
   _wasPlayerSpottedEnteringHiding(targetSpot = null) {
+    if ((this._activeEffects?.phantomVeilRemainingMs || 0) > 0) {
+      return false
+    }
     if (this._getSpottedDenialInfo(targetSpot)) {
       return true
     }
     if (!this.enemyManager || !this._currentMaze || !this._playerWorldPos) {
       return false
     }
+    const propVisionOpts = targetSpot?.id
+      ? { ignoreOwnerId: targetSpot.id, includeEnemyOnly: true }
+      : { includeEnemyOnly: true }
     const enemies = this.enemyManager.getEnemies?.() || []
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]
       if (!enemy || enemy.isDisposed) continue
       if (enemy.isStunned || (enemy.stunTimer || 0) > 0) continue
+      const enemyType = enemy.getType?.() || enemy.type
+      const isRevenant = enemyType === ENEMY_TYPES.REVENANT || enemyType === 'revenant'
+      const isPhantom = enemyType === ENEMY_TYPES.PHANTOM || enemyType === 'phantom'
       if (enemy.state === 'chase' || enemy.state === 'attack') {
         const dist = Math.hypot(
           enemy.worldPos.x - this._playerWorldPos.x,
           enemy.worldPos.z - this._playerWorldPos.z
         )
         const visionRange = enemy.config?.visionRange || 9
+        const withinVertical =
+          !isRevenant ||
+          Math.abs((this._playerWorldPos.y || 0) - (enemy.worldPos?.y || 0)) < 1.15
         if (
+          withinVertical &&
           dist <= visionRange &&
           hasLineOfSightInMaze(
             enemy.worldPos.x,
@@ -3206,7 +3241,17 @@ export class MazeSceneEngine {
             this._playerWorldPos.x,
             this._playerWorldPos.z,
             this._currentMaze
-          )
+          ) &&
+          (!(isPhantom || isRevenant) ||
+            !this._currentMaze?.propColliders ||
+            hasUnobstructedPropVisionLineOfSight(
+              enemy.worldPos.x,
+              enemy.worldPos.z,
+              this._playerWorldPos.x,
+              this._playerWorldPos.z,
+              this._currentMaze.propColliders,
+              propVisionOpts
+            ))
         ) {
           return true
         }
@@ -3214,6 +3259,7 @@ export class MazeSceneEngine {
       if (
         enemy._checkPerception?.({
           playerWorldPos: this._playerWorldPos,
+          activeEffects: this._activeEffects,
           maze: this._currentMaze,
         })?.canSee
       ) {
