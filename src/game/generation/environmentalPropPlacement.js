@@ -251,8 +251,8 @@ export const PROP_COLLIDER_SPECS = {
     { kind: 'obb', x: 0, z: -0.035, halfW: 0.61, halfD: 0.29, yaw: 0.22 },
   ],
   [PROP_TYPES.STORAGE_LOCKER]: [
-    { kind: 'obb', x: 0, z: -0.05, halfW: 0.4, halfD: 0.22, yaw: 0 },
-    { kind: 'obb', x: 0.2588, z: 0.3103, halfW: 0.185, halfD: 0.02, yaw: 0.82 },
+    { kind: 'obb', x: 0, z: -0.05, halfW: 0.405, halfD: 0.225, yaw: 0, height: 1.8, blocksVision: true, partRole: 'carcass' },
+    { kind: 'obb', x: 0.2588, z: 0.3103, halfW: 0.186, halfD: 0.022, yaw: 0.82, height: 1.66, blocksVision: false, partRole: 'open_door' },
   ],
   [PROP_TYPES.STORAGE_SHELF]: [
     { kind: 'obb', x: 0, z: 0, halfW: 0.46, halfD: 0.22, yaw: 0 },
@@ -1951,6 +1951,15 @@ function tryBuildPropSupportedChairPlacement(
     const host = placedProps[i]
     const d = host.descriptor
     if (!PROP_SUPPORTED_HOST_TYPES.has(d.type)) continue
+    if (d.isOverturned) continue
+    if (
+      d.type === PROP_TYPES.STORAGE_LOCKER &&
+      (d.layoutMode === 'leaning_left' ||
+        d.layoutMode === 'leaning_right' ||
+        d.layoutMode === 'corner_supported_lean')
+    ) {
+      continue
+    }
     if (usedHostIds && usedHostIds.has(d.id)) continue
     if (!allowPairedReanchor && (d.row !== targetRow || d.col !== targetCol)) continue
     if (
@@ -3003,6 +3012,15 @@ function isHostEligibleForSupportedCabinet(desc) {
       desc.layoutMode !== 'across_corridor'
     )
   }
+  if (desc.type === PROP_TYPES.STORAGE_LOCKER) {
+    return (
+      !desc.isOverturned &&
+      desc.poseFamily !== 'overturned' &&
+      desc.layoutMode !== 'leaning_left' &&
+      desc.layoutMode !== 'leaning_right' &&
+      desc.layoutMode !== 'corner_supported_lean'
+    )
+  }
   return true
 }
 
@@ -3438,6 +3456,1434 @@ function tryBuildCornerCabinetPlacement(
   return null
 }
 
+// ---------------------------------------------------------------------------
+// Storage Locker Procedural Placement, Poses, Doors, Contents & Collision
+// ---------------------------------------------------------------------------
+
+const LOCKER_UPRIGHT_LAYOUTS = [
+  { id: 'wall_backed', weight: 32 },
+  { id: 'angled_wall', weight: 16 },
+  { id: 'corner_angled', weight: 14 },
+  { id: 'corner_supported_lean', weight: 12 },
+  { id: 'corridor_parallel', weight: 14 },
+  { id: 'leaning_left', weight: 6 },
+  { id: 'leaning_right', weight: 6 },
+]
+
+const LOCKER_OVERTURNED_POSES = [
+  { id: 'back_fall', weight: 14 },
+  { id: 'front_fall', weight: 11 },
+  { id: 'left_side_fall', weight: 15 },
+  { id: 'right_side_fall', weight: 15 },
+  { id: 'diagonal_fall', weight: 10 },
+  { id: 'wall_supported_fall', weight: 10 },
+  { id: 'corner_supported_fall', weight: 8 },
+  { id: 'partially_overturned_wall', weight: 8 },
+  { id: 'corridor_parallel_fallen', weight: 9 },
+]
+
+const LOCKER_OVERTURNED_FALLBACKS = [
+  'corridor_parallel_fallen',
+  'left_side_fall',
+  'right_side_fall',
+  'back_fall',
+  'front_fall',
+]
+
+const LOCKER_DOOR_STATES = [
+  { id: 'both_closed', weight: 12 },
+  { id: 'left_open_right_closed', weight: 13 },
+  { id: 'right_open_left_closed', weight: 13 },
+  { id: 'both_partially_open', weight: 11 },
+  { id: 'both_wide_open', weight: 9 },
+  { id: 'one_hanging_crooked', weight: 10 },
+  { id: 'one_detached', weight: 10 },
+  { id: 'both_detached_missing', weight: 7 },
+  { id: 'bent_twisted_doors', weight: 8 },
+  { id: 'damaged_hardware', weight: 7 },
+]
+
+const LOCKER_DAMAGE_PRESETS = [
+  { id: 'aged_scratched', weight: 18 },
+  { id: 'dented_panels', weight: 17 },
+  { id: 'bent_warped_frame', weight: 13 },
+  { id: 'rusted_bottom_corroded', weight: 15 },
+  { id: 'crushed_corner_impact', weight: 12 },
+  { id: 'sprung_doors_broken_hinge', weight: 13 },
+  { id: 'heavily_battered_open', weight: 12 },
+]
+
+const LOCKER_SHELF_LAYOUTS = [
+  { id: 'intact_dual_bay', weight: 22 },
+  { id: 'left_bay_only', weight: 14 },
+  { id: 'right_bay_only', weight: 14 },
+  { id: 'uneven_warped', weight: 14 },
+  { id: 'collapsed_angled', weight: 12 },
+  { id: 'partially_missing', weight: 12 },
+  { id: 'damaged_brackets', weight: 12 },
+]
+
+const LOCKER_CONTENT_PRESETS = [
+  { id: 'storage_boxes', weight: 22 },
+  { id: 'maintenance_tools', weight: 20 },
+  { id: 'spare_parts', weight: 19 },
+  { id: 'work_gear_fabric', weight: 19 },
+  { id: 'archive_records', weight: 20 },
+]
+
+const LOCKER_CONTENT_DENSITIES = [
+  { id: 'empty', weight: 12 },
+  { id: 'sparse', weight: 24 },
+  { id: 'moderate', weight: 28 },
+  { id: 'cluttered', weight: 20 },
+  { id: 'spilled', weight: 16 },
+]
+
+const LOCKER_SPILL_ARRANGEMENTS = [
+  { id: 'fallen_boxes_containers', weight: 18 },
+  { id: 'tools_parts_spill', weight: 17 },
+  { id: 'papers_folders_scatter', weight: 17 },
+  { id: 'overturned_side_cluster', weight: 16 },
+  { id: 'hardware_shelf_debris', weight: 16 },
+  { id: 'mixed_abandoned_spill', weight: 16 },
+]
+
+function quantizeAngleRad(rad, step = 0.05) {
+  return Math.round(rad / step) * step
+}
+
+function resolveStorageLockerMetadata(rng) {
+  const isOverturned = rng() < 0.28
+  const poseFamily = isOverturned ? 'overturned' : 'upright'
+  const preferredLayout = isOverturned
+    ? 'fallen'
+    : pickWeightedEntry(rng, LOCKER_UPRIGHT_LAYOUTS).id
+  const fallenPose = isOverturned
+    ? pickWeightedEntry(rng, LOCKER_OVERTURNED_POSES).id
+    : null
+
+  let doorState = pickWeightedEntry(rng, LOCKER_DOOR_STATES).id
+  const damagePreset = pickWeightedEntry(rng, LOCKER_DAMAGE_PRESETS).id
+  let shelfLayout = pickWeightedEntry(rng, LOCKER_SHELF_LAYOUTS).id
+  const contentPreset = pickWeightedEntry(rng, LOCKER_CONTENT_PRESETS).id
+  let contentDensity = pickWeightedEntry(rng, LOCKER_CONTENT_DENSITIES).id
+
+  // Coherent storytelling nudges without eliminating variation
+  if (damagePreset === 'sprung_doors_broken_hinge' && doorState === 'both_closed' && rng() < 0.65) {
+    doorState = rng() < 0.55 ? 'one_hanging_crooked' : 'bent_twisted_doors'
+  }
+  if (damagePreset === 'heavily_battered_open' && doorState === 'both_closed' && rng() < 0.7) {
+    doorState = rng() < 0.5 ? 'one_detached' : 'both_wide_open'
+  }
+  if (
+    (damagePreset === 'crushed_corner_impact' || damagePreset === 'bent_warped_frame') &&
+    shelfLayout === 'intact_dual_bay' &&
+    rng() < 0.4
+  ) {
+    shelfLayout = rng() < 0.5 ? 'uneven_warped' : 'collapsed_angled'
+  }
+  if (isOverturned && contentDensity === 'moderate' && rng() < 0.35) {
+    contentDensity = 'spilled'
+  }
+
+  let spillArrangement = pickWeightedEntry(rng, LOCKER_SPILL_ARRANGEMENTS).id
+  if (isOverturned && rng() < 0.32) {
+    spillArrangement = 'overturned_side_cluster'
+  } else if (contentPreset === 'archive_records' && rng() < 0.42) {
+    spillArrangement = 'papers_folders_scatter'
+  } else if (
+    (contentPreset === 'maintenance_tools' || contentPreset === 'spare_parts') &&
+    rng() < 0.42
+  ) {
+    spillArrangement = 'tools_parts_spill'
+  } else if (contentPreset === 'storage_boxes' && rng() < 0.42) {
+    spillArrangement = 'fallen_boxes_containers'
+  } else if (
+    (shelfLayout === 'collapsed_angled' || shelfLayout === 'damaged_brackets') &&
+    rng() < 0.38
+  ) {
+    spillArrangement = 'hardware_shelf_debris'
+  }
+
+  const spillRoll = rng()
+  let spillDensity = 'none'
+  if (isOverturned) {
+    spillDensity =
+      spillRoll < 0.16 ? 'none' : spillRoll < 0.48 ? 'light' : spillRoll < 0.8 ? 'moderate' : 'heavy'
+  } else if (contentDensity === 'spilled' || doorState === 'one_detached' || doorState === 'both_detached_missing') {
+    spillDensity =
+      spillRoll < 0.22 ? 'none' : spillRoll < 0.56 ? 'light' : spillRoll < 0.84 ? 'moderate' : 'heavy'
+  } else if (doorState !== 'both_closed') {
+    spillDensity = spillRoll < 0.5 ? 'none' : spillRoll < 0.82 ? 'light' : 'moderate'
+  }
+
+  const leftOpenBase = quantizeAngleRad(0.72 + rng() * 0.58)
+  const rightOpenBase = quantizeAngleRad(0.72 + rng() * 0.58)
+  const partialLeft = quantizeAngleRad(0.32 + rng() * 0.28)
+  const partialRight = quantizeAngleRad(0.32 + rng() * 0.28)
+  const wideLeft = quantizeAngleRad(1.22 + rng() * 0.36)
+  const wideRight = quantizeAngleRad(1.22 + rng() * 0.36)
+  const activeSide = rng() < 0.5 ? 'left' : 'right'
+  const collapsedBay = rng() < 0.5 ? 'left' : 'right'
+  const detachedDoorModeRoll = rng()
+  const detachedDoorMode =
+    detachedDoorModeRoll < 0.46
+      ? 'floor_flat'
+      : detachedDoorModeRoll < 0.78
+        ? 'floor_angled'
+        : 'leaning_carcass'
+  const hwRoll = rng()
+  const damagedHardwareType =
+    hwRoll < 0.36 ? 'missing_handle' : hwRoll < 0.7 ? 'broken_hinge' : 'bent_latch'
+
+  const turnSign = rng() < 0.5 ? -1 : 1
+  const jitterNorm = rng() * 2 - 1
+  const skewYaw = quantizeAngleRad(turnSign * (0.4 + rng() * 0.24), 0.04)
+  const diagonalBasePose = rng() < 0.55 ? 'back_fall' : turnSign < 0 ? 'left_side_fall' : 'right_side_fall'
+
+  return {
+    poseFamily,
+    isOverturned,
+    preferredLayout,
+    fallenPose,
+    doorState,
+    damagePreset,
+    shelfLayout,
+    collapsedBay,
+    contentPreset,
+    contentDensity,
+    leftBayFill: Math.floor(rng() * 4),
+    rightBayFill: Math.floor(rng() * 4),
+    contentSeedVariant: Math.floor(rng() * 4),
+    spillArrangement,
+    spillDensity,
+    leftOpenBase,
+    rightOpenBase,
+    partialLeft,
+    partialRight,
+    wideLeft,
+    wideRight,
+    activeSide,
+    detachedDoorMode,
+    damagedHardwareType,
+    turnSign,
+    jitterNorm,
+    skewYaw,
+    diagonalBasePose,
+    paintTint: Math.round((0.86 + rng() * 0.26) * 1000) / 1000,
+    storyRoll: rng(),
+  }
+}
+
+function resolveLockerDoorConfigForPose(
+  lockerMeta,
+  poseFamily,
+  activePose,
+  doorStateOverride = null,
+  detachedModeOverride = null
+) {
+  let doorState = doorStateOverride || lockerMeta.doorState
+  const isOverturned = poseFamily === 'overturned'
+  const activeSide = lockerMeta.activeSide
+
+  // Sanitize overturned door configurations so doors never penetrate the floor or float
+  if (isOverturned) {
+    if (activePose === 'front_fall') {
+      // Doors face the floor: only closed, detached nearby, missing, or flat damaged hardware are physically coherent
+      if (
+        doorState !== 'both_closed' &&
+        doorState !== 'one_detached' &&
+        doorState !== 'both_detached_missing' &&
+        doorState !== 'damaged_hardware'
+      ) {
+        doorState =
+          lockerMeta.storyRoll < 0.34
+            ? 'both_closed'
+            : lockerMeta.storyRoll < 0.64
+              ? 'one_detached'
+              : lockerMeta.storyRoll < 0.84
+                ? 'both_detached_missing'
+                : 'damaged_hardware'
+      }
+    } else if (activePose === 'left_side_fall') {
+      // Left door rests on floor; keep left door closed/detached while right (upper) door can swing/sag open
+      if (doorState === 'left_open_right_closed') {
+        doorState = 'right_open_left_closed'
+      }
+    } else if (activePose === 'right_side_fall') {
+      // Right door rests on floor; keep right door closed/detached while left (upper) door can swing/sag open
+      if (doorState === 'right_open_left_closed') {
+        doorState = 'left_open_right_closed'
+      }
+    }
+  }
+
+  let leftPresent = true
+  let rightPresent = true
+  let leftAngle = 0 // >= 0 open outward (applied as -leftAngle around Y in Three.js)
+  let rightAngle = 0 // >= 0 open outward (applied as +rightAngle around Y in Three.js)
+  let leftCrooked = false
+  let rightCrooked = false
+  let leftBent = false
+  let rightBent = false
+  let hasDetachedDoor = false
+  let detachedSide = activeSide
+  let detachedMode = detachedModeOverride || lockerMeta.detachedDoorMode
+
+  if (isOverturned && detachedMode === 'leaning_carcass') {
+    detachedMode = lockerMeta.storyRoll < 0.55 ? 'floor_flat' : 'floor_angled'
+  }
+
+  switch (doorState) {
+    case 'both_closed':
+      leftAngle = 0
+      rightAngle = 0
+      break
+    case 'left_open_right_closed':
+      leftAngle = lockerMeta.leftOpenBase
+      rightAngle = 0
+      break
+    case 'right_open_left_closed':
+      leftAngle = 0
+      rightAngle = lockerMeta.rightOpenBase
+      break
+    case 'both_partially_open':
+      leftAngle = lockerMeta.partialLeft
+      rightAngle = lockerMeta.partialRight
+      break
+    case 'both_wide_open':
+      leftAngle = lockerMeta.wideLeft
+      rightAngle = lockerMeta.wideRight
+      break
+    case 'one_hanging_crooked':
+      if (activeSide === 'left') {
+        leftCrooked = true
+        leftAngle = quantizeAngleRad(0.3 + lockerMeta.storyRoll * 0.42)
+        rightAngle = lockerMeta.storyRoll < 0.45 ? 0 : 0.12
+      } else {
+        rightCrooked = true
+        rightAngle = quantizeAngleRad(0.3 + lockerMeta.storyRoll * 0.42)
+        leftAngle = lockerMeta.storyRoll < 0.45 ? 0 : 0.12
+      }
+      break
+    case 'one_detached':
+      hasDetachedDoor = true
+      if (activeSide === 'left') {
+        leftPresent = false
+        rightAngle = lockerMeta.storyRoll < 0.5 ? 0.04 : quantizeAngleRad(0.28 + lockerMeta.storyRoll * 0.35)
+      } else {
+        rightPresent = false
+        leftAngle = lockerMeta.storyRoll < 0.5 ? 0.04 : quantizeAngleRad(0.28 + lockerMeta.storyRoll * 0.35)
+      }
+      break
+    case 'both_detached_missing':
+      leftPresent = false
+      rightPresent = false
+      hasDetachedDoor = detachedModeOverride !== 'none' && lockerMeta.storyRoll < 0.48
+      break
+    case 'bent_twisted_doors':
+      leftBent = true
+      rightBent = lockerMeta.storyRoll > 0.35
+      leftAngle = quantizeAngleRad(0.22 + lockerMeta.storyRoll * 0.4)
+      rightAngle = rightBent ? quantizeAngleRad(0.18 + (1 - lockerMeta.storyRoll) * 0.36) : 0.04
+      break
+    case 'damaged_hardware':
+      leftAngle = activeSide === 'left' ? 0.16 : 0.03
+      rightAngle = activeSide === 'right' ? 0.16 : 0.03
+      break
+    default:
+      break
+  }
+
+  // Clamp door angles cleanly for overturned poses so doors remain physically supported and above y = 0
+  if (isOverturned) {
+    if (activePose === 'front_fall') {
+      leftAngle = 0
+      rightAngle = 0
+      leftCrooked = false
+      rightCrooked = false
+    } else if (activePose === 'left_side_fall') {
+      if (leftPresent) {
+        leftAngle = Math.min(leftAngle, 0.08)
+        leftCrooked = false
+      }
+      if (rightPresent) {
+        rightAngle = Math.min(rightAngle, 0.68)
+      }
+    } else if (activePose === 'right_side_fall') {
+      if (rightPresent) {
+        rightAngle = Math.min(rightAngle, 0.08)
+        rightCrooked = false
+      }
+      if (leftPresent) {
+        leftAngle = Math.min(leftAngle, 0.68)
+      }
+    } else if (activePose === 'back_fall' || activePose === 'corridor_parallel_fallen') {
+      // Doors open upward into +Y air without penetrating floor; cap <= 1.15 rad so tips stay inside footprint
+      leftAngle = Math.min(leftAngle, 1.1)
+      rightAngle = Math.min(rightAngle, 1.1)
+    } else if (activePose === 'diagonal_fall') {
+      if (lockerMeta.diagonalBasePose === 'left_side_fall') {
+        leftAngle = Math.min(leftAngle, 0.08)
+        rightAngle = Math.min(rightAngle, 0.62)
+      } else if (lockerMeta.diagonalBasePose === 'right_side_fall') {
+        rightAngle = Math.min(rightAngle, 0.08)
+        leftAngle = Math.min(leftAngle, 0.62)
+      } else {
+        leftAngle = Math.min(leftAngle, 0.95)
+        rightAngle = Math.min(rightAngle, 0.95)
+      }
+    } else {
+      // wall_supported_fall, corner_supported_fall, partially_overturned_wall
+      leftAngle = Math.min(leftAngle, 0.56)
+      rightAngle = Math.min(rightAngle, 0.56)
+    }
+  } else if (
+    activePose === 'leaning_left' ||
+    activePose === 'leaning_right' ||
+    activePose === 'corner_supported_lean'
+  ) {
+    leftAngle = Math.min(leftAngle, 0.92)
+    rightAngle = Math.min(rightAngle, 0.92)
+  }
+
+  return {
+    doorState,
+    leftPresent,
+    rightPresent,
+    leftAngle: quantizeAngleRad(leftAngle, 0.04),
+    rightAngle: quantizeAngleRad(rightAngle, 0.04),
+    leftCrooked,
+    rightCrooked,
+    leftBent,
+    rightBent,
+    hasDetachedDoor: hasDetachedDoor && detachedMode !== 'none',
+    detachedSide,
+    detachedMode: hasDetachedDoor && detachedMode !== 'none' ? detachedMode : null,
+  }
+}
+
+function getOverturnedLockerCarcassSpec(lockerMeta, pose, doorCfg) {
+  const sideDoorExtra =
+    pose === 'left_side_fall'
+      ? doorCfg.rightPresent
+        ? Math.sin(doorCfg.rightAngle) * 0.4 +
+          (doorCfg.rightBent || doorCfg.rightCrooked ? 0.09 : 0.02)
+        : 0
+      : pose === 'right_side_fall'
+        ? doorCfg.leftPresent
+          ? Math.sin(doorCfg.leftAngle) * 0.4 +
+            (doorCfg.leftBent || doorCfg.leftCrooked ? 0.09 : 0.02)
+          : 0
+        : 0
+
+  switch (pose) {
+    case 'back_fall':
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: 0.41,
+        halfD: 0.905,
+        shapeYaw: 0,
+        height: 0.46 + Math.max(Math.sin(doorCfg.leftAngle), Math.sin(doorCfg.rightAngle)) * 0.35,
+      }
+    case 'front_fall':
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: 0.41,
+        halfD: 0.905,
+        shapeYaw: 0,
+        height: 0.46,
+      }
+    case 'left_side_fall':
+    case 'right_side_fall': {
+      const backEdge = -0.23
+      const frontEdge = 0.23 + sideDoorExtra
+      return {
+        centerX: 0,
+        centerZ: Math.round(((backEdge + frontEdge) * 0.5) * 1000) / 1000,
+        halfW: 0.905,
+        halfD: Math.round(((frontEdge - backEdge) * 0.5) * 1000) / 1000,
+        shapeYaw: 0,
+        height: 0.81,
+      }
+    }
+    case 'corridor_parallel_fallen':
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: 0.905,
+        halfD: 0.41,
+        shapeYaw: 0,
+        height: 0.46 + Math.max(Math.sin(doorCfg.leftAngle), Math.sin(doorCfg.rightAngle)) * 0.34,
+      }
+    case 'diagonal_fall': {
+      const isSide =
+        lockerMeta.diagonalBasePose === 'left_side_fall' ||
+        lockerMeta.diagonalBasePose === 'right_side_fall'
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: isSide ? 0.905 : 0.41,
+        halfD: isSide ? 0.25 : 0.905,
+        shapeYaw: lockerMeta.skewYaw,
+        height: isSide ? 0.81 : 0.48,
+      }
+    }
+    case 'wall_supported_fall':
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: 0.41,
+        halfD: 0.93,
+        shapeYaw: 0,
+        height: 0.96,
+      }
+    case 'corner_supported_fall':
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: 0.41,
+        halfD: 0.93,
+        shapeYaw: 0,
+        height: 0.94,
+      }
+    case 'partially_overturned_wall':
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: 0.52,
+        halfD: 0.93,
+        shapeYaw: 0,
+        height: 1.06,
+      }
+    default:
+      return {
+        centerX: 0,
+        centerZ: 0,
+        halfW: 0.905,
+        halfD: 0.41,
+        shapeYaw: 0,
+        height: 0.46,
+      }
+  }
+}
+
+function resolveLockerDetachedDoorPlacement(lockerMeta, poseFamily, activePose, carcassSpec, doorCfg) {
+  if (!doorCfg.hasDetachedDoor || !doorCfg.detachedMode) return null
+  const sideSign = doorCfg.detachedSide === 'left' ? -1 : 1
+  const mode = doorCfg.detachedMode
+
+  if (poseFamily === 'upright' && mode === 'leaning_carcass') {
+    // Leaning neatly against locker side wall at x = sideSign * (0.405 + 0.098)
+    return {
+      mode: 'leaning_carcass',
+      side: doorCfg.detachedSide,
+      x: Math.round(sideSign * 0.505 * 1000) / 1000,
+      z: -0.04,
+      halfW: 0.098,
+      halfD: 0.195,
+      yaw: 0,
+      height: 1.65,
+    }
+  }
+
+  // Floor flat or slightly angled detached door resting at y = 0, oriented parallel to carcass edge
+  // Door panel dimensions on floor: length 1.66m (halfW = 0.835), width 0.372m (halfD = 0.192)
+  const isAngled = mode === 'floor_angled'
+  const height = isAngled ? 0.13 : 0.04
+  if (poseFamily === 'upright') {
+    // Place flat/angled in front of the open locker face parallel to locker X axis
+    const yaw = isAngled ? sideSign * 0.16 : sideSign * 0.06
+    return {
+      mode,
+      side: doorCfg.detachedSide,
+      x: Math.round(sideSign * 0.14 * 1000) / 1000,
+      z: 0.44,
+      halfW: 0.835,
+      halfD: 0.192,
+      yaw: Math.round(yaw * 1000) / 1000,
+      height,
+    }
+  }
+
+  // Overturned carcass: place parallel to long side or front edge without overlapping carcass
+  const yawBias = isAngled ? sideSign * 0.14 : sideSign * 0.05
+  if (
+    activePose === 'left_side_fall' ||
+    activePose === 'right_side_fall' ||
+    activePose === 'corridor_parallel_fallen'
+  ) {
+    // Carcass length is along X (halfW ~ 0.905), depth along Z (halfD ~ 0.23..0.41)
+    const zOffset = carcassSpec.centerZ + carcassSpec.halfD + 0.26
+    return {
+      mode,
+      side: doorCfg.detachedSide,
+      x: Math.round(sideSign * 0.08 * 1000) / 1000,
+      z: Math.round(zOffset * 1000) / 1000,
+      halfW: 0.835,
+      halfD: 0.192,
+      yaw: Math.round(yawBias * 1000) / 1000,
+      height,
+    }
+  }
+
+  // back_fall, front_fall, wall_supported_fall, corner_supported_fall, diagonal_fall, partially_overturned_wall
+  const xOffset = sideSign * (carcassSpec.halfW + 0.26)
+  return {
+    mode,
+    side: doorCfg.detachedSide,
+    x: Math.round(xOffset * 1000) / 1000,
+    z: 0.04,
+    halfW: 0.835,
+    halfD: 0.192,
+    yaw: Math.round(((carcassSpec.shapeYaw || 0) + Math.PI * 0.5 + yawBias) * 1000) / 1000,
+    height,
+  }
+}
+
+function buildStorageLockerColliderShapes(
+  lockerMeta,
+  poseFamily,
+  activePose,
+  doorCfg,
+  leanSide = 'none'
+) {
+  const isOverturned = poseFamily === 'overturned'
+  const shapes = []
+  let detachedDoorPlacement = null
+
+  if (!isOverturned) {
+    const isLeaning =
+      leanSide === 'left' ||
+      leanSide === 'right' ||
+      activePose === 'leaning_left' ||
+      activePose === 'leaning_right' ||
+      activePose === 'corner_supported_lean'
+    const carcassSpec = {
+      centerX: 0,
+      centerZ: -0.05,
+      halfW: isLeaning ? 0.475 : 0.405,
+      halfD: isLeaning ? 0.235 : 0.225,
+      shapeYaw: 0,
+      height: isLeaning ? 1.78 : 1.8,
+    }
+    shapes.push({
+      kind: 'obb',
+      x: carcassSpec.centerX,
+      z: carcassSpec.centerZ,
+      halfW: carcassSpec.halfW,
+      halfD: carcassSpec.halfD,
+      yaw: 0,
+      height: carcassSpec.height,
+      blocksVision: true,
+      partRole: 'carcass',
+    })
+
+    // Include exact open-door swing footprints as thin non-vision-blocking OBBs
+    if (doorCfg.leftPresent && doorCfg.leftAngle > 0.15) {
+      const ry = -doorCfg.leftAngle
+      const cx = -0.386 + Math.cos(ry) * 0.186
+      const cz = 0.172 - Math.sin(ry) * 0.186
+      shapes.push({
+        kind: 'obb',
+        x: Math.round(cx * 1000) / 1000,
+        z: Math.round(cz * 1000) / 1000,
+        halfW: 0.188,
+        halfD: 0.024,
+        yaw: Math.round(ry * 1000) / 1000,
+        height: 1.66,
+        blocksVision: false,
+        partRole: 'open_door',
+      })
+    }
+    if (doorCfg.rightPresent && doorCfg.rightAngle > 0.15) {
+      const ry = doorCfg.rightAngle
+      const cx = 0.386 - Math.cos(ry) * 0.186
+      const cz = 0.172 + Math.sin(ry) * 0.186
+      shapes.push({
+        kind: 'obb',
+        x: Math.round(cx * 1000) / 1000,
+        z: Math.round(cz * 1000) / 1000,
+        halfW: 0.188,
+        halfD: 0.024,
+        yaw: Math.round(ry * 1000) / 1000,
+        height: 1.66,
+        blocksVision: false,
+        partRole: 'open_door',
+      })
+    }
+
+    if (doorCfg.hasDetachedDoor) {
+      detachedDoorPlacement = resolveLockerDetachedDoorPlacement(
+        lockerMeta,
+        poseFamily,
+        activePose,
+        carcassSpec,
+        doorCfg
+      )
+      if (detachedDoorPlacement) {
+        shapes.push({
+          kind: 'obb',
+          x: detachedDoorPlacement.x,
+          z: detachedDoorPlacement.z,
+          halfW: detachedDoorPlacement.halfW,
+          halfD: detachedDoorPlacement.halfD,
+          yaw: detachedDoorPlacement.yaw,
+          height: detachedDoorPlacement.height,
+          blocksVision: false,
+          partRole: 'detached_door',
+        })
+      }
+    }
+
+    return { shapes, detachedDoorPlacement, carcassSpec }
+  }
+
+  const carcassSpec = getOverturnedLockerCarcassSpec(lockerMeta, activePose, doorCfg)
+  shapes.push({
+    kind: 'obb',
+    x: carcassSpec.centerX,
+    z: carcassSpec.centerZ,
+    halfW: carcassSpec.halfW,
+    halfD: carcassSpec.halfD,
+    yaw: carcassSpec.shapeYaw,
+    height: Math.min(1.22, Math.round(carcassSpec.height * 1000) / 1000),
+    blocksVision: false,
+    partRole: 'carcass',
+  })
+
+  if (doorCfg.hasDetachedDoor) {
+    detachedDoorPlacement = resolveLockerDetachedDoorPlacement(
+      lockerMeta,
+      poseFamily,
+      activePose,
+      carcassSpec,
+      doorCfg
+    )
+    if (detachedDoorPlacement) {
+      shapes.push({
+        kind: 'obb',
+        x: detachedDoorPlacement.x,
+        z: detachedDoorPlacement.z,
+        halfW: detachedDoorPlacement.halfW,
+        halfD: detachedDoorPlacement.halfD,
+        yaw: detachedDoorPlacement.yaw,
+        height: detachedDoorPlacement.height,
+        blocksVision: false,
+        partRole: 'detached_door',
+      })
+    }
+  }
+
+  return { shapes, detachedDoorPlacement, carcassSpec }
+}
+
+function buildLockerDoorAttemptList(lockerMeta, poseFamily, activePose) {
+  const base = resolveLockerDoorConfigForPose(lockerMeta, poseFamily, activePose)
+  const list = [base]
+
+  if (base.hasDetachedDoor) {
+    if (poseFamily === 'upright' && base.detachedMode !== 'leaning_carcass') {
+      list.push(
+        resolveLockerDoorConfigForPose(lockerMeta, poseFamily, activePose, base.doorState, 'leaning_carcass')
+      )
+    }
+    if (base.doorState === 'one_detached') {
+      list.push(
+        resolveLockerDoorConfigForPose(lockerMeta, poseFamily, activePose, 'both_detached_missing', 'none')
+      )
+    } else {
+      list.push(
+        resolveLockerDoorConfigForPose(lockerMeta, poseFamily, activePose, base.doorState, 'none')
+      )
+    }
+  } else if (base.doorState === 'both_wide_open') {
+    list.push(
+      resolveLockerDoorConfigForPose(lockerMeta, poseFamily, activePose, 'both_partially_open')
+    )
+  }
+
+  if (base.doorState !== 'both_closed') {
+    list.push(
+      resolveLockerDoorConfigForPose(lockerMeta, poseFamily, activePose, 'both_closed')
+    )
+  }
+  return list
+}
+
+function resolveLockerSpillPlacement(
+  grid,
+  row,
+  col,
+  worldX,
+  worldZ,
+  worldYaw,
+  scale,
+  lockerMeta,
+  poseFamily,
+  activePose,
+  carcassSpec,
+  ownShapes,
+  placedProps,
+  doorCfg
+) {
+  if (lockerMeta.spillDensity === 'none') return null
+  if (poseFamily === 'upright' && doorCfg.doorState === 'both_closed') return null
+
+  const spillHalf =
+    lockerMeta.spillDensity === 'heavy'
+      ? 0.24
+      : lockerMeta.spillDensity === 'moderate'
+        ? 0.2
+        : 0.16
+
+  const sideSign = lockerMeta.turnSign
+  const candidates = []
+  if (poseFamily === 'upright') {
+    const frontBaseZ = carcassSpec.centerZ + carcassSpec.halfD + spillHalf + 0.12
+    candidates.push(
+      { x: sideSign * 0.18, z: frontBaseZ, yaw: sideSign * 0.24 },
+      { x: -sideSign * 0.18, z: frontBaseZ, yaw: -sideSign * 0.2 },
+      { x: sideSign * (carcassSpec.halfW + spillHalf + 0.08), z: 0.12, yaw: sideSign * 0.45 },
+      { x: -sideSign * (carcassSpec.halfW + spillHalf + 0.08), z: 0.12, yaw: -sideSign * 0.45 }
+    )
+  } else {
+    const zFront = carcassSpec.centerZ + carcassSpec.halfD + spillHalf + 0.09
+    const xSide = carcassSpec.halfW + spillHalf + 0.09
+    candidates.push(
+      { x: sideSign * 0.22, z: zFront, yaw: sideSign * 0.28 },
+      { x: -sideSign * 0.22, z: zFront, yaw: -sideSign * 0.24 },
+      { x: sideSign * xSide, z: 0.12, yaw: sideSign * 0.35 },
+      { x: -sideSign * xSide, z: 0.12, yaw: -sideSign * 0.35 }
+    )
+  }
+
+  const ownWorldShapes = getWorldTransformForDescriptorShapes(
+    ownShapes,
+    worldX,
+    worldZ,
+    worldYaw,
+    scale
+  )
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i]
+    const spillLocalShape = [
+      {
+        kind: 'obb',
+        x: cand.x,
+        z: cand.z,
+        halfW: spillHalf,
+        halfD: spillHalf,
+        yaw: cand.yaw,
+      },
+    ]
+    const spillWorld = getWorldTransformForDescriptorShapes(
+      spillLocalShape,
+      worldX,
+      worldZ,
+      worldYaw,
+      scale
+    )
+    // Must not overlap walls or pilasters
+    if (!checkChairCellWallAndPilasterClearance(grid, row, col, spillWorld, 0.04)) {
+      continue
+    }
+    // Must not overlap own carcass, open doors, or detached door
+    let overlapsSelf = false
+    for (let s = 0; s < ownWorldShapes.length; s += 1) {
+      if (shapeOverlapsShape2D(spillWorld[0], ownWorldShapes[s], 0.03)) {
+        overlapsSelf = true
+        break
+      }
+    }
+    if (overlapsSelf) continue
+    // Must not overlap neighboring props
+    if (overlapsPlacedProps2D(spillWorld, row, col, placedProps, null, 0.04)) {
+      continue
+    }
+    return {
+      x: Math.round(cand.x * 1000) / 1000,
+      z: Math.round(cand.z * 1000) / 1000,
+      yaw: Math.round(cand.yaw * 1000) / 1000,
+      radius: spillHalf,
+    }
+  }
+  return null
+}
+
+function buildStorageLockerDescriptorObject({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  worldYaw,
+  scale,
+  lockerMeta,
+  poseFamily,
+  activePose,
+  doorCfg,
+  detachedDoorPlacement,
+  spillPlacement,
+  supportType,
+  leanSide,
+  shapes,
+}) {
+  const isOverturned = poseFamily === 'overturned'
+  const carcassShape = shapes[0]
+  return {
+    id,
+    type: PROP_TYPES.STORAGE_LOCKER,
+    row,
+    col,
+    wallSide,
+    wallMounted: false,
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+    scale: Math.round(scale * 10000) / 10000,
+    poseFamily,
+    isOverturned,
+    layoutMode: isOverturned ? 'fallen' : activePose,
+    fallenPose: isOverturned ? activePose : null,
+    variant: activePose,
+    doorState: doorCfg.doorState,
+    leftDoorPresent: doorCfg.leftPresent,
+    rightDoorPresent: doorCfg.rightPresent,
+    leftDoorAngle: doorCfg.leftAngle,
+    rightDoorAngle: doorCfg.rightAngle,
+    leftDoorCrooked: doorCfg.leftCrooked,
+    rightDoorCrooked: doorCfg.rightCrooked,
+    leftDoorBent: doorCfg.leftBent,
+    rightDoorBent: doorCfg.rightBent,
+    damagedHardwareType: lockerMeta.damagedHardwareType,
+    detachedDoorPlacement: detachedDoorPlacement || null,
+    damagePreset: lockerMeta.damagePreset,
+    shelfLayout: lockerMeta.shelfLayout,
+    collapsedBay: lockerMeta.collapsedBay,
+    contentPreset: lockerMeta.contentPreset,
+    contentDensity: lockerMeta.contentDensity,
+    leftBayFill: lockerMeta.leftBayFill,
+    rightBayFill: lockerMeta.rightBayFill,
+    contentSeedVariant: lockerMeta.contentSeedVariant,
+    spillArrangement: spillPlacement ? lockerMeta.spillArrangement : null,
+    spillDensity: spillPlacement ? lockerMeta.spillDensity : 'none',
+    spillPlacement: spillPlacement || null,
+    supportType,
+    leanSide,
+    turnSign: lockerMeta.turnSign,
+    skewYaw: activePose === 'diagonal_fall' ? lockerMeta.skewYaw : 0,
+    diagonalBasePose: activePose === 'diagonal_fall' ? lockerMeta.diagonalBasePose : null,
+    paintTint: lockerMeta.paintTint,
+    height: carcassShape ? carcassShape.height : isOverturned ? 0.8 : 1.8,
+    blocksVision: carcassShape ? Boolean(carcassShape.blocksVision) : !isOverturned,
+    shapes,
+  }
+}
+
+function tryBuildCornerLockerPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  lockerMeta,
+  poseFamily,
+  activePose,
+  rng,
+  placedProps,
+  id
+) {
+  const pairs = findPerpendicularWallPairs(wallNeighbors)
+  if (pairs.length === 0) return null
+
+  const isOverturned = poseFamily === 'overturned'
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.STORAGE_LOCKER]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const shuffledPairs = shuffleWithRng(pairs, rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  const doorAttempts = buildLockerDoorAttemptList(lockerMeta, poseFamily, activePose)
+
+  for (let p = 0; p < shuffledPairs.length; p += 1) {
+    const [wallA, wallB] = shuffledPairs[p]
+
+    // Orientation 1: 45-degree diagonal corner (`corner_angled` upright or `corner_supported_fall` overturned)
+    if (activePose === 'corner_angled' || activePose === 'corner_supported_fall') {
+      const cnx = wallA.nx + wallB.nx
+      const cnz = wallA.nz + wallB.nz
+      const invDiag = Math.SQRT1_2
+      const inX = -cnx * invDiag
+      const inZ = -cnz * invDiag
+      const worldYaw = Math.atan2(-cnx, -cnz) + lockerMeta.jitterNorm * 0.06
+      const cornerX = cellCx + cnx * CELL_HALF
+      const cornerZ = cellCz + cnz * CELL_HALF
+      const distSteps = isOverturned
+        ? [1.12, 1.24, 1.36, 1.48]
+        : [0.68, 0.78, 0.88, 0.98]
+
+      for (let dIdx = 0; dIdx < doorAttempts.length; dIdx += 1) {
+        const doorCfg = doorAttempts[dIdx]
+        const { shapes, detachedDoorPlacement, carcassSpec } = buildStorageLockerColliderShapes(
+          lockerMeta,
+          poseFamily,
+          activePose,
+          doorCfg,
+          'none'
+        )
+        for (let sIdx = 0; sIdx < distSteps.length; sIdx += 1) {
+          const dist = distSteps[sIdx] * scale
+          const worldX = cornerX + inX * dist
+          const worldZ = cornerZ + inZ * dist
+          const worldShapes = getWorldTransformForDescriptorShapes(
+            shapes,
+            worldX,
+            worldZ,
+            worldYaw,
+            scale
+          )
+          if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+            continue
+          }
+          if (
+            !checkCellCorridorClearanceForWorldShapes(
+              grid,
+              row,
+              col,
+              worldShapes,
+              MIN_CORRIDOR_PASSAGE_WIDTH
+            )
+          ) {
+            continue
+          }
+          if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+            continue
+          }
+          const spillPlacement = resolveLockerSpillPlacement(
+            grid,
+            row,
+            col,
+            worldX,
+            worldZ,
+            worldYaw,
+            scale,
+            lockerMeta,
+            poseFamily,
+            activePose,
+            carcassSpec,
+            shapes,
+            placedProps,
+            doorCfg
+          )
+          const primary = worldShapes[0]
+          const descriptor = buildStorageLockerDescriptorObject({
+            id,
+            row,
+            col,
+            wallSide: wallA.name,
+            offsetX: worldX - cellCx,
+            offsetZ: worldZ - cellCz,
+            worldYaw,
+            scale,
+            lockerMeta,
+            poseFamily,
+            activePose,
+            doorCfg,
+            detachedDoorPlacement,
+            spillPlacement,
+            supportType: 'corner',
+            leanSide: 'none',
+            shapes,
+          })
+          return {
+            descriptor,
+            worldX,
+            worldZ,
+            boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.08,
+            boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.08,
+            worldShapes,
+          }
+        }
+      }
+      continue
+    }
+
+    // Orientation 2: Back against wallA, side leaning onto perpendicular wallB
+    // (`corner_supported_lean`, `leaning_left`, `leaning_right`, `partially_overturned_wall`)
+    const wallOrders = [
+      [wallA, wallB],
+      [wallB, wallA],
+    ]
+    for (let o = 0; o < wallOrders.length; o += 1) {
+      const [backWall, sideWall] = wallOrders[o]
+      const leanSide = getPerpendicularWallLeanSide(backWall, sideWall)
+      if (activePose === 'leaning_left' && leanSide !== 'left') continue
+      if (activePose === 'leaning_right' && leanSide !== 'right') continue
+
+      const worldYaw = backWall.yaw + lockerMeta.jitterNorm * 0.035
+      for (let dIdx = 0; dIdx < doorAttempts.length; dIdx += 1) {
+        const doorCfg = doorAttempts[dIdx]
+        const { shapes, detachedDoorPlacement, carcassSpec } = buildStorageLockerColliderShapes(
+          lockerMeta,
+          poseFamily,
+          activePose,
+          doorCfg,
+          leanSide
+        )
+        const backInsetBase = isOverturned
+          ? carcassSpec.halfD + 0.04
+          : carcassSpec.halfD - carcassSpec.centerZ + 0.035
+        const sideInsetBase = carcassSpec.halfW + 0.04
+        const sideOffsets = [0, 0.09, 0.19, 0.3]
+
+        for (let so = 0; so < sideOffsets.length; so += 1) {
+          const backDist = (backInsetBase + (so > 1 ? 0.08 : 0)) * scale
+          const sideDist = (sideInsetBase + sideOffsets[so]) * scale
+          const worldX =
+            cellCx +
+            backWall.nx * (CELL_HALF - backDist) +
+            sideWall.nx * (CELL_HALF - sideDist)
+          const worldZ =
+            cellCz +
+            backWall.nz * (CELL_HALF - backDist) +
+            sideWall.nz * (CELL_HALF - sideDist)
+          const worldShapes = getWorldTransformForDescriptorShapes(
+            shapes,
+            worldX,
+            worldZ,
+            worldYaw,
+            scale
+          )
+          if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+            continue
+          }
+          if (
+            !checkCellCorridorClearanceForWorldShapes(
+              grid,
+              row,
+              col,
+              worldShapes,
+              MIN_CORRIDOR_PASSAGE_WIDTH
+            )
+          ) {
+            continue
+          }
+          if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+            continue
+          }
+          const spillPlacement = resolveLockerSpillPlacement(
+            grid,
+            row,
+            col,
+            worldX,
+            worldZ,
+            worldYaw,
+            scale,
+            lockerMeta,
+            poseFamily,
+            activePose,
+            carcassSpec,
+            shapes,
+            placedProps,
+            doorCfg
+          )
+          const primary = worldShapes[0]
+          const descriptor = buildStorageLockerDescriptorObject({
+            id,
+            row,
+            col,
+            wallSide: backWall.name,
+            offsetX: worldX - cellCx,
+            offsetZ: worldZ - cellCz,
+            worldYaw,
+            scale,
+            lockerMeta,
+            poseFamily,
+            activePose,
+            doorCfg,
+            detachedDoorPlacement,
+            spillPlacement,
+            supportType: 'wall_corner',
+            leanSide,
+            shapes,
+          })
+          return {
+            descriptor,
+            worldX,
+            worldZ,
+            boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.08,
+            boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.08,
+            worldShapes,
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function tryBuildStorageLockerPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  rng,
+  placedProps,
+  id
+) {
+  const lockerMeta = resolveStorageLockerMetadata(rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.STORAGE_LOCKER]
+  const orderedWalls = shuffleWithRng(wallNeighbors, rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+
+  // Attempt corner-supported poses first when preferred and a corner exists
+  const initialPose = lockerMeta.isOverturned
+    ? lockerMeta.fallenPose
+    : lockerMeta.preferredLayout
+  const wantsCorner =
+    initialPose === 'corner_angled' ||
+    initialPose === 'corner_supported_lean' ||
+    initialPose === 'leaning_left' ||
+    initialPose === 'leaning_right' ||
+    initialPose === 'corner_supported_fall' ||
+    initialPose === 'partially_overturned_wall'
+
+  if (wantsCorner) {
+    const cornerPlaced = tryBuildCornerLockerPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      lockerMeta,
+      lockerMeta.poseFamily,
+      initialPose,
+      rng,
+      placedProps,
+      id
+    )
+    if (cornerPlaced) return cornerPlaced
+  }
+
+  // Build ordered pose fallback sequence preserving poseFamily first, then safe upright fallback for Sandbox caps
+  const posePlan = []
+  if (lockerMeta.isOverturned) {
+    if (initialPose !== 'corner_supported_fall') {
+      posePlan.push({ poseFamily: 'overturned', activePose: initialPose })
+    }
+    for (let i = 0; i < LOCKER_OVERTURNED_FALLBACKS.length; i += 1) {
+      const fb = LOCKER_OVERTURNED_FALLBACKS[i]
+      if (fb !== initialPose) {
+        posePlan.push({ poseFamily: 'overturned', activePose: fb })
+      }
+    }
+    posePlan.push({ poseFamily: 'upright', activePose: 'wall_backed' })
+  } else {
+    if (
+      initialPose === 'wall_backed' ||
+      initialPose === 'angled_wall' ||
+      initialPose === 'corridor_parallel'
+    ) {
+      posePlan.push({ poseFamily: 'upright', activePose: initialPose })
+    }
+    if (initialPose !== 'wall_backed') {
+      posePlan.push({ poseFamily: 'upright', activePose: 'wall_backed' })
+    }
+    if (initialPose !== 'corridor_parallel') {
+      posePlan.push({ poseFamily: 'upright', activePose: 'corridor_parallel' })
+    }
+  }
+
+  for (let pIdx = 0; pIdx < posePlan.length; pIdx += 1) {
+    const { poseFamily, activePose } = posePlan[pIdx]
+    const isOverturned = poseFamily === 'overturned'
+    const doorAttempts = buildLockerDoorAttemptList(lockerMeta, poseFamily, activePose)
+
+    for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+      const wallDir = orderedWalls[wIdx]
+      const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+
+      // Determine candidate yaw deltas for this pose relative to anchor wall
+      const yawDeltas = []
+      if (!isOverturned) {
+        if (activePose === 'angled_wall') {
+          yawDeltas.push(lockerMeta.turnSign * (0.24 + Math.abs(lockerMeta.jitterNorm) * 0.2))
+        } else if (activePose === 'corridor_parallel') {
+          yawDeltas.push(lockerMeta.turnSign * (Math.PI * 0.5) + lockerMeta.jitterNorm * 0.05)
+        } else {
+          yawDeltas.push(lockerMeta.jitterNorm * 0.05)
+        }
+      } else if (activePose === 'back_fall' || activePose === 'front_fall') {
+        // Try both perpendicular (when wide junction allows >=1.90m) and parallel-to-wall
+        if (lockerMeta.storyRoll < 0.45) {
+          yawDeltas.push(lockerMeta.jitterNorm * 0.08, lockerMeta.turnSign * (Math.PI * 0.5) + lockerMeta.jitterNorm * 0.08)
+        } else {
+          yawDeltas.push(lockerMeta.turnSign * (Math.PI * 0.5) + lockerMeta.jitterNorm * 0.08, lockerMeta.jitterNorm * 0.08)
+        }
+      } else if (
+        activePose === 'left_side_fall' ||
+        activePose === 'right_side_fall' ||
+        activePose === 'corridor_parallel_fallen'
+      ) {
+        yawDeltas.push(lockerMeta.jitterNorm * 0.06)
+      } else if (activePose === 'wall_supported_fall' || activePose === 'partially_overturned_wall') {
+        yawDeltas.push(lockerMeta.jitterNorm * 0.05)
+      } else {
+        // diagonal_fall
+        yawDeltas.push(lockerMeta.jitterNorm * 0.08)
+      }
+
+      for (let yIdx = 0; yIdx < yawDeltas.length; yIdx += 1) {
+        const yawDelta = yawDeltas[yIdx]
+        const worldYaw = wallDir.yaw + yawDelta
+
+        for (let dIdx = 0; dIdx < doorAttempts.length; dIdx += 1) {
+          const doorCfg = doorAttempts[dIdx]
+          const leanSide =
+            activePose === 'partially_overturned_wall'
+              ? lockerMeta.turnSign < 0
+                ? 'left'
+                : 'right'
+              : 'none'
+          const { shapes, detachedDoorPlacement, carcassSpec } = buildStorageLockerColliderShapes(
+            lockerMeta,
+            poseFamily,
+            activePose,
+            doorCfg,
+            leanSide
+          )
+
+          // Compute rotated local shape footprint along anchor wall normal/tangent
+          const localRelShapes = getWorldTransformForDescriptorShapes(
+            shapes,
+            0,
+            0,
+            yawDelta,
+            scale
+          )
+          let minRelX = Infinity
+          let maxRelX = -Infinity
+          let minRelZ = Infinity
+          for (let s = 0; s < localRelShapes.length; s += 1) {
+            const rs = localRelShapes[s]
+            if (rs.minX < minRelX) minRelX = rs.minX
+            if (rs.maxX > maxRelX) maxRelX = rs.maxX
+            if (rs.minZ < minRelZ) minRelZ = rs.minZ
+          }
+          const backReach = Math.max(0.22 * scale, -minRelZ)
+          const leftReach = Math.max(0.22 * scale, -minRelX)
+          const rightReach = Math.max(0.22 * scale, maxRelX)
+
+          const lateralOffsets = [
+            0,
+            lockerMeta.turnSign * 0.35,
+            -lockerMeta.turnSign * 0.35,
+            lockerMeta.turnSign * 0.7,
+            -lockerMeta.turnSign * 0.7,
+          ]
+          const normalPaddingSteps = [0.03, 0.14, 0.28]
+
+          for (let np = 0; np < normalPaddingSteps.length; np += 1) {
+            const normalDist = CELL_HALF - (backReach + normalPaddingSteps[np])
+            for (let lt = 0; lt < lateralOffsets.length; lt += 1) {
+              const lateralT = lateralOffsets[lt]
+              if (lateralT - leftReach < -CELL_HALF + 0.04 || lateralT + rightReach > CELL_HALF - 0.04) {
+                continue
+              }
+              const offsetX = wallDir.nx * normalDist + wallDir.tx * lateralT
+              const offsetZ = wallDir.nz * normalDist + wallDir.tz * lateralT
+              const worldX = cellCx + offsetX
+              const worldZ = cellCz + offsetZ
+
+              const worldShapes = getWorldTransformForDescriptorShapes(
+                shapes,
+                worldX,
+                worldZ,
+                worldYaw,
+                scale
+              )
+              if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+                continue
+              }
+              if (
+                !checkCellCorridorClearanceForWorldShapes(
+                  grid,
+                  row,
+                  col,
+                  worldShapes,
+                  MIN_CORRIDOR_PASSAGE_WIDTH
+                )
+              ) {
+                continue
+              }
+              if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+                continue
+              }
+
+              const spillPlacement = resolveLockerSpillPlacement(
+                grid,
+                row,
+                col,
+                worldX,
+                worldZ,
+                worldYaw,
+                scale,
+                lockerMeta,
+                poseFamily,
+                activePose,
+                carcassSpec,
+                shapes,
+                placedProps,
+                doorCfg
+              )
+              const primary = worldShapes[0]
+              const supportType = isOverturned
+                ? activePose === 'wall_supported_fall' || activePose === 'partially_overturned_wall'
+                  ? 'wall'
+                  : 'floor'
+                : 'wall'
+
+              const descriptor = buildStorageLockerDescriptorObject({
+                id,
+                row,
+                col,
+                wallSide: wallDir.name,
+                offsetX,
+                offsetZ,
+                worldYaw,
+                scale,
+                lockerMeta,
+                poseFamily,
+                activePose,
+                doorCfg,
+                detachedDoorPlacement,
+                spillPlacement,
+                supportType,
+                leanSide,
+                shapes,
+              })
+              return {
+                descriptor,
+                worldX,
+                worldZ,
+                boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.08,
+                boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.08,
+                worldShapes,
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
 /**
  * Evaluates a candidate prop placement inside `(row, col)` against wall geometry,
  * pilaster zones, navigable corridor width, and nearby placed props.
@@ -3547,6 +4993,18 @@ function tryBuildPropPlacement(
       )
       if (cornerCabinet) return cornerCabinet
     }
+  }
+
+  if (propType === PROP_TYPES.STORAGE_LOCKER) {
+    return tryBuildStorageLockerPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      rng,
+      placedProps,
+      id
+    )
   }
 
   const poseSequence = isOverturnedChair

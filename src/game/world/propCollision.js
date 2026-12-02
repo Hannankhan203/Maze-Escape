@@ -367,11 +367,20 @@ export function buildPropCollisionIndex(maze, placedProps = null, options = null
           const envX = Math.abs(ux) * halfW + Math.abs(vx) * halfD
           const envZ = Math.abs(uz) * halfW + Math.abs(vz) * halfD
 
-          const height = resolveColliderHeight(propType, shape.height ?? desc.height, scale)
+          const fallbackOverturned = Boolean(desc.isOverturned)
+          const effRawHeight =
+            shape.height ??
+            desc.height ??
+            (fallbackOverturned && propType === 'storage_locker' ? 0.8 : undefined)
+          const effRawBlocksVision =
+            shape.blocksVision ??
+            desc.blocksVision ??
+            (fallbackOverturned ? false : undefined)
+          const height = resolveColliderHeight(propType, effRawHeight, scale)
           const blocksVision = resolveColliderBlocksVision(
             propType,
-            shape.height ?? desc.height,
-            shape.blocksVision ?? desc.blocksVision,
+            effRawHeight,
+            effRawBlocksVision,
             scale
           )
           colliders.push({

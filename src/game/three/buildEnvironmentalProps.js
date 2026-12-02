@@ -433,6 +433,11 @@ export function getEnvironmentalPropMaterials(options = {}) {
       texSet.agedPaint
     ),
     lockerBlue: getPooledPropMaterial(`${preset}:mat:lockerBlue`, PROP_MATERIAL_PALETTE.lockerBlue, texSet.agedPaint),
+    lockerPaint: getPooledPropMaterial(
+      `${preset}:mat:lockerPaint`,
+      { ...PROP_MATERIAL_PALETTE.lockerBlue, vertexColors: true },
+      texSet.agedPaint
+    ),
     warningYellow: getPooledPropMaterial(`${preset}:mat:warningYellow`, PROP_MATERIAL_PALETTE.warningYellow, texSet.agedPaint),
     paperWhite: getPooledPropMaterial(`${preset}:mat:paperWhite`, PROP_MATERIAL_PALETTE.paperWhite, texSet.stainedPaper),
     debrisConcrete: debrisMat,
@@ -446,6 +451,8 @@ export function disposeEnvironmentalPropPools() {
   chairTipSequenceCache.clear()
   cabinetPoseTransformCache.clear()
   cabinetDetachedDrawerPoseCache.clear()
+  lockerPoseTransformCache.clear()
+  lockerDetachedDoorPoseCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -476,6 +483,8 @@ export function getEnvironmentalPropPoolStats() {
     chairTipCache: chairTipSequenceCache.size,
     cabinetPoseCache: cabinetPoseTransformCache.size,
     cabinetDetachedPoseCache: cabinetDetachedDrawerPoseCache.size,
+    lockerPoseCache: lockerPoseTransformCache.size,
+    lockerDetachedDoorCache: lockerDetachedDoorPoseCache.size,
   }
 }
 
@@ -5059,101 +5068,1190 @@ function buildFilingCabinetOverturned(materials = getEnvironmentalPropMaterials(
   return group
 }
 
-function buildStorageLocker(materials = getEnvironmentalPropMaterials()) {
-  const group = new THREE.Group()
-  group.name = 'prop-storage-locker'
+// ---------------------------------------------------------------------------
+// Procedural Storage Locker (Upright & Overturned) — Modular Pooled Builders
+// ---------------------------------------------------------------------------
 
-  // Twin-bay open-front locker carcass (`locker-frame`):
-  // Width 0.80 (x in [-0.40, 0.40]), depth 0.44 (z in [-0.27, 0.17])
-  const frameGeo = getPooledPropGeometry('storage_locker:frame', () =>
-    mergePartGeometries([
-      // Plinth base grounded at y = 0
-      createBoxPart(0.8, 0.07, 0.44, { y: 0.035, z: -0.05 }),
-      // Top cap
-      createBoxPart(0.8, 0.04, 0.44, { y: 1.78, z: -0.05 }),
-      // Back wall
-      createBoxPart(0.8, 1.69, 0.025, { y: 0.915, z: -0.2575 }),
-      // Left & right side walls
-      createBoxPart(0.026, 1.69, 0.44, { x: -0.387, y: 0.915, z: -0.05 }),
-      createBoxPart(0.026, 1.69, 0.44, { x: 0.387, y: 0.915, z: -0.05 }),
-      // Center vertical bay partition
-      createBoxPart(0.024, 1.69, 0.41, { x: 0, y: 0.915, z: -0.045 }),
-      // Interior shelves inside exposed right bay
-      createBoxPart(0.36, 0.022, 0.39, { x: 0.195, y: 0.58, z: -0.045 }),
-      createBoxPart(0.36, 0.022, 0.39, { x: 0.195, y: 1.32, z: -0.045 }),
-    ])
-  )
-  group.add(makePropMesh(frameGeo, materials.lockerBlue, 'locker-frame'))
+const lockerPoseTransformCache = new Map()
+const lockerDetachedDoorPoseCache = new Map()
 
-  // Left door (closed / slightly unlatched) + right door (swung outward ~47 deg within z <= 0.45)
-  // Door width = 0.37, hinge at x = +0.385, z = 0.175 -> tip at (0.133, 0.445) < 0.48
-  const rightDoorAngle = 0.82
-  const doorW = 0.37
-  const doorCenterOffset = -doorW * 0.5
-  const rightDoorX = 0.385 + Math.cos(rightDoorAngle) * doorCenterOffset
-  const rightDoorZ = 0.175 - Math.sin(rightDoorAngle) * doorCenterOffset
-  const rightDoorNormalX = Math.sin(rightDoorAngle)
-  const rightDoorNormalZ = Math.cos(rightDoorAngle)
+function shadeLockerSteelVertex(vx, vy, vz, carcassStyle = 'standard', dentAmount = 0) {
+  const n1 = Math.sin(vx * 16.3 + vy * 6.9 + vz * 12.7) * 0.5 + 0.5
+  const n2 = Math.cos(vx * 8.7 - vy * 14.5 + vz * 10.2) * 0.5 + 0.5
+  let r = 0.94 + (n1 - 0.5) * 0.08
+  let g = 0.96 + (n2 - 0.5) * 0.08
+  let b = 0.98 + (n1 - 0.5) * 0.06
 
-  const doorsGeo = getPooledPropGeometry('storage_locker:doors', () =>
-    mergePartGeometries([
-      // Left door slightly unlatched
-      createBoxPart(0.37, 1.65, 0.024, { x: -0.195, y: 0.91, z: 0.172, ry: 0.05 }),
-      // Right door swung open outward revealing interior compartment & shelves
-      createBoxPart(doorW, 1.65, 0.024, {
-        x: rightDoorX,
-        y: 0.91,
-        z: rightDoorZ,
-        ry: rightDoorAngle,
-      }),
-    ])
-  )
-  group.add(makePropMesh(doorsGeo, materials.lockerBlue, 'locker-doors'))
+  // Damp bottom grime gradient
+  const damp = 1 - smoothstep(0.0, 0.36, vy)
+  r *= 1 - damp * 0.22
+  g *= 1 - damp * 0.26
+  b *= 1 - damp * 0.3
 
-  // Louver vents, hinge knuckles, and recessed latch handles (`locker-hardware`)
-  const hardwareGeo = getPooledPropGeometry('storage_locker:hardware', () => {
+  if (carcassStyle === 'battered' || carcassStyle === 'crushed_corner') {
+    const rustPatch = smoothstep(0.55, 0.92, n1 * 0.6 + n2 * 0.4) * (0.45 + damp * 0.55)
+    r = lerp(r, 0.64, rustPatch * 0.55)
+    g = lerp(g, 0.44, rustPatch * 0.62)
+    b = lerp(b, 0.34, rustPatch * 0.68)
+  } else if (carcassStyle === 'dented' || carcassStyle === 'warped') {
+    const scuff = smoothstep(0.62, 0.92, n2)
+    r *= 1 - scuff * 0.14
+    g *= 1 - scuff * 0.15
+    b *= 1 - scuff * 0.13
+  }
+
+  if (dentAmount > 0.001) {
+    const k = clamp(dentAmount * 14, 0, 0.35)
+    r *= 1 - k * 0.85
+    g *= 1 - k * 0.92
+    b *= 1 - k
+  }
+  return [clamp(r, 0.3, 1.05), clamp(g, 0.26, 1.05), clamp(b, 0.24, 1.05)]
+}
+
+function applyLockerSteelSurface(geo, carcassStyle = 'standard', mode = 'carcass') {
+  const pos = geo.attributes.position
+  const count = pos.count
+  const colors = new Float32Array(count * 3)
+
+  for (let i = 0; i < count; i += 1) {
+    let vx = pos.getX(i)
+    let vy = pos.getY(i)
+    let vz = pos.getZ(i)
+    let dentAmt = 0
+
+    if (mode === 'carcass') {
+      if (carcassStyle === 'dented' || carcassStyle === 'battered') {
+        const d1 = Math.hypot(vy - 1.12, vz + 0.04)
+        if (vx < -0.34 && d1 < 0.26) {
+          const push = (1 - d1 / 0.26) * 0.018
+          vx += push
+          dentAmt += push
+        }
+        const d2 = Math.hypot(vy - 0.54, vz + 0.06)
+        if (vx > 0.34 && d2 < 0.28) {
+          const push = (1 - d2 / 0.28) * 0.017
+          vx -= push
+          dentAmt += push
+        }
+      }
+      if (carcassStyle === 'warped' || carcassStyle === 'battered') {
+        const hFrac = clamp(vy / 1.8, 0, 1)
+        vx += hFrac * hFrac * 0.014 * Math.sin(hFrac * Math.PI * 0.85)
+        vz += hFrac * 0.009 * (vx >= 0 ? 1 : -1)
+      }
+      if (carcassStyle === 'crushed_corner' || carcassStyle === 'battered') {
+        if (vx > 0.2 && vy > 1.44) {
+          const cx = clamp((vx - 0.2) / 0.2, 0, 1)
+          const cy = clamp((vy - 1.44) / 0.36, 0, 1)
+          const crush = cx * cy
+          vx -= crush * 0.036
+          vy -= crush * 0.042
+          vz -= crush * 0.022
+          dentAmt += crush * 0.035
+        }
+      }
+      // Guarantee carcass base stays cleanly grounded at y >= 0
+      if (vy < 0) vy = 0
+    } else if (mode === 'door') {
+      if (carcassStyle === 'dented') {
+        const d = Math.hypot(Math.abs(vx) - 0.19, vy - 0.96)
+        if (d < 0.22) {
+          const push = (1 - d / 0.22) * 0.016
+          vz -= push
+          dentAmt += push
+        }
+      } else if (carcassStyle === 'bent') {
+        const hFrac = clamp(vy / 1.66, 0, 1)
+        const wFrac = clamp(Math.abs(vx) / 0.372, 0, 1)
+        // Sprung outward twist at outer latch corner
+        vz += wFrac * (hFrac - 0.45) * 0.042
+        dentAmt += Math.abs(wFrac * (hFrac - 0.45)) * 0.03
+      }
+    }
+
+    pos.setXYZ(i, vx, vy, vz)
+    const [r, g, b] = shadeLockerSteelVertex(vx, vy, vz, carcassStyle, dentAmt)
+    colors[i * 3] = r
+    colors[i * 3 + 1] = g
+    colors[i * 3 + 2] = b
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  geo.computeVertexNormals()
+  return geo
+}
+
+function resolveLockerCarcassStyle(damagePreset) {
+  switch (damagePreset) {
+    case 'dented_panels':
+      return 'dented'
+    case 'bent_warped_frame':
+      return 'warped'
+    case 'crushed_corner_impact':
+      return 'crushed_corner'
+    case 'heavily_battered_open':
+    case 'rusted_bottom_corroded':
+      return 'battered'
+    default:
+      return 'standard'
+  }
+}
+
+// 5 shared carcass geometries: storage_locker:carcass:<style>
+function getPooledLockerCarcassGeometry(carcassStyle = 'standard') {
+  return getPooledPropGeometry(`storage_locker:carcass:${carcassStyle}`, () => {
+    const segY = carcassStyle === 'standard' ? 2 : 6
+    const segX = carcassStyle === 'standard' ? 1 : 4
+    const segZ = carcassStyle === 'standard' ? 1 : 3
     const parts = [
-      // Left door louvers (top & bottom) + handle
-      createBoxPart(0.22, 0.016, 0.012, { x: -0.195, y: 1.56, z: 0.186, ry: 0.05 }),
-      createBoxPart(0.22, 0.016, 0.012, { x: -0.195, y: 1.51, z: 0.186, ry: 0.05 }),
-      createBoxPart(0.22, 0.016, 0.012, { x: -0.195, y: 0.25, z: 0.186, ry: 0.05 }),
-      createBoxPart(0.024, 0.11, 0.02, { x: -0.05, y: 0.95, z: 0.188, ry: 0.05 }),
-      // Right door louvers offset cleanly onto outward front face
-      createBoxPart(0.2, 0.016, 0.012, {
-        x: rightDoorX + rightDoorNormalX * 0.012,
-        y: 1.56,
-        z: rightDoorZ + rightDoorNormalZ * 0.012,
-        ry: rightDoorAngle,
-      }),
-      createBoxPart(0.2, 0.016, 0.012, {
-        x: rightDoorX + rightDoorNormalX * 0.012,
-        y: 1.51,
-        z: rightDoorZ + rightDoorNormalZ * 0.012,
-        ry: rightDoorAngle,
-      }),
-      createBoxPart(0.2, 0.016, 0.012, {
-        x: rightDoorX + rightDoorNormalX * 0.012,
-        y: 0.25,
-        z: rightDoorZ + rightDoorNormalZ * 0.012,
-        ry: rightDoorAngle,
-      }),
-      // Right door hinge knuckles
-      createCylPart(0.01, 0.01, 0.055, 5, { x: 0.39, y: 1.48, z: 0.18 }),
-      createCylPart(0.01, 0.01, 0.055, 5, { x: 0.39, y: 0.36, z: 0.18 }),
+      // Grounded plinth base (y in [0, 0.072])
+      [new THREE.BoxGeometry(0.8, 0.072, 0.44, segX, 1, segZ), { y: 0.036, z: -0.05 }],
+      // Top cap (y in [1.758, 1.80])
+      [new THREE.BoxGeometry(0.8, 0.042, 0.44, segX, 1, segZ), { y: 1.779, z: -0.05 }],
+      // Back steel panel
+      [new THREE.BoxGeometry(0.796, 1.69, 0.024, segX, segY, 1), { y: 0.916, z: -0.258 }],
+      // Left outer side wall
+      [new THREE.BoxGeometry(0.026, 1.69, 0.44, 1, segY, segZ), { x: -0.387, y: 0.916, z: -0.05 }],
+      // Right outer side wall
+      [new THREE.BoxGeometry(0.026, 1.69, 0.44, 1, segY, segZ), { x: 0.387, y: 0.916, z: -0.05 }],
+      // Center vertical bay partition separating left and right bays
+      [new THREE.BoxGeometry(0.024, 1.686, 0.41, 1, 2, 1), { x: 0, y: 0.915, z: -0.048 }],
+      // Front upper header & lower sill trim lip
+      [new THREE.BoxGeometry(0.76, 0.028, 0.02, 1, 1, 1), { y: 1.744, z: 0.16 }],
+      [new THREE.BoxGeometry(0.76, 0.024, 0.02, 1, 1, 1), { y: 0.078, z: 0.16 }],
+    ]
+    const merged = mergePartGeometries(parts)
+    return applyLockerSteelSurface(merged, carcassStyle, 'carcass')
+  })
+}
+
+// 1 shared corrosion bottom trim geometry: storage_locker:rust_trim
+function getPooledLockerRustTrimGeometry() {
+  return getPooledPropGeometry('storage_locker:rust_trim', () =>
+    mergePartGeometries([
+      // Corroded lower kickplate band + flaking side rust skirts
+      createBoxPart(0.808, 0.11, 0.016, { y: 0.058, z: 0.172 }),
+      createBoxPart(0.014, 0.24, 0.446, { x: -0.402, y: 0.122, z: -0.05 }),
+      createBoxPart(0.014, 0.24, 0.446, { x: 0.402, y: 0.122, z: -0.05 }),
+      createBoxPart(0.806, 0.18, 0.014, { y: 0.092, z: -0.272 }),
+    ])
+  )
+}
+
+// 1 shared carcass hardware geometry: storage_locker:carcass_hw
+function getPooledLockerCarcassHardwareGeometry() {
+  return getPooledPropGeometry('storage_locker:carcass_hw', () => {
+    const parts = [
+      // Left & right hinge barrels (3 per side at exact door pivot axis x = +/-0.386, z = 0.174)
+      createCylPart(0.01, 0.01, 0.052, 6, { x: -0.388, y: 1.52, z: 0.174 }),
+      createCylPart(0.01, 0.01, 0.052, 6, { x: -0.388, y: 0.91, z: 0.174 }),
+      createCylPart(0.01, 0.01, 0.052, 6, { x: -0.388, y: 0.29, z: 0.174 }),
+      createCylPart(0.01, 0.01, 0.052, 6, { x: 0.388, y: 1.52, z: 0.174 }),
+      createCylPart(0.01, 0.01, 0.052, 6, { x: 0.388, y: 0.91, z: 0.174 }),
+      createCylPart(0.01, 0.01, 0.052, 6, { x: 0.388, y: 0.29, z: 0.174 }),
+      // Center lock striker flange
+      createBoxPart(0.028, 0.14, 0.014, { x: 0, y: 0.94, z: 0.162 }),
+      // Internal vertical shelf rail tracks inside both bays
+      createBoxPart(0.012, 1.56, 0.016, { x: -0.368, y: 0.91, z: -0.23 }),
+      createBoxPart(0.012, 1.56, 0.016, { x: -0.018, y: 0.91, z: -0.23 }),
+      createBoxPart(0.012, 1.56, 0.016, { x: 0.018, y: 0.91, z: -0.23 }),
+      createBoxPart(0.012, 1.56, 0.016, { x: 0.368, y: 0.91, z: -0.23 }),
     ]
     return mergePartGeometries(parts)
   })
-  group.add(makePropMesh(hardwareGeo, materials.rustyMetal, 'locker-hardware'))
+}
 
-  // Restrained interior shelf items inside open right bay (`locker-contents`)
-  const contentsGeo = getPooledPropGeometry('storage_locker:contents', () =>
+// 6 shared hinged door geometries: storage_locker:door:<left|right>:<intact|dented|bent>
+// Built in exact hinge-pivot local space: pivot at (0, 0, 0), height y in [0, 1.66]
+function getPooledLockerDoorPanelGeometry(side = 'left', variant = 'intact') {
+  return getPooledPropGeometry(`storage_locker:door:${side}:${variant}`, () => {
+    const dir = side === 'left' ? 1 : -1
+    const cx = dir * 0.186
+    const segX = variant === 'intact' ? 1 : 4
+    const segY = variant === 'intact' ? 2 : 6
+    const parts = [
+      // Main stamped steel door leaf
+      [new THREE.BoxGeometry(0.372, 1.66, 0.022, segX, segY, 1), { x: cx, y: 0.83, z: 0 }],
+      // Top & bottom folded stiffener flanges on inside face
+      [new THREE.BoxGeometry(0.348, 0.02, 0.014, 1, 1, 1), { x: cx, y: 1.635, z: -0.014 }],
+      [new THREE.BoxGeometry(0.348, 0.02, 0.014, 1, 1, 1), { x: cx, y: 0.025, z: -0.014 }],
+      // Vertical inner stiffener rib
+      [new THREE.BoxGeometry(0.022, 1.52, 0.012, 1, 2, 1), { x: dir * 0.345, y: 0.83, z: -0.014 }],
+    ]
+    const merged = mergePartGeometries(parts)
+    return applyLockerSteelSurface(merged, variant, 'door')
+  })
+}
+
+// 4 shared door hardware geometries: storage_locker:door_hw:<left|right>:<intact|damaged>
+function getPooledLockerDoorHardwareGeometry(side = 'left', variant = 'intact') {
+  return getPooledPropGeometry(`storage_locker:door_hw:${side}:${variant}`, () => {
+    const dir = side === 'left' ? 1 : -1
+    const cx = dir * 0.186
+    const handleX = dir * 0.326
+    const parts = [
+      // Upper louver vent slats (3 louvers)
+      createBoxPart(0.22, 0.015, 0.012, { x: cx, y: 1.52, z: 0.015, rx: 0.25 }),
+      createBoxPart(0.22, 0.015, 0.012, { x: cx, y: 1.47, z: 0.015, rx: 0.25 }),
+      createBoxPart(0.22, 0.015, 0.012, { x: cx, y: 1.42, z: 0.015, rx: 0.25 }),
+      // Lower louver vent slats (2 louvers)
+      createBoxPart(0.22, 0.015, 0.012, { x: cx, y: 0.24, z: 0.015, rx: 0.25 }),
+      createBoxPart(0.22, 0.015, 0.012, { x: cx, y: 0.19, z: 0.015, rx: 0.25 }),
+      // Numbered ID plate frame near top
+      createBoxPart(0.082, 0.036, 0.008, { x: cx, y: 1.32, z: 0.013 }),
+      // Hinge strap plates along pivot edge
+      createBoxPart(0.034, 0.056, 0.012, { x: dir * 0.018, y: 1.44, z: 0.012 }),
+      createBoxPart(0.034, 0.056, 0.012, { x: dir * 0.018, y: 0.22, z: 0.012 }),
+    ]
+
+    if (variant === 'intact') {
+      // Recessed handle pocket + vertical pull grip + padlock hasp
+      parts.push(
+        createBoxPart(0.036, 0.145, 0.01, { x: handleX, y: 0.87, z: 0.014 }),
+        createBoxPart(0.014, 0.1, 0.024, { x: handleX, y: 0.87, z: 0.024 }),
+        createBoxPart(0.018, 0.028, 0.02, { x: handleX, y: 0.785, z: 0.02 })
+      )
+    } else {
+      // Damaged hardware: twisted empty handle bezel, missing pull grip, bent louver
+      parts.push(
+        createBoxPart(0.036, 0.145, 0.01, { x: handleX, y: 0.87, z: 0.014, rz: dir * 0.12 }),
+        createBoxPart(0.016, 0.03, 0.024, { x: handleX, y: 0.79, z: 0.022, ry: dir * 0.35 })
+      )
+    }
+    return mergePartGeometries(parts)
+  })
+}
+
+// 4 shared interior shelf/rod geometries: storage_locker:shelf:<intact|warped|damaged_bracket> + storage_locker:coat_rod
+// Shelf top surface sits at local y = 0.011 (thickness 0.022) so items placed at y = shelfY + 0.011 sit flush!
+function getPooledLockerShelfGeometry(variant = 'intact') {
+  return getPooledPropGeometry(`storage_locker:shelf:${variant}`, () => {
+    const parts = [
+      // Main folded steel shelf tray (width 0.354 fits inside 0.362 bay cleanly)
+      createBoxPart(0.354, 0.02, 0.39, { y: 0, z: 0 }),
+      // Front rolled stiffening lip
+      createBoxPart(0.354, 0.028, 0.014, { y: -0.004, z: 0.19 }),
+      // Left & right support rail brackets beneath shelf
+      createBoxPart(0.016, 0.026, 0.36, {
+        x: -0.172,
+        y: variant === 'damaged_bracket' ? -0.026 : -0.018,
+        z: 0,
+        rz: variant === 'damaged_bracket' ? 0.24 : 0,
+      }),
+      createBoxPart(0.016, 0.026, 0.36, {
+        x: 0.172,
+        y: -0.018,
+        z: 0,
+      }),
+    ]
+    const merged = mergePartGeometries(parts)
+    if (variant === 'warped') {
+      const pos = merged.attributes.position
+      for (let i = 0; i < pos.count; i += 1) {
+        const vx = pos.getX(i)
+        const vy = pos.getY(i)
+        const sag = (1 - Math.min(1, Math.abs(vx) / 0.18)) * 0.014
+        pos.setY(i, vy - sag)
+      }
+      merged.computeVertexNormals()
+    }
+    return merged
+  })
+}
+
+function getPooledLockerCoatRodGeometry() {
+  return getPooledPropGeometry('storage_locker:coat_rod', () =>
     mergePartGeometries([
-      // Small rusted storage tin on middle shelf (y = 0.591)
-      createBoxPart(0.2, 0.11, 0.18, { x: 0.19, y: 0.646, z: -0.04, ry: 0.2 }),
+      // Horizontal steel hanging rail + two side end-flanges + two steel hooks
+      createCylPart(0.009, 0.009, 0.35, 6, { rz: Math.PI * 0.5 }),
+      createBoxPart(0.014, 0.044, 0.044, { x: -0.172, y: 0, z: 0 }),
+      createBoxPart(0.014, 0.044, 0.044, { x: 0.172, y: 0, z: 0 }),
+      createBoxPart(0.01, 0.055, 0.018, { x: -0.08, y: -0.032, z: 0.025, rx: 0.35 }),
+      createBoxPart(0.01, 0.055, 0.018, { x: 0.08, y: -0.032, z: 0.025, rx: 0.35 }),
     ])
   )
-  group.add(makePropMesh(contentsGeo, materials.warningYellow, 'locker-contents'))
+}
 
+// 10 shared interior content cluster geometries (5 presets x 2 material slots), all grounded at minY = 0
+function getPooledLockerContentPair(contentPreset = 'storage_boxes') {
+  switch (contentPreset) {
+    case 'maintenance_tools':
+      return [
+        {
+          materialKey: 'darkSteel',
+          geometry: getPooledPropGeometry('storage_locker:content:tools:a', () =>
+            mergePartGeometries([
+              // Metal tool tray + heavy wrench/bar + oil canister
+              createBoxPart(0.24, 0.045, 0.16, { x: -0.02, y: 0.0225, z: 0.01 }),
+              createBoxPart(0.26, 0.016, 0.024, { x: 0.01, y: 0.053, z: 0.03, ry: 0.24 }),
+              createCylPart(0.044, 0.046, 0.155, 8, { x: 0.095, y: 0.0775, z: -0.055 }),
+              createCylPart(0.014, 0.016, 0.035, 6, { x: 0.095, y: 0.172, z: -0.055 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'cableBlack',
+          geometry: getPooledPropGeometry('storage_locker:content:tools:b', () =>
+            mergePartGeometries([
+              // Coiled dark industrial cable + rubber mallet head
+              createTorusPart(0.068, 0.014, 6, 12, { x: -0.075, y: 0.014, z: -0.05, rx: Math.PI * 0.5 }),
+              createTorusPart(0.054, 0.013, 6, 12, { x: -0.07, y: 0.036, z: -0.045, rx: Math.PI * 0.5 }),
+              createCylPart(0.026, 0.026, 0.075, 7, { x: 0.05, y: 0.065, z: 0.02, rz: Math.PI * 0.5, ry: -0.35 }),
+            ])
+          ),
+        },
+      ]
+    case 'spare_parts':
+      return [
+        {
+          materialKey: 'rustyMetal',
+          geometry: getPooledPropGeometry('storage_locker:content:parts:a', () =>
+            mergePartGeometries([
+              // Flanged steel pipe elbow + spare valve wheel + heavy bracket
+              createCylPart(0.046, 0.046, 0.13, 8, { x: -0.07, y: 0.065, z: -0.02 }),
+              createCylPart(0.064, 0.064, 0.016, 8, { x: -0.07, y: 0.008, z: -0.02 }),
+              createTorusPart(0.062, 0.011, 6, 10, { x: 0.075, y: 0.065, z: -0.04, rx: 0.35 }),
+              createBoxPart(0.11, 0.014, 0.014, { x: 0.075, y: 0.065, z: -0.04, rx: 0.35 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'darkSteel',
+          geometry: getPooledPropGeometry('storage_locker:content:parts:b', () =>
+            mergePartGeometries([
+              // Machined housing block + stacked bearing collars
+              createBoxPart(0.13, 0.095, 0.11, { x: 0.055, y: 0.0475, z: 0.04, ry: -0.18 }),
+              createCylPart(0.036, 0.036, 0.032, 8, { x: -0.065, y: 0.016, z: 0.08 }),
+              createCylPart(0.036, 0.036, 0.032, 8, { x: -0.06, y: 0.048, z: 0.078 }),
+            ])
+          ),
+        },
+      ]
+    case 'work_gear_fabric':
+      return [
+        {
+          materialKey: 'cabinetGreen',
+          geometry: getPooledPropGeometry('storage_locker:content:gear:a', () =>
+            mergePartGeometries([
+              // Folded damp industrial coveralls / canvas tarp stack
+              createBoxPart(0.24, 0.042, 0.2, { x: -0.02, y: 0.021, z: -0.02, ry: 0.08 }),
+              createBoxPart(0.22, 0.038, 0.185, { x: -0.015, y: 0.06, z: -0.015, ry: -0.12 }),
+              createBoxPart(0.19, 0.034, 0.16, { x: -0.01, y: 0.095, z: -0.02, ry: 0.15 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'warningYellow',
+          geometry: getPooledPropGeometry('storage_locker:content:gear:b', () =>
+            mergePartGeometries([
+              // Muted scuffed industrial hard-hat dome + brim
+              createCylPart(0.068, 0.088, 0.085, 8, { x: 0.055, y: 0.052, z: 0.035 }),
+              createCylPart(0.096, 0.104, 0.014, 8, { x: 0.055, y: 0.007, z: 0.035 }),
+              createBoxPart(0.085, 0.012, 0.045, { x: 0.055, y: 0.008, z: 0.11 }),
+            ])
+          ),
+        },
+      ]
+    case 'archive_records':
+      return [
+        {
+          materialKey: 'paperWhite',
+          geometry: getPooledPropGeometry('storage_locker:content:archive:a', () =>
+            mergePartGeometries([
+              // Stacked damp archive packets & slightly skewed dossier sheets
+              createBoxPart(0.22, 0.038, 0.17, { x: -0.03, y: 0.019, z: 0.01, ry: 0.07 }),
+              createBoxPart(0.21, 0.034, 0.165, { x: -0.02, y: 0.055, z: 0.005, ry: -0.14 }),
+              createBoxPart(0.19, 0.024, 0.15, { x: -0.035, y: 0.084, z: 0.02, ry: 0.22 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'weatheredWood',
+          geometry: getPooledPropGeometry('storage_locker:content:archive:b', () =>
+            mergePartGeometries([
+              // Upright standing binders / bound record ledgers
+              createBoxPart(0.032, 0.23, 0.19, { x: 0.095, y: 0.115, z: -0.03, rz: 0.06 }),
+              createBoxPart(0.034, 0.22, 0.19, { x: 0.128, y: 0.11, z: -0.025, rz: 0.12 }),
+              createBoxPart(0.03, 0.21, 0.18, { x: 0.055, y: 0.105, z: -0.035, rz: -0.08 }),
+            ])
+          ),
+        },
+      ]
+    case 'storage_boxes':
+    default:
+      return [
+        {
+          materialKey: 'weatheredWood',
+          geometry: getPooledPropGeometry('storage_locker:content:boxes:a', () =>
+            mergePartGeometries([
+              // Dark damp supply carton + smaller cross-stacked box
+              createBoxPart(0.24, 0.135, 0.21, { x: -0.035, y: 0.0675, z: -0.02, ry: 0.08 }),
+              createBoxPart(0.16, 0.095, 0.15, { x: -0.02, y: 0.182, z: -0.03, ry: -0.19 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'darkSteel',
+          geometry: getPooledPropGeometry('storage_locker:content:boxes:b', () =>
+            mergePartGeometries([
+              // Heavy industrial stamped steel supply tin with lid lip
+              createBoxPart(0.14, 0.105, 0.15, { x: 0.085, y: 0.0525, z: 0.055, ry: -0.22 }),
+              createBoxPart(0.148, 0.016, 0.158, { x: 0.085, y: 0.112, z: 0.055, ry: -0.22 }),
+            ])
+          ),
+        },
+      ]
+  }
+}
+
+// 8 shared floor spill geometries (4 kits x 2 material slots), strictly grounded at minY = 0
+function getPooledLockerSpillKit(kitName = 'boxes') {
+  switch (kitName) {
+    case 'tools':
+      return [
+        {
+          materialKey: 'rustyMetal',
+          geometry: getPooledPropGeometry('storage_locker:spill:tools:a', () =>
+            mergePartGeometries([
+              // Fallen steel pipe/wrench + rolled oil tin + loose coupling
+              createBoxPart(0.24, 0.018, 0.026, { x: -0.03, y: 0.009, z: 0.05, ry: 0.42 }),
+              createCylPart(0.04, 0.04, 0.14, 8, { x: 0.08, y: 0.04, z: -0.04, rx: Math.PI * 0.5, rz: 0.55 }),
+              createCylPart(0.028, 0.028, 0.048, 7, { x: -0.09, y: 0.024, z: -0.06 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'cableBlack',
+          geometry: getPooledPropGeometry('storage_locker:spill:tools:b', () =>
+            mergePartGeometries([
+              // Unspooled rubber cable loop grounded on floor
+              createTorusPart(0.072, 0.012, 6, 12, { x: 0.02, y: 0.012, z: 0.07, rx: Math.PI * 0.5 }),
+              createBoxPart(0.14, 0.016, 0.018, { x: 0.09, y: 0.008, z: 0.09, ry: -0.45 }),
+            ])
+          ),
+        },
+      ]
+    case 'papers':
+      return [
+        {
+          materialKey: 'paperWhite',
+          geometry: getPooledPropGeometry('storage_locker:spill:papers:a', () =>
+            mergePartGeometries([
+              // Scattered damp documents resting flat at y = 0.003..0.01
+              createBoxPart(0.17, 0.004, 0.125, { x: -0.06, y: 0.002, z: 0.03, ry: 0.34 }),
+              createBoxPart(0.16, 0.004, 0.12, { x: 0.05, y: 0.004, z: -0.04, ry: -0.48 }),
+              createBoxPart(0.15, 0.004, 0.115, { x: 0.01, y: 0.006, z: 0.07, ry: 0.92 }),
+              createBoxPart(0.14, 0.004, 0.11, { x: -0.08, y: 0.005, z: -0.07, ry: -0.22 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'cabinetGreen',
+          geometry: getPooledPropGeometry('storage_locker:spill:papers:b', () =>
+            mergePartGeometries([
+              // Fallen manila/archive folders
+              createBoxPart(0.19, 0.012, 0.14, { x: 0.06, y: 0.006, z: 0.02, ry: 0.22 }),
+              createBoxPart(0.17, 0.01, 0.13, { x: -0.05, y: 0.009, z: -0.03, ry: -0.62 }),
+            ])
+          ),
+        },
+      ]
+    case 'debris':
+      return [
+        {
+          materialKey: 'lockerPaint',
+          geometry: getPooledPropGeometry('storage_locker:spill:debris:a', () => {
+            const g = mergePartGeometries([
+              // Dislodged bent shelf section lying flat on floor
+              createBoxPart(0.32, 0.018, 0.22, { x: 0, y: 0.009, z: 0, ry: 0.28 }),
+              createBoxPart(0.32, 0.024, 0.014, { x: 0.025, y: 0.012, z: 0.1, ry: 0.28 }),
+            ])
+            return applyLockerSteelSurface(g, 'battered', 'door')
+          }),
+        },
+        {
+          materialKey: 'rustyMetal',
+          geometry: getPooledPropGeometry('storage_locker:spill:debris:b', () =>
+            mergePartGeometries([
+              // Sheared steel brackets & detached hinge strap
+              createBoxPart(0.16, 0.014, 0.024, { x: -0.1, y: 0.007, z: 0.11, ry: -0.55 }),
+              createBoxPart(0.12, 0.014, 0.022, { x: 0.12, y: 0.007, z: -0.09, ry: 0.72 }),
+              createBoxPart(0.052, 0.014, 0.036, { x: -0.04, y: 0.007, z: -0.12, ry: 0.18 }),
+            ])
+          ),
+        },
+      ]
+    case 'boxes':
+    default:
+      return [
+        {
+          materialKey: 'weatheredWood',
+          geometry: getPooledPropGeometry('storage_locker:spill:boxes:a', () =>
+            mergePartGeometries([
+              // Tipped wooden/cardboard supply crate grounded at y = 0
+              createBoxPart(0.21, 0.12, 0.17, { x: -0.04, y: 0.06, z: -0.02, ry: 0.36 }),
+            ])
+          ),
+        },
+        {
+          materialKey: 'darkSteel',
+          geometry: getPooledPropGeometry('storage_locker:spill:boxes:b', () =>
+            mergePartGeometries([
+              // Fallen lidded steel tin + loose lid resting beside crate
+              createBoxPart(0.13, 0.095, 0.12, { x: 0.095, y: 0.0475, z: 0.06, ry: -0.44 }),
+              createBoxPart(0.136, 0.014, 0.126, { x: 0.03, y: 0.007, z: 0.13, ry: 0.65 }),
+            ])
+          ),
+        },
+      ]
+  }
+}
+
+function resolveLockerShelfSpecs(shelfLayout = 'intact_dual_bay', collapsedBay = 'left') {
+  const shelves = []
+  const rods = []
+  const leftX = -0.195
+  const rightX = 0.195
+
+  switch (shelfLayout) {
+    case 'left_bay_only':
+      shelves.push(
+        { bay: 'left', x: leftX, y: 0.48, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'left', x: leftX, y: 0.94, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'left', x: leftX, y: 1.4, z: -0.045, rz: 0, variant: 'intact' },
+        // Upper hat shelf + coat rod in right tall bay
+        { bay: 'right', x: rightX, y: 1.46, z: -0.045, rz: 0, variant: 'intact' }
+      )
+      rods.push({ bay: 'right', x: rightX, y: 1.38, z: -0.045 })
+      break
+    case 'right_bay_only':
+      shelves.push(
+        { bay: 'right', x: rightX, y: 0.48, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'right', x: rightX, y: 0.94, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'right', x: rightX, y: 1.4, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'left', x: leftX, y: 1.46, z: -0.045, rz: 0, variant: 'intact' }
+      )
+      rods.push({ bay: 'left', x: leftX, y: 1.38, z: -0.045 })
+      break
+    case 'uneven_warped':
+      shelves.push(
+        { bay: 'left', x: leftX, y: 0.42, z: -0.045, rz: 0.04, variant: 'warped' },
+        { bay: 'left', x: leftX, y: 0.88, z: -0.045, rz: -0.05, variant: 'warped' },
+        { bay: 'left', x: leftX, y: 1.36, z: -0.045, rz: 0.03, variant: 'intact' },
+        { bay: 'right', x: rightX, y: 0.56, z: -0.045, rz: -0.04, variant: 'warped' },
+        { bay: 'right', x: rightX, y: 1.06, z: -0.045, rz: 0.05, variant: 'warped' },
+        { bay: 'right', x: rightX, y: 1.48, z: -0.045, rz: -0.03, variant: 'intact' }
+      )
+      break
+    case 'collapsed_angled': {
+      const intactBay = collapsedBay === 'left' ? 'right' : 'left'
+      const intactX = intactBay === 'left' ? leftX : rightX
+      const collX = collapsedBay === 'left' ? leftX : rightX
+      const tiltDir = collapsedBay === 'left' ? -1 : 1
+      shelves.push(
+        { bay: intactBay, x: intactX, y: 0.52, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: intactBay, x: intactX, y: 1.02, z: -0.045, rz: 0, variant: 'warped' },
+        { bay: intactBay, x: intactX, y: 1.44, z: -0.045, rz: 0, variant: 'intact' },
+        // Collapsed angled middle shelf resting diagonally from sheared bracket
+        { bay: collapsedBay, x: collX, y: 0.62, z: -0.045, rz: tiltDir * 0.34, variant: 'damaged_bracket', collapsed: true },
+        { bay: collapsedBay, x: collX, y: 1.34, z: -0.045, rz: -tiltDir * 0.14, variant: 'damaged_bracket' }
+      )
+      break
+    }
+    case 'partially_missing':
+      shelves.push(
+        { bay: 'left', x: leftX, y: 0.54, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'left', x: leftX, y: 1.38, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'right', x: rightX, y: 0.96, z: -0.045, rz: 0, variant: 'warped' }
+      )
+      break
+    case 'damaged_brackets':
+      shelves.push(
+        { bay: 'left', x: leftX, y: 0.5, z: -0.045, rz: -0.1, variant: 'damaged_bracket' },
+        { bay: 'left', x: leftX, y: 1.0, z: -0.045, rz: 0.09, variant: 'damaged_bracket' },
+        { bay: 'left', x: leftX, y: 1.44, z: -0.045, rz: -0.07, variant: 'damaged_bracket' },
+        { bay: 'right', x: rightX, y: 0.54, z: -0.045, rz: 0.11, variant: 'damaged_bracket' },
+        { bay: 'right', x: rightX, y: 1.08, z: -0.045, rz: -0.08, variant: 'damaged_bracket' }
+      )
+      break
+    case 'intact_dual_bay':
+    default:
+      shelves.push(
+        { bay: 'left', x: leftX, y: 0.52, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'left', x: leftX, y: 0.98, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'left', x: leftX, y: 1.42, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'right', x: rightX, y: 0.52, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'right', x: rightX, y: 0.98, z: -0.045, rz: 0, variant: 'intact' },
+        { bay: 'right', x: rightX, y: 1.42, z: -0.045, rz: 0, variant: 'intact' }
+      )
+      break
+  }
+
+  return { shelves, rods }
+}
+
+function buildDoorLocalMatrix(side, angle, crooked = false) {
+  const pivotX = side === 'left' ? -0.386 : 0.386
+  const pivotY = 0.075
+  const pivotZ = 0.172
+  const ry = side === 'left' ? -angle : angle
+  const rz = crooked ? (side === 'left' ? -0.095 : 0.095) : 0
+  const rx = crooked ? 0.055 : 0
+  const pos = new THREE.Vector3(pivotX, crooked ? pivotY - 0.016 : pivotY, pivotZ)
+  const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ'))
+  return new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1))
+}
+
+function resolveLockerPoseRotationSpec(desc) {
+  const isOverturned = Boolean(desc?.isOverturned) || desc?.poseFamily === 'overturned'
+  if (!isOverturned) {
+    const layout = desc?.layoutMode || 'wall_backed'
+    const leanSide = desc?.leanSide || 'none'
+    const leanSign =
+      layout === 'leaning_left' || leanSide === 'left'
+        ? 1
+        : layout === 'leaning_right' || leanSide === 'right'
+          ? -1
+          : 0
+    if (leanSign !== 0) {
+      return { rx: 0, ry: 0, rz: leanSign * 0.095, centerXZ: false, centerX: true }
+    }
+    return { rx: 0, ry: 0, rz: 0, centerXZ: false, centerX: false }
+  }
+
+  const pose = desc?.fallenPose || 'corridor_parallel_fallen'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+  switch (pose) {
+    case 'back_fall':
+      return { rx: -Math.PI * 0.5, ry: 0, rz: 0, centerXZ: true }
+    case 'front_fall':
+      return { rx: Math.PI * 0.5, ry: 0, rz: 0, centerXZ: true }
+    case 'left_side_fall':
+      return { rx: 0, ry: 0, rz: Math.PI * 0.5, centerXZ: true }
+    case 'right_side_fall':
+      return { rx: 0, ry: 0, rz: -Math.PI * 0.5, centerXZ: true }
+    case 'corridor_parallel_fallen':
+      return { rx: -Math.PI * 0.5, ry: turnSign * Math.PI * 0.5, rz: 0, centerXZ: true }
+    case 'diagonal_fall': {
+      const skew = Number.isFinite(desc?.skewYaw) ? desc.skewYaw : turnSign * 0.48
+      const base = desc?.diagonalBasePose || 'back_fall'
+      if (base === 'left_side_fall') {
+        return { rx: 0, ry: skew, rz: Math.PI * 0.5, centerXZ: true }
+      }
+      if (base === 'right_side_fall') {
+        return { rx: 0, ry: skew, rz: -Math.PI * 0.5, centerXZ: true }
+      }
+      return { rx: -Math.PI * 0.5, ry: skew, rz: 0, centerXZ: true }
+    }
+    case 'wall_supported_fall':
+      return { rx: -1.32, ry: 0, rz: 0, centerXZ: true }
+    case 'corner_supported_fall':
+      return { rx: -1.34, ry: 0, rz: 0, centerXZ: true }
+    case 'partially_overturned_wall': {
+      const leanDir = desc?.leanSide === 'left' ? 1 : desc?.leanSide === 'right' ? -1 : turnSign
+      return { rx: -1.33, ry: 0, rz: leanDir * 0.15, centerXZ: true }
+    }
+    default:
+      return { rx: -Math.PI * 0.5, ry: Math.PI * 0.5, rz: 0, centerXZ: true }
+  }
+}
+
+function getLockerPoseTransformData(desc, hullParts, cacheKey) {
+  const cached = lockerPoseTransformCache.get(cacheKey)
+  if (cached) return cached
+
+  const rotSpec = resolveLockerPoseRotationSpec(desc)
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(
+    new THREE.Euler(rotSpec.rx, rotSpec.ry, rotSpec.rz, 'YXZ')
+  )
+
+  let carcassMinX = Infinity
+  let carcassMaxX = -Infinity
+  let carcassMinZ = Infinity
+  let carcassMaxZ = -Infinity
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  const v = new THREE.Vector3()
+  const combined = new THREE.Matrix4()
+
+  for (let i = 0; i < hullParts.length; i += 1) {
+    const part = hullParts[i]
+    const posAttr = part.geometry?.attributes?.position
+    if (!posAttr) continue
+    combined.multiplyMatrices(rotMat, part.localMatrix)
+    const isCarcass = i === 0
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(combined)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+      if (isCarcass) {
+        if (v.x < carcassMinX) carcassMinX = v.x
+        if (v.x > carcassMaxX) carcassMaxX = v.x
+        if (v.z < carcassMinZ) carcassMinZ = v.z
+        if (v.z > carcassMaxZ) carcassMaxZ = v.z
+      }
+    }
+  }
+
+  const refMinX = Number.isFinite(carcassMinX) ? carcassMinX : minX
+  const refMaxX = Number.isFinite(carcassMaxX) ? carcassMaxX : maxX
+  const refMinZ = Number.isFinite(carcassMinZ) ? carcassMinZ : minZ
+  const refMaxZ = Number.isFinite(carcassMaxZ) ? carcassMaxZ : maxZ
+
+  const shiftX = (rotSpec.centerXZ || rotSpec.centerX) && Number.isFinite(refMinX) ? -(refMinX + refMaxX) * 0.5 : 0
+  const shiftY = Number.isFinite(minY) ? -minY : 0
+  const shiftZ = rotSpec.centerXZ && Number.isFinite(refMinZ) ? -(refMinZ + refMaxZ) * 0.5 : 0
+
+  const poseMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    poseMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  lockerPoseTransformCache.set(cacheKey, result)
+  return result
+}
+
+function getLockerDetachedDoorFitData(mode, side, doorVariant, hwVariant) {
+  const key = `${mode}:${side}:${doorVariant}:${hwVariant}`
+  const cached = lockerDetachedDoorPoseCache.get(key)
+  if (cached) return cached
+
+  const doorGeo = getPooledLockerDoorPanelGeometry(side, doorVariant)
+  const hwGeo = getPooledLockerDoorHardwareGeometry(side, hwVariant)
+  const sideSign = side === 'left' ? -1 : 1
+
+  let rotEuler
+  if (mode === 'leaning_carcass') {
+    // Stand nearly vertical leaning cleanly against carcass side wall
+    rotEuler = new THREE.Euler(0, sideSign * Math.PI * 0.5, -sideSign * 0.1, 'YXZ')
+  } else if (mode === 'floor_angled') {
+    // Lying flat on floor with slight edge lift (front face upward, length along X)
+    rotEuler = new THREE.Euler(-Math.PI * 0.5 + 0.08, 0, Math.PI * 0.5, 'YXZ')
+  } else {
+    // floor_flat: resting completely flat on floor (length along X, width along Z)
+    rotEuler = new THREE.Euler(-Math.PI * 0.5, 0, Math.PI * 0.5, 'YXZ')
+  }
+
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(rotEuler)
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  const v = new THREE.Vector3()
+
+  for (const geo of [doorGeo, hwGeo]) {
+    const posAttr = geo.attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(rotMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const shiftX = -(minX + maxX) * 0.5
+  const shiftY = -minY
+  const shiftZ = -(minZ + maxZ) * 0.5
+  const localFitMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    localFitMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  lockerDetachedDoorPoseCache.set(key, result)
+  return result
+}
+
+function getStorageLockerDescriptorParts(desc = null) {
+  const isOverturned = Boolean(desc?.isOverturned) || desc?.poseFamily === 'overturned'
+  const poseFamily = isOverturned ? 'overturned' : 'upright'
+  const activePose = isOverturned
+    ? desc?.fallenPose || 'corridor_parallel_fallen'
+    : desc?.layoutMode || 'wall_backed'
+  const damagePreset = desc?.damagePreset || 'aged_scratched'
+  const carcassStyle = resolveLockerCarcassStyle(damagePreset)
+  const doorState = desc?.doorState || 'right_open_left_closed'
+  const leftPresent = desc?.leftDoorPresent !== undefined ? Boolean(desc.leftDoorPresent) : true
+  const rightPresent = desc?.rightDoorPresent !== undefined ? Boolean(desc.rightDoorPresent) : true
+  const leftAngle = Number.isFinite(desc?.leftDoorAngle) ? desc.leftDoorAngle : 0
+  const rightAngle = Number.isFinite(desc?.rightDoorAngle) ? desc.rightDoorAngle : 0.82
+  const leftCrooked = Boolean(desc?.leftDoorCrooked)
+  const rightCrooked = Boolean(desc?.rightDoorCrooked)
+  const leftBent = Boolean(desc?.leftDoorBent)
+  const rightBent = Boolean(desc?.rightDoorBent)
+  const shelfLayout = desc?.shelfLayout || 'intact_dual_bay'
+  const collapsedBay = desc?.collapsedBay || 'left'
+  const contentPreset = desc?.contentPreset || 'storage_boxes'
+  const contentDensity = desc?.contentDensity || 'moderate'
+  const leftBayFill = Number.isInteger(desc?.leftBayFill) ? desc.leftBayFill : 1
+  const rightBayFill = Number.isInteger(desc?.rightBayFill) ? desc.rightBayFill : 2
+  const contentSeed = Number.isInteger(desc?.contentSeedVariant) ? desc.contentSeedVariant : 0
+  const leanSide = desc?.leanSide || 'none'
+
+  const identityMat = new THREE.Matrix4()
+  const localBodyParts = []
+  const hullParts = []
+
+  // 1. Carcass shell + optional bottom corrosion skirt + carcass hinge/rail hardware
+  const carcassGeo = getPooledLockerCarcassGeometry(carcassStyle)
+  const carcassEntry = {
+    name: 'locker-frame',
+    geometry: carcassGeo,
+    materialKey: 'lockerPaint',
+    castShadow: true,
+    localMatrix: identityMat,
+  }
+  localBodyParts.push(carcassEntry)
+  hullParts.push(carcassEntry)
+
+  if (damagePreset === 'rusted_bottom_corroded' || damagePreset === 'heavily_battered_open') {
+    const rustEntry = {
+      name: 'locker-rust-trim',
+      geometry: getPooledLockerRustTrimGeometry(),
+      materialKey: 'rustyMetal',
+      castShadow: true,
+      localMatrix: identityMat,
+    }
+    localBodyParts.push(rustEntry)
+    hullParts.push(rustEntry)
+  }
+
+  const carcassHwEntry = {
+    name: 'locker-carcass-hardware',
+    geometry: getPooledLockerCarcassHardwareGeometry(),
+    materialKey: 'darkSteel',
+    castShadow: false,
+    localMatrix: identityMat,
+  }
+  localBodyParts.push(carcassHwEntry)
+  hullParts.push(carcassHwEntry)
+
+  // 2. Independently hinged left and right doors + door hardware
+  const defaultDoorVariant =
+    damagePreset === 'dented_panels' || damagePreset === 'heavily_battered_open'
+      ? 'dented'
+      : damagePreset === 'sprung_doors_broken_hinge'
+        ? 'bent'
+        : 'intact'
+  const hwDamaged =
+    doorState === 'damaged_hardware' ||
+    damagePreset === 'sprung_doors_broken_hinge' ||
+    damagePreset === 'heavily_battered_open'
+
+  if (leftPresent) {
+    const leftVariant = leftBent ? 'bent' : defaultDoorVariant
+    const leftHwVariant = hwDamaged || leftCrooked ? 'damaged' : 'intact'
+    const leftMat = buildDoorLocalMatrix('left', leftAngle, leftCrooked)
+    const leftDoorEntry = {
+      name: 'locker-door-left',
+      geometry: getPooledLockerDoorPanelGeometry('left', leftVariant),
+      materialKey: 'lockerPaint',
+      castShadow: true,
+      localMatrix: leftMat,
+    }
+    localBodyParts.push(leftDoorEntry)
+    hullParts.push(leftDoorEntry)
+    const leftHwEntry = {
+      name: 'locker-door-hw-left',
+      geometry: getPooledLockerDoorHardwareGeometry('left', leftHwVariant),
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: leftMat,
+    }
+    localBodyParts.push(leftHwEntry)
+    hullParts.push(leftHwEntry)
+  }
+
+  if (rightPresent) {
+    const rightVariant = rightBent ? 'bent' : defaultDoorVariant
+    const rightHwVariant = hwDamaged || rightCrooked ? 'damaged' : 'intact'
+    const rightMat = buildDoorLocalMatrix('right', rightAngle, rightCrooked)
+    const rightDoorEntry = {
+      name: 'locker-door-right',
+      geometry: getPooledLockerDoorPanelGeometry('right', rightVariant),
+      materialKey: 'lockerPaint',
+      castShadow: true,
+      localMatrix: rightMat,
+    }
+    localBodyParts.push(rightDoorEntry)
+    hullParts.push(rightDoorEntry)
+    const rightHwEntry = {
+      name: 'locker-door-hw-right',
+      geometry: getPooledLockerDoorHardwareGeometry('right', rightHwVariant),
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: rightMat,
+    }
+    localBodyParts.push(rightHwEntry)
+    hullParts.push(rightHwEntry)
+  }
+
+  // 3. Interior shelves & contents (strictly culled behind fully closed solid doors!)
+  const leftBayReadable = !leftPresent || leftAngle > 0.14 || leftCrooked || leftBent
+  const rightBayReadable = !rightPresent || rightAngle > 0.14 || rightCrooked || rightBent
+  const interiorReadable = doorState !== 'both_closed' && (leftBayReadable || rightBayReadable)
+
+  if (interiorReadable) {
+    const { shelves, rods } = resolveLockerShelfSpecs(shelfLayout, collapsedBay)
+
+    for (let i = 0; i < shelves.length; i += 1) {
+      const sh = shelves[i]
+      if (sh.bay === 'left' && !leftBayReadable) continue
+      if (sh.bay === 'right' && !rightBayReadable) continue
+      const shMat = new THREE.Matrix4().compose(
+        new THREE.Vector3(sh.x, sh.y, sh.z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, sh.rz)),
+        new THREE.Vector3(1, 1, 1)
+      )
+      localBodyParts.push({
+        name: `locker-shelf-${sh.bay}`,
+        geometry: getPooledLockerShelfGeometry(sh.variant),
+        materialKey: sh.variant === 'damaged_bracket' ? 'rustyMetal' : 'darkSteel',
+        castShadow: false,
+        localMatrix: shMat,
+      })
+    }
+
+    for (let i = 0; i < rods.length; i += 1) {
+      const rod = rods[i]
+      if (rod.bay === 'left' && !leftBayReadable) continue
+      if (rod.bay === 'right' && !rightBayReadable) continue
+      localBodyParts.push({
+        name: `locker-rod-${rod.bay}`,
+        geometry: getPooledLockerCoatRodGeometry(),
+        materialKey: 'rustyMetal',
+        castShadow: false,
+        localMatrix: new THREE.Matrix4().makeTranslation(rod.x, rod.y, rod.z),
+      })
+    }
+
+    // Populate shelf surfaces + locker floor with varied interior contents
+    if (contentDensity !== 'empty') {
+      const contentPair = getPooledLockerContentPair(contentPreset)
+      const maxPerBay =
+        contentDensity === 'cluttered'
+          ? 3
+          : contentDensity === 'moderate'
+            ? 2
+            : contentDensity === 'spilled'
+              ? 1
+              : 1
+
+      const bayList = []
+      if (leftBayReadable) bayList.push({ bay: 'left', x: -0.195, fill: leftBayFill })
+      if (rightBayReadable) bayList.push({ bay: 'right', x: 0.195, fill: rightBayFill })
+
+      for (let b = 0; b < bayList.length; b += 1) {
+        const bayInfo = bayList[b]
+        // Collect usable surfaces in this bay: bottom floor (y = 0.072) + non-collapsed shelves
+        const surfaces = [{ y: 0.072, rz: 0 }]
+        for (let s = 0; s < shelves.length; s += 1) {
+          const sh = shelves[s]
+          if (sh.bay !== bayInfo.bay || sh.collapsed) continue
+          surfaces.push({ y: sh.y + 0.011, rz: sh.rz })
+        }
+
+        const itemCount =
+          contentDensity === 'sparse' && bayInfo.fill === 0
+            ? 0
+            : Math.min(surfaces.length, maxPerBay + (bayInfo.fill >= 2 && contentDensity === 'moderate' ? 1 : 0))
+
+        for (let k = 0; k < itemCount; k += 1) {
+          const surfIdx = (k + bayInfo.fill + contentSeed) % surfaces.length
+          const surf = surfaces[surfIdx]
+          const yawSpin = ((bayInfo.fill + k * 2 + contentSeed) % 4 - 1.5) * 0.22
+          const itemMat = new THREE.Matrix4().compose(
+            new THREE.Vector3(bayInfo.x, surf.y, -0.045),
+            new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yawSpin, surf.rz, 'YXZ')),
+            new THREE.Vector3(0.92, 0.92, 0.92)
+          )
+
+          // Alternate primary/secondary content meshes so shelves never look like cloned duplicates
+          const emitA = (k + bayInfo.fill) % 3 !== 2
+          const emitB = (k + bayInfo.fill + contentSeed) % 2 === 0 || contentDensity === 'cluttered'
+          if (emitA) {
+            localBodyParts.push({
+              name: `locker-content-${bayInfo.bay}-a`,
+              geometry: contentPair[0].geometry,
+              materialKey: contentPair[0].materialKey,
+              castShadow: false,
+              localMatrix: itemMat,
+            })
+          }
+          if (emitB) {
+            localBodyParts.push({
+              name: `locker-content-${bayInfo.bay}-b`,
+              geometry: contentPair[1].geometry,
+              materialKey: contentPair[1].materialKey,
+              castShadow: false,
+              localMatrix: itemMat,
+            })
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Apply exact vertex-grounded pose transform (upright, leaning, or overturned)
+  const skewQ = Math.round((Number(desc?.skewYaw) || 0) * 25)
+  const turnSignKey = desc?.turnSign >= 0 ? 1 : -1
+  const poseKey = `${poseFamily}:${activePose}:${leanSide}:${turnSignKey}:${skewQ}:${desc?.diagonalBasePose || ''}:${leftPresent ? 1 : 0}:${rightPresent ? 1 : 0}:${Math.round(leftAngle * 25)}:${Math.round(rightAngle * 25)}:${leftCrooked ? 1 : 0}:${rightCrooked ? 1 : 0}:${carcassStyle}`
+  const { poseMat } = getLockerPoseTransformData(desc, hullParts, poseKey)
+
+  const parts = []
+  for (let i = 0; i < localBodyParts.length; i += 1) {
+    const bp = localBodyParts[i]
+    parts.push({
+      name: bp.name,
+      geometry: bp.geometry,
+      materialKey: bp.materialKey,
+      castShadow: bp.castShadow,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, bp.localMatrix),
+    })
+  }
+
+  // 5. Detached door grounded independently at y = 0 (never floating, synced 1:1 with OBB)
+  if (desc?.detachedDoorPlacement) {
+    const dp = desc.detachedDoorPlacement
+    const detSide = dp.side || 'left'
+    const detDoorVariant =
+      damagePreset === 'heavily_battered_open' || damagePreset === 'sprung_doors_broken_hinge'
+        ? 'bent'
+        : 'dented'
+    const detHwVariant = hwDamaged ? 'damaged' : 'intact'
+    const { localFitMat } = getLockerDetachedDoorFitData(
+      dp.mode || 'floor_flat',
+      detSide,
+      detDoorVariant,
+      detHwVariant
+    )
+    const detWorldMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(dp.x, 0, dp.z),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, dp.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    const detFinalMat = new THREE.Matrix4().multiplyMatrices(detWorldMat, localFitMat)
+    parts.push(
+      {
+        name: 'locker-detached-door',
+        geometry: getPooledLockerDoorPanelGeometry(detSide, detDoorVariant),
+        materialKey: 'lockerPaint',
+        castShadow: true,
+        localMatrix: detFinalMat,
+      },
+      {
+        name: 'locker-detached-door-hw',
+        geometry: getPooledLockerDoorHardwareGeometry(detSide, detHwVariant),
+        materialKey: 'rustyMetal',
+        castShadow: false,
+        localMatrix: detFinalMat,
+      }
+    )
+  }
+
+  // 6. Grounded floor spills (non-blocking, validated clear of walls/carcass/doors/props)
+  if (desc?.spillPlacement && desc?.spillArrangement && desc?.spillDensity !== 'none') {
+    const sp = desc.spillPlacement
+    const spillScale =
+      desc.spillDensity === 'heavy' ? 1.06 : desc.spillDensity === 'moderate' ? 0.94 : 0.82
+    const spillBaseMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(sp.x, 0, sp.z),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, sp.yaw || 0),
+      new THREE.Vector3(spillScale, spillScale, spillScale)
+    )
+
+    const kitsToEmit = []
+    switch (desc.spillArrangement) {
+      case 'fallen_boxes_containers':
+        kitsToEmit.push({ kit: 'boxes', dx: 0, dz: 0, ry: 0 })
+        break
+      case 'tools_parts_spill':
+        kitsToEmit.push({ kit: 'tools', dx: 0, dz: 0, ry: 0 })
+        break
+      case 'papers_folders_scatter':
+        kitsToEmit.push({ kit: 'papers', dx: 0, dz: 0, ry: 0 })
+        break
+      case 'hardware_shelf_debris':
+        kitsToEmit.push({ kit: 'debris', dx: 0, dz: 0, ry: 0 })
+        break
+      case 'overturned_side_cluster':
+        kitsToEmit.push(
+          { kit: 'boxes', dx: -0.05, dz: -0.03, ry: 0.15 },
+          { kit: 'papers', dx: 0.06, dz: 0.05, ry: -0.3 }
+        )
+        break
+      case 'mixed_abandoned_spill':
+      default:
+        kitsToEmit.push(
+          { kit: 'tools', dx: -0.04, dz: 0.02, ry: 0.2 },
+          { kit: 'papers', dx: 0.05, dz: -0.04, ry: -0.35 }
+        )
+        break
+    }
+
+    for (let k = 0; k < kitsToEmit.length; k += 1) {
+      const entry = kitsToEmit[k]
+      const kitParts = getPooledLockerSpillKit(entry.kit)
+      const subMat = new THREE.Matrix4().compose(
+        new THREE.Vector3(entry.dx, 0, entry.dz),
+        new THREE.Quaternion().setFromAxisAngle(_propUpAxis, entry.ry),
+        new THREE.Vector3(1, 1, 1)
+      )
+      const finalSpillMat = new THREE.Matrix4().multiplyMatrices(spillBaseMat, subMat)
+      for (let j = 0; j < kitParts.length; j += 1) {
+        parts.push({
+          name: `locker-spill-${entry.kit}`,
+          geometry: kitParts[j].geometry,
+          materialKey: kitParts[j].materialKey,
+          castShadow: false,
+          localMatrix: finalSpillMat,
+        })
+      }
+    }
+  }
+
+  return parts
+}
+
+function buildStorageLocker(materials = getEnvironmentalPropMaterials(), desc = null) {
+  const group = new THREE.Group()
+  group.name = desc?.isOverturned ? 'prop-storage-locker-overturned' : 'prop-storage-locker'
+  const parts = getStorageLockerDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.lockerPaint || materials.lockerBlue
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -5531,6 +6629,9 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.FILING_CABINET_OVERTURNED) {
     return buildFilingCabinetOverturned(materials, desc)
   }
+  if (propType === PROP_TYPES.STORAGE_LOCKER) {
+    return buildStorageLocker(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -5562,6 +6663,9 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.FILING_CABINET_OVERTURNED) {
     return getFilingCabinetDescriptorParts(desc, true)
+  }
+  if (propType === PROP_TYPES.STORAGE_LOCKER) {
+    return getStorageLockerDescriptorParts(desc)
   }
 
   let cached = propPrototypeCache.get(propType)
