@@ -2087,21 +2087,25 @@ function rotatePointYXZ(x, y, z, rx, rz) {
 function getToolboxPoseSpec(tbMeta, poseFamily, activePose, lidState) {
   const turnSign = tbMeta.turnSign >= 0 ? 1 : -1
   const isWarped =
-    tbMeta.damagePreset === 'warped_bent_lid' || tbMeta.damagePreset === 'severely_damaged'
+    lidState === 'crooked_damaged_lid' ||
+    tbMeta.damagePreset === 'warped_bent_lid' ||
+    tbMeta.damagePreset === 'crushed_corner' ||
+    tbMeta.damagePreset === 'severely_damaged'
   const dmgPad = tbMeta.damagePreset === 'severely_damaged' ? 0.008 : isWarped ? 0.005 : 0
 
   // Exact base sheet-metal tray + rolled lip + hinge + front latches hull
   let minX = -0.223 - dmgPad
   let maxX = 0.223 + dmgPad
   let minY = 0
-  let maxY = 0.149
+  let maxY = tbMeta.latchState === 'intact' ? 0.162 : 0.152
   let minZ = -0.131 - dmgPad
-  let maxZ = 0.134 + dmgPad
+  let maxZ = (tbMeta.latchState === 'broken_unlatched' ? 0.137 : 0.134) + dmgPad
 
   // Project attached lid + mounted carry handle around rear hinge (0, 0.144, -0.120)
   if (lidState !== 'detached_lid_nearby') {
     const lidRot = getToolboxLidRotationEuler(lidState, turnSign)
-    const lidMaxY = tbMeta.handleState === 'missing' ? 0.222 : tbMeta.handleState === 'bent' ? 0.276 : 0.273
+    const lidMaxY =
+      tbMeta.handleState === 'missing' ? 0.239 : tbMeta.handleState === 'bent' ? 0.276 : 0.273
     const lxVals = [-0.224 - dmgPad, 0.224 + dmgPad]
     const lyVals = [0.142, lidMaxY + dmgPad]
     const lzVals = [-0.126 - dmgPad, 0.126 + dmgPad]

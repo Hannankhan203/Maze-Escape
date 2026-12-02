@@ -8960,14 +8960,18 @@ function getPooledCrateCargoParts(
   if (contentDensity === 'empty') return []
   // Upside-down open crates dump their cargo to floor spills rather than holding items in mid-air
   if (activePose === 'upside_down') return []
-  // Clamp overflowing height if lid is partially seated or crate is collapsed/severely broken
+  // Clamp overflowing height if lid is seated or crate is severely broken
   const isSeverelyLow = damagePreset === 'severely_broken'
+  const hasSeatedLid =
+    lidState === 'sealed_closed' ||
+    lidState === 'slightly_open_ajar' ||
+    lidState === 'broken_split_lid'
   const effectiveDensity =
     isOverturned
       ? 'wedged_side'
-      : isSeverelyLow && contentDensity === 'overflowing'
+      : isSeverelyLow && (contentDensity === 'overflowing' || contentDensity === 'heavily_filled')
         ? 'partially_filled'
-        : lidState === 'slightly_open_ajar' && contentDensity === 'overflowing'
+        : hasSeatedLid && contentDensity === 'overflowing'
           ? 'heavily_filled'
           : contentDensity
 
