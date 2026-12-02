@@ -5696,9 +5696,9 @@ function buildDoorLocalMatrix(side, angle, crooked = false) {
   const pivotY = 0.075
   const pivotZ = 0.172
   const ry = side === 'left' ? -angle : angle
-  const rz = crooked ? (side === 'left' ? -0.095 : 0.095) : 0
-  const rx = crooked ? 0.055 : 0
-  const pos = new THREE.Vector3(pivotX, crooked ? pivotY - 0.016 : pivotY, pivotZ)
+  const rz = crooked ? (side === 'left' ? -0.048 : 0.048) : 0
+  const rx = crooked ? 0.028 : 0
+  const pos = new THREE.Vector3(pivotX, crooked ? pivotY - 0.012 : pivotY, pivotZ)
   const quat = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ'))
   return new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1))
 }
@@ -5838,8 +5838,8 @@ function getLockerDetachedDoorFitData(mode, side, doorVariant, hwVariant) {
 
   let rotEuler
   if (mode === 'leaning_carcass') {
-    // Stand nearly vertical leaning cleanly against carcass side wall
-    rotEuler = new THREE.Euler(0, sideSign * Math.PI * 0.5, -sideSign * 0.1, 'YXZ')
+    // Stand nearly vertical leaning inward against the carcass side wall (tilt around local X after ±90° Y turn)
+    rotEuler = new THREE.Euler(0.095, sideSign * Math.PI * 0.5, 0, 'YXZ')
   } else if (mode === 'floor_angled') {
     // Lying flat on floor with slight edge lift (front face upward, length along X)
     rotEuler = new THREE.Euler(-Math.PI * 0.5 + 0.08, 0, Math.PI * 0.5, 'YXZ')
@@ -6758,11 +6758,23 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.layoutMode !== 'leaning_right' &&
       desc.layoutMode !== 'corner_wedged' &&
       desc.drawerState !== 'detached_drawer'
+    const isLockerAnimCandidate =
+      desc.type === PROP_TYPES.STORAGE_LOCKER &&
+      !desc.isOverturned &&
+      desc.poseFamily !== 'overturned' &&
+      desc.layoutMode !== 'leaning_left' &&
+      desc.layoutMode !== 'leaning_right' &&
+      desc.layoutMode !== 'corner_supported_lean' &&
+      desc.doorState !== 'both_closed' &&
+      desc.doorState !== 'both_detached_missing' &&
+      ((desc.leftDoorPresent && (desc.leftDoorAngle || 0) >= 0.2) ||
+        (desc.rightDoorPresent && (desc.rightDoorAngle || 0) >= 0.2))
     const isAnimatableFurniture =
       desc.type === PROP_TYPES.DESK_BROKEN ||
       desc.type === PROP_TYPES.CHAIR_BROKEN ||
       isOverturnedChairAnimCandidate ||
-      isCabinetAnimCandidate
+      isCabinetAnimCandidate ||
+      isLockerAnimCandidate
     const hasDynamicTranslation =
       desc.type === PROP_TYPES.CHAIR_BROKEN ||
       (isOverturnedChairAnimCandidate &&
@@ -6890,6 +6902,18 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.leanSide ? { leanSide: desc.leanSide } : null),
       ...(desc.drawerFacing ? { drawerFacing: desc.drawerFacing } : null),
       ...(desc.hostPropId ? { hostPropId: desc.hostPropId } : null),
+      ...(desc.supportHostId ? { supportHostId: desc.supportHostId } : null),
+      ...(desc.poseFamily ? { poseFamily: desc.poseFamily } : null),
+      ...(typeof desc.isOverturned === 'boolean' ? { isOverturned: desc.isOverturned } : null),
+      ...(desc.doorState ? { doorState: desc.doorState } : null),
+      ...(typeof desc.leftDoorPresent === 'boolean' ? { leftDoorPresent: desc.leftDoorPresent } : null),
+      ...(typeof desc.rightDoorPresent === 'boolean' ? { rightDoorPresent: desc.rightDoorPresent } : null),
+      ...(Number.isFinite(desc.leftDoorAngle) ? { leftDoorAngle: desc.leftDoorAngle } : null),
+      ...(Number.isFinite(desc.rightDoorAngle) ? { rightDoorAngle: desc.rightDoorAngle } : null),
+      ...(typeof desc.leftDoorCrooked === 'boolean' ? { leftDoorCrooked: desc.leftDoorCrooked } : null),
+      ...(typeof desc.rightDoorCrooked === 'boolean' ? { rightDoorCrooked: desc.rightDoorCrooked } : null),
+      ...(typeof desc.leftDoorBent === 'boolean' ? { leftDoorBent: desc.leftDoorBent } : null),
+      ...(typeof desc.rightDoorBent === 'boolean' ? { rightDoorBent: desc.rightDoorBent } : null),
       ...(desc.drawerState ? { drawerState: desc.drawerState } : null),
       ...(Number.isInteger(desc.drawerStoryVariant) ? { drawerStoryVariant: desc.drawerStoryVariant } : null),
       ...(Number.isInteger(desc.spilledPaperVariant) ? { spilledPaperVariant: desc.spilledPaperVariant } : null),

@@ -7771,6 +7771,12 @@ export function triggerEnvironmentalFurnitureCue(
     cueDur = 0.52
   } else if (cueType === 'cabinet_drawer_rail') {
     cueDur = 0.46
+  } else if (cueType === 'cabinet_drawer_settle') {
+    cueDur = 0.42
+  } else if (cueType === 'locker_hinge_creak') {
+    cueDur = 0.46
+  } else if (cueType === 'locker_door_settle') {
+    cueDur = 0.44
   }
 
   const handle = createAmbientCueHandle(ctx, dest, cueDur)
@@ -7947,6 +7953,117 @@ export function triggerEnvironmentalFurnitureCue(
         delay: 0.22,
       })
     )
+    return handle.finish()
+  }
+
+  if (cueType === 'cabinet_drawer_settle') {
+    // Restrained damaged filing cabinet drawer catch & damped inward metal settle
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.14,
+          attack: 0.012,
+          gain: 0.056 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1320 * scale,
+          filterFreqEnd: 780 * scale,
+          filterQ: 2.8,
+          offset: 0.14,
+        })
+      )
+    }
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 185 * scale,
+        freqEnd: 112 * scale,
+        duration: 0.15,
+        attack: 0.008,
+        gain: 0.058 * amp,
+        filterType: 'lowpass',
+        filterFreq: 420 * scale,
+        delay: 0.09,
+      })
+    )
+    return handle.finish()
+  }
+
+  if (cueType === 'locker_hinge_creak') {
+    // Low dry rusted-steel locker hinge friction (no bright cartoonish metallic ringing)
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sawtooth',
+        freqStart: 210 * scale,
+        freqEnd: 162 * scale,
+        duration: 0.24,
+        attack: 0.022,
+        gain: 0.044 * amp,
+        filterType: 'bandpass',
+        filterFreq: 640 * scale,
+        filterQ: 5.5,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.18,
+          attack: 0.02,
+          gain: 0.048 * amp,
+          filterType: 'bandpass',
+          filterFreq: 920 * scale,
+          filterFreqEnd: 580 * scale,
+          filterQ: 3.1,
+          delay: 0.03,
+          offset: 0.36,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'locker_door_settle') {
+    // Muffled hollow steel locker door settle & soft damped latch rattle
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 148 * scale,
+        freqEnd: 86 * scale,
+        duration: 0.19,
+        attack: 0.006,
+        gain: 0.064 * amp,
+        filterType: 'lowpass',
+        filterFreq: 360 * scale,
+      })
+    )
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sine',
+        freqStart: 390 * scale,
+        freqEnd: 342 * scale,
+        duration: 0.14,
+        attack: 0.01,
+        gain: 0.026 * amp,
+        filterType: 'bandpass',
+        filterFreq: 780 * scale,
+        filterQ: 6.2,
+        delay: 0.06,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.11,
+          attack: 0.008,
+          gain: 0.044 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1180 * scale,
+          filterFreqEnd: 680 * scale,
+          filterQ: 3.0,
+          delay: 0.05,
+          offset: 0.52,
+        })
+      )
+    }
     return handle.finish()
   }
 

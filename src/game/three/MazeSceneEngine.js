@@ -1402,6 +1402,7 @@ export class MazeSceneEngine {
     this.enemyManager?.setMaxEnemyLights?.(nextMaxEnemyLights)
     this.enemyManager?.setParticlesEnabled?.(next.particlesEnabled)
     this.environmentalFurnitureController?.setParticlesEnabled?.(next.particlesEnabled)
+    this.environmentalFurnitureController?.setQualityPreset?.(next.qualityPreset)
     syncWorldSpaceConcreteQuality(this._mazeGroup, next.qualityPreset)
     syncWorldSpaceConcreteQuality(this._environment?.group, next.qualityPreset)
     syncMazeGroupSurfaceTextures(this._mazeGroup, next.qualityPreset)
@@ -6904,6 +6905,7 @@ export class MazeSceneEngine {
       this.environmentalFurnitureController.setMaze(maze, nextGroup, {
         reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
         particlesEnabled: Boolean(this.performanceProfile?.particlesEnabled),
+        qualityPreset: this.performanceProfile?.qualityPreset || 'high',
       })
     }
 

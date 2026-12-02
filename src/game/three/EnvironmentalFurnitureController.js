@@ -186,12 +186,14 @@ export class EnvironmentalFurnitureController {
     this.isPaused = false
     this.reducedMotion = false
     this.particlesEnabled = true
+    this.qualityPreset = 'high'
 
     this._maze = null
     this._desks = []
     this._chairs = []
     this._overturnedChairs = []
     this._cabinets = []
+    this._lockers = []
     this._elapsedSec = 0
     this._allTargets = []
     this._dynamicColliderIds = []
@@ -415,6 +417,9 @@ export class EnvironmentalFurnitureController {
       if ('particlesEnabled' in options) {
         this.particlesEnabled = options.particlesEnabled !== false
       }
+      if (typeof options.qualityPreset === 'string' && options.qualityPreset.length > 0) {
+        this.qualityPreset = options.qualityPreset
+      }
     }
 
     const scene = this.engine?.scene || null
@@ -439,6 +444,8 @@ export class EnvironmentalFurnitureController {
         settleOverturnedCount: 0,
         cabinetCount: 0,
         animatedCabinetCount: 0,
+        lockerCount: 0,
+        animatedLockerCount: 0,
       }
     }
 
@@ -448,24 +455,36 @@ export class EnvironmentalFurnitureController {
     // Collect prop IDs that physically support another placed prop (e.g. under_desk or prop_supported).
     // Supporting host furniture must never animate.
     const supportedHostIds = new Set()
-    const placedMetaList = Array.isArray(propsGroup?.userData?.placedMeta)
-      ? propsGroup.userData.placedMeta
-      : Array.isArray(maze?.environmentalProps)
-        ? maze.environmentalProps
-        : []
+    const placedMetaList = Array.isArray(propsGroup?.userData?.placedProps)
+      ? propsGroup.userData.placedProps
+      : Array.isArray(propsGroup?.userData?.placedMeta)
+        ? propsGroup.userData.placedMeta
+        : Array.isArray(maze?.environmentalProps)
+          ? maze.environmentalProps
+          : []
     let totalOverturnedPlaced = 0
     let totalCabinetPlaced = 0
+    let totalUprightLockerPlaced = 0
     for (let i = 0; i < placedMetaList.length; i += 1) {
       const item = placedMetaList[i]
       if (!item) continue
       if (typeof item.hostPropId === 'string' && item.hostPropId.length > 0) {
         supportedHostIds.add(item.hostPropId)
       }
+      if (typeof item.supportHostId === 'string' && item.supportHostId.length > 0) {
+        supportedHostIds.add(item.supportHostId)
+      }
       const pType = item.propType || item.type
       if (pType === PROP_TYPES.CHAIR_OVERTURNED) {
         totalOverturnedPlaced += 1
       } else if (pType === PROP_TYPES.FILING_CABINET) {
         totalCabinetPlaced += 1
+      } else if (
+        pType === PROP_TYPES.STORAGE_LOCKER &&
+        !item.isOverturned &&
+        item.poseFamily !== 'overturned'
+      ) {
+        totalUprightLockerPlaced += 1
       }
     }
 
@@ -473,6 +492,7 @@ export class EnvironmentalFurnitureController {
     const chairTargets = []
     const overturnedChairTargets = []
     const cabinetTargets = []
+    const lockerTargets = []
     for (let i = 0; i < targets.length; i += 1) {
       const target = targets[i]
       if (!target || !Array.isArray(target.parts) || target.parts.length === 0) continue
@@ -485,6 +505,8 @@ export class EnvironmentalFurnitureController {
         overturnedChairTargets.push(target)
       } else if (target.propType === PROP_TYPES.FILING_CABINET) {
         cabinetTargets.push(target)
+      } else if (target.propType === PROP_TYPES.STORAGE_LOCKER) {
+        lockerTargets.push(target)
       }
     }
 
@@ -992,6 +1014,14 @@ export class EnvironmentalFurnitureController {
           drawerParts.length > 0 &&
           drawerState !== 'detached_drawer' &&
           drawerState !== 'jammed_crooked'
+        const canDrawerSettle =
+          drawerParts.length > 0 &&
+          (drawerState === 'jammed_crooked' ||
+            drawerState === 'bottom_crooked_sagging' ||
+            meta.damagePreset === 'dented_panels' ||
+            meta.damagePreset === 'warped_frame') &&
+          drawerState !== 'closed' &&
+          drawerState !== 'detached_drawer'
         return {
           target,
           meta,
@@ -999,6 +1029,7 @@ export class EnvironmentalFurnitureController {
           drawerParts,
           bodyParts,
           canRailCreep,
+          canDrawerSettle,
           rankScore: hashStringToUnitFloat(`${seedPrefix}:cabRank:${target.propId}`),
           roleRoll: hashStringToUnitFloat(`${seedPrefix}:cabRole:${target.propId}`),
         }
@@ -1009,8 +1040,21 @@ export class EnvironmentalFurnitureController {
     const cabinetBudget = Math.min(maxAnimatedCabinets, rankedCabinets.length)
     for (let i = 0; i < cabinetBudget; i += 1) {
       const entry = rankedCabinets[i]
-      const { target, drawerState, drawerParts, bodyParts, canRailCreep, roleRoll } = entry
-      const behavior = roleRoll < 0.45 && canRailCreep ? 'drawer_rail_creep' : 'panel_vibrate'
+      const {
+        target,
+        drawerState,
+        drawerParts,
+        bodyParts,
+        canRailCreep,
+        canDrawerSettle,
+        roleRoll,
+      } = entry
+      const behavior =
+        canDrawerSettle && roleRoll >= 0.65
+          ? 'drawer_settle'
+          : roleRoll < 0.45 && canRailCreep
+            ? 'drawer_rail_creep'
+            : 'panel_vibrate'
       const phase = hashStringToUnitFloat(`${seedPrefix}:cabPhase:${target.propId}`) * Math.PI * 2
       // Keep drawer creep strictly within static OBB envelope (closed <= 0.012m, open inward <= 0)
       const slideRange =
@@ -1034,8 +1078,138 @@ export class EnvironmentalFurnitureController {
         burstTimer: 2.5 + (phase / (Math.PI * 2)) * 6.5,
         burstProgress: -1,
         burstDurationSec: 0.52,
+        settled: false,
+        settling: false,
+        settleProgress: 0,
+        settleDelay: 0.35 + (phase / (Math.PI * 2)) * 0.5,
+        settleDelayTimer: 0,
         lastAudioAt: -100,
         nextAudioDelay: 4.0 + (phase / (Math.PI * 2)) * 6.0,
+        lastDirtyVal: NaN,
+        lastVisualZeroed: true,
+      })
+    }
+
+    // Deterministic Upright Storage Locker Role Allocation (~85%+ upright static, 100% overturned/detached/spills static)
+    const effectiveLockerTotal = Math.max(totalUprightLockerPlaced, lockerTargets.length)
+    const maxAnimatedLockers =
+      effectiveLockerTotal >= 6
+        ? Math.max(1, Math.floor(effectiveLockerTotal * 0.15))
+        : lockerTargets.length >= 2
+          ? 1
+          : 0
+
+    const rankedLockers = lockerTargets
+      .map((target) => {
+        const meta = target.meta || {}
+        if (
+          meta.isOverturned ||
+          meta.poseFamily === 'overturned' ||
+          meta.layoutMode === 'leaning_left' ||
+          meta.layoutMode === 'leaning_right' ||
+          meta.layoutMode === 'corner_supported_lean' ||
+          meta.doorState === 'both_closed' ||
+          meta.doorState === 'both_detached_missing'
+        ) {
+          return null
+        }
+
+        const leftDoorParts = []
+        const rightDoorParts = []
+        for (let p = 0; p < target.parts.length; p += 1) {
+          const part = target.parts[p]
+          if (!part.instancedMesh) continue
+          if (part.name === 'locker-door-left' || part.name === 'locker-door-hw-left') {
+            leftDoorParts.push(part)
+          } else if (part.name === 'locker-door-right' || part.name === 'locker-door-hw-right') {
+            rightDoorParts.push(part)
+          }
+        }
+
+        const leftAngle = Number(meta.leftDoorAngle) || 0
+        const rightAngle = Number(meta.rightDoorAngle) || 0
+        const leftOpenValid = Boolean(meta.leftDoorPresent) && leftAngle >= 0.2 && leftDoorParts.length > 0
+        const rightOpenValid = Boolean(meta.rightDoorPresent) && rightAngle >= 0.2 && rightDoorParts.length > 0
+        if (!leftOpenValid && !rightOpenValid) return null
+
+        // Select one eligible door side; prefer hanging crooked door if eligible, else wider ajar door
+        let side = 'left'
+        let doorParts = leftDoorParts
+        let isCrooked = Boolean(meta.leftDoorCrooked)
+        let isBent = Boolean(meta.leftDoorBent)
+        if (leftOpenValid && rightOpenValid) {
+          if (meta.rightDoorCrooked && !meta.leftDoorCrooked) {
+            side = 'right'
+            doorParts = rightDoorParts
+            isCrooked = true
+            isBent = Boolean(meta.rightDoorBent)
+          } else if (!meta.leftDoorCrooked && rightAngle > leftAngle) {
+            side = 'right'
+            doorParts = rightDoorParts
+            isCrooked = Boolean(meta.rightDoorCrooked)
+            isBent = Boolean(meta.rightDoorBent)
+          }
+        } else if (rightOpenValid) {
+          side = 'right'
+          doorParts = rightDoorParts
+          isCrooked = Boolean(meta.rightDoorCrooked)
+          isBent = Boolean(meta.rightDoorBent)
+        }
+
+        return {
+          target,
+          meta,
+          side,
+          doorParts,
+          isCrooked,
+          isBent,
+          rankScore: hashStringToUnitFloat(`${seedPrefix}:lockerRank:${target.propId}`),
+          roleRoll: hashStringToUnitFloat(`${seedPrefix}:lockerRole:${target.propId}`),
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.rankScore - b.rankScore)
+
+    const lockerBudget = Math.min(maxAnimatedLockers, rankedLockers.length)
+    for (let i = 0; i < lockerBudget; i += 1) {
+      const entry = rankedLockers[i]
+      const { target, side, doorParts, isCrooked, isBent, roleRoll } = entry
+      const behavior = isCrooked
+        ? 'hanging_door_micro'
+        : isBent || roleRoll < 0.45
+          ? 'door_settle_rattle'
+          : 'door_hinge_drift'
+      const phase = hashStringToUnitFloat(`${seedPrefix}:lockerPhase:${target.propId}`) * Math.PI * 2
+      const pivotX = side === 'left' ? -0.386 : 0.386
+      const pivotY = behavior === 'hanging_door_micro' ? 1.7 : 0.075
+      const pivotZ = 0.172
+
+      this._lockers.push({
+        propId: target.propId,
+        target,
+        side,
+        behavior,
+        worldX: target.worldPos[0],
+        worldZ: target.worldPos[2],
+        doorParts,
+        pivotX,
+        pivotY,
+        pivotZ,
+        phase,
+        freqHz: 0.14 + hashStringToUnitFloat(`${seedPrefix}:lockerF:${target.propId}`) * 0.08,
+        // Strictly bounded angular amplitudes so outer door edge stays inside approved open_door OBB
+        maxAngleRad:
+          behavior === 'hanging_door_micro'
+            ? 0.01
+            : behavior === 'door_settle_rattle'
+              ? 0.014
+              : 0.019,
+        silenceBlend: 1,
+        burstTimer: 4.5 + (phase / (Math.PI * 2)) * 7.5,
+        burstProgress: -1,
+        burstDurationSec: 0.48,
+        lastAudioAt: -100,
+        nextAudioDelay: 5.5 + (phase / (Math.PI * 2)) * 6.5,
         lastDirtyVal: NaN,
         lastVisualZeroed: true,
       })
@@ -1052,6 +1226,8 @@ export class EnvironmentalFurnitureController {
       settleOverturnedCount,
       cabinetCount: effectiveCabinetTotal,
       animatedCabinetCount: this._cabinets.length,
+      lockerCount: effectiveLockerTotal,
+      animatedLockerCount: this._lockers.length,
     }
   }
 
@@ -2093,6 +2269,176 @@ export class EnvironmentalFurnitureController {
       for (let p = 0; p < cabinet.bodyParts.length; p += 1) {
         this._applyPartDeltaTransform(cabinet.target, cabinet.bodyParts[p], _scratchMatDelta)
       }
+      return
+    }
+
+    if (cabinet.behavior === 'drawer_settle') {
+      if (cabinet.settled) return
+      if (!cabinet.settling) {
+        // Trigger subtle one-time inward settling when player enters mid-range (3.0m..10.5m)
+        if (!this.reducedMotion && distSq >= 9.0 && distSq <= 110.25) {
+          cabinet.settleDelayTimer += delta
+          if (cabinet.settleDelayTimer >= cabinet.settleDelay) {
+            cabinet.settling = true
+            cabinet.settleProgress = 0
+            if (allowAudio && this.engine?.audioEngine?.playFurnitureCue) {
+              _scratchAudioPos.x = cabinet.worldX
+              _scratchAudioPos.y = 0.78
+              _scratchAudioPos.z = cabinet.worldZ
+              this.engine.audioEngine.playFurnitureCue('cabinet_drawer_settle', _scratchAudioPos, {
+                propId: cabinet.propId,
+                intensity: 0.62,
+              })
+            }
+          }
+        }
+        return
+      }
+
+      cabinet.settleProgress = Math.min(1, cabinet.settleProgress + delta / 0.38)
+      const u = cabinet.settleProgress
+      const ease = 1 - Math.pow(1 - u, 3)
+      // Strictly inward toward carcass (-0.010m Z, -0.003m Y) so drawer stays inside OBB and never clips carcass
+      const slideZ = -0.01 * ease * motionGain
+      const dropY = -0.003 * ease * motionGain
+      _scratchQuatA.identity()
+      _scratchVecA.set(0, dropY, slideZ)
+      _scratchScale.set(1, 1, 1)
+      _scratchMatDelta.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+      for (let p = 0; p < cabinet.drawerParts.length; p += 1) {
+        this._applyPartDeltaTransform(cabinet.target, cabinet.drawerParts[p], _scratchMatDelta)
+      }
+      if (u >= 1) {
+        cabinet.settled = true
+        cabinet.settling = false
+      }
+    }
+  }
+
+  _updateLocker(locker, delta, playerX, playerZ, motionGain, allowAudio) {
+    const dx = locker.worldX - playerX
+    const dz = locker.worldZ - playerZ
+    const distSq = dx * dx + dz * dz
+    if (distSq > MAX_ACTIVE_DISTANCE_SQ) return
+
+    const tooClose = distSq < 4.0
+    const targetBlend = tooClose ? 0 : 1
+    locker.silenceBlend += (targetBlend - locker.silenceBlend) * Math.min(1, delta * 8.0)
+
+    if (locker.behavior === 'door_hinge_drift' || locker.behavior === 'hanging_door_micro') {
+      if (locker.silenceBlend <= 0.005 || motionGain <= 0.001) {
+        if (!locker.lastVisualZeroed) {
+          locker.lastVisualZeroed = true
+          locker.lastDirtyVal = 0
+          _scratchMatDelta.identity()
+          for (let p = 0; p < locker.doorParts.length; p += 1) {
+            this._applyPartDeltaTransform(locker.target, locker.doorParts[p], _scratchMatDelta)
+          }
+        }
+        return
+      }
+
+      const t = this._elapsedSec
+      const wave =
+        0.65 * Math.sin(t * locker.freqHz * Math.PI * 2 + locker.phase) +
+        0.35 * Math.sin(t * locker.freqHz * Math.PI * 3.1 + locker.phase * 1.3)
+      const angle = locker.maxAngleRad * wave * motionGain * locker.silenceBlend
+
+      if (Math.abs(angle - locker.lastDirtyVal) > 1e-4) {
+        locker.lastDirtyVal = angle
+        locker.lastVisualZeroed = false
+        _scratchMatPivotA.makeTranslation(-locker.pivotX, -locker.pivotY, -locker.pivotZ)
+        if (locker.behavior === 'hanging_door_micro') {
+          _scratchEuler.set(0, angle * 0.75, angle * 0.45, 'YXZ')
+        } else {
+          _scratchEuler.set(0, angle, 0, 'YXZ')
+        }
+        _scratchQuatA.setFromEuler(_scratchEuler)
+        _scratchVecA.set(locker.pivotX, locker.pivotY, locker.pivotZ)
+        _scratchScale.set(1, 1, 1)
+        _scratchMatPivotB.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+        _scratchMatDelta.multiplyMatrices(_scratchMatPivotB, _scratchMatPivotA)
+
+        for (let p = 0; p < locker.doorParts.length; p += 1) {
+          this._applyPartDeltaTransform(locker.target, locker.doorParts[p], _scratchMatDelta)
+        }
+      }
+
+      if (
+        allowAudio &&
+        !this.reducedMotion &&
+        !tooClose &&
+        distSq <= 144 &&
+        this._elapsedSec >= 4.0 &&
+        this._elapsedSec - locker.lastAudioAt >= 12.5 + locker.nextAudioDelay
+      ) {
+        locker.lastAudioAt = this._elapsedSec
+        _scratchAudioPos.x = locker.worldX
+        _scratchAudioPos.y = 0.95
+        _scratchAudioPos.z = locker.worldZ
+        this.engine?.audioEngine?.playFurnitureCue?.('locker_hinge_creak', _scratchAudioPos, {
+          propId: locker.propId,
+          intensity: 0.6,
+        })
+      }
+      return
+    }
+
+    if (locker.behavior === 'door_settle_rattle') {
+      if (locker.burstProgress < 0) {
+        locker.burstTimer -= delta
+        if (locker.burstTimer <= 0 && !tooClose && motionGain > 0.001) {
+          locker.burstProgress = 0
+          locker.burstTimer = 11.5 + locker.nextAudioDelay
+          if (
+            allowAudio &&
+            !this.reducedMotion &&
+            distSq <= 144 &&
+            this._elapsedSec - locker.lastAudioAt >= 11.0
+          ) {
+            locker.lastAudioAt = this._elapsedSec
+            _scratchAudioPos.x = locker.worldX
+            _scratchAudioPos.y = 0.92
+            _scratchAudioPos.z = locker.worldZ
+            this.engine?.audioEngine?.playFurnitureCue?.('locker_door_settle', _scratchAudioPos, {
+              propId: locker.propId,
+              intensity: 0.62,
+            })
+          }
+        }
+        return
+      }
+
+      locker.burstProgress += delta / locker.burstDurationSec
+      if (locker.burstProgress >= 1 || locker.silenceBlend <= 0.005 || motionGain <= 0.001) {
+        locker.burstProgress = -1
+        if (!locker.lastVisualZeroed) {
+          locker.lastVisualZeroed = true
+          _scratchMatDelta.identity()
+          for (let p = 0; p < locker.doorParts.length; p += 1) {
+            this._applyPartDeltaTransform(locker.target, locker.doorParts[p], _scratchMatDelta)
+          }
+        }
+        return
+      }
+
+      locker.lastVisualZeroed = false
+      const u = locker.burstProgress
+      const env = Math.sin(u * Math.PI) * (1 - u * 0.5) * motionGain * locker.silenceBlend
+      const osc = Math.sin(u * Math.PI * 6 + locker.phase)
+      const angle = locker.maxAngleRad * osc * env
+
+      _scratchMatPivotA.makeTranslation(-locker.pivotX, -locker.pivotY, -locker.pivotZ)
+      _scratchEuler.set(0, angle, 0, 'YXZ')
+      _scratchQuatA.setFromEuler(_scratchEuler)
+      _scratchVecA.set(locker.pivotX, locker.pivotY, locker.pivotZ)
+      _scratchScale.set(1, 1, 1)
+      _scratchMatPivotB.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+      _scratchMatDelta.multiplyMatrices(_scratchMatPivotB, _scratchMatPivotA)
+
+      for (let p = 0; p < locker.doorParts.length; p += 1) {
+        this._applyPartDeltaTransform(locker.target, locker.doorParts[p], _scratchMatDelta)
+      }
     }
   }
 
@@ -2115,7 +2461,10 @@ export class EnvironmentalFurnitureController {
     const playerZ = pPos.z
     const allowTrigger = options?.allowTrigger !== false
     const allowAudio = options?.allowAudio !== false
-    const deskMotionGain = this.reducedMotion ? 0.25 : 1.0
+    const qualityGain =
+      this.qualityPreset === 'low' ? 0.45 : this.qualityPreset === 'medium' ? 0.8 : 1.0
+    const deskMotionGain = (this.reducedMotion ? 0.25 : 1.0) * qualityGain
+    const metalMotionGain = this.reducedMotion ? 0.0 : qualityGain
 
     for (let i = 0; i < this._desks.length; i += 1) {
       this._updateDesk(this._desks[i], safeDelta, playerX, playerZ, deskMotionGain, allowAudio)
@@ -2147,6 +2496,17 @@ export class EnvironmentalFurnitureController {
       )
     }
 
+    for (let i = 0; i < this._lockers.length; i += 1) {
+      this._updateLocker(
+        this._lockers[i],
+        safeDelta,
+        playerX,
+        playerZ,
+        metalMotionGain,
+        allowAudio
+      )
+    }
+
     this._updateParticles(safeDelta)
   }
 
@@ -2170,6 +2530,12 @@ export class EnvironmentalFurnitureController {
     }
   }
 
+  setQualityPreset(qualityPreset) {
+    if (typeof qualityPreset === 'string' && qualityPreset.length > 0) {
+      this.qualityPreset = qualityPreset
+    }
+  }
+
   reset() {
     this._restoreColliders()
     this._restoreAllPropPartsToRest()
@@ -2181,6 +2547,7 @@ export class EnvironmentalFurnitureController {
     this._chairs.length = 0
     this._overturnedChairs.length = 0
     this._cabinets.length = 0
+    this._lockers.length = 0
     this._allTargets = []
     this._maze = null
     this._elapsedSec = 0

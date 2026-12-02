@@ -3867,13 +3867,13 @@ function getOverturnedLockerCarcassSpec(lockerMeta, pose, doorCfg) {
   const sideDoorExtra =
     pose === 'left_side_fall'
       ? doorCfg.rightPresent
-        ? Math.sin(doorCfg.rightAngle) * 0.4 +
-          (doorCfg.rightBent || doorCfg.rightCrooked ? 0.09 : 0.02)
+        ? Math.sin(doorCfg.rightAngle) * 0.39 +
+          (doorCfg.rightCrooked ? 0.055 : doorCfg.rightBent ? 0.025 : 0.015)
         : 0
       : pose === 'right_side_fall'
         ? doorCfg.leftPresent
-          ? Math.sin(doorCfg.leftAngle) * 0.4 +
-            (doorCfg.leftBent || doorCfg.leftCrooked ? 0.09 : 0.02)
+          ? Math.sin(doorCfg.leftAngle) * 0.39 +
+            (doorCfg.leftCrooked ? 0.055 : doorCfg.leftBent ? 0.025 : 0.015)
           : 0
         : 0
 
@@ -3953,7 +3953,7 @@ function getOverturnedLockerCarcassSpec(lockerMeta, pose, doorCfg) {
       return {
         centerX: 0,
         centerZ: 0,
-        halfW: 0.52,
+        halfW: 0.568,
         halfD: 0.93,
         shapeYaw: 0,
         height: 1.06,
@@ -4084,14 +4084,15 @@ function buildStorageLockerColliderShapes(
     // Include exact open-door swing footprints as thin non-vision-blocking OBBs
     if (doorCfg.leftPresent && doorCfg.leftAngle > 0.15) {
       const ry = -doorCfg.leftAngle
-      const cx = -0.386 + Math.cos(ry) * 0.186
-      const cz = 0.172 - Math.sin(ry) * 0.186
+      const extraFwd = (doorCfg.leftCrooked ? 0.022 : 0) + (doorCfg.leftBent ? 0.008 : 0)
+      const cx = -0.386 + Math.cos(ry) * 0.188 + Math.sin(ry) * extraFwd
+      const cz = 0.172 - Math.sin(ry) * 0.188 + Math.cos(ry) * extraFwd
       shapes.push({
         kind: 'obb',
         x: Math.round(cx * 1000) / 1000,
         z: Math.round(cz * 1000) / 1000,
-        halfW: 0.188,
-        halfD: 0.024,
+        halfW: 0.194 + (doorCfg.leftCrooked ? 0.032 : 0) + (isLeaning ? 0.035 : 0),
+        halfD: 0.03 + (doorCfg.leftCrooked ? 0.026 : 0) + (doorCfg.leftBent ? 0.012 : 0),
         yaw: Math.round(ry * 1000) / 1000,
         height: 1.66,
         blocksVision: false,
@@ -4100,14 +4101,15 @@ function buildStorageLockerColliderShapes(
     }
     if (doorCfg.rightPresent && doorCfg.rightAngle > 0.15) {
       const ry = doorCfg.rightAngle
-      const cx = 0.386 - Math.cos(ry) * 0.186
-      const cz = 0.172 + Math.sin(ry) * 0.186
+      const extraFwd = (doorCfg.rightCrooked ? 0.022 : 0) + (doorCfg.rightBent ? 0.008 : 0)
+      const cx = 0.386 - Math.cos(ry) * 0.188 + Math.sin(ry) * extraFwd
+      const cz = 0.172 + Math.sin(ry) * 0.188 + Math.cos(ry) * extraFwd
       shapes.push({
         kind: 'obb',
         x: Math.round(cx * 1000) / 1000,
         z: Math.round(cz * 1000) / 1000,
-        halfW: 0.188,
-        halfD: 0.024,
+        halfW: 0.194 + (doorCfg.rightCrooked ? 0.032 : 0) + (isLeaning ? 0.035 : 0),
+        halfD: 0.03 + (doorCfg.rightCrooked ? 0.026 : 0) + (doorCfg.rightBent ? 0.012 : 0),
         yaw: Math.round(ry * 1000) / 1000,
         height: 1.66,
         blocksVision: false,

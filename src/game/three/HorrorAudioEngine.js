@@ -1951,7 +1951,8 @@ export class HorrorAudioEngine {
    * Plays a positional, non-hazard environmental furniture cue (`desk_creak`,
    * `desk_joint_snap`, `desk_paper_flutter`, `chair_wobble`, `chair_tip_full`,
    * `chair_overturned_creak`, `chair_overturned_settle`, `cabinet_panel_vibrate`,
-   * `cabinet_drawer_rail`).
+   * `cabinet_drawer_rail`, `cabinet_drawer_settle`, `locker_hinge_creak`,
+   * `locker_door_settle`).
    * Never emits gameplay noise events (`emitSound`) or hazard subtitles.
    */
   playFurnitureCue(cueType, worldPos, options = {}) {
@@ -2028,7 +2029,13 @@ export class HorrorAudioEngine {
                   ? 0.54
                   : cueType === 'cabinet_drawer_rail'
                     ? 0.48
-                    : 0.65
+                    : cueType === 'cabinet_drawer_settle'
+                      ? 0.44
+                      : cueType === 'locker_hinge_creak'
+                        ? 0.48
+                        : cueType === 'locker_door_settle'
+                          ? 0.46
+                          : 0.65
 
     const { dest, attenuation, cleanup } = this._createPositionalDestination(worldPos, {
       maxDistance: FURNITURE_AUDIO_LIMITS.maxDistance,
