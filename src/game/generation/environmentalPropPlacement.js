@@ -527,6 +527,461 @@ function buildDeskColliderShapes(deskMeta, drawerState) {
   return [{ kind: 'obb', x: 0, z: 0, halfW, halfD: 0.33, yaw: 0 }]
 }
 
+const CHAIR_BROKEN_STRUCTURAL_VARIANTS = Object.freeze([
+  { id: 'intact_aged', weight: 16, defaultCorner: 'none' },
+  { id: 'bent_front_right', weight: 18, defaultCorner: 'FR' },
+  { id: 'bent_front_left', weight: 16, defaultCorner: 'FL' },
+  { id: 'snapped_rear_leg', weight: 16, defaultCorner: 'BR' },
+  { id: 'snapped_front_leg', weight: 14, defaultCorner: 'FR' },
+  { id: 'detached_backrest', weight: 12, defaultCorner: 'BR' },
+  { id: 'collapsed_partial', weight: 8, defaultCorner: 'front_pair' },
+])
+
+const CHAIR_OVERTURNED_POSES = Object.freeze([
+  { id: 'side_left', weight: 30 },
+  { id: 'side_right', weight: 30 },
+  { id: 'backward', weight: 24 },
+  { id: 'forward_tipped', weight: 16 },
+])
+
+const CHAIR_OVERTURNED_DAMAGE_PRESETS = Object.freeze([
+  { id: 'intact_fallen', weight: 22 },
+  { id: 'snapped_leg_floor', weight: 26 },
+  { id: 'cracked_slat', weight: 20 },
+  { id: 'bent_frame', weight: 18 },
+  { id: 'missing_slat_split_seat', weight: 14 },
+])
+
+const CHAIR_SEAT_STYLES = Object.freeze([
+  { id: 'worn_aged', weight: 36 },
+  { id: 'split_plank', weight: 24 },
+  { id: 'corner_chipped', weight: 22 },
+  { id: 'water_warped', weight: 18 },
+])
+
+const CHAIR_BACKREST_STYLES = Object.freeze([
+  { id: 'two_slat_intact', weight: 24 },
+  { id: 'two_slat_cracked', weight: 32 },
+  { id: 'missing_upper_slat', weight: 24 },
+  { id: 'split_lower_slat', weight: 20 },
+])
+
+const CHAIR_STRETCHER_STYLES = Object.freeze([
+  { id: 'intact', weight: 40 },
+  { id: 'bent_sagging', weight: 34 },
+  { id: 'snapped_dangling', weight: 26 },
+])
+
+const CHAIR_BROKEN_LAYOUT_MODES = Object.freeze([
+  { id: 'wall_backed', weight: 26 },
+  { id: 'angled_outward', weight: 20 },
+  { id: 'angled_wall', weight: 16 },
+  { id: 'facing_wall', weight: 14 },
+  { id: 'parallel_wall', weight: 10 },
+  { id: 'sideways', weight: 8 },
+  { id: 'leaning_wall', weight: 6 },
+])
+
+const CHAIR_OVERTURNED_LAYOUT_MODES = Object.freeze([
+  { id: 'angled_corridor', weight: 38 },
+  { id: 'wall_parallel', weight: 26 },
+  { id: 'sideways_out', weight: 20 },
+  { id: 'wall_facing', weight: 16 },
+])
+
+function resolveChairBrokenMetadata(rng) {
+  const structural = pickWeightedEntry(rng, CHAIR_BROKEN_STRUCTURAL_VARIANTS)
+  let damagedCorner = structural.defaultCorner
+  if (structural.id === 'snapped_rear_leg') {
+    damagedCorner = rng() < 0.5 ? 'BL' : 'BR'
+  } else if (structural.id === 'snapped_front_leg') {
+    damagedCorner = rng() < 0.5 ? 'FL' : 'FR'
+  } else if (structural.id === 'collapsed_partial') {
+    const roll = rng()
+    damagedCorner = roll < 0.44 ? 'front_pair' : roll < 0.72 ? 'left_side' : 'right_side'
+  } else if (structural.id === 'detached_backrest') {
+    damagedCorner = rng() < 0.5 ? 'BL' : 'BR'
+  }
+
+  let seatStyle = pickWeightedEntry(rng, CHAIR_SEAT_STYLES).id
+  let backrestStyle = pickWeightedEntry(rng, CHAIR_BACKREST_STYLES).id
+  let stretcherStyle = pickWeightedEntry(rng, CHAIR_STRETCHER_STYLES).id
+
+  if (structural.id === 'intact_aged') {
+    if (seatStyle === 'split_plank' && rng() < 0.6) seatStyle = 'worn_aged'
+    if (backrestStyle === 'missing_upper_slat' && rng() < 0.65) backrestStyle = 'two_slat_intact'
+    if (stretcherStyle === 'snapped_dangling' && rng() < 0.7) stretcherStyle = 'intact'
+  } else if (structural.id === 'detached_backrest') {
+    backrestStyle = 'leaning_detached'
+  } else if (structural.id === 'collapsed_partial') {
+    if (stretcherStyle === 'intact') stretcherStyle = 'snapped_dangling'
+    if (seatStyle === 'worn_aged' && rng() < 0.5) seatStyle = 'split_plank'
+  }
+
+  const woodTint = Math.round((0.88 + rng() * 0.16) * 1000) / 1000
+  const preferredLayout = pickWeightedEntry(rng, CHAIR_BROKEN_LAYOUT_MODES).id
+  const layoutTurnSign = rng() < 0.5 ? -1 : 1
+  const jitterNorm = (rng() - 0.5) * 2
+  const lateralRoll = rng()
+  const tipRoll = rng()
+  const wobbleFreqRoll = rng()
+
+  let stabilityProfile = 'stable'
+  let wobbleEligible = false
+  let wobbleAxis = 'diagonal'
+  let wobbleAmp = 0
+
+  if (
+    structural.id === 'bent_front_right' ||
+    structural.id === 'bent_front_left' ||
+    structural.id === 'snapped_rear_leg' ||
+    structural.id === 'snapped_front_leg'
+  ) {
+    stabilityProfile = 'unstable'
+    wobbleEligible = true
+    wobbleAxis =
+      structural.id === 'snapped_rear_leg'
+        ? 'z'
+        : structural.id === 'bent_front_right' || structural.id === 'bent_front_left'
+          ? 'diagonal'
+          : 'x'
+    wobbleAmp = Math.round((0.022 + wobbleFreqRoll * 0.018) * 10000) / 10000
+  } else if (structural.id === 'detached_backrest') {
+    stabilityProfile = 'slightly_unstable'
+    wobbleEligible = true
+    wobbleAxis = 'backrest'
+    wobbleAmp = Math.round((0.018 + wobbleFreqRoll * 0.014) * 10000) / 10000
+  } else if (structural.id === 'collapsed_partial') {
+    stabilityProfile = 'stable_collapsed'
+  }
+
+  const detachedParts = []
+  if (
+    structural.id === 'snapped_rear_leg' ||
+    structural.id === 'snapped_front_leg' ||
+    structural.id === 'collapsed_partial'
+  ) {
+    detachedParts.push('chair-broken-leg')
+  }
+  if (structural.id === 'detached_backrest') {
+    detachedParts.push('chair-backrest')
+  }
+  if (
+    backrestStyle === 'missing_upper_slat' &&
+    structural.id !== 'intact_aged'
+  ) {
+    detachedParts.push('chair-broken-slat')
+  }
+
+  return {
+    isOverturned: false,
+    variant: structural.id,
+    damagedCorner,
+    seatStyle,
+    backrestStyle,
+    stretcherStyle,
+    woodTint,
+    preferredLayout,
+    layoutTurnSign,
+    jitterNorm,
+    lateralRoll,
+    tipRoll,
+    stabilityProfile,
+    wobbleConfig: {
+      eligible: wobbleEligible,
+      axis: wobbleAxis,
+      amplitudeRad: wobbleAmp,
+      frequencyHz: Math.round((1.6 + wobbleFreqRoll * 1.4) * 100) / 100,
+    },
+    detachedParts,
+  }
+}
+
+function resolveChairOverturnedMetadata(rng) {
+  const pose = pickWeightedEntry(rng, CHAIR_OVERTURNED_POSES).id
+  const damagePreset = pickWeightedEntry(rng, CHAIR_OVERTURNED_DAMAGE_PRESETS).id
+  const cornerChoices =
+    pose === 'side_left'
+      ? ['FR', 'BR']
+      : pose === 'side_right'
+        ? ['FL', 'BL']
+        : pose === 'backward'
+          ? ['FL', 'FR']
+          : ['BL', 'BR']
+  const damagedCorner = cornerChoices[Math.floor(rng() * cornerChoices.length) % cornerChoices.length]
+
+  let seatStyle = pickWeightedEntry(rng, CHAIR_SEAT_STYLES).id
+  let backrestStyle = pickWeightedEntry(rng, CHAIR_BACKREST_STYLES).id
+  let stretcherStyle = pickWeightedEntry(rng, CHAIR_STRETCHER_STYLES).id
+
+  if (damagePreset === 'missing_slat_split_seat') {
+    seatStyle = 'split_plank'
+    backrestStyle = 'missing_upper_slat'
+  } else if (damagePreset === 'cracked_slat') {
+    backrestStyle = 'two_slat_cracked'
+  } else if (damagePreset === 'bent_frame') {
+    stretcherStyle = 'bent_sagging'
+  } else if (damagePreset === 'intact_fallen') {
+    if (backrestStyle === 'missing_upper_slat') backrestStyle = 'two_slat_intact'
+  }
+
+  const woodTint = Math.round((0.88 + rng() * 0.16) * 1000) / 1000
+  const preferredLayout = pickWeightedEntry(rng, CHAIR_OVERTURNED_LAYOUT_MODES).id
+  const layoutTurnSign = rng() < 0.5 ? -1 : 1
+  const jitterNorm = (rng() - 0.5) * 2
+  const lateralRoll = rng()
+
+  const detachedParts = []
+  if (damagePreset === 'snapped_leg_floor') {
+    detachedParts.push('chair-broken-leg')
+  }
+  if (damagePreset === 'missing_slat_split_seat') {
+    detachedParts.push('chair-broken-slat')
+  }
+
+  return {
+    isOverturned: true,
+    variant: pose,
+    fallenPose: pose,
+    damagePreset,
+    damagedCorner,
+    seatStyle,
+    backrestStyle,
+    stretcherStyle,
+    woodTint,
+    preferredLayout,
+    layoutTurnSign,
+    jitterNorm,
+    lateralRoll,
+    stabilityProfile: 'fallen_resting',
+    wobbleConfig: {
+      eligible: false,
+      axis: 'none',
+      amplitudeRad: 0,
+      frequencyHz: 0,
+    },
+    detachedParts,
+  }
+}
+
+function buildChairLayoutSequence(chairMeta) {
+  if (chairMeta.isOverturned) {
+    return chairMeta.preferredLayout === 'angled_corridor'
+      ? ['angled_corridor', 'wall_parallel']
+      : [chairMeta.preferredLayout, 'angled_corridor', 'wall_parallel']
+  }
+
+  const pref = chairMeta.preferredLayout
+  const canLean =
+    chairMeta.variant !== 'collapsed_partial' &&
+    chairMeta.variant !== 'snapped_rear_leg'
+  if (pref === 'leaning_wall') {
+    return canLean
+      ? ['leaning_wall', 'wall_backed']
+      : ['angled_wall', 'wall_backed']
+  }
+  if (pref === 'wall_backed') {
+    return ['wall_backed']
+  }
+  return [pref, 'wall_backed']
+}
+
+function resolveChairYawDelta(chairMeta, layoutMode) {
+  const sign = chairMeta.layoutTurnSign
+  const j = chairMeta.jitterNorm
+
+  if (chairMeta.isOverturned) {
+    if (layoutMode === 'wall_parallel') {
+      return j * 0.14
+    }
+    if (layoutMode === 'sideways_out') {
+      return sign * (Math.PI * 0.5) + j * 0.14
+    }
+    if (layoutMode === 'wall_facing') {
+      return Math.PI + j * 0.22
+    }
+    // angled_corridor
+    return sign * (0.28 + Math.abs(j) * 0.36)
+  }
+
+  if (layoutMode === 'leaning_wall') {
+    return j * 0.08
+  }
+  if (layoutMode === 'wall_backed') {
+    return j * 0.14
+  }
+  if (layoutMode === 'facing_wall') {
+    return Math.PI + j * 0.16
+  }
+  if (layoutMode === 'parallel_wall') {
+    return sign * (Math.PI * 0.5) + j * 0.12
+  }
+  if (layoutMode === 'sideways') {
+    return sign * (Math.PI * 0.5 + 0.22) + j * 0.1
+  }
+  if (layoutMode === 'angled_wall') {
+    return sign * (Math.PI * 0.72 + Math.abs(j) * 0.24)
+  }
+  // angled_outward
+  return sign * (0.34 + Math.abs(j) * 0.36)
+}
+
+function getChairFootprintHalfExtents(chairMeta, layoutMode) {
+  if (chairMeta.isOverturned) {
+    const isLengthZ =
+      chairMeta.fallenPose === 'backward' || chairMeta.fallenPose === 'forward_tipped'
+    if (isLengthZ) {
+      return { hw: 0.23, hb: 0.42, hf: 0.42 }
+    }
+    return { hw: 0.42, hb: 0.23, hf: 0.23 }
+  }
+  if (layoutMode === 'leaning_wall') {
+    return { hw: 0.23, hb: 0.28, hf: 0.24 }
+  }
+  if (chairMeta.variant === 'collapsed_partial') {
+    return { hw: 0.24, hb: 0.24, hf: 0.29 }
+  }
+  return { hw: 0.23, hb: 0.22, hf: 0.25 }
+}
+
+function buildChairColliderShapes(chairMeta, layoutMode) {
+  if (chairMeta.isOverturned) {
+    const isLengthZ =
+      chairMeta.fallenPose === 'backward' || chairMeta.fallenPose === 'forward_tipped'
+    return isLengthZ
+      ? [{ kind: 'obb', x: 0, z: 0, halfW: 0.21, halfD: 0.4, yaw: 0 }]
+      : [{ kind: 'obb', x: 0, z: 0, halfW: 0.4, halfD: 0.21, yaw: 0 }]
+  }
+  if (layoutMode === 'leaning_wall') {
+    return [{ kind: 'obb', x: 0, z: -0.02, halfW: 0.215, halfD: 0.24, yaw: 0 }]
+  }
+  if (chairMeta.variant === 'collapsed_partial') {
+    return [{ kind: 'obb', x: 0, z: 0.035, halfW: 0.225, halfD: 0.26, yaw: 0 }]
+  }
+  return [{ kind: 'obb', x: 0, z: 0.02, halfW: 0.215, halfD: 0.23, yaw: 0 }]
+}
+
+function resolveChairTipOverData(
+  chairMeta,
+  layoutMode,
+  yawDelta,
+  scale,
+  lateralT,
+  minT,
+  maxT,
+  normalDist,
+  hasOppositeWall,
+  oppPilasterReach
+) {
+  if (chairMeta.isOverturned) {
+    return {
+      eligible: false,
+      initialPose: chairMeta.fallenPose,
+      targetPose: null,
+      tipAxis: null,
+      detachedComponents: [...chairMeta.detachedParts],
+      finalShapes: null,
+    }
+  }
+
+  const noTip = {
+    eligible: false,
+    initialPose: chairMeta.variant,
+    targetPose: null,
+    tipAxis: null,
+    detachedComponents: [...chairMeta.detachedParts],
+    finalShapes: null,
+  }
+
+  // Only a small deterministic subset of unstable upright chairs can tip once later
+  const unstableVariant =
+    chairMeta.variant === 'bent_front_right' ||
+    chairMeta.variant === 'bent_front_left' ||
+    chairMeta.variant === 'snapped_rear_leg' ||
+    chairMeta.variant === 'snapped_front_leg'
+
+  if (!unstableVariant || layoutMode === 'leaning_wall' || chairMeta.tipRoll > 0.35) {
+    return noTip
+  }
+
+  let tipAxis = 'right'
+  let targetPose = 'side_right'
+  if (chairMeta.variant === 'bent_front_left') {
+    tipAxis = 'left'
+    targetPose = 'side_left'
+  } else if (chairMeta.variant === 'snapped_rear_leg') {
+    tipAxis = 'backward'
+    targetPose = 'backward'
+  } else if (chairMeta.variant === 'snapped_front_leg') {
+    if (layoutMode === 'facing_wall') {
+      tipAxis = chairMeta.damagedCorner === 'FL' ? 'left' : 'right'
+      targetPose = chairMeta.damagedCorner === 'FL' ? 'side_left' : 'side_right'
+    } else {
+      tipAxis = 'forward'
+      targetPose = 'forward_tipped'
+    }
+  }
+
+  // Compute local tip center offset and fallen half-extents in chair-local space
+  const centerShiftX = tipAxis === 'right' ? 0.2 : tipAxis === 'left' ? -0.2 : 0
+  const centerShiftZ = tipAxis === 'forward' ? 0.22 : tipAxis === 'backward' ? -0.2 : 0
+  const fallenHW = tipAxis === 'left' || tipAxis === 'right' ? 0.4 : 0.21
+  const fallenHD = tipAxis === 'left' || tipAxis === 'right' ? 0.21 : 0.4
+
+  const cosD = Math.cos(yawDelta)
+  const sinD = Math.sin(yawDelta)
+  let minTLocal = Infinity
+  let maxTLocal = -Infinity
+  let minZCorr = Infinity
+  let maxZCorr = -Infinity
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const lx = centerShiftX + sx * fallenHW
+      const lz = centerShiftZ + sz * fallenHD
+      const tRot = lx * cosD + lz * sinD
+      const zRot = -lx * sinD + lz * cosD
+      if (tRot < minTLocal) minTLocal = tRot
+      if (tRot > maxTLocal) maxTLocal = tRot
+      if (zRot < minZCorr) minZCorr = zRot
+      if (zRot > maxZCorr) maxZCorr = zRot
+    }
+  }
+
+  const tipTMin = lateralT + minTLocal * scale
+  const tipTMax = lateralT + maxTLocal * scale
+  const tipBackEdgeInCell = normalDist - minZCorr * scale
+  const tipFrontEdgeInCell = normalDist - maxZCorr * scale
+
+  // Verify the intended fallen pose stays inside walls/pilasters and maintains >= 1.90m passage
+  if (tipTMin < minT || tipTMax > maxT || tipBackEdgeInCell > CELL_HALF - 0.02) {
+    return noTip
+  }
+  if (hasOppositeWall) {
+    const clearPassage = tipFrontEdgeInCell - (-CELL_HALF + oppPilasterReach)
+    if (clearPassage < MIN_CORRIDOR_PASSAGE_WIDTH) {
+      return noTip
+    }
+  }
+
+  return {
+    eligible: true,
+    initialPose: chairMeta.variant,
+    targetPose,
+    tipAxis,
+    detachedComponents: [...chairMeta.detachedParts],
+    finalShapes: [
+      {
+        kind: 'obb',
+        x: centerShiftX,
+        z: centerShiftZ,
+        halfW: fallenHW,
+        halfD: fallenHD,
+        yaw: 0,
+      },
+    ],
+  }
+}
+
 /**
  * Evaluates a candidate prop placement inside `(row, col)` against wall geometry,
  * pilaster zones, navigable corridor width, and nearby placed props.
@@ -544,15 +999,26 @@ function tryBuildPropPlacement(
   const spec = PROP_PLACEMENT_SPECS[propType] || PROP_PLACEMENT_SPECS[PROP_TYPES.DEBRIS_PILE]
   const orderedWalls = shuffleWithRng(wallNeighbors, rng)
   const isBrokenDesk = propType === PROP_TYPES.DESK_BROKEN
-  const deskMeta = isBrokenDesk ? resolveDeskBrokenMetadata(rng) : null
+  const isBrokenChair = propType === PROP_TYPES.CHAIR_BROKEN
+  const isOverturnedChair = propType === PROP_TYPES.CHAIR_OVERTURNED
+  const isAnyChair = isBrokenChair || isOverturnedChair
 
-  const deskLayoutSequence = isBrokenDesk
+  const deskMeta = isBrokenDesk ? resolveDeskBrokenMetadata(rng) : null
+  const chairMeta = isBrokenChair
+    ? resolveChairBrokenMetadata(rng)
+    : isOverturnedChair
+      ? resolveChairOverturnedMetadata(rng)
+      : null
+
+  const layoutSequence = isBrokenDesk
     ? deskMeta.preferredLayout === 'breadthwise'
       ? ['breadthwise', 'angled_wall', 'wall_backed']
       : deskMeta.preferredLayout === 'wall_backed'
         ? ['wall_backed']
         : [deskMeta.preferredLayout, 'wall_backed']
-    : [null]
+    : isAnyChair
+      ? buildChairLayoutSequence(chairMeta)
+      : [null]
 
   for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
     const wallDir = orderedWalls[wIdx]
@@ -562,8 +1028,8 @@ function tryBuildPropPlacement(
 
     const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
 
-    for (let lIdx = 0; lIdx < deskLayoutSequence.length; lIdx += 1) {
-      const layoutMode = deskLayoutSequence[lIdx]
+    for (let lIdx = 0; lIdx < layoutSequence.length; lIdx += 1) {
+      const layoutMode = layoutSequence[lIdx]
       let activeDrawerState = deskMeta ? deskMeta.drawerState : null
       let drawerExtraFront = deskMeta ? deskMeta.drawerExtraFront : 0
       if (
@@ -584,9 +1050,11 @@ function tryBuildPropPlacement(
 
       const yawDelta = isBrokenDesk
         ? resolveDeskYawDelta(deskMeta, layoutMode)
-        : spec.maxYawJitter > 0
-          ? (rng() - 0.5) * 2 * spec.maxYawJitter
-          : 0
+        : isAnyChair
+          ? resolveChairYawDelta(chairMeta, layoutMode)
+          : spec.maxYawJitter > 0
+            ? (rng() - 0.5) * 2 * spec.maxYawJitter
+            : 0
 
       let effHalfWidth
       let effHalfBack
@@ -629,6 +1097,38 @@ function tryBuildPropPlacement(
         ) {
           effectiveWallGap = 0.022
         }
+      } else if (isAnyChair) {
+        const { hw, hb, hf } = getChairFootprintHalfExtents(chairMeta, layoutMode)
+        const cosD = Math.cos(yawDelta)
+        const sinD = Math.sin(yawDelta)
+        let minTLocal = Infinity
+        let maxTLocal = -Infinity
+        let minZCorr = Infinity
+        let maxZCorr = -Infinity
+        const cornerX = [-hw, hw]
+        const cornerZ = [-hb, hf]
+        for (let ix = 0; ix < 2; ix += 1) {
+          for (let iz = 0; iz < 2; iz += 1) {
+            const lx = cornerX[ix]
+            const lz = cornerZ[iz]
+            const tRot = lx * cosD + lz * sinD
+            const zRot = -lx * sinD + lz * cosD
+            if (tRot < minTLocal) minTLocal = tRot
+            if (tRot > maxTLocal) maxTLocal = tRot
+            if (zRot < minZCorr) minZCorr = zRot
+            if (zRot > maxZCorr) maxZCorr = zRot
+          }
+        }
+        effHalfWidth = (maxTLocal - minTLocal) * 0.5 * scale
+        effHalfBack = -minZCorr * scale
+        effHalfFront = maxZCorr * scale
+        maxDepth = Math.max(hb, hf)
+        effectiveWallGap =
+          layoutMode === 'leaning_wall'
+            ? 0.014
+            : layoutMode === 'angled_outward' || layoutMode === 'angled_corridor'
+              ? 0.045
+              : spec.wallGap
       } else {
         const absYaw = Math.abs(yawDelta)
         const cosY = Math.abs(Math.cos(absYaw))
@@ -651,10 +1151,11 @@ function tryBuildPropPlacement(
       // Ensure navigable passage remains generous across this cell (including opposite pilaster margin)
       const frontEdgeInCell = normalDist - effHalfFront // relative to cell center toward +normal
       const hasOppositeWall = isWallAt(grid, row - wallDir.dRow, col - wallDir.dCol)
-      if (hasOppositeWall) {
-        const oppPilasterReach = isEvenWallNode(grid, row - wallDir.dRow, col - wallDir.dCol)
+      const oppPilasterReach =
+        hasOppositeWall && isEvenWallNode(grid, row - wallDir.dRow, col - wallDir.dCol)
           ? PILASTER_PLINTH_OUTER_REACH
           : 0
+      if (hasOppositeWall) {
         const clearPassage = frontEdgeInCell - (-CELL_HALF + oppPilasterReach)
         if (clearPassage < MIN_CORRIDOR_PASSAGE_WIDTH) {
           continue
@@ -671,7 +1172,11 @@ function tryBuildPropPlacement(
       const slackT = maxAllowedT - minAllowedT
       const maxJitterShift = Math.min(slackT * 0.5, 0.55)
       const centerT = (minAllowedT + maxAllowedT) * 0.5
-      const latFactor = isBrokenDesk ? deskMeta.lateralRoll : rng()
+      const latFactor = isBrokenDesk
+        ? deskMeta.lateralRoll
+        : isAnyChair
+          ? chairMeta.lateralRoll
+          : rng()
       const lateralT =
         slackT > 0.02 ? centerT + (latFactor - 0.5) * 2 * maxJitterShift : centerT
 
@@ -684,8 +1189,11 @@ function tryBuildPropPlacement(
       const worldYaw = wallDir.yaw + yawDelta
       const absWorldCos = Math.abs(Math.cos(worldYaw))
       const absWorldSin = Math.abs(Math.sin(worldYaw))
-      const boundHalfX = (spec.halfWidth * absWorldCos + maxDepth * absWorldSin) * scale + 0.08
-      const boundHalfZ = (maxDepth * absWorldCos + spec.halfWidth * absWorldSin) * scale + 0.08
+      const boundHalfW = isAnyChair
+        ? getChairFootprintHalfExtents(chairMeta, layoutMode).hw
+        : spec.halfWidth
+      const boundHalfX = (boundHalfW * absWorldCos + maxDepth * absWorldSin) * scale + 0.08
+      const boundHalfZ = (maxDepth * absWorldCos + boundHalfW * absWorldSin) * scale + 0.08
 
       let overlapsNearby = false
       for (let pIdx = 0; pIdx < placedProps.length; pIdx += 1) {
@@ -725,6 +1233,36 @@ function tryBuildPropPlacement(
         descriptor.paperLayout = deskMeta.paperLayout
         descriptor.woodTint = deskMeta.woodTint
         descriptor.shapes = buildDeskColliderShapes(deskMeta, activeDrawerState)
+      } else if (isAnyChair) {
+        descriptor.variant = chairMeta.variant
+        if (chairMeta.fallenPose) {
+          descriptor.fallenPose = chairMeta.fallenPose
+        }
+        if (chairMeta.damagePreset) {
+          descriptor.damagePreset = chairMeta.damagePreset
+        }
+        descriptor.damagedCorner = chairMeta.damagedCorner
+        descriptor.seatStyle = chairMeta.seatStyle
+        descriptor.backrestStyle = chairMeta.backrestStyle
+        descriptor.stretcherStyle = chairMeta.stretcherStyle
+        descriptor.layoutMode = layoutMode
+        descriptor.woodTint = chairMeta.woodTint
+        descriptor.stabilityProfile = chairMeta.stabilityProfile
+        descriptor.wobbleConfig = chairMeta.wobbleConfig
+        descriptor.detachedParts = [...chairMeta.detachedParts]
+        descriptor.tipOver = resolveChairTipOverData(
+          chairMeta,
+          layoutMode,
+          yawDelta,
+          scale,
+          lateralT,
+          minT,
+          maxT,
+          normalDist,
+          hasOppositeWall,
+          oppPilasterReach
+        )
+        descriptor.shapes = buildChairColliderShapes(chairMeta, layoutMode)
       }
 
       return {
