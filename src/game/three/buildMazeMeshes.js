@@ -682,10 +682,10 @@ export function buildMazeMeshes(
     root.add(elevatorShaftsGroup)
   }
 
-  // 6. Procedural structural concrete deterioration (side walls + overhead ceiling architecture)
+  // 6. Procedural structural concrete deterioration (side walls + overhead ceiling + floor slabs)
   const bodyHeight = Math.max(0.5, WALL_HEIGHT - WALL_CAP_HEIGHT)
   const structuralDeteriorationGroup =
-    (wallPositions.length > 0 || ceilingGroup !== null) &&
+    (wallPositions.length > 0 || ceilingGroup !== null || floorMesh !== null) &&
     isEnvEnabled(ENVIRONMENTAL_OBJECT_TYPES.STRUCTURAL_DETERIORATION)
       ? buildStructuralDeterioration(maze, {
           qualityPreset,
@@ -700,6 +700,9 @@ export function buildMazeMeshes(
           propCount,
           props: resolvedProps,
           ceilingGroup,
+          floorMesh,
+          floorCutouts,
+          floorGrateDecoys: resolvedFloorGrateDecoys,
           ceilingLightsGroup: ceilingGroup?.userData?.ceilingLightsGroup || null,
           ceilingVentsGroup: ceilingGroup?.userData?.ceilingVentsGroup || null,
           ceilingElectricalGroup: ceilingGroup?.userData?.ceilingElectricalGroup || null,

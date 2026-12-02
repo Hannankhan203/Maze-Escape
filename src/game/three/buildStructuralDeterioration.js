@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { createRng } from '../../utils/rng.js'
 import {
   PROP_COLLIDER_SPECS,
+  PROP_PLACEMENT_SPECS,
   placeEnvironmentalProps,
 } from '../generation/environmentalPropPlacement.js'
 import {
@@ -9,16 +10,30 @@ import {
   placeCeilingCollapseDecoys,
   placeElectricalWiringDecoys,
   placeFallingPipesDecoys,
+  placeFloorGrateDecoys,
   placeHazards,
   placeSteamPipeDecoys,
   placeSuspendedMachineryDecoys,
   placeVentilationDuctDecoys,
   placeWallCollapseDecoys,
   placeWaterTankDecoys,
+  resolveFloorGrateCutouts,
 } from '../generation/hazardPlacement.js'
-import { placeHidingSpots } from '../generation/hidingSpotPlacement.js'
+import {
+  placeHidingSpots,
+  resolveFloorHatchCutouts,
+} from '../generation/hidingSpotPlacement.js'
 import { CELL_TYPES } from '../generation/mazeConfig.js'
-import { HIDING_SPOT_CONFIG, HIDING_SPOT_TYPES } from '../mechanics/hidingConfig.js'
+import {
+  ENVIRONMENTAL_OBJECT_TYPES,
+  SANDBOX_CATEGORY_IDS,
+  isSandboxItemEnabled,
+} from '../sandbox/sandboxConfig.js'
+import {
+  HIDING_SPOT_CONFIG,
+  HIDING_SPOT_TYPES,
+  localToWorldSpotOffset,
+} from '../mechanics/hidingConfig.js'
 import { CELL_SIZE, WALL_HEIGHT, gridToWorld } from '../world/worldCoords.js'
 import { resolveElevatorShaftCutouts } from './buildElevatorShafts.js'
 import { getEnvironmentalPropTextureSet } from './buildEnvironmentalProps.js'
@@ -64,6 +79,13 @@ export const CEILING_SURFACE_TYPES = Object.freeze({
   RIB: 'rib',
 })
 
+export const FLOOR_DAMAGE_FAMILIES = Object.freeze({
+  SLAB_EXPANSION_JOINT_SPALL: 'slab_expansion_joint_spall',
+  FLOOR_FLAKE_POCKMARK: 'floor_flake_pockmark',
+  CORNER_IMPACT_FRACTURE: 'corridor_corner_impact_fracture',
+  FLOOR_SETTLEMENT_CRACK: 'floor_settlement_crack',
+})
+
 export const DETERIORATION_PROFILES = {
   HAIRLINE_BRANCH_CRACK: 'hairline_branch_crack',
   CHIPPED_EDGE_SPALL: 'chipped_edge_spall',
@@ -80,6 +102,8 @@ export const STRUCTURAL_DETERIORATION_PALETTE = {
   exposedRebar: 0x452b20, // Heavily oxidized dark matte reinforcing steel
   ceilingSpallConcrete: 0x28384f, // Matches MAZE_CEILING_PALETTE deck/beam slate concrete
   ceilingCavityInterior: 0x151e2c, // Darkened ceiling aggregate cavity core
+  floorSpallConcrete: 0x1f2d43, // Matches MAZE_MESH_PALETTE.floor slate concrete with crisp fractured rim contrast
+  floorCavityInterior: 0x101724, // Darkened floor aggregate & sub-slab fracture bed
 }
 
 const WALL_FACE_DIRS = [
@@ -331,6 +355,78 @@ export function getStructuralDeteriorationMaterials(options = {}) {
     syncMaterialTextures(ceilingCavityInterior, surfaceSet.ceiling)
   }
 
+  let floorSpallConcrete = deteriorationMaterialPool.get(`${preset}:mat:floorSpallConcrete`)
+  if (!floorSpallConcrete) {
+    floorSpallConcrete = markSharedResource(
+      new THREE.MeshStandardMaterial({
+        color: STRUCTURAL_DETERIORATION_PALETTE.floorSpallConcrete,
+        map: surfaceSet.floor.map,
+        roughnessMap: surfaceSet.floor.roughnessMap,
+        bumpMap: surfaceSet.floor.bumpMap,
+        bumpScale: 0.052,
+        roughness: 0.96,
+        metalness: 0.015,
+        envMapIntensity: 0.44,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    )
+    deteriorationMaterialPool.set(`${preset}:mat:floorSpallConcrete`, floorSpallConcrete)
+  } else {
+    syncMaterialTextures(floorSpallConcrete, surfaceSet.floor)
+  }
+
+  let floorCavityInterior = deteriorationMaterialPool.get(`${preset}:mat:floorCavityInterior`)
+  if (!floorCavityInterior) {
+    floorCavityInterior = markSharedResource(
+      new THREE.MeshStandardMaterial({
+        color: STRUCTURAL_DETERIORATION_PALETTE.floorCavityInterior,
+        map: surfaceSet.floor.map,
+        roughnessMap: surfaceSet.floor.roughnessMap,
+        bumpMap: surfaceSet.floor.bumpMap,
+        bumpScale: 0.068,
+        roughness: 0.98,
+        metalness: 0.01,
+        envMapIntensity: 0.2,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      })
+    )
+    deteriorationMaterialPool.set(`${preset}:mat:floorCavityInterior`, floorCavityInterior)
+  } else {
+    syncMaterialTextures(floorCavityInterior, surfaceSet.floor)
+  }
+
+  let floorFracturedCrack = deteriorationMaterialPool.get(`${preset}:mat:floorFracturedCrack`)
+  if (!floorFracturedCrack) {
+    floorFracturedCrack = markSharedResource(
+      new THREE.MeshStandardMaterial({
+        color: STRUCTURAL_DETERIORATION_PALETTE.fracturedCrack,
+        roughnessMap: surfaceSet.floor.roughnessMap,
+        bumpMap: surfaceSet.floor.bumpMap,
+        bumpScale: 0.042,
+        roughness: 0.98,
+        metalness: 0.0,
+        envMapIntensity: 0.14,
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      })
+    )
+    deteriorationMaterialPool.set(`${preset}:mat:floorFracturedCrack`, floorFracturedCrack)
+  } else {
+    syncMaterialTextures(floorFracturedCrack, {
+      map: null,
+      roughnessMap: surfaceSet.floor.roughnessMap,
+      bumpMap: surfaceSet.floor.bumpMap,
+    })
+  }
+
   return {
     spallConcrete,
     cavityInterior,
@@ -338,6 +434,9 @@ export function getStructuralDeteriorationMaterials(options = {}) {
     exposedRebar,
     ceilingSpallConcrete,
     ceilingCavityInterior,
+    floorSpallConcrete,
+    floorCavityInterior,
+    floorFracturedCrack,
   }
 }
 
@@ -3282,6 +3381,16 @@ export function buildStructuralDeterioration(maze, options = {}) {
     mats,
   })
 
+  // Stage 3: Procedural Floor Structural Deterioration (slab joints, flake pockets, corners, settlement cracks)
+  // Uses an independent RNG stream so Stage 1 and Stage 2 generation stay 100% preserved.
+  const floorResult = buildFloorStructuralDeterioration(maze, {
+    options,
+    worldSeed,
+    densityScale,
+    resolvedHazards: resolved.hazards,
+    chunkLayout,
+  })
+
   const group = new THREE.Group()
   group.name = 'maze-structural-deterioration'
 
@@ -3352,6 +3461,34 @@ export function buildStructuralDeterioration(maze, options = {}) {
       )
     : null
 
+  const floorSpallMesh = floorResult
+    ? finalizeChunkedAccumulatorNode(
+        floorResult.spallAccs,
+        mats.floorSpallConcrete,
+        'deterioration-floor-spall',
+        chunkLayout,
+        { castShadow: false, receiveShadow: true }
+      )
+    : null
+  const floorCavityMesh = floorResult
+    ? finalizeChunkedAccumulatorNode(
+        floorResult.cavityAccs,
+        mats.floorCavityInterior,
+        'deterioration-floor-cavity',
+        chunkLayout,
+        { castShadow: false, receiveShadow: true }
+      )
+    : null
+  const floorCrackMesh = floorResult
+    ? finalizeChunkedAccumulatorNode(
+        floorResult.crackAccs,
+        mats.floorFracturedCrack,
+        'deterioration-floor-cracks',
+        chunkLayout,
+        { castShadow: false, receiveShadow: true }
+      )
+    : null
+
   const meshNames = []
   for (const m of [
     spallMesh,
@@ -3362,6 +3499,9 @@ export function buildStructuralDeterioration(maze, options = {}) {
     ceilingCavityMesh,
     ceilingCrackMesh,
     ceilingRebarMesh,
+    floorSpallMesh,
+    floorCavityMesh,
+    floorCrackMesh,
   ]) {
     if (m) {
       group.add(m)
@@ -3403,6 +3543,24 @@ export function buildStructuralDeterioration(maze, options = {}) {
     ceilingRebarRodCount: ceilingResult?.rebarRodCount || 0,
     ceilingAggregateNoduleCount: ceilingResult?.aggregateNoduleCount || 0,
     ceilingExclusionBoxCount: ceilingResult?.exclusionBoxCount || 0,
+    floorTotalSites: floorResult?.totalSites || 0,
+    floorFamilyCounts: floorResult?.familyCounts || {
+      [FLOOR_DAMAGE_FAMILIES.SLAB_EXPANSION_JOINT_SPALL]: 0,
+      [FLOOR_DAMAGE_FAMILIES.FLOOR_FLAKE_POCKMARK]: 0,
+      [FLOOR_DAMAGE_FAMILIES.CORNER_IMPACT_FRACTURE]: 0,
+      [FLOOR_DAMAGE_FAMILIES.FLOOR_SETTLEMENT_CRACK]: 0,
+    },
+    floorScaleTierCounts: floorResult?.scaleTierCounts || {
+      [WALL_SCALE_TIERS.SMALL]: 0,
+      [WALL_SCALE_TIERS.MEDIUM]: 0,
+      [WALL_SCALE_TIERS.LARGE]: 0,
+      [WALL_SCALE_TIERS.EXTRA_LARGE]: 0,
+    },
+    floorJointClusterCount: floorResult?.jointClusterCount || 0,
+    floorAggregateNoduleCount: floorResult?.aggregateNoduleCount || 0,
+    floorExclusionBoxCount: floorResult?.exclusionBoxCount || 0,
+    floorMinReliefY: floorResult?.minReliefY ?? 0,
+    floorMaxReliefY: floorResult?.maxReliefY ?? 0,
     meshNames,
   }
 
@@ -6032,6 +6190,1919 @@ function ceilingRebarCountCheck(rebarRodCount, maxRebarSites) {
   return rebarRodCount < maxRebarSites * 2
 }
 
+// ============================================================================
+// Stage 3: Procedural Floor Structural Deterioration (Strictly Cosmetic)
+// ============================================================================
+
+const FLOOR_RELIEF_MIN = 0.002
+const FLOOR_RELIEF_MAX = 0.014
+const FLOOR_WALL_SKIRT_MARGIN = 0.175
+const FLOOR_PILASTER_SKIRT_MARGIN = 0.245
+
+function clampFloorY(d) {
+  return clamp(d, FLOOR_RELIEF_MIN, FLOOR_RELIEF_MAX)
+}
+
+function createFloorPlane() {
+  // u = +worldX, v = -worldZ, d = +worldY => u x v = +Y upward normal
+  return createPlaneFrame(0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 1, 0)
+}
+
+function sampleFloorCellTone(r, c) {
+  const hashA = (((r * 65537) ^ (c * 131071)) >>> 0) / 4294967295
+  const hashB = (((r * 91123) ^ (c * 224737)) >>> 0) / 4294967295
+  const tone = 0.9 + hashA * 0.14
+  const chroma = (hashB - 0.5) * 0.036
+  return [
+    tone + chroma,
+    tone + (hashB > 0.62 ? 0.01 : 0),
+    tone - chroma * 0.5,
+  ]
+}
+
+function addFloorExclusionBox(outList, minX, maxX, minZ, maxZ, kind) {
+  if (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minZ) ||
+    !Number.isFinite(maxZ) ||
+    maxX <= minX ||
+    maxZ <= minZ
+  ) {
+    return
+  }
+  outList.push({
+    minX,
+    maxX,
+    minY: -0.5,
+    maxY: 0.5,
+    minZ,
+    maxZ,
+    kind,
+  })
+}
+
+function addFloorOrientedBox(outList, cx, cz, yaw, minLX, maxLX, minLZ, maxLZ, kind) {
+  addOrientedBoxAABB(outList, cx, cz, yaw, minLX, maxLX, minLZ, maxLZ, -0.5, 0.5, kind)
+}
+
+function collectAllDecoysForFloor(options = {}, maze = null, hazards = [], collectibles = null, hidingSpots = [], props = []) {
+  const result = []
+  const pushMap = (mapObj) => {
+    if (!mapObj || typeof mapObj !== 'object') return
+    if (Array.isArray(mapObj)) {
+      result.push(...mapObj)
+      return
+    }
+    const keys = [
+      'floorGrateDecoys',
+      'wallCollapseDecoys',
+      'electricalWiringDecoys',
+      'steamPipeDecoys',
+      'waterTankDecoys',
+      'suspendedMachineryDecoys',
+      'ventilationDuctDecoys',
+      'ceilingCollapseDecoys',
+      'fallingPipesDecoys',
+    ]
+    for (let k = 0; k < keys.length; k += 1) {
+      if (Array.isArray(mapObj[keys[k]])) {
+        result.push(...mapObj[keys[k]])
+      }
+    }
+    if (Array.isArray(mapObj.decoys)) {
+      result.push(...mapObj.decoys)
+    }
+  }
+
+  if (Array.isArray(options.floorGrateDecoys)) {
+    result.push(...options.floorGrateDecoys)
+  }
+
+  if (options.decoys !== undefined) {
+    pushMap(options.decoys)
+    if (!Array.isArray(options.floorGrateDecoys) && !options.decoys?.floorGrateDecoys) {
+      const grateFallback = placeFloorGrateDecoys(maze, {
+        hazards,
+        collectibles,
+        keycards: options.keycards ?? maze?.keycards,
+        hidingSpots,
+        excludedCells: options.excludedCells,
+        placedProps: props,
+      })
+      result.push(...grateFallback)
+    }
+    return result
+  }
+
+  if (maze?.hazardDecoys) {
+    pushMap(maze.hazardDecoys.byLayer || maze.hazardDecoys)
+    return result
+  }
+
+  const sandboxConfig = maze?.sandboxConfig || null
+  const decoysEnabled =
+    !sandboxConfig ||
+    isSandboxItemEnabled(
+      sandboxConfig,
+      SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS,
+      ENVIRONMENTAL_OBJECT_TYPES.HAZARD_DECOYS
+    )
+  if (!decoysEnabled) {
+    return result
+  }
+
+  // Standalone fallback
+  const baseExcluded = Array.isArray(hidingSpots) ? [...hidingSpots] : []
+  const grateDecoys = Array.isArray(options.floorGrateDecoys)
+    ? options.floorGrateDecoys
+    : placeFloorGrateDecoys(maze, {
+        hazards,
+        collectibles,
+        keycards: options.keycards ?? maze?.keycards,
+        hidingSpots,
+        excludedCells: options.excludedCells,
+        placedProps: props,
+      })
+  const excl1 = [...baseExcluded, ...grateDecoys]
+  const wallDecoys = placeWallCollapseDecoys(maze, {
+    hazards,
+    collectibles,
+    keycards: options.keycards ?? maze?.keycards,
+    excludedCells: excl1,
+    placedProps: props,
+  })
+  const elecDecoys = placeElectricalWiringDecoys(maze, {
+    hazards,
+    collectibles,
+    keycards: options.keycards ?? maze?.keycards,
+    excludedCells: [...excl1, ...wallDecoys],
+    placedProps: props,
+  })
+  const steamDecoys = placeSteamPipeDecoys(maze, {
+    hazards,
+    collectibles,
+    keycards: options.keycards ?? maze?.keycards,
+    excludedCells: [...excl1, ...wallDecoys, ...elecDecoys],
+    placedProps: props,
+  })
+
+  result.push(...grateDecoys, ...wallDecoys, ...elecDecoys, ...steamDecoys)
+  return result
+}
+
+function buildFloorExclusionContext(maze, options = {}, resolvedHazards = []) {
+  const grid = maze?.grid
+  const rows = grid?.length || 0
+  const cols = grid?.[0]?.length || 0
+  const boxes = []
+
+  // 1) Walls, pilaster plinths, and Stage 1 wall-base floor chip reach (0.135m)
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (grid[r][c] !== CELL_TYPES.WALL) continue
+      const wp = gridToWorld(r, c, maze)
+      if (!wp) continue
+      const isEvenNode = r % 2 === 0 && c % 2 === 0
+      const margin = isEvenNode ? FLOOR_PILASTER_SKIRT_MARGIN : FLOOR_WALL_SKIRT_MARGIN
+      addFloorExclusionBox(
+        boxes,
+        wp.x - CELL_HALF - margin,
+        wp.x + CELL_HALF + margin,
+        wp.z - CELL_HALF - margin,
+        wp.z + CELL_HALF + margin,
+        isEvenNode ? 'wall_pilaster_skirt' : 'wall_skirt'
+      )
+    }
+  }
+
+  // 2) Start & exit elevator platforms, beveled ramps, cabin bulkheads & columns
+  for (const anchor of [maze?.start, maze?.exit]) {
+    if (!anchor || !Number.isInteger(anchor.row) || !Number.isInteger(anchor.col)) continue
+    const aw = gridToWorld(anchor.row, anchor.col, maze)
+    if (!aw) continue
+    addFloorExclusionBox(
+      boxes,
+      aw.x - CELL_HALF - 0.14,
+      aw.x + CELL_HALF + 0.14,
+      aw.z - CELL_HALF - 0.14,
+      aw.z + CELL_HALF + 0.14,
+      'elevator_cell'
+    )
+  }
+
+  // 3) Resolve gameplay metadata collections
+  const hazards = Array.isArray(options.hazards)
+    ? options.hazards
+    : Array.isArray(resolvedHazards)
+      ? resolvedHazards
+      : Array.isArray(maze?.hazards)
+        ? maze.hazards
+        : placeHazards(maze)
+
+  const collectibles = options.collectibles ?? maze?.collectibles
+  const keycards = options.keycards ?? maze?.keycards
+
+  const hidingSpots = Array.isArray(options.hidingSpots)
+    ? options.hidingSpots
+    : Array.isArray(maze?.hidingSpots)
+      ? maze.hidingSpots
+      : placeHidingSpots(maze, { hazards, collectibles, keycards })
+
+  const props = Array.isArray(options.props)
+    ? options.props
+    : Array.isArray(options.placedProps)
+      ? options.placedProps
+      : Array.isArray(maze?.environmentalProps)
+        ? maze.environmentalProps
+        : placeEnvironmentalProps(maze, {
+            hazards,
+            collectibles,
+            keycards,
+            hidingSpots,
+            excludedCells: options.excludedCells,
+            density: options.propDensity,
+            count: options.propCount,
+          })
+
+  const decoys = collectAllDecoysForFloor(options, maze, hazards, collectibles, hidingSpots, props)
+
+  // 4) Floor cutouts (collapsing drain grates, intact drain grate decoys, floor hatch shafts)
+  const grateDecoyList = decoys.filter(
+    (d) => d && (d.decoyLayer === 'floorGrateDecoys' || (typeof d.id === 'string' && d.id.startsWith('floor-grate')))
+  )
+  const floorCutouts = Array.isArray(options.floorCutouts)
+    ? options.floorCutouts
+    : [
+        ...resolveFloorGrateCutouts(maze, { hazards, decoys: grateDecoyList }),
+        ...resolveFloorHatchCutouts(maze, { hidingSpots }),
+      ]
+
+  for (let i = 0; i < floorCutouts.length; i += 1) {
+    const cut = floorCutouts[i]
+    if (!cut) continue
+    addFloorExclusionBox(
+      boxes,
+      cut.minX - 0.22,
+      cut.maxX + 0.22,
+      cut.minZ - 0.22,
+      cut.maxZ + 0.22,
+      `cutout:${cut.kind || 'floor'}`
+    )
+  }
+
+  // 5) Explicit excludedCells
+  if (options.excludedCells) {
+    const entries =
+      options.excludedCells instanceof Set
+        ? Array.from(options.excludedCells)
+        : Array.isArray(options.excludedCells)
+          ? options.excludedCells
+          : []
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]
+      let er = null
+      let ec = null
+      if (typeof entry === 'string') {
+        const parts = entry.split(',')
+        er = Number(parts[0])
+        ec = Number(parts[1])
+      } else if (entry && Number.isInteger(entry.row) && Number.isInteger(entry.col)) {
+        er = entry.row
+        ec = entry.col
+      }
+      if (Number.isInteger(er) && Number.isInteger(ec)) {
+        const ew = gridToWorld(er, ec, maze)
+        if (ew) {
+          addFloorExclusionBox(
+            boxes,
+            ew.x - CELL_HALF,
+            ew.x + CELL_HALF,
+            ew.z - CELL_HALF,
+            ew.z + CELL_HALF,
+            'excluded_cell'
+          )
+        }
+      }
+    }
+  }
+
+  // 6) Collectibles & keycards pickup floor clearance
+  const registerPickup = (item, kind) => {
+    if (!item) return
+    let ix = Number.isFinite(item.x) ? item.x : null
+    let iz = Number.isFinite(item.z) ? item.z : null
+    if (ix === null || iz === null) {
+      if (!Number.isInteger(item.row) || !Number.isInteger(item.col)) return
+      const iw = gridToWorld(item.row, item.col, maze)
+      if (!iw) return
+      ix = iw.x
+      iz = iw.z
+    }
+    addFloorExclusionBox(boxes, ix - 0.68, ix + 0.68, iz - 0.68, iz + 0.68, kind)
+  }
+
+  if (Array.isArray(collectibles)) {
+    for (let i = 0; i < collectibles.length; i += 1) registerPickup(collectibles[i], 'collectible')
+  } else if (collectibles && typeof collectibles === 'object') {
+    for (const key of ['items', 'coins', 'powerUps']) {
+      if (Array.isArray(collectibles[key])) {
+        for (let i = 0; i < collectibles[key].length; i += 1) {
+          registerPickup(collectibles[key][i], `collectible:${key}`)
+        }
+      }
+    }
+  }
+  if (Array.isArray(keycards)) {
+    for (let i = 0; i < keycards.length; i += 1) registerPickup(keycards[i], 'keycard')
+  }
+
+  // 7) Environmental props (debris_pile, lockers, furniture, crates, barrels, electrical_panel, etc.)
+  for (let i = 0; i < props.length; i += 1) {
+    const prop = props[i]
+    if (!prop) continue
+    let px = Number.isFinite(prop.x) ? prop.x : null
+    let pz = Number.isFinite(prop.z) ? prop.z : null
+    if (px === null || pz === null) {
+      if (!Number.isInteger(prop.row) || !Number.isInteger(prop.col)) continue
+      const cw = gridToWorld(prop.row, prop.col, maze)
+      if (!cw) continue
+      px = cw.x + (prop.offsetX || 0)
+      pz = cw.z + (prop.offsetZ || 0)
+    }
+    const yaw = prop.rotationYaw || 0
+    const scale = Number.isFinite(prop.scale) && prop.scale > 0 ? prop.scale : 1
+    const cos = Math.cos(yaw)
+    const sin = Math.sin(yaw)
+
+    const rawShapes =
+      Array.isArray(prop.validationShapes) && prop.validationShapes.length > 0
+        ? prop.validationShapes
+        : Array.isArray(prop.shapes) && prop.shapes.length > 0
+          ? prop.shapes
+          : Array.isArray(PROP_COLLIDER_SPECS?.[prop.type]) && PROP_COLLIDER_SPECS[prop.type].length > 0
+            ? PROP_COLLIDER_SPECS[prop.type]
+            : null
+
+    if (rawShapes) {
+      for (let s = 0; s < rawShapes.length; s += 1) {
+        const sh = rawShapes[s]
+        if (!sh) continue
+        const lcx = (sh.cx ?? sh.x ?? 0) * scale
+        const lcz = (sh.cz ?? sh.z ?? 0) * scale
+        const wcx = px + lcx * cos + lcz * sin
+        const wcz = pz - lcx * sin + lcz * cos
+        const pad = 0.15
+        if (sh.kind === 'circle' || Number.isFinite(sh.radius)) {
+          const r = (sh.radius || 0.45) * scale + pad
+          addFloorExclusionBox(boxes, wcx - r, wcx + r, wcz - r, wcz + r, `prop:${prop.type}`)
+        } else {
+          const hw = (sh.halfW || (sh.width ? sh.width * 0.5 : 0.42)) * scale + pad
+          const hd = (sh.halfD || (sh.depth ? sh.depth * 0.5 : 0.42)) * scale + pad
+          addFloorOrientedBox(boxes, wcx, wcz, yaw + (sh.yaw || 0), -hw, hw, -hd, hd, `prop:${prop.type}`)
+        }
+      }
+    } else {
+      const pSpec = PROP_PLACEMENT_SPECS?.[prop.type]
+      const hw = (pSpec?.halfWidth || 0.48) * scale + 0.16
+      const hb = (pSpec?.halfDepthBack || 0.36) * scale + 0.16
+      const hf = (pSpec?.halfDepthFront || 0.36) * scale + 0.16
+      addFloorOrientedBox(boxes, px, pz, yaw, -hw, hw, -hb, hf, `prop:${prop.type || 'generic'}`)
+    }
+
+    const addPropDecorOBB = (lx, lz, lyaw, hw, hd, decorKind) => {
+      if (!Number.isFinite(lx) || !Number.isFinite(lz)) return
+      const wcx = px + (lx * cos + lz * sin) * scale
+      const wcz = pz + (-lx * sin + lz * cos) * scale
+      addFloorOrientedBox(
+        boxes,
+        wcx,
+        wcz,
+        yaw + (Number.isFinite(lyaw) ? lyaw : 0),
+        -hw * scale - 0.14,
+        hw * scale + 0.14,
+        -hd * scale - 0.14,
+        hd * scale + 0.14,
+        `prop:${prop.type}:${decorKind}`
+      )
+    }
+
+    if (prop.spillPlacement) {
+      const sp = prop.spillPlacement
+      if (Array.isArray(sp.clusters)) {
+        for (let cIdx = 0; cIdx < sp.clusters.length; cIdx += 1) {
+          const cl = sp.clusters[cIdx]
+          if (cl) addPropDecorOBB(cl.lx, cl.lz, cl.yaw, 0.42, 0.42, 'spill_cluster')
+        }
+      } else if (Number.isFinite(sp.lx) && Number.isFinite(sp.lz)) {
+        addPropDecorOBB(sp.lx, sp.lz, sp.yaw, sp.halfW || 0.34, sp.halfD || 0.3, 'spill')
+      }
+    }
+    if (prop.detachedLidPlacement) {
+      const dl = prop.detachedLidPlacement
+      addPropDecorOBB(dl.lx, dl.lz, dl.yaw, dl.halfW || 0.34, dl.halfD || 0.32, 'lid')
+    }
+    if (Array.isArray(prop.detachedPlankPlacements)) {
+      for (let pIdx = 0; pIdx < prop.detachedPlankPlacements.length; pIdx += 1) {
+        const dp = prop.detachedPlankPlacements[pIdx]
+        if (dp) addPropDecorOBB(dp.lx, dp.lz, dp.yaw, 0.28, 0.12, 'plank')
+      }
+    }
+    if (prop.splinterPlacement) {
+      const sp = prop.splinterPlacement
+      addPropDecorOBB(sp.lx, sp.lz, sp.yaw, 0.2, 0.18, 'splinter')
+    }
+    if (prop.detachedPlatformPlacement) {
+      const dp = prop.detachedPlatformPlacement
+      addPropDecorOBB(dp.lx, dp.lz, dp.yaw, dp.halfW || 0.44, dp.halfD || 0.34, 'platform')
+    }
+  }
+
+  // 8) Hiding spots (oriented footprints + entry/threshold aprons)
+  for (let i = 0; i < hidingSpots.length; i += 1) {
+    const spot = hidingSpots[i]
+    if (!spot) continue
+    const cfg = HIDING_SPOT_CONFIG?.[spot.type]?.placement
+    let sx = Number.isFinite(spot.x) ? spot.x : null
+    let sz = Number.isFinite(spot.z) ? spot.z : null
+    const yaw = spot.wallYaw || 0
+    if (sx === null || sz === null) {
+      if (!Number.isInteger(spot.row) || !Number.isInteger(spot.col)) continue
+      const cw = gridToWorld(spot.row, spot.col, maze)
+      if (!cw) continue
+      const worldSpot = localToWorldSpotOffset(
+        cw.x,
+        cw.z,
+        yaw,
+        spot.localOffset?.x || 0,
+        spot.localOffset?.z || 0
+      )
+      sx = worldSpot.x
+      sz = worldSpot.z
+    }
+    const hw = (cfg?.halfWidth || 0.72) + 0.18
+    const hb = (cfg?.halfDepthBack || 0.45) + 0.16
+    const hf = (cfg?.halfDepthFront || 0.45) + 0.2
+    addFloorOrientedBox(boxes, sx, sz, yaw, -hw, hw, -hb, hf, `hiding:${spot.type}`)
+
+    if (cfg?.entryLocal && Number.isFinite(cfg.entryLocal.x) && Number.isFinite(cfg.entryLocal.z)) {
+      const ex = cfg.entryLocal.x
+      const ez = cfg.entryLocal.z
+      addFloorOrientedBox(
+        boxes,
+        sx,
+        sz,
+        yaw,
+        ex - 0.46,
+        ex + 0.46,
+        ez - 0.46,
+        ez + 0.46,
+        `hiding_entry:${spot.type}`
+      )
+    }
+  }
+
+  // 9) Hazards & decoys (floor apertures, aftermath rubble, water puddles, fallen rigs, wall risers)
+  const registerFloorHazardOrDecoy = (item, isDecoy) => {
+    if (!item || !Number.isInteger(item.row) || !Number.isInteger(item.col)) return
+    const cw = gridToWorld(item.row, item.col, maze)
+    if (!cw) return
+    const type = item.type || ''
+    const id = typeof item.id === 'string' ? item.id : ''
+    const tag = isDecoy ? `decoy:${id || type}` : `hazard:${type}`
+
+    if (type === 'collapsing_floor_grate' || id.startsWith('floor-grate')) {
+      const lx = item.localPitOffset?.x || 0
+      const lz = item.localPitOffset?.z || 0
+      const hw = (item.frameOuterHalfW || 0.67) + 0.2
+      const hd = (item.frameOuterHalfD || 0.73) + 0.2
+      addFloorOrientedBox(boxes, cw.x + lx, cw.z + lz, item.grateYaw || 0, -hw, hw, -hd, hd, tag)
+    } else if (type === 'rotten_furniture_collapse') {
+      const minX = (item.minLocalX ?? -2.6) - 0.18
+      const maxX = (item.maxLocalX ?? 2.6) + 0.18
+      addFloorOrientedBox(boxes, cw.x, cw.z, item.wallYaw || 0, minX, maxX, -2.02, 1.84, tag)
+    } else if (type === 'wall_collapse' || id.startsWith('wall-collapse')) {
+      const maxZ = isDecoy ? -1.32 : 0.36
+      addFloorOrientedBox(boxes, cw.x, cw.z, item.wallYaw || 0, -1.78, 1.78, -2.04, maxZ, tag)
+    } else if (type === 'ceiling_collapse' || id.startsWith('ceiling-collapse')) {
+      if (!isDecoy) {
+        const hw = (item.rubbleHalfW || 1.84) + 0.16
+        const minZ = (item.rubbleMinLocalZ ?? -(item.rubbleHalfD || 1.84)) - 0.16
+        const maxZ = (item.rubbleMaxLocalZ ?? (item.rubbleHalfD || 1.84)) + 0.16
+        addFloorOrientedBox(boxes, cw.x, cw.z, item.collapseYaw || 0, -hw, hw, minZ, maxZ, tag)
+      }
+    } else if (type === 'falling_water_tank' || id.startsWith('water-tank')) {
+      if (!isDecoy) {
+        const surgeLen = Number.isFinite(item.surgeLength) ? item.surgeLength : 2.55
+        const surgeHW = Number.isFinite(item.surgeHalfWidth) ? item.surgeHalfWidth : 1.05
+        const hw = Math.max(1.68, surgeHW + 0.35)
+        const maxZ = Math.max(1.88, surgeLen + 0.18)
+        addFloorOrientedBox(boxes, cw.x, cw.z, item.tankYaw || 0, -hw, hw, -1.35, maxZ, tag)
+      }
+    } else if (type === 'falling_suspended_machinery' || id.startsWith('suspended-machinery')) {
+      if (!isDecoy) {
+        addFloorOrientedBox(boxes, cw.x, cw.z, item.machineryYaw || 0, -1.88, 1.88, -1.05, 1.68, tag)
+      }
+    } else if (type === 'ventilation_duct_collapse' || id.startsWith('ventilation-duct')) {
+      if (!isDecoy) {
+        addFloorOrientedBox(boxes, cw.x, cw.z, item.ductYaw || 0, -1.88, 1.88, -1.05, 1.78, tag)
+      }
+    } else if (type === 'falling_pipes_fixtures' || id.startsWith('falling-pipes')) {
+      if (!isDecoy) {
+        const hw = (item.aftermathHalfW || 1.92) + 0.14
+        addFloorOrientedBox(boxes, cw.x, cw.z, item.pipeYaw || 0, -hw, hw, -0.88, 0.88, tag)
+      }
+    } else if (type === 'steam_pipe_burst' || id.startsWith('steam-pipe')) {
+      const lineZ = item.mountType === 'ceiling' ? -1.24 : -1.8
+      addFloorOrientedBox(boxes, cw.x, cw.z, item.steamYaw || 0, -1.25, 1.25, lineZ - 0.28, lineZ + 0.48, tag)
+    } else if (type === 'exposed_electrical_wiring' || id.startsWith('electrical-wiring')) {
+      if (item.mountType !== 'ceiling') {
+        addFloorOrientedBox(boxes, cw.x, cw.z, item.wallYaw || 0, -1.08, 1.08, -2.04, -1.35, tag)
+      }
+      if (!isDecoy) {
+        const minLX = (item.dangerMinLocalX ?? -1.35) - 0.12
+        const maxLX = (item.dangerMaxLocalX ?? 1.35) + 0.12
+        const minLZ = (item.dangerMinLocalZ ?? -1.8) - 0.12
+        const maxLZ = (item.dangerMaxLocalZ ?? 1.2) + 0.12
+        addFloorOrientedBox(boxes, cw.x, cw.z, item.wallYaw || 0, minLX, maxLX, minLZ, maxLZ, tag)
+      }
+    }
+  }
+
+  for (let i = 0; i < hazards.length; i += 1) {
+    registerFloorHazardOrDecoy(hazards[i], false)
+  }
+  for (let i = 0; i < decoys.length; i += 1) {
+    registerFloorHazardOrDecoy(decoys[i], true)
+  }
+
+  return {
+    exclusionBoxes: boxes,
+    exclusionHash: createBoxSpatialHash(boxes),
+  }
+}
+
+function emitFloorPolygonRingBridge(
+  acc,
+  outerPoly,
+  innerPoly,
+  floorPlane,
+  outerDepths,
+  innerDepths,
+  outerTone,
+  innerTone
+) {
+  const n = outerPoly.length
+  if (n < 3 || innerPoly.length !== n) return
+  const upDir = { x: 0, y: 1, z: 0 }
+  for (let i = 0; i < n; i += 1) {
+    const next = (i + 1) % n
+    const oA = outerPoly[i]
+    const oB = outerPoly[next]
+    const iA = innerPoly[i]
+    const iB = innerPoly[next]
+    const dOA = Array.isArray(outerDepths) ? outerDepths[i] : outerDepths
+    const dOB = Array.isArray(outerDepths) ? outerDepths[next] : outerDepths
+    const dIA = Array.isArray(innerDepths) ? innerDepths[i] : innerDepths
+    const dIB = Array.isArray(innerDepths) ? innerDepths[next] : innerDepths
+
+    const wOA = toPlaneWorld(floorPlane, oA.t, oA.y, dOA)
+    const wOB = toPlaneWorld(floorPlane, oB.t, oB.y, dOB)
+    const wIB = toPlaneWorld(floorPlane, iB.t, iB.y, dIB)
+    const wIA = toPlaneWorld(floorPlane, iA.t, iA.y, dIA)
+    const uvOA = computePlaneWorldUv(wOA, floorPlane)
+    const uvOB = computePlaneWorldUv(wOB, floorPlane)
+    const uvIB = computePlaneWorldUv(wIB, floorPlane)
+    const uvIA = computePlaneWorldUv(wIA, floorPlane)
+    const tri1AreaUV = Math.abs((oB.t - oA.t) * (iB.y - oA.y) - (oB.y - oA.y) * (iB.t - oA.t))
+    if (tri1AreaUV > 1e-4) {
+      addTriangle(
+        acc,
+        wOA[0], wOA[1], wOA[2],
+        wOB[0], wOB[1], wOB[2],
+        wIB[0], wIB[1], wIB[2],
+        uvOA, uvOB, uvIB,
+        outerTone, outerTone, innerTone,
+        upDir
+      )
+    }
+    const tri2AreaUV = Math.abs((iB.t - oA.t) * (iA.y - oA.y) - (iB.y - oA.y) * (iA.t - oA.t))
+    if (tri2AreaUV > 1e-4) {
+      addTriangle(
+        acc,
+        wOA[0], wOA[1], wOA[2],
+        wIB[0], wIB[1], wIB[2],
+        wIA[0], wIA[1], wIA[2],
+        uvOA, uvIB, uvIA,
+        outerTone, innerTone, innerTone,
+        upDir
+      )
+    }
+  }
+}
+
+function emitFloorAggregateNodules(
+  acc,
+  centerU,
+  centerV,
+  spanU,
+  spanV,
+  baseY,
+  maxY,
+  floorPlane,
+  rng,
+  count
+) {
+  const safeBase = clampFloorY(baseY)
+  const safeMax = clampFloorY(maxY)
+  const nTone = [0.76, 0.79, 0.84]
+  const nBase = [0.54, 0.57, 0.62]
+  let emitted = 0
+  for (let n = 0; n < count; n += 1) {
+    const nu = centerU + (rng() - 0.5) * spanU * 0.64
+    const nv = centerV + (rng() - 0.5) * spanV * 0.64
+    const nr = 0.015 + rng() * 0.022
+    const ang = rng() * Math.PI * 2
+    const peakY = clampFloorY(safeBase + 0.0028 + rng() * (safeMax - safeBase))
+    const pL = toPlaneWorld(floorPlane, nu + Math.cos(ang) * nr, nv + Math.sin(ang) * nr, safeBase)
+    const pR = toPlaneWorld(floorPlane, nu + Math.cos(ang + 2.1) * nr, nv + Math.sin(ang + 2.1) * nr, safeBase)
+    const pT = toPlaneWorld(floorPlane, nu + Math.cos(ang + 4.3) * nr, nv + Math.sin(ang + 4.3) * nr, safeBase)
+    const pPeak = toPlaneWorld(floorPlane, nu + (rng() - 0.5) * nr * 0.3, nv + (rng() - 0.5) * nr * 0.3, peakY)
+    addTriangle(acc, pL[0], pL[1], pL[2], pR[0], pR[1], pR[2], pPeak[0], pPeak[1], pPeak[2], [0, 0], [0.2, 0], [0.1, 0.2], nBase, nBase, nTone, { x: 0.35, y: 0.9, z: 0 })
+    addTriangle(acc, pR[0], pR[1], pR[2], pT[0], pT[1], pT[2], pPeak[0], pPeak[1], pPeak[2], [0.2, 0], [0.1, 0.2], [0.1, 0.1], nBase, nBase, nTone, { x: 0, y: 0.9, z: 0.35 })
+    addTriangle(acc, pT[0], pT[1], pT[2], pL[0], pL[1], pL[2], pPeak[0], pPeak[1], pPeak[2], [0.1, 0.2], [0, 0], [0.1, 0.1], nBase, nBase, nTone, { x: -0.35, y: 0.9, z: -0.2 })
+    emitted += 1
+  }
+  return emitted
+}
+
+function emitFloorCrackPath(crackAcc, spallAcc, cavityAcc, floorPlane, rng, baseTone, spec) {
+  const {
+    startU,
+    startV,
+    angle,
+    segments,
+    stepLenMin,
+    stepLenMax,
+    baseHalfW,
+    minU,
+    maxU,
+    minV,
+    maxV,
+    kinkStrength = 0.92,
+    chipProbability = 0.28,
+    interruptionChance = 0,
+  } = spec
+
+  let curU = clamp(startU, minU, maxU)
+  let curV = clamp(startV, minV, maxV)
+  let curAng = angle
+  const pts = [{ t: curU, y: curV, gapBefore: false }]
+
+  for (let i = 0; i < segments; i += 1) {
+    const isSharpKink = rng() < 0.38
+    const delta = isSharpKink
+      ? (rng() < 0.5 ? -1 : 1) * (0.45 + rng() * kinkStrength * 0.62)
+      : (rng() - 0.5) * 0.52
+    curAng += delta
+
+    // Natural en-echelon hairline interruption + lateral step-over for realistic concrete fractures
+    let gapBefore = false
+    if (interruptionChance > 0 && i >= 2 && i < segments - 1 && rng() < interruptionChance) {
+      const skipDist = 0.045 + rng() * 0.065
+      const latShift = (rng() < 0.5 ? -1 : 1) * (0.025 + rng() * 0.045)
+      const perpU = -Math.sin(curAng)
+      const perpV = Math.cos(curAng)
+      const jumpU = clamp(curU + Math.cos(curAng) * skipDist + perpU * latShift, minU, maxU)
+      const jumpV = clamp(curV + Math.sin(curAng) * skipDist + perpV * latShift, minV, maxV)
+      if (Math.hypot(jumpU - curU, jumpV - curV) > 0.02) {
+        curU = jumpU
+        curV = jumpV
+        gapBefore = true
+      }
+    }
+
+    const step = lerp(stepLenMin, stepLenMax, rng())
+    const nextU = clamp(curU + Math.cos(curAng) * step, minU, maxU)
+    const nextV = clamp(curV + Math.sin(curAng) * step, minV, maxV)
+    if (Math.hypot(nextU - curU, nextV - curV) > 0.015) {
+      curU = nextU
+      curV = nextV
+      pts.push({ t: curU, y: curV, gapBefore })
+    }
+    if (curU <= minU + 0.01 || curU >= maxU - 0.01 || curV <= minV + 0.01 || curV >= maxV - 0.01) {
+      if (rng() < 0.58) break
+      curAng += Math.PI * (0.4 + rng() * 0.35)
+    }
+  }
+
+  if (pts.length < 2) return pts
+
+  const upDir = { x: 0, y: 1, z: 0 }
+  const crackToneDark = [0.64, 0.68, 0.74]
+  const crackToneEdge = [0.9, 0.93, 0.97]
+  const lipTone = [baseTone[0] * 0.96, baseTone[1] * 0.97, baseTone[2] * 0.99]
+  const microCavityTone = [0.58, 0.61, 0.67]
+
+  const widths = pts.map((_, idx) => {
+    const u = idx / (pts.length - 1)
+    if (idx === pts.length - 1) return 0.0014
+    const rootBoost = idx === 0 ? 0.9 : 1.0
+    const decay = Math.pow(1 - u, 0.6)
+    const pulse = 0.65 + rng() * 0.68
+    return clamp(baseHalfW * rootBoost * decay * pulse, 0.0022, 0.023)
+  })
+
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i]
+    const b = pts[i + 1]
+    if (b.gapBefore) continue
+
+    const du = b.t - a.t
+    const dv = b.y - a.y
+    const len = Math.hypot(du, dv)
+    if (len < 1e-4) continue
+
+    const perpU = -dv / len
+    const perpV = du / len
+    const wA = widths[i]
+    const wB = widths[i + 1]
+
+    const depthCrevice = clampFloorY(0.0062)
+    const depthEdge = clampFloorY(0.0024)
+
+    const aL = toPlaneWorld(floorPlane, a.t - perpU * wA, a.y - perpV * wA, depthEdge)
+    const aR = toPlaneWorld(floorPlane, a.t + perpU * wA, a.y + perpV * wA, depthEdge)
+    const bL = toPlaneWorld(floorPlane, b.t - perpU * wB, b.y - perpV * wB, depthEdge)
+    const bR = toPlaneWorld(floorPlane, b.t + perpU * wB, b.y + perpV * wB, depthEdge)
+    const aM = toPlaneWorld(floorPlane, a.t, a.y, depthCrevice)
+    const bM = toPlaneWorld(floorPlane, b.t, b.y, depthCrevice)
+
+    addQuad(
+      crackAcc,
+      aL, aM, bM, bL,
+      [0, 0], [0.5, 0], [0.5, 1], [0, 1],
+      crackToneEdge, crackToneDark, crackToneDark, crackToneEdge,
+      upDir
+    )
+    addQuad(
+      crackAcc,
+      aM, aR, bR, bM,
+      [0.5, 0], [1, 0], [1, 1], [0.5, 1],
+      crackToneDark, crackToneEdge, crackToneEdge, crackToneDark,
+      upDir
+    )
+
+    if (spallAcc && i > 0 && i < pts.length - 2 && rng() < chipProbability) {
+      const side = rng() < 0.5 ? -1 : 1
+      const wMax = Math.max(wA, wB)
+      const lipU0 = clamp(a.t + perpU * side * wMax * 0.72, minU, maxU)
+      const lipV0 = clamp(a.y + perpV * side * wMax * 0.72, minV, maxV)
+      const lipU1 = clamp(b.t + perpU * side * wMax * 0.72, minU, maxU)
+      const lipV1 = clamp(b.y + perpV * side * wMax * 0.72, minV, maxV)
+      const peakOut = 0.028 + rng() * 0.048
+      const outerU = clamp((lipU0 + lipU1) * 0.5 + perpU * side * peakOut, minU, maxU)
+      const outerV = clamp((lipV0 + lipV1) * 0.5 + perpV * side * peakOut, minV, maxV)
+      const ridgeY = clampFloorY(0.0076 + rng() * 0.0044)
+
+      const pLip0 = toPlaneWorld(floorPlane, lipU0, lipV0, ridgeY)
+      const pLip1 = toPlaneWorld(floorPlane, lipU1, lipV1, ridgeY)
+      const pOut = toPlaneWorld(floorPlane, outerU, outerV, clampFloorY(0.0022))
+      const chipArea2D = Math.abs((lipU1 - outerU) * (lipV0 - outerV) - (lipV1 - outerV) * (lipU0 - outerU))
+      if (chipArea2D > 1e-4) {
+        addTriangle(
+          spallAcc,
+          pOut[0], pOut[1], pOut[2],
+          pLip1[0], pLip1[1], pLip1[2],
+          pLip0[0], pLip0[1], pLip0[2],
+          computePlaneWorldUv(pOut, floorPlane),
+          computePlaneWorldUv(pLip1, floorPlane),
+          computePlaneWorldUv(pLip0, floorPlane),
+          lipTone, lipTone, lipTone,
+          upDir
+        )
+        if (rng() < 0.35 && cavityAcc) {
+          const midU = (lipU0 + outerU) * 0.5
+          const midV = (lipV0 + outerV) * 0.5
+          const microArea2D = Math.abs((lipU1 - lipU0) * (midV - lipV0) - (lipV1 - lipV0) * (midU - lipU0))
+          if (microArea2D > 1e-4) {
+            const pMid = toPlaneWorld(floorPlane, midU, midV, clampFloorY(0.0052))
+            addTriangle(
+              cavityAcc,
+              pLip0[0], pLip0[1], pLip0[2],
+              pLip1[0], pLip1[1], pLip1[2],
+              pMid[0], pMid[1], pMid[2],
+              [0, 0], [0.2, 0], [0.1, 0.2],
+              microCavityTone, microCavityTone, microCavityTone,
+              upDir
+            )
+          }
+        }
+      }
+    }
+  }
+
+  return pts
+}
+
+/**
+ * Floor Family A: Slab Expansion-Joint Spalling
+ * Interrupted uneven spall channels tracking facility 2m/4m slab joint seams with
+ * jagged alternating edge chipping, stepped shallow aggregate exposure, broken bridge
+ * gaps linked by kinked joint cracks, and diagonal feather hairlines.
+ */
+function emitFloorSlabExpansionJointSpall(
+  spallAcc,
+  cavityAcc,
+  crackAcc,
+  floorPlane,
+  rng,
+  baseTone,
+  spec
+) {
+  const { centerU, centerV, totalLen, halfBand, alongU, minU, maxU, minV, maxV } = spec
+  const dirU = alongU ? 1 : 0
+  const dirV = alongU ? 0 : 1
+  const latU = alongU ? 0 : 1
+  const latV = alongU ? 1 : 0
+  const cosYaw = dirU
+  const sinYaw = dirV
+
+  const lobeCount = clamp(Math.floor(totalLen / 0.52), 2, 4)
+  const rimTone = [baseTone[0] * 1.03, baseTone[1] * 1.03, baseTone[2] * 1.02]
+  const bedTone = [baseTone[0] * 0.72, baseTone[1] * 0.75, baseTone[2] * 0.8]
+  const coreTone = [0.58, 0.61, 0.67]
+
+  let nodules = 0
+  let prevEnd = null
+
+  for (let lIdx = 0; lIdx < lobeCount; lIdx += 1) {
+    const fracA = lIdx / lobeCount - 0.5
+    const fracB = (lIdx + 1) / lobeCount - 0.5
+    const alongC = (fracA + fracB) * 0.5 * totalLen + (rng() - 0.5) * 0.08
+    const lobeHalfLen = (totalLen / lobeCount) * (0.33 + rng() * 0.13)
+    const lobeHalfW = halfBand * (0.64 + rng() * 0.52)
+    const sideBias = (rng() - 0.5) * halfBand * 0.28
+
+    const lcU = centerU + alongC * dirU + sideBias * latU
+    const lcV = centerV + alongC * dirV + sideBias * latV
+
+    const segSteps = 4 + Math.floor(rng() * 3)
+    const topPts = []
+    const botPts = []
+    for (let s = 0; s <= segSteps; s += 1) {
+      const uFrac = s / segSteps
+      const along = lerp(-lobeHalfLen, lobeHalfLen, uFrac)
+      const endPinch = s === 0 || s === segSteps ? 0.25 + rng() * 0.25 : 0.62 + rng() * 0.66
+      const toothBias = s % 2 === 0 ? 1.15 : 0.72
+      const wTop = lobeHalfW * endPinch * toothBias * (0.72 + rng() * 0.55)
+      const wBot = -lobeHalfW * endPinch * (s % 2 === 1 ? 1.18 : 0.74) * (0.72 + rng() * 0.55)
+      topPts.push({
+        t: lcU + along * cosYaw - wTop * sinYaw,
+        y: lcV + along * sinYaw + wTop * cosYaw,
+      })
+      botPts.push({
+        t: lcU + along * cosYaw - wBot * sinYaw,
+        y: lcV + along * sinYaw + wBot * cosYaw,
+      })
+    }
+
+    const lobePoly = fitPolygonInBounds([...botPts, ...topPts.reverse()], minU, maxU, minV, maxV)
+    if (lobePoly.length < 4) continue
+
+    const { inner } = buildEccentricContainedPolygon(
+      lobePoly,
+      rng,
+      0.34 + rng() * 0.32,
+      rng() < 0.5 ? 0.34 : 0.66,
+      0.42,
+      0.72
+    )
+    const innerValid = ensureCCW2D(inner)
+    const outerY = lobePoly.map(() => clampFloorY(0.0022))
+    const ridgeY = lobePoly.map(() => clampFloorY(0.0086 + rng() * 0.0046))
+
+    if (innerValid.length === lobePoly.length) {
+      emitFloorPolygonRingBridge(
+        spallAcc,
+        lobePoly,
+        innerValid,
+        floorPlane,
+        outerY,
+        ridgeY,
+        bedTone,
+        rimTone
+      )
+      emitPlanePolygonSurface(
+        cavityAcc,
+        innerValid,
+        floorPlane,
+        clampFloorY(0.0054),
+        null,
+        coreTone,
+        bedTone
+      )
+      const bb = getPolygonBounds2D(innerValid)
+      nodules += emitFloorAggregateNodules(
+        cavityAcc,
+        (bb.minT + bb.maxT) * 0.5,
+        (bb.minY + bb.maxY) * 0.5,
+        Math.max(0.06, bb.maxT - bb.minT),
+        Math.max(0.06, bb.maxY - bb.minY),
+        0.0056,
+        0.0124,
+        floorPlane,
+        rng,
+        1 + Math.floor(rng() * 2)
+      )
+    } else {
+      emitPlanePolygonSurface(
+        spallAcc,
+        lobePoly,
+        floorPlane,
+        clampFloorY(0.0078),
+        null,
+        bedTone,
+        rimTone
+      )
+    }
+
+    const curStart = {
+      t: clamp(lcU - lobeHalfLen * dirU, minU, maxU),
+      y: clamp(lcV - lobeHalfLen * dirV, minV, maxV),
+    }
+    const curEnd = {
+      t: clamp(lcU + lobeHalfLen * dirU, minU, maxU),
+      y: clamp(lcV + lobeHalfLen * dirV, minV, maxV),
+    }
+    if (prevEnd) {
+      const gapAng = Math.atan2(curStart.y - prevEnd.y, curStart.t - prevEnd.t)
+      emitFloorCrackPath(crackAcc, spallAcc, cavityAcc, floorPlane, rng, baseTone, {
+        startU: prevEnd.t,
+        startV: prevEnd.y,
+        angle: gapAng,
+        segments: 3,
+        stepLenMin: 0.055,
+        stepLenMax: 0.12,
+        baseHalfW: 0.0085 + rng() * 0.0045,
+        minU,
+        maxU,
+        minV,
+        maxV,
+        kinkStrength: 0.5,
+        chipProbability: 0.22,
+      })
+    }
+    prevEnd = curEnd
+
+    // Cross-joint diagonal tension crack splitting into adjacent slab bay
+    if (rng() < 0.7) {
+      const sideSign = rng() < 0.5 ? 1 : -1
+      const baseAngle = alongU ? sideSign * Math.PI * 0.5 : sideSign > 0 ? 0 : Math.PI
+      emitFloorCrackPath(crackAcc, spallAcc, null, floorPlane, rng, baseTone, {
+        startU: clamp(lcU + (rng() - 0.5) * lobeHalfLen * dirU, minU, maxU),
+        startV: clamp(lcV + (rng() - 0.5) * lobeHalfLen * dirV, minV, maxV),
+        angle: baseAngle + (rng() - 0.5) * 0.6,
+        segments: 3 + Math.floor(rng() * 3),
+        stepLenMin: 0.05,
+        stepLenMax: 0.115,
+        baseHalfW: 0.007 + rng() * 0.004,
+        minU,
+        maxU,
+        minV,
+        maxV,
+        kinkStrength: 0.72,
+        chipProbability: 0.16,
+      })
+    }
+  }
+
+  return { nodules }
+}
+
+/**
+ * Floor Family B: Angular Surface Flake and Pockmark Pockets
+ * Small/medium irregular angular flake losses and shallow multi-depth stepped pockets
+ * with jagged asymmetric boundaries, subtle embedded aggregate, and satellite flakes.
+ */
+function emitFloorFlakePockmark(
+  spallAcc,
+  cavityAcc,
+  crackAcc,
+  floorPlane,
+  rng,
+  baseTone,
+  spec
+) {
+  const { centerU, centerV, halfU, halfV, tiltAngle, minU, maxU, minV, maxV, allowSatellite = false } = spec
+  const rimTone = [baseTone[0] * 1.04, baseTone[1] * 1.04, baseTone[2] * 1.02]
+  const shelfTone = [baseTone[0] * 0.76, baseTone[1] * 0.78, baseTone[2] * 0.82]
+  const coreTone = [0.57, 0.6, 0.66]
+
+  let nodules = 0
+  const emitSingleFlake = (cu, cv, hu, hv, ang, withSatelliteExtras) => {
+    const rawOuter = buildAngularBreakoutPolygon(rng, cu, cv, hu, hv, ang, {
+      mode: rng() < 0.55 ? 'notched_slab' : 'sheared_poly',
+    })
+    const outerPoly = fitPolygonInBounds(rawOuter, minU, maxU, minV, maxV)
+    if (outerPoly.length < 4) return
+
+    const focalU = rng() < 0.5 ? 0.24 + rng() * 0.16 : 0.6 + rng() * 0.16
+    const focalV = rng() < 0.5 ? 0.25 + rng() * 0.16 : 0.58 + rng() * 0.16
+    const { inner: shelfPoly } = buildEccentricContainedPolygon(
+      outerPoly,
+      rng,
+      focalU,
+      focalV,
+      0.56,
+      0.82
+    )
+    const { inner: corePoly } = buildEccentricContainedPolygon(
+      shelfPoly,
+      rng,
+      clamp(focalU + (rng() - 0.5) * 0.18, 0.25, 0.75),
+      clamp(focalV + (rng() - 0.5) * 0.18, 0.25, 0.75),
+      0.34,
+      0.66
+    )
+
+    const shelfValid = ensureCCW2D(shelfPoly)
+    const coreValid = ensureCCW2D(corePoly)
+    const yOuter = outerPoly.map(() => clampFloorY(0.0022))
+    const yRidge = outerPoly.map(() => clampFloorY(0.0088 + rng() * 0.0046))
+    const yCoreEdge = outerPoly.map(() => clampFloorY(0.0056 + rng() * 0.0018))
+    const yCoreBed = clampFloorY(0.0052)
+
+    if (shelfValid.length === outerPoly.length && coreValid.length === shelfPoly.length) {
+      emitFloorPolygonRingBridge(
+        spallAcc,
+        outerPoly,
+        shelfValid,
+        floorPlane,
+        yOuter,
+        yRidge,
+        shelfTone,
+        rimTone
+      )
+      emitFloorPolygonRingBridge(
+        spallAcc,
+        shelfValid,
+        coreValid,
+        floorPlane,
+        yRidge,
+        yCoreEdge,
+        rimTone,
+        shelfTone
+      )
+      emitPlanePolygonSurface(cavityAcc, coreValid, floorPlane, yCoreBed, null, coreTone, shelfTone)
+
+      const bb = getPolygonBounds2D(coreValid)
+      nodules += emitFloorAggregateNodules(
+        cavityAcc,
+        (bb.minT + bb.maxT) * 0.5,
+        (bb.minY + bb.maxY) * 0.5,
+        Math.max(0.06, bb.maxT - bb.minT),
+        Math.max(0.06, bb.maxY - bb.minY),
+        0.0055,
+        0.0126,
+        floorPlane,
+        rng,
+        withSatelliteExtras ? 2 + Math.floor(rng() * 2) : 1 + Math.floor(rng() * 2)
+      )
+    } else {
+      emitPlanePolygonSurface(
+        spallAcc,
+        outerPoly,
+        floorPlane,
+        clampFloorY(0.0078),
+        null,
+        shelfTone,
+        rimTone
+      )
+    }
+
+    if (withSatelliteExtras) {
+      const branches = rng() < 0.65 ? 2 : 1
+      for (let b = 0; b < branches; b += 1) {
+        const corner = outerPoly[Math.floor(rng() * outerPoly.length)]
+        const dirAng = Math.atan2(corner.y - cv, corner.t - cu) + (rng() - 0.5) * 0.5
+        emitFloorCrackPath(crackAcc, spallAcc, null, floorPlane, rng, baseTone, {
+          startU: corner.t,
+          startV: corner.y,
+          angle: dirAng,
+          segments: 3 + Math.floor(rng() * 3),
+          stepLenMin: 0.05,
+          stepLenMax: 0.115,
+          baseHalfW: 0.007 + rng() * 0.0045,
+          minU,
+          maxU,
+          minV,
+          maxV,
+          kinkStrength: 0.78,
+          chipProbability: 0.2,
+        })
+      }
+    }
+  }
+
+  emitSingleFlake(centerU, centerV, halfU, halfV, tiltAngle, true)
+
+  if (allowSatellite) {
+    const satAng = rng() * Math.PI * 2
+    const satDist = Math.max(halfU, halfV) * 0.78 + 0.08
+    const satU = clamp(centerU + Math.cos(satAng) * satDist, minU + 0.09, maxU - 0.09)
+    const satV = clamp(centerV + Math.sin(satAng) * satDist, minV + 0.09, maxV - 0.09)
+    if (Math.hypot(satU - centerU, satV - centerV) > 0.14) {
+      emitSingleFlake(
+        satU,
+        satV,
+        clamp(halfU * 0.42, 0.07, 0.16),
+        clamp(halfV * 0.42, 0.07, 0.16),
+        tiltAngle + (rng() - 0.5) * 1.1,
+        false
+      )
+    }
+  }
+
+  return { nodules }
+}
+
+/**
+ * Floor Family C: Corridor-Corner Impact Fractures
+ * Localized angular impact fracture networks anchored near suitable wall-floor perimeter
+ * corners (clear of walls, pilasters, and props), with stepped L/wedge spalling and
+ * asymmetric radiating/intersecting impact cracks.
+ */
+function emitFloorCornerImpactFracture(
+  spallAcc,
+  cavityAcc,
+  crackAcc,
+  floorPlane,
+  rng,
+  baseTone,
+  spec
+) {
+  const { anchorU, anchorV, dirSignU, dirSignV, width, height, minU, maxU, minV, maxV } = spec
+  const modeRoll = rng()
+  const mode = modeRoll < 0.4 ? 'l_step' : modeRoll < 0.75 ? 'diagonal_wedge' : 'vertical_corner_peel'
+
+  const rawPoly = buildCornerShearWedgePolygon(rng, anchorU, anchorV, dirSignU, dirSignV, width, height, mode)
+  const wedgePoly = fitPolygonInBounds(rawPoly, minU, maxU, minV, maxV)
+  if (wedgePoly.length < 3) return { nodules: 0 }
+
+  const rimTone = [baseTone[0] * 1.04, baseTone[1] * 1.03, baseTone[2] * 1.01]
+  const wedgeTone = [baseTone[0] * 0.78, baseTone[1] * 0.8, baseTone[2] * 0.84]
+  const coreTone = [0.56, 0.59, 0.65]
+
+  const focalU = dirSignU > 0 ? 0.3 : 0.7
+  const focalV = dirSignV > 0 ? 0.3 : 0.7
+  const { anchor, inner } = buildEccentricContainedPolygon(wedgePoly, rng, focalU, focalV, 0.38, 0.66)
+  const innerValid = ensureCCW2D(inner)
+
+  if (innerValid.length === wedgePoly.length) {
+    emitFloorPolygonRingBridge(
+      spallAcc,
+      wedgePoly,
+      innerValid,
+      floorPlane,
+      wedgePoly.map(() => clampFloorY(0.0022)),
+      innerValid.map(() => clampFloorY(0.0088 + rng() * 0.0044)),
+      wedgeTone,
+      rimTone
+    )
+    emitPlanePolygonSurface(
+      cavityAcc,
+      innerValid,
+      floorPlane,
+      clampFloorY(0.0053),
+      null,
+      coreTone,
+      wedgeTone
+    )
+  } else {
+    emitPlanePolygonSurface(
+      spallAcc,
+      wedgePoly,
+      floorPlane,
+      clampFloorY(0.0078),
+      null,
+      wedgeTone,
+      rimTone
+    )
+  }
+
+  let nodules = 0
+  if (innerValid.length >= 3) {
+    const bb = getPolygonBounds2D(innerValid)
+    nodules += emitFloorAggregateNodules(
+      cavityAcc,
+      (bb.minT + bb.maxT) * 0.5,
+      (bb.minY + bb.maxY) * 0.5,
+      Math.max(0.05, bb.maxT - bb.minT),
+      Math.max(0.05, bb.maxY - bb.minY),
+      0.0056,
+      0.0122,
+      floorPlane,
+      rng,
+      1 + Math.floor(rng() * 2)
+    )
+  }
+
+  // Asymmetric radiating and cross-intersecting impact fracture network
+  const mainAng = Math.atan2(dirSignV * height, dirSignU * width)
+  const rayCount = 2 + Math.floor(rng() * 2)
+  for (let r = 0; r < rayCount; r += 1) {
+    const angOffset = r === 0 ? (rng() - 0.5) * 0.24 : (r === 1 ? 0.42 : -0.45) + (rng() - 0.5) * 0.22
+    const rayPts = emitFloorCrackPath(crackAcc, spallAcc, cavityAcc, floorPlane, rng, baseTone, {
+      startU: clamp(anchor.t + dirSignU * width * 0.16, minU, maxU),
+      startV: clamp(anchor.y + dirSignV * height * 0.16, minV, maxV),
+      angle: mainAng + angOffset,
+      segments: 3 + Math.floor(rng() * 3),
+      stepLenMin: 0.055,
+      stepLenMax: 0.13,
+      baseHalfW: 0.0085 + rng() * 0.0045,
+      minU,
+      maxU,
+      minV,
+      maxV,
+      kinkStrength: 0.82,
+      chipProbability: 0.26,
+    })
+
+    // Cross-fracture tying rays together near the impact focal fan
+    if (rayPts.length >= 3 && rng() < 0.6) {
+      const node = rayPts[1]
+      emitFloorCrackPath(crackAcc, spallAcc, null, floorPlane, rng, baseTone, {
+        startU: node.t,
+        startV: node.y,
+        angle: mainAng + angOffset + (rng() < 0.5 ? 1.25 : -1.25),
+        segments: 2 + Math.floor(rng() * 2),
+        stepLenMin: 0.045,
+        stepLenMax: 0.095,
+        baseHalfW: 0.0055,
+        minU,
+        maxU,
+        minV,
+        maxV,
+        kinkStrength: 0.65,
+        chipProbability: 0,
+      })
+    }
+  }
+
+  return { nodules }
+}
+
+/**
+ * Floor Family D: Long Meandering Floor Settlement Cracks
+ * Long irregular settlement crack trunks crossing floor slabs with variable tapered width,
+ * sharp directional kinks, natural interruptions, branching/intersecting sub-cracks, and
+ * occasional small angular vertex spall pockets.
+ */
+function emitFloorSettlementCrack(crackAcc, spallAcc, cavityAcc, floorPlane, rng, baseTone, spec) {
+  const { minU, maxU, minV, maxV, scaleMul, preferHorizontal } = spec
+  const spanU = maxU - minU
+  const spanV = maxV - minV
+
+  let startU
+  let startV
+  let trunkAngle
+  if (preferHorizontal) {
+    const leftToRight = rng() < 0.5
+    startU = leftToRight ? lerp(minU + 0.08, minU + spanU * 0.25, rng()) : lerp(maxU - spanU * 0.25, maxU - 0.08, rng())
+    startV = lerp(minV + spanV * 0.22, maxV - spanV * 0.22, rng())
+    trunkAngle = (leftToRight ? 0 : Math.PI) + (rng() - 0.5) * 0.55
+  } else {
+    const botToTop = rng() < 0.5
+    startU = lerp(minU + spanU * 0.22, maxU - spanU * 0.22, rng())
+    startV = botToTop ? lerp(minV + 0.08, minV + spanV * 0.25, rng()) : lerp(maxV - spanV * 0.25, maxV - 0.08, rng())
+    trunkAngle = (botToTop ? Math.PI * 0.5 : -Math.PI * 0.5) + (rng() - 0.5) * 0.55
+  }
+
+  const trunkPts = emitFloorCrackPath(crackAcc, spallAcc, cavityAcc, floorPlane, rng, baseTone, {
+    startU,
+    startV,
+    angle: trunkAngle,
+    segments: Math.round(lerp(8, 15, clamp((scaleMul - 0.5) * 0.72, 0, 1))),
+    stepLenMin: 0.08 * Math.min(1.25, scaleMul),
+    stepLenMax: 0.19 * Math.min(1.3, scaleMul),
+    baseHalfW: (0.009 + rng() * 0.01) * Math.min(1.25, scaleMul),
+    minU,
+    maxU,
+    minV,
+    maxV,
+    kinkStrength: 0.95,
+    chipProbability: 0.3,
+    interruptionChance: 0.16,
+  })
+
+  if (trunkPts.length < 3) return { nodules: 0 }
+
+  let nodules = 0
+  const branchCount = 2 + Math.floor(rng() * (scaleMul > 1.0 ? 4 : 3))
+  for (let b = 0; b < branchCount; b += 1) {
+    const nodeIdx = Math.min(
+      trunkPts.length - 2,
+      Math.max(1, Math.floor((0.15 + rng() * 0.72) * (trunkPts.length - 1)))
+    )
+    const origin = trunkPts[nodeIdx]
+    const nextPt = trunkPts[nodeIdx + 1]
+    const segAngle = Math.atan2(nextPt.y - origin.y, nextPt.t - origin.t)
+    const isTJunc = rng() < 0.45
+    const sign = rng() < 0.5 ? -1 : 1
+    const forkAngle = isTJunc
+      ? segAngle + sign * (1.28 + (rng() - 0.5) * 0.42)
+      : segAngle + sign * (0.42 + rng() * 0.55)
+
+    const branchPts = emitFloorCrackPath(crackAcc, spallAcc, cavityAcc, floorPlane, rng, baseTone, {
+      startU: origin.t,
+      startV: origin.y,
+      angle: forkAngle,
+      segments: 3 + Math.floor(rng() * 5),
+      stepLenMin: 0.055 * Math.min(1.2, scaleMul),
+      stepLenMax: 0.14 * Math.min(1.2, scaleMul),
+      baseHalfW: 0.006 + rng() * 0.0055,
+      minU,
+      maxU,
+      minV,
+      maxV,
+      kinkStrength: 0.85,
+      chipProbability: 0.22,
+      interruptionChance: 0.1,
+    })
+
+    if (b === 0 && rng() < 0.44 && spanU > 0.4 && spanV > 0.35) {
+      const pSizeU = clamp(0.075 + rng() * 0.065, 0.065, spanU * 0.24)
+      const pSizeV = clamp(0.065 + rng() * 0.06, 0.055, spanV * 0.24)
+      const rawJunc = buildAngularBreakoutPolygon(rng, origin.t, origin.y, pSizeU, pSizeV, rng() * Math.PI, {
+        mode: 'notched_slab',
+      })
+      const juncPoly = fitPolygonInBounds(rawJunc, minU, maxU, minV, maxV)
+      if (juncPoly.length >= 4) {
+        const { inner: juncCore } = buildEccentricContainedPolygon(juncPoly, rng, 0.45, 0.45, 0.38, 0.66)
+        const coreValid = ensureCCW2D(juncCore)
+        const juncRimTone = [baseTone[0] * 1.02, baseTone[1] * 1.02, baseTone[2] * 1.0]
+        const juncBedTone = [baseTone[0] * 0.74, baseTone[1] * 0.76, baseTone[2] * 0.8]
+        const coreTone = [0.57, 0.6, 0.66]
+        if (coreValid.length === juncPoly.length) {
+          emitFloorPolygonRingBridge(
+            spallAcc,
+            juncPoly,
+            coreValid,
+            floorPlane,
+            juncPoly.map(() => clampFloorY(0.0022)),
+            coreValid.map(() => clampFloorY(0.0086 + rng() * 0.0038)),
+            juncBedTone,
+            juncRimTone
+          )
+          emitPlanePolygonSurface(
+            cavityAcc,
+            coreValid,
+            floorPlane,
+            clampFloorY(0.0052),
+            null,
+            coreTone,
+            juncBedTone
+          )
+          nodules += emitFloorAggregateNodules(
+            cavityAcc,
+            origin.t,
+            origin.y,
+            pSizeU,
+            pSizeV,
+            0.0055,
+            0.0118,
+            floorPlane,
+            rng,
+            1
+          )
+        }
+      }
+    }
+
+    if (branchPts.length >= 3 && rng() < 0.56) {
+      const subNode = branchPts[1 + Math.floor(rng() * (branchPts.length - 2))]
+      emitFloorCrackPath(crackAcc, spallAcc, null, floorPlane, rng, baseTone, {
+        startU: subNode.t,
+        startV: subNode.y,
+        angle: forkAngle + (rng() < 0.5 ? 0.68 : -0.68),
+        segments: 2 + Math.floor(rng() * 3),
+        stepLenMin: 0.045,
+        stepLenMax: 0.095,
+        baseHalfW: 0.0038 + rng() * 0.0025,
+        minU,
+        maxU,
+        minV,
+        maxV,
+        kinkStrength: 0.65,
+        chipProbability: 0,
+      })
+    }
+  }
+
+  return { nodules }
+}
+
+function buildFloorStructuralDeterioration(
+  maze,
+  { options = {}, worldSeed = 0, densityScale = 1.0, resolvedHazards = [], chunkLayout }
+) {
+  const grid = maze?.grid
+  if (!Array.isArray(grid) || grid.length === 0) return null
+  const rows = grid.length
+  const cols = grid[0]?.length || 0
+  if (cols === 0) return null
+
+  const floorRng = createRng(`${worldSeed}-floor-structural-deterioration-v1`)
+  const floorSeedNum = normalizeSeedNumber(`${worldSeed}-floor`)
+  const ctx = buildFloorExclusionContext(maze, options, resolvedHazards)
+
+  const placedBoxes = []
+  const placedHash = new Map()
+  const addPlacedBox = (b) => {
+    placedBoxes.push(b)
+    const cx0 = Math.floor((b.minX - 0.5) / CELL_SIZE)
+    const cx1 = Math.floor((b.maxX + 0.5) / CELL_SIZE)
+    const cz0 = Math.floor((b.minZ - 0.5) / CELL_SIZE)
+    const cz1 = Math.floor((b.maxZ + 0.5) / CELL_SIZE)
+    for (let cx = cx0; cx <= cx1; cx += 1) {
+      for (let cz = cz0; cz <= cz1; cz += 1) {
+        const key = `${cx},${cz}`
+        let arr = placedHash.get(key)
+        if (!arr) {
+          arr = []
+          placedHash.set(key, arr)
+        }
+        arr.push(b)
+      }
+    }
+  }
+
+  const spallAccs = createGeometryAccumulatorArray(chunkLayout.totalChunks)
+  const cavityAccs = createGeometryAccumulatorArray(chunkLayout.totalChunks)
+  const crackAccs = createGeometryAccumulatorArray(chunkLayout.totalChunks)
+
+  const familyCounts = {
+    [FLOOR_DAMAGE_FAMILIES.SLAB_EXPANSION_JOINT_SPALL]: 0,
+    [FLOOR_DAMAGE_FAMILIES.FLOOR_FLAKE_POCKMARK]: 0,
+    [FLOOR_DAMAGE_FAMILIES.CORNER_IMPACT_FRACTURE]: 0,
+    [FLOOR_DAMAGE_FAMILIES.FLOOR_SETTLEMENT_CRACK]: 0,
+  }
+  const scaleTierCounts = {
+    [WALL_SCALE_TIERS.SMALL]: 0,
+    [WALL_SCALE_TIERS.MEDIUM]: 0,
+    [WALL_SCALE_TIERS.LARGE]: 0,
+    [WALL_SCALE_TIERS.EXTRA_LARGE]: 0,
+  }
+
+  // Collect walkable interior floor cells with regional stress scoring (quiet vs damaged zones)
+  const candidates = []
+  for (let r = 1; r < rows - 1; r += 1) {
+    for (let c = 1; c < cols - 1; c += 1) {
+      if (grid[r][c] !== CELL_TYPES.PATH) continue
+      if (maze.start && maze.start.row === r && maze.start.col === c) continue
+      if (maze.exit && maze.exit.row === r && maze.exit.col === c) continue
+      const wp = gridToWorld(r, c, maze)
+      if (!wp) continue
+
+      const wallN = grid[r - 1]?.[c] === CELL_TYPES.WALL
+      const wallS = grid[r + 1]?.[c] === CELL_TYPES.WALL
+      const wallW = grid[r]?.[c - 1] === CELL_TYPES.WALL
+      const wallE = grid[r]?.[c + 1] === CELL_TYPES.WALL
+      const hasAnyWall = wallN || wallS || wallW || wallE
+
+      const stress = sampleRegionalDamageField(r, c, rows, cols, floorSeedNum)
+      // Preserve quiet intact floor zones when stress is low
+      const regionalWeight = stress < 0.28 ? stress * 0.24 : 0.32 + stress * 0.78
+      const score = regionalWeight * 0.72 + floorRng() * 0.28 + (hasAnyWall ? 0.04 : 0)
+
+      candidates.push({
+        r,
+        c,
+        wp,
+        wallN,
+        wallS,
+        wallW,
+        wallE,
+        hasAnyWall,
+        stress,
+        score,
+      })
+    }
+  }
+
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => b.score - a.score)
+
+  const targetSites = clamp(
+    Math.round(candidates.length * 0.44 * densityScale),
+    Math.min(8, candidates.length),
+    Math.max(12, Math.round(candidates.length * 0.76))
+  )
+
+  const chosenSeeds = []
+  const usedCellCount = new Map()
+  for (let i = 0; i < candidates.length && chosenSeeds.length < targetSites; i += 1) {
+    const cand = candidates[i]
+    const key = `${cand.r},${cand.c}`
+    const prevCount = usedCellCount.get(key) || 0
+    if (prevCount >= 1) continue
+    // Quiet zone suppression: skip most low-stress cells when plenty of higher-stress cells remain
+    if (cand.stress < 0.25 && floorRng() < 0.74 && candidates.length - i > targetSites - chosenSeeds.length) {
+      continue
+    }
+    chosenSeeds.push(cand)
+    usedCellCount.set(key, prevCount + 1)
+
+    // Localized clustering in stressed zones (~18% secondary feature in the same or adjacent bay)
+    if (cand.stress > 0.52 && chosenSeeds.length < targetSites && floorRng() < 0.2) {
+      chosenSeeds.push({ ...cand, isClusterCompanion: true })
+    }
+  }
+
+  const floorPlane = createFloorPlane()
+  const missingFamilies = new Set(Object.values(FLOOR_DAMAGE_FAMILIES))
+  let emittedSites = 0
+  let jointClusterCount = 0
+  let aggregateNoduleCount = 0
+
+  const isBoxClear = (box, pad = 0.04) =>
+    !doesWorldBoxOverlapHash(box, ctx.exclusionHash, pad) &&
+    !doesWorldBoxOverlapHash(box, placedHash, 0.08)
+
+  const chooseScaleTierFloor = (stress, isCompanion) => {
+    if (isCompanion) {
+      return floorRng() < 0.65 ? WALL_SCALE_TIERS.SMALL : WALL_SCALE_TIERS.MEDIUM
+    }
+    const r = floorRng() + stress * 0.14
+    if (r < 0.34) return WALL_SCALE_TIERS.SMALL
+    if (r < 0.74) return WALL_SCALE_TIERS.MEDIUM
+    if (r < 0.96) return WALL_SCALE_TIERS.LARGE
+    return WALL_SCALE_TIERS.EXTRA_LARGE // Uncommon feature tier
+  }
+
+  const chooseFloorFamily = (cand) => {
+    if (missingFamilies.size > 0) {
+      for (const fam of missingFamilies) {
+        if (fam === FLOOR_DAMAGE_FAMILIES.CORNER_IMPACT_FRACTURE && !cand.hasAnyWall) continue
+        return fam
+      }
+    }
+    const r = floorRng()
+    if (cand.hasAnyWall && r < 0.24) {
+      return FLOOR_DAMAGE_FAMILIES.CORNER_IMPACT_FRACTURE
+    }
+    if (r < 0.5) return FLOOR_DAMAGE_FAMILIES.SLAB_EXPANSION_JOINT_SPALL
+    if (r < 0.76) return FLOOR_DAMAGE_FAMILIES.FLOOR_FLAKE_POCKMARK
+    return FLOOR_DAMAGE_FAMILIES.FLOOR_SETTLEMENT_CRACK
+  }
+
+  for (let i = 0; i < chosenSeeds.length; i += 1) {
+    const item = chosenSeeds[i]
+    const { r, c, wp, stress } = item
+    const scaleTier = chooseScaleTierFloor(stress, Boolean(item.isClusterCompanion))
+    const scaleMul =
+      scaleTier === WALL_SCALE_TIERS.SMALL
+        ? 0.58 + floorRng() * 0.18
+        : scaleTier === WALL_SCALE_TIERS.MEDIUM
+          ? 0.85 + floorRng() * 0.24
+          : scaleTier === WALL_SCALE_TIERS.LARGE
+            ? 1.15 + floorRng() * 0.25
+            : 1.44 + floorRng() * 0.28
+
+    const baseTone = sampleFloorCellTone(r, c)
+    let family = chooseFloorFamily(item)
+
+    const tryBuildPlacement = (fam) => {
+      if (fam === FLOOR_DAMAGE_FAMILIES.SLAB_EXPANSION_JOINT_SPALL) {
+        // Snap onto 2m/4m slab seams: cell centerlines (wp.x / wp.z) or open cell boundaries (±2m)
+        const seamCandidates = [
+          { alongU: true, coord: wp.z, spanMin: wp.x - CELL_HALF + 0.2, spanMax: wp.x + CELL_HALF - 0.2 },
+          { alongU: false, coord: wp.x, spanMin: wp.z - CELL_HALF + 0.2, spanMax: wp.z + CELL_HALF - 0.2 },
+        ]
+        if (!item.wallS && grid[r + 1]?.[c] === CELL_TYPES.PATH) {
+          seamCandidates.push({
+            alongU: true,
+            coord: wp.z + CELL_HALF,
+            spanMin: wp.x - CELL_HALF + 0.26,
+            spanMax: wp.x + CELL_HALF - 0.26,
+          })
+        }
+        if (!item.wallE && grid[r]?.[c + 1] === CELL_TYPES.PATH) {
+          seamCandidates.push({
+            alongU: false,
+            coord: wp.x + CELL_HALF,
+            spanMin: wp.z - CELL_HALF + 0.26,
+            spanMax: wp.z + CELL_HALF - 0.26,
+          })
+        }
+
+        const startSeam = Math.floor(floorRng() * seamCandidates.length)
+        for (let s = 0; s < seamCandidates.length; s += 1) {
+          const seam = seamCandidates[(startSeam + s) % seamCandidates.length]
+          const avail = seam.spanMax - seam.spanMin
+          for (let att = 0; att < 3; att += 1) {
+            const shrink = att === 0 ? 1 : att === 1 ? 0.72 : 0.5
+            const totalLen = clamp((1.05 + floorRng() * 1.15) * scaleMul * shrink, 0.65, avail * 0.92)
+            const halfBand = clamp((0.11 + floorRng() * 0.08) * Math.min(1.25, scaleMul), 0.08, 0.24)
+            const minC = seam.spanMin + totalLen * 0.5
+            const maxC = seam.spanMax - totalLen * 0.5
+            if (maxC < minC) continue
+            const alongCenter = lerp(minC, maxC, floorRng())
+            const box = seam.alongU
+              ? {
+                  minX: alongCenter - totalLen * 0.5,
+                  maxX: alongCenter + totalLen * 0.5,
+                  minY: 0,
+                  maxY: 0.02,
+                  minZ: seam.coord - halfBand - 0.05,
+                  maxZ: seam.coord + halfBand + 0.05,
+                }
+              : {
+                  minX: seam.coord - halfBand - 0.05,
+                  maxX: seam.coord + halfBand + 0.05,
+                  minY: 0,
+                  maxY: 0.02,
+                  minZ: alongCenter - totalLen * 0.5,
+                  maxZ: alongCenter + totalLen * 0.5,
+                }
+            if (isBoxClear(box, 0.04)) {
+              return {
+                family: fam,
+                box,
+                centerU: seam.alongU ? alongCenter : seam.coord,
+                centerV: seam.alongU ? -seam.coord : -alongCenter,
+                totalLen,
+                halfBand,
+                alongU: seam.alongU,
+              }
+            }
+          }
+        }
+        return null
+      }
+
+      if (fam === FLOOR_DAMAGE_FAMILIES.CORNER_IMPACT_FRACTURE && item.hasAnyWall) {
+        const wallAnchors = []
+        const cornerInset = FLOOR_PILASTER_SKIRT_MARGIN + 0.055
+        const getWallInset = (wr, wc) =>
+          (wr % 2 === 0 && wc % 2 === 0 ? FLOOR_PILASTER_SKIRT_MARGIN : FLOOR_WALL_SKIRT_MARGIN) + 0.055
+        if (item.wallW && item.wallN) wallAnchors.push({ x: wp.x - CELL_HALF + cornerInset, z: wp.z - CELL_HALF + cornerInset, sx: 1, sz: 1 })
+        if (item.wallE && item.wallN) wallAnchors.push({ x: wp.x + CELL_HALF - cornerInset, z: wp.z - CELL_HALF + cornerInset, sx: -1, sz: 1 })
+        if (item.wallW && item.wallS) wallAnchors.push({ x: wp.x - CELL_HALF + cornerInset, z: wp.z + CELL_HALF - cornerInset, sx: 1, sz: -1 })
+        if (item.wallE && item.wallS) wallAnchors.push({ x: wp.x + CELL_HALF - cornerInset, z: wp.z + CELL_HALF - cornerInset, sx: -1, sz: -1 })
+        // Also wall-floor junction edges away from cell corners
+        if (item.wallW) wallAnchors.push({ x: wp.x - CELL_HALF + getWallInset(r, c - 1), z: wp.z + (floorRng() - 0.5) * 1.2, sx: 1, sz: floorRng() < 0.5 ? 1 : -1 })
+        if (item.wallE) wallAnchors.push({ x: wp.x + CELL_HALF - getWallInset(r, c + 1), z: wp.z + (floorRng() - 0.5) * 1.2, sx: -1, sz: floorRng() < 0.5 ? 1 : -1 })
+        if (item.wallN) wallAnchors.push({ x: wp.x + (floorRng() - 0.5) * 1.2, z: wp.z - CELL_HALF + getWallInset(r - 1, c), sx: floorRng() < 0.5 ? 1 : -1, sz: 1 })
+        if (item.wallS) wallAnchors.push({ x: wp.x + (floorRng() - 0.5) * 1.2, z: wp.z + CELL_HALF - getWallInset(r + 1, c), sx: floorRng() < 0.5 ? 1 : -1, sz: -1 })
+
+        const startA = Math.floor(floorRng() * wallAnchors.length)
+        for (let aIdx = 0; aIdx < wallAnchors.length; aIdx += 1) {
+          const anc = wallAnchors[(startA + aIdx) % wallAnchors.length]
+          for (let att = 0; att < 3; att += 1) {
+            const shrink = att === 0 ? 1 : 0.7
+            const width = clamp((0.36 + floorRng() * 0.28) * scaleMul * shrink, 0.24, 0.85)
+            const depth = clamp((0.32 + floorRng() * 0.26) * scaleMul * shrink, 0.22, 0.8)
+            const x0 = anc.sx > 0 ? anc.x : anc.x - width
+            const x1 = anc.sx > 0 ? anc.x + width : anc.x
+            const z0 = anc.sz > 0 ? anc.z : anc.z - depth
+            const z1 = anc.sz > 0 ? anc.z + depth : anc.z
+            const box = { minX: x0, maxX: x1, minY: 0, maxY: 0.02, minZ: z0, maxZ: z1 }
+            if (isBoxClear(box, 0.04)) {
+              return {
+                family: fam,
+                box,
+                anchorU: anc.x,
+                anchorV: -anc.z,
+                dirSignU: anc.sx,
+                dirSignV: -anc.sz,
+                width,
+                height: depth,
+              }
+            }
+          }
+        }
+        return null
+      }
+
+      if (fam === FLOOR_DAMAGE_FAMILIES.FLOOR_SETTLEMENT_CRACK) {
+        const horiz = (!item.wallE && !item.wallW) ? floorRng() < 0.68 : (item.wallN || item.wallS) ? false : floorRng() < 0.5
+        for (let att = 0; att < 5; att += 1) {
+          const shrink = att < 2 ? 1 : att < 4 ? 0.72 : 0.54
+          const rawHalfX = horiz
+            ? clamp((0.68 + floorRng() * 0.55) * scaleMul * shrink, 0.44, 1.48)
+            : clamp((0.36 + floorRng() * 0.28) * scaleMul * shrink, 0.28, 0.92)
+          const rawHalfZ = horiz
+            ? clamp((0.36 + floorRng() * 0.28) * scaleMul * shrink, 0.28, 0.92)
+            : clamp((0.68 + floorRng() * 0.55) * scaleMul * shrink, 0.44, 1.48)
+          const shiftX = (floorRng() - 0.5) * Math.max(0.2, 2.2 - rawHalfX * 2)
+          const shiftZ = (floorRng() - 0.5) * Math.max(0.2, 2.2 - rawHalfZ * 2)
+          const cx = wp.x + shiftX
+          const cz = wp.z + shiftZ
+          const box = {
+            minX: cx - rawHalfX,
+            maxX: cx + rawHalfX,
+            minY: 0,
+            maxY: 0.02,
+            minZ: cz - rawHalfZ,
+            maxZ: cz + rawHalfZ,
+          }
+          if (isBoxClear(box, 0.04)) {
+            return {
+              family: fam,
+              box,
+              scaleMul: scaleMul * shrink,
+              preferHorizontal: horiz,
+            }
+          }
+        }
+        return null
+      }
+
+      // Default: FLOOR_FLAKE_POCKMARK
+      for (let att = 0; att < 5; att += 1) {
+        const shrink = att < 2 ? 1 : att < 4 ? 0.74 : 0.55
+        const aspect =
+          floorRng() < 0.35
+            ? 0.44 + floorRng() * 0.32
+            : floorRng() < 0.74
+              ? 0.85 + floorRng() * 0.65
+              : 1.65 + floorRng() * 1.15
+        const halfU = clamp(0.2 * scaleMul * shrink * Math.sqrt(aspect), 0.12, 0.48)
+        const halfV = clamp(0.2 * scaleMul * shrink / Math.sqrt(aspect), 0.12, 0.46)
+        const rotExt = Math.hypot(halfU, halfV) * 1.15
+        const padSat = rotExt + (scaleTier !== WALL_SCALE_TIERS.SMALL ? 0.14 : 0.02)
+        const cx = wp.x + (floorRng() - 0.5) * 2.1
+        const cz = wp.z + (floorRng() - 0.5) * 2.1
+        const box = {
+          minX: cx - padSat,
+          maxX: cx + padSat,
+          minY: 0,
+          maxY: 0.02,
+          minZ: cz - padSat,
+          maxZ: cz + padSat,
+        }
+        if (isBoxClear(box, 0.04)) {
+          return {
+            family: FLOOR_DAMAGE_FAMILIES.FLOOR_FLAKE_POCKMARK,
+            box,
+            centerU: cx,
+            centerV: -cz,
+            halfU,
+            halfV,
+            tiltAngle: (floorRng() - 0.5) * Math.PI * 1.8,
+            allowSatellite: scaleTier !== WALL_SCALE_TIERS.SMALL && floorRng() < 0.45,
+          }
+        }
+      }
+      return null
+    }
+
+    let placement = tryBuildPlacement(family)
+    if (!placement) {
+      const fallbacks = [
+        FLOOR_DAMAGE_FAMILIES.FLOOR_FLAKE_POCKMARK,
+        FLOOR_DAMAGE_FAMILIES.FLOOR_SETTLEMENT_CRACK,
+        FLOOR_DAMAGE_FAMILIES.SLAB_EXPANSION_JOINT_SPALL,
+      ]
+      for (let f = 0; f < fallbacks.length && !placement; f += 1) {
+        placement = tryBuildPlacement(fallbacks[f])
+        if (placement) family = placement.family
+      }
+    }
+    if (!placement) continue
+
+    const b = placement.box
+    const chunkIdx = chunkLayout.getChunkIndex((b.minX + b.maxX) * 0.5, (b.minZ + b.maxZ) * 0.5)
+    const minU = b.minX
+    const maxU = b.maxX
+    const minV = -b.maxZ
+    const maxV = -b.minZ
+
+    if (family === FLOOR_DAMAGE_FAMILIES.SLAB_EXPANSION_JOINT_SPALL) {
+      const res = emitFloorSlabExpansionJointSpall(
+        spallAccs[chunkIdx],
+        cavityAccs[chunkIdx],
+        crackAccs[chunkIdx],
+        floorPlane,
+        floorRng,
+        baseTone,
+        {
+          centerU: placement.centerU,
+          centerV: placement.centerV,
+          totalLen: placement.totalLen,
+          halfBand: placement.halfBand,
+          alongU: placement.alongU,
+          minU,
+          maxU,
+          minV,
+          maxV,
+        }
+      )
+      aggregateNoduleCount += res.nodules
+      jointClusterCount += 1
+    } else if (family === FLOOR_DAMAGE_FAMILIES.FLOOR_FLAKE_POCKMARK) {
+      const res = emitFloorFlakePockmark(
+        spallAccs[chunkIdx],
+        cavityAccs[chunkIdx],
+        crackAccs[chunkIdx],
+        floorPlane,
+        floorRng,
+        baseTone,
+        {
+          centerU: placement.centerU,
+          centerV: placement.centerV,
+          halfU: placement.halfU,
+          halfV: placement.halfV,
+          tiltAngle: placement.tiltAngle,
+          minU,
+          maxU,
+          minV,
+          maxV,
+          allowSatellite: placement.allowSatellite,
+        }
+      )
+      aggregateNoduleCount += res.nodules
+    } else if (family === FLOOR_DAMAGE_FAMILIES.CORNER_IMPACT_FRACTURE) {
+      const res = emitFloorCornerImpactFracture(
+        spallAccs[chunkIdx],
+        cavityAccs[chunkIdx],
+        crackAccs[chunkIdx],
+        floorPlane,
+        floorRng,
+        baseTone,
+        {
+          anchorU: placement.anchorU,
+          anchorV: placement.anchorV,
+          dirSignU: placement.dirSignU,
+          dirSignV: placement.dirSignV,
+          width: placement.width,
+          height: placement.height,
+          minU,
+          maxU,
+          minV,
+          maxV,
+        }
+      )
+      aggregateNoduleCount += res.nodules
+    } else if (family === FLOOR_DAMAGE_FAMILIES.FLOOR_SETTLEMENT_CRACK) {
+      const res = emitFloorSettlementCrack(
+        crackAccs[chunkIdx],
+        spallAccs[chunkIdx],
+        cavityAccs[chunkIdx],
+        floorPlane,
+        floorRng,
+        baseTone,
+        {
+          minU,
+          maxU,
+          minV,
+          maxV,
+          scaleMul: placement.scaleMul,
+          preferHorizontal: placement.preferHorizontal,
+        }
+      )
+      aggregateNoduleCount += res.nodules
+    }
+
+    addPlacedBox(b)
+    emittedSites += 1
+    missingFamilies.delete(family)
+    familyCounts[family] += 1
+    scaleTierCounts[scaleTier] += 1
+  }
+
+  let minReliefY = Infinity
+  let maxReliefY = -Infinity
+  for (const accList of [spallAccs, cavityAccs, crackAccs]) {
+    for (let i = 0; i < accList.length; i += 1) {
+      const pos = accList[i].positions
+      for (let k = 1; k < pos.length; k += 3) {
+        const y = pos[k]
+        if (y < minReliefY) minReliefY = y
+        if (y > maxReliefY) maxReliefY = y
+      }
+    }
+  }
+  if (!Number.isFinite(minReliefY)) minReliefY = 0
+  if (!Number.isFinite(maxReliefY)) maxReliefY = 0
+
+  return {
+    totalSites: emittedSites,
+    familyCounts,
+    scaleTierCounts,
+    jointClusterCount,
+    aggregateNoduleCount,
+    exclusionBoxCount: ctx.exclusionBoxes.length,
+    minReliefY,
+    maxReliefY,
+    spallAccs,
+    cavityAccs,
+    crackAccs,
+  }
+}
+
 export function syncStructuralDeteriorationQuality(deteriorationGroup, qualityPreset = 'high') {
   if (!deteriorationGroup) return false
   const resolvedPreset = resolveTextureQualityPreset(qualityPreset)
@@ -6046,6 +8117,9 @@ export function syncStructuralDeteriorationQuality(deteriorationGroup, qualityPr
     'deterioration-ceiling-cavity': mats.ceilingCavityInterior,
     'deterioration-ceiling-cracks': mats.fracturedCrack,
     'deterioration-ceiling-rebar': mats.exposedRebar,
+    'deterioration-floor-spall': mats.floorSpallConcrete,
+    'deterioration-floor-cavity': mats.floorCavityInterior,
+    'deterioration-floor-cracks': mats.floorFracturedCrack,
   }
   deteriorationGroup.traverse((node) => {
     if (!node.isMesh) return
@@ -6056,6 +8130,12 @@ export function syncStructuralDeteriorationQuality(deteriorationGroup, qualityPr
     }
     if (layerName === 'deterioration-concrete-spall') {
       node.castShadow = cast3dShadows
+    } else if (
+      layerName === 'deterioration-floor-spall' ||
+      layerName === 'deterioration-floor-cavity' ||
+      layerName === 'deterioration-floor-cracks'
+    ) {
+      node.castShadow = false
     }
   })
   if (deteriorationGroup.userData) {
