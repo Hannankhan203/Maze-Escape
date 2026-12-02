@@ -255,7 +255,7 @@ export const PROP_COLLIDER_SPECS = {
     { kind: 'obb', x: 0.2588, z: 0.3103, halfW: 0.186, halfD: 0.022, yaw: 0.82, height: 1.66, blocksVision: false, partRole: 'open_door' },
   ],
   [PROP_TYPES.STORAGE_SHELF]: [
-    { kind: 'obb', x: 0, z: 0, halfW: 0.46, halfD: 0.22, yaw: 0 },
+    { kind: 'obb', x: 0, z: 0, halfW: 0.46, halfD: 0.22, yaw: 0, height: 1.44, blocksVision: false, partRole: 'frame' },
   ],
   [PROP_TYPES.INDUSTRIAL_BARREL]: [
     { kind: 'circle', x: 0, z: 0, radius: 0.332 },
@@ -1960,6 +1960,9 @@ function tryBuildPropSupportedChairPlacement(
     ) {
       continue
     }
+    if (d.type === PROP_TYPES.STORAGE_SHELF && !isStorageShelfEligibleAsHost(d)) {
+      continue
+    }
     if (usedHostIds && usedHostIds.has(d.id)) continue
     if (!allowPairedReanchor && (d.row !== targetRow || d.col !== targetCol)) continue
     if (
@@ -3020,6 +3023,9 @@ function isHostEligibleForSupportedCabinet(desc) {
       desc.layoutMode !== 'leaning_right' &&
       desc.layoutMode !== 'corner_supported_lean'
     )
+  }
+  if (desc.type === PROP_TYPES.STORAGE_SHELF) {
+    return isStorageShelfEligibleAsHost(desc)
   }
   return true
 }
@@ -4886,6 +4892,1160 @@ function tryBuildStorageLockerPlacement(
   return null
 }
 
+// ---------------------------------------------------------------------------
+// Procedural Storage Shelf Metadata, Platform States, Spills, Grounding & OBBs
+// ---------------------------------------------------------------------------
+
+const SHELF_UPRIGHT_LAYOUTS = Object.freeze([
+  { id: 'wall_backed', weight: 32 },
+  { id: 'angled_wall', weight: 16 },
+  { id: 'corner_supported', weight: 14 },
+  { id: 'parallel_corridor', weight: 12 },
+  { id: 'facing_wall', weight: 10 },
+  { id: 'leaning_left', weight: 8 },
+  { id: 'leaning_right', weight: 8 },
+])
+
+const SHELF_OVERTURNED_POSES = Object.freeze([
+  { id: 'corridor_parallel_fallen', weight: 18 },
+  { id: 'sideways_fall_left', weight: 15 },
+  { id: 'sideways_fall_right', weight: 15 },
+  { id: 'backward_fall', weight: 12 },
+  { id: 'forward_fall', weight: 10 },
+  { id: 'diagonal_fall', weight: 10 },
+  { id: 'wall_supported_fall', weight: 11 },
+  { id: 'corner_supported_fall', weight: 9 },
+])
+
+const SHELF_OVERTURNED_FALLBACKS = Object.freeze([
+  'corridor_parallel_fallen',
+  'sideways_fall_left',
+  'sideways_fall_right',
+  'wall_supported_fall',
+  'diagonal_fall',
+  'backward_fall',
+  'forward_fall',
+])
+
+const SHELF_STRUCTURAL_PRESETS = Object.freeze([
+  { id: 'intact_industrial', weight: 18 },
+  { id: 'warped_platforms', weight: 14 },
+  { id: 'missing_tier', weight: 12 },
+  { id: 'collapsed_section', weight: 12 },
+  { id: 'broken_beams', weight: 11 },
+  { id: 'bent_uprights', weight: 11 },
+  { id: 'detached_platform', weight: 9 },
+  { id: 'partially_collapsed', weight: 7 },
+  { id: 'twisted_frame', weight: 6 },
+])
+
+const SHELF_CONTENT_DENSITIES = Object.freeze([
+  { id: 'mostly_empty', weight: 14 },
+  { id: 'organized', weight: 20 },
+  { id: 'partially_emptied', weight: 20 },
+  { id: 'cluttered', weight: 20 },
+  { id: 'overloaded', weight: 14 },
+  { id: 'overflowing', weight: 12 },
+])
+
+const SHELF_CONTENT_THEMES = Object.freeze([
+  { id: 'boxes_containers', weight: 24 },
+  { id: 'tools_maintenance', weight: 20 },
+  { id: 'mechanical_parts', weight: 18 },
+  { id: 'documents_archive', weight: 18 },
+  { id: 'mixed_abandoned', weight: 20 },
+])
+
+const SHELF_SPILL_ARRANGEMENTS = Object.freeze([
+  { id: 'none', weight: 32 },
+  { id: 'upper_drop_scatter', weight: 16 },
+  { id: 'floor_boxes_equipment', weight: 16 },
+  { id: 'scattered_tools_docs', weight: 14 },
+  { id: 'collapsed_pile_beside', weight: 12 },
+  { id: 'dense_overflow_spill', weight: 10 },
+])
+
+const SHELF_WEAR_PRESETS = Object.freeze([
+  { id: 'aged_galvanized', weight: 28 },
+  { id: 'rust_pitted', weight: 28 },
+  { id: 'grime_stained', weight: 24 },
+  { id: 'bent_oxidized', weight: 20 },
+])
+
+const SHELF_THEME_CARGO_KITS = Object.freeze({
+  boxes_containers: ['crates_stacked', 'steel_tins', 'plastic_bins'],
+  tools_maintenance: ['toolbox_wrenches', 'oil_cans_rags', 'cable_spools'],
+  mechanical_parts: ['gear_housing', 'pipe_fittings', 'valve_spares'],
+  documents_archive: ['archive_binders', 'file_folders_stack', 'ledger_boxes'],
+  mixed_abandoned: [
+    'crates_stacked',
+    'toolbox_wrenches',
+    'gear_housing',
+    'archive_binders',
+    'oil_cans_rags',
+    'protective_gear',
+  ],
+})
+
+function isStorageShelfEligibleAsHost(desc) {
+  if (!desc || desc.type !== PROP_TYPES.STORAGE_SHELF) return false
+  if (desc.isOverturned || desc.poseFamily === 'overturned') return false
+  if (desc.layoutMode === 'leaning_left' || desc.layoutMode === 'leaning_right') return false
+  if (
+    desc.structuralPreset === 'partially_collapsed' ||
+    desc.structuralPreset === 'twisted_frame' ||
+    desc.structuralPreset === 'collapsed_section'
+  ) {
+    return false
+  }
+  return true
+}
+
+function resolveShelfTierStates(rng, structuralPreset) {
+  const states = ['intact', 'intact', 'intact', 'intact']
+  let detachedTierIdx = -1
+
+  switch (structuralPreset) {
+    case 'intact_industrial':
+      if (rng() < 0.25) {
+        states[1 + Math.floor(rng() * 2)] = 'warped'
+      }
+      break
+    case 'warped_platforms': {
+      const warpCount = rng() < 0.55 ? 2 : 3
+      const order = shuffleWithRng([0, 1, 2, 3], rng)
+      for (let i = 0; i < warpCount; i += 1) {
+        states[order[i]] = 'warped'
+      }
+      break
+    }
+    case 'missing_tier': {
+      const missOrder = shuffleWithRng([1, 2, 3], rng)
+      const missCount = rng() < 0.65 ? 1 : 2
+      for (let i = 0; i < missCount; i += 1) {
+        states[missOrder[i]] = 'missing'
+      }
+      if (rng() < 0.45) {
+        states[missOrder[missCount] ?? 0] = 'warped'
+      }
+      break
+    }
+    case 'collapsed_section': {
+      const collIdx = 1 + Math.floor(rng() * 3) // tiers 1, 2, or 3
+      states[collIdx] = 'tilted_collapsed'
+      if (rng() < 0.45) {
+        const second = collIdx === 3 ? 2 : collIdx + 1
+        states[second] = rng() < 0.55 ? 'tilted_collapsed' : 'missing'
+      }
+      const warpIdx = collIdx === 1 ? 0 : 1
+      if (states[warpIdx] === 'intact') states[warpIdx] = 'warped'
+      break
+    }
+    case 'broken_beams':
+      states[1] = rng() < 0.65 ? 'warped' : 'intact'
+      states[2] = rng() < 0.45 ? 'tilted_collapsed' : 'warped'
+      if (rng() < 0.3) states[3] = 'missing'
+      break
+    case 'bent_uprights':
+      states[1] = 'warped'
+      states[2] = rng() < 0.5 ? 'warped' : 'tilted_collapsed'
+      states[3] = rng() < 0.55 ? 'warped' : 'intact'
+      break
+    case 'detached_platform': {
+      detachedTierIdx = 1 + Math.floor(rng() * 3)
+      states[detachedTierIdx] = 'detached'
+      const otherUpper = [1, 2, 3].filter((t) => t !== detachedTierIdx)
+      states[otherUpper[0]] = rng() < 0.6 ? 'warped' : 'intact'
+      if (rng() < 0.35) {
+        states[otherUpper[1]] = 'tilted_collapsed'
+      }
+      break
+    }
+    case 'partially_collapsed': {
+      const topColl = rng() < 0.5 ? 2 : 3
+      states[topColl] = 'tilted_collapsed'
+      states[topColl === 3 ? 2 : 1] = 'tilted_collapsed'
+      states[0] = 'warped'
+      if (rng() < 0.35) {
+        const freeIdx = [1, 2, 3].find((t) => states[t] === 'intact')
+        if (freeIdx !== undefined) {
+          states[freeIdx] = rng() < 0.5 ? 'missing' : 'detached'
+          if (states[freeIdx] === 'detached') detachedTierIdx = freeIdx
+        }
+      }
+      break
+    }
+    case 'twisted_frame':
+      states[0] = 'warped'
+      states[1] = 'warped'
+      states[2] = 'tilted_collapsed'
+      states[3] = rng() < 0.5 ? 'warped' : 'missing'
+      break
+    default:
+      break
+  }
+
+  return { tierStates: states, detachedTierIdx }
+}
+
+function resolveShelfTierContentConfigs(rng, tierStates, contentDensity, contentTheme, isOverturned) {
+  const fillProbByDensity = {
+    mostly_empty: 0.24,
+    organized: 0.62,
+    partially_emptied: 0.46,
+    cluttered: 0.78,
+    overloaded: 0.9,
+    overflowing: 0.96,
+  }
+  const baseProb = fillProbByDensity[contentDensity] ?? 0.6
+  const kits = SHELF_THEME_CARGO_KITS[contentTheme] || SHELF_THEME_CARGO_KITS.mixed_abandoned
+  const configs = []
+  let attachedCount = 0
+
+  for (let tierIdx = 0; tierIdx < 4; tierIdx += 1) {
+    const tState = tierStates[tierIdx]
+    const tierSupported = tState === 'intact' || tState === 'warped' || tState === 'tilted_collapsed'
+    const tierSlots = []
+
+    for (let bayIdx = 0; bayIdx < 2; bayIdx += 1) {
+      let occupied = false
+      if (tierSupported) {
+        let slotProb = baseProb
+        if (tState === 'tilted_collapsed') slotProb *= 0.45
+        if (tierIdx === 3 && contentDensity === 'organized') slotProb *= 0.75
+        if (isOverturned) {
+          // Overturned shelves retain only a believable small wedged subset inside the rack
+          slotProb = contentDensity === 'mostly_empty' ? 0.08 : Math.min(0.28, baseProb * 0.32)
+        }
+        occupied = rng() < slotProb
+      }
+      const kitId = kits[Math.floor(rng() * kits.length)]
+      const yawJitter =
+        contentDensity === 'organized'
+          ? Math.round((rng() - 0.5) * 0.14 * 1000) / 1000
+          : Math.round((rng() - 0.5) * 0.44 * 1000) / 1000
+      const dxJitter = Math.round((rng() - 0.5) * 0.055 * 1000) / 1000
+      const dzJitter = Math.round((rng() - 0.5) * 0.04 * 1000) / 1000
+      const isOverflow =
+        occupied &&
+        !isOverturned &&
+        tState !== 'tilted_collapsed' &&
+        (contentDensity === 'overloaded' || contentDensity === 'overflowing') &&
+        rng() < (contentDensity === 'overflowing' ? 0.55 : 0.25)
+
+      if (occupied) attachedCount += 1
+      tierSlots.push({
+        bay: bayIdx === 0 ? 'left' : 'right',
+        occupied,
+        kitId,
+        yawJitter,
+        dxJitter,
+        dzJitter,
+        isOverflow,
+      })
+    }
+    configs.push(tierSlots)
+  }
+
+  // Guarantee at least 1 wedged item on non-empty shelves (unless mostly_empty)
+  if (attachedCount === 0 && contentDensity !== 'mostly_empty') {
+    const validTier = tierStates.findIndex((s) => s === 'intact' || s === 'warped')
+    if (validTier !== -1) {
+      configs[validTier][rng() < 0.5 ? 0 : 1].occupied = true
+    }
+  }
+  // Cap attached items on overturned shelves to at most 2 wedged items
+  if (isOverturned) {
+    let kept = 0
+    for (let t = 0; t < 4; t += 1) {
+      for (let b = 0; b < 2; b += 1) {
+        if (configs[t][b].occupied) {
+          kept += 1
+          if (kept > 2) {
+            configs[t][b].occupied = false
+          }
+        }
+      }
+    }
+  }
+
+  return configs
+}
+
+function resolveStorageShelfMetadata(rng) {
+  const isOverturned = rng() < 0.28
+  const poseFamily = isOverturned ? 'overturned' : 'upright'
+  const preferredLayout = pickWeightedEntry(rng, SHELF_UPRIGHT_LAYOUTS).id
+  const fallenPose = pickWeightedEntry(rng, SHELF_OVERTURNED_POSES).id
+
+  let structuralPreset = pickWeightedEntry(rng, SHELF_STRUCTURAL_PRESETS).id
+  if (isOverturned && structuralPreset === 'intact_industrial' && rng() < 0.42) {
+    const dmgRoll = rng()
+    structuralPreset =
+      dmgRoll < 0.34
+        ? 'warped_platforms'
+        : dmgRoll < 0.67
+          ? 'bent_uprights'
+          : 'broken_beams'
+  }
+
+  const { tierStates, detachedTierIdx } = resolveShelfTierStates(rng, structuralPreset)
+  const contentDensity = pickWeightedEntry(rng, SHELF_CONTENT_DENSITIES).id
+  const contentTheme = pickWeightedEntry(rng, SHELF_CONTENT_THEMES).id
+
+  let spillArrangement = pickWeightedEntry(rng, SHELF_SPILL_ARRANGEMENTS).id
+  if (!isOverturned) {
+    if (
+      (contentDensity === 'mostly_empty' || contentDensity === 'organized') &&
+      structuralPreset === 'intact_industrial' &&
+      rng() < 0.8
+    ) {
+      spillArrangement = 'none'
+    } else if (contentDensity === 'overflowing' && spillArrangement === 'none' && rng() < 0.72) {
+      spillArrangement = rng() < 0.55 ? 'dense_overflow_spill' : 'upper_drop_scatter'
+    } else if (
+      (structuralPreset === 'collapsed_section' || structuralPreset === 'partially_collapsed') &&
+      spillArrangement === 'none' &&
+      rng() < 0.65
+    ) {
+      spillArrangement = 'collapsed_pile_beside'
+    }
+  } else {
+    if (contentDensity === 'mostly_empty' && rng() < 0.55) {
+      spillArrangement = 'none'
+    } else if (spillArrangement === 'none' && contentDensity !== 'mostly_empty' && rng() < 0.78) {
+      const ovtSpills = [
+        'collapsed_pile_beside',
+        'floor_boxes_equipment',
+        'scattered_tools_docs',
+        'dense_overflow_spill',
+        'upper_drop_scatter',
+      ]
+      spillArrangement = ovtSpills[Math.floor(rng() * ovtSpills.length)]
+    }
+  }
+
+  const wearPreset =
+    structuralPreset === 'bent_uprights' || structuralPreset === 'twisted_frame'
+      ? rng() < 0.55
+        ? 'bent_oxidized'
+        : pickWeightedEntry(rng, SHELF_WEAR_PRESETS).id
+      : pickWeightedEntry(rng, SHELF_WEAR_PRESETS).id
+
+  const tierContentConfigs = resolveShelfTierContentConfigs(
+    rng,
+    tierStates,
+    contentDensity,
+    contentTheme,
+    isOverturned
+  )
+
+  const turnSign = rng() < 0.5 ? -1 : 1
+  const jitterNorm = (rng() - 0.5) * 2
+  const storyRoll = rng()
+  const detachedModeRoll = rng()
+  const detachedSideSign = rng() < 0.5 ? -1 : 1
+  const diagonalBasePose = rng() < 0.5 ? 'backward_fall' : 'sideways'
+  // Quantized skewYaw for tight pose cache reuse (0.36, 0.48, 0.58 rad)
+  const skewBuckets = [0.36, 0.48, 0.58]
+  const skewYaw = turnSign * skewBuckets[Math.floor(rng() * skewBuckets.length)]
+  const shelfTint = Math.round((0.88 + rng() * 0.18) * 1000) / 1000
+  const collapseDirSign = rng() < 0.5 ? -1 : 1
+
+  return {
+    poseFamily,
+    isOverturned,
+    preferredLayout,
+    fallenPose,
+    structuralPreset,
+    tierStates,
+    detachedTierIdx,
+    contentDensity,
+    contentTheme,
+    tierContentConfigs,
+    spillArrangement,
+    wearPreset,
+    shelfTint,
+    turnSign,
+    jitterNorm,
+    storyRoll,
+    detachedModeRoll,
+    detachedSideSign,
+    diagonalBasePose,
+    skewYaw,
+    collapseDirSign,
+  }
+}
+
+function getStorageShelfFrameSpec(shelfMeta, poseFamily, activePose) {
+  const deformedPad =
+    shelfMeta.structuralPreset === 'bent_uprights' ||
+    shelfMeta.structuralPreset === 'partially_collapsed' ||
+    shelfMeta.structuralPreset === 'twisted_frame'
+      ? 0.022
+      : 0
+
+  if (poseFamily !== 'overturned') {
+    if (activePose === 'leaning_left' || activePose === 'leaning_right') {
+      return {
+        halfW: 0.525 + deformedPad,
+        halfD: 0.228 + deformedPad * 0.5,
+        height: 1.47,
+        yaw: 0,
+      }
+    }
+    return {
+      halfW: 0.462 + deformedPad,
+      halfD: 0.222 + deformedPad * 0.6,
+      height: 1.44,
+      yaw: 0,
+    }
+  }
+
+  switch (activePose) {
+    case 'sideways_fall_left':
+    case 'sideways_fall_right':
+      return {
+        halfW: 0.728 + deformedPad * 0.5,
+        halfD: 0.225 + deformedPad * 0.6,
+        height: 0.92,
+        yaw: 0,
+      }
+    case 'corridor_parallel_fallen':
+      return {
+        halfW: 0.728 + deformedPad * 0.5,
+        halfD: 0.464 + deformedPad,
+        height: 0.445,
+        yaw: 0,
+      }
+    case 'backward_fall':
+    case 'forward_fall':
+      return {
+        halfW: 0.464 + deformedPad,
+        halfD: 0.728 + deformedPad * 0.5,
+        height: 0.445,
+        yaw: 0,
+      }
+    case 'diagonal_fall':
+      if (shelfMeta.diagonalBasePose === 'sideways') {
+        return {
+          halfW: 0.728 + deformedPad * 0.5,
+          halfD: 0.225 + deformedPad * 0.6,
+          height: 0.92,
+          yaw: shelfMeta.skewYaw,
+        }
+      }
+      return {
+        halfW: 0.464 + deformedPad,
+        halfD: 0.728 + deformedPad * 0.5,
+        height: 0.445,
+        yaw: shelfMeta.skewYaw,
+      }
+    case 'wall_supported_fall':
+      return {
+        halfW: 0.464 + deformedPad,
+        halfD: 0.758 + deformedPad * 0.5,
+        height: 0.88,
+        yaw: 0,
+      }
+    case 'corner_supported_fall':
+      return {
+        halfW: 0.464 + deformedPad,
+        halfD: 0.758 + deformedPad * 0.5,
+        height: 0.86,
+        yaw: 0,
+      }
+    default:
+      return {
+        halfW: 0.728,
+        halfD: 0.464,
+        height: 0.445,
+        yaw: 0,
+      }
+  }
+}
+
+function buildStorageShelfColliderShapes(shelfMeta, poseFamily, activePose, includeDetached = true) {
+  const frameSpec = getStorageShelfFrameSpec(shelfMeta, poseFamily, activePose)
+  const shapes = [
+    {
+      kind: 'obb',
+      x: 0,
+      z: 0,
+      halfW: Math.round(frameSpec.halfW * 10000) / 10000,
+      halfD: Math.round(frameSpec.halfD * 10000) / 10000,
+      yaw: Math.round((frameSpec.yaw || 0) * 10000) / 10000,
+      height: Math.round(frameSpec.height * 1000) / 1000,
+      blocksVision: false,
+      partRole: 'frame',
+    },
+  ]
+
+  let detachedPlatformPlacement = null
+  if (includeDetached && shelfMeta.detachedTierIdx >= 0) {
+    const sideSign = shelfMeta.detachedSideSign >= 0 ? 1 : -1
+    const isUpright = poseFamily !== 'overturned'
+    let mode = 'floor_flat'
+    if (
+      isUpright &&
+      activePose !== 'leaning_left' &&
+      activePose !== 'leaning_right' &&
+      shelfMeta.detachedModeRoll < 0.36
+    ) {
+      mode = 'leaning_frame'
+    } else if (shelfMeta.detachedModeRoll < 0.72) {
+      mode = 'floor_angled'
+    }
+
+    if (mode === 'leaning_frame') {
+      const lx = sideSign * (frameSpec.halfW + 0.088)
+      const lz = 0.0
+      detachedPlatformPlacement = {
+        mode,
+        sideSign,
+        lx: Math.round(lx * 10000) / 10000,
+        lz: Math.round(lz * 10000) / 10000,
+        yaw: 0,
+      }
+      shapes.push({
+        kind: 'obb',
+        x: detachedPlatformPlacement.lx,
+        z: detachedPlatformPlacement.lz,
+        halfW: 0.072,
+        halfD: 0.208,
+        yaw: 0,
+        height: 0.88,
+        blocksVision: false,
+        partRole: 'detached_platform',
+      })
+    } else {
+      // Place flat/angled detached platform cleanly beside the rack (lateral for overturned forward/back falls)
+      const placeLateral =
+        !isUpright &&
+        (activePose === 'backward_fall' ||
+          activePose === 'forward_fall' ||
+          activePose === 'wall_supported_fall' ||
+          activePose === 'corner_supported_fall')
+      const lx = placeLateral ? sideSign * (frameSpec.halfW + 0.28) : sideSign * 0.14
+      const lz = placeLateral ? 0.12 : frameSpec.halfD + 0.28
+      const dyaw = placeLateral
+        ? sideSign * (Math.PI * 0.5 + shelfMeta.jitterNorm * 0.14)
+        : shelfMeta.jitterNorm * 0.24
+      detachedPlatformPlacement = {
+        mode,
+        sideSign,
+        lx: Math.round(lx * 10000) / 10000,
+        lz: Math.round(lz * 10000) / 10000,
+        yaw: Math.round(dyaw * 10000) / 10000,
+      }
+      shapes.push({
+        kind: 'obb',
+        x: detachedPlatformPlacement.lx,
+        z: detachedPlatformPlacement.lz,
+        halfW: 0.445,
+        halfD: 0.205,
+        yaw: detachedPlatformPlacement.yaw,
+        height: mode === 'floor_angled' ? 0.095 : 0.036,
+        blocksVision: false,
+        partRole: 'detached_platform',
+      })
+    }
+  }
+
+  return { shapes, detachedPlatformPlacement, frameSpec }
+}
+
+function resolveShelfSpillPlacement(
+  grid,
+  row,
+  col,
+  worldX,
+  worldZ,
+  worldYaw,
+  scale,
+  shelfMeta,
+  poseFamily,
+  activePose,
+  frameSpec,
+  shapes,
+  placedProps
+) {
+  const arrangement = shelfMeta.spillArrangement
+  if (!arrangement || arrangement === 'none') {
+    return { arrangement: 'none', clusters: [] }
+  }
+
+  const isOverturned = poseFamily === 'overturned'
+  const sideSign = shelfMeta.turnSign >= 0 ? 1 : -1
+  const spillRadius =
+    arrangement === 'dense_overflow_spill' || arrangement === 'collapsed_pile_beside'
+      ? 0.24
+      : 0.19
+
+  // Candidate local anchors keep spills strictly beside the rack and outside the traversable corridor
+  const preferLateral =
+    isOverturned &&
+    (activePose === 'backward_fall' ||
+      activePose === 'forward_fall' ||
+      activePose === 'wall_supported_fall' ||
+      activePose === 'corner_supported_fall')
+
+  const candidateAnchors = preferLateral
+    ? [
+        { lx: sideSign * (frameSpec.halfW + 0.28), lz: 0.18, yaw: 0.25 },
+        { lx: -sideSign * (frameSpec.halfW + 0.28), lz: -0.06, yaw: -0.45 },
+        { lx: sideSign * (frameSpec.halfW + 0.3), lz: -0.32, yaw: 0.85 },
+      ]
+    : [
+        { lx: sideSign * (frameSpec.halfW + 0.26), lz: 0.08, yaw: 0.2 },
+        { lx: -sideSign * (frameSpec.halfW + 0.26), lz: 0.06, yaw: -0.35 },
+        { lx: sideSign * 0.18, lz: frameSpec.halfD + 0.26, yaw: 0.55 },
+        { lx: -sideSign * 0.22, lz: frameSpec.halfD + 0.25, yaw: -0.6 },
+      ]
+
+  const wantCount =
+    arrangement === 'dense_overflow_spill' || arrangement === 'collapsed_pile_beside' ? 2 : 1
+
+  const kitPaletteByArrangement = {
+    upper_drop_scatter: ['spill_boxes_crates', 'spill_tools_oil', 'spill_docs_folders'],
+    floor_boxes_equipment: ['spill_boxes_crates', 'spill_heavy_containers', 'spill_protective_gear'],
+    scattered_tools_docs: ['spill_tools_oil', 'spill_docs_folders', 'spill_mechanical_parts'],
+    collapsed_pile_beside: ['spill_bracket_debris', 'spill_boxes_crates', 'spill_mechanical_parts'],
+    dense_overflow_spill: ['spill_mixed_abandoned', 'spill_boxes_crates', 'spill_tools_oil', 'spill_docs_folders'],
+  }
+  const palette = kitPaletteByArrangement[arrangement] || ['spill_mixed_abandoned']
+
+  const parentWorldShapes = getWorldTransformForDescriptorShapes(
+    shapes,
+    worldX,
+    worldZ,
+    worldYaw,
+    scale
+  )
+  const clusters = []
+
+  for (let i = 0; i < candidateAnchors.length && clusters.length < wantCount; i += 1) {
+    const anchor = candidateAnchors[i]
+    const probeLocal = [
+      {
+        kind: 'circle',
+        x: anchor.lx,
+        z: anchor.lz,
+        radius: spillRadius,
+      },
+    ]
+    const probeWorld = getWorldTransformForDescriptorShapes(
+      probeLocal,
+      worldX,
+      worldZ,
+      worldYaw,
+      scale
+    )
+
+    // Ensure spill stays clear of walls, pilasters, corridor passage, parent shelf/detached platform, and other props
+    if (!checkChairCellWallAndPilasterClearance(grid, row, col, probeWorld, 0.02)) {
+      continue
+    }
+    if (
+      !checkCellCorridorClearanceForWorldShapes(
+        grid,
+        row,
+        col,
+        [...parentWorldShapes, ...probeWorld],
+        MIN_CORRIDOR_PASSAGE_WIDTH
+      )
+    ) {
+      continue
+    }
+    if (overlapsPlacedProps2D(probeWorld, row, col, placedProps, null, 0.04)) {
+      continue
+    }
+    let hitsParent = false
+    for (let ps = 0; ps < parentWorldShapes.length; ps += 1) {
+      if (shapeOverlapsShape2D(probeWorld[0], parentWorldShapes[ps], 0.01)) {
+        hitsParent = true
+        break
+      }
+    }
+    if (hitsParent) continue
+    let hitsSibling = false
+    for (let c = 0; c < clusters.length; c += 1) {
+      const prev = clusters[c]
+      if (Math.hypot(anchor.lx - prev.lx, anchor.lz - prev.lz) < spillRadius * 2.1) {
+        hitsSibling = true
+        break
+      }
+    }
+    if (hitsSibling) continue
+
+    const kitIdx =
+      (Math.floor(shelfMeta.storyRoll * palette.length) + clusters.length) % palette.length
+    clusters.push({
+      kitId: palette[kitIdx],
+      lx: Math.round(anchor.lx * 10000) / 10000,
+      lz: Math.round(anchor.lz * 10000) / 10000,
+      yaw: Math.round((anchor.yaw + shelfMeta.jitterNorm * 0.35) * 10000) / 10000,
+    })
+  }
+
+  return {
+    arrangement: clusters.length > 0 ? arrangement : 'none',
+    clusters,
+  }
+}
+
+function buildStorageShelfDescriptorObject({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  worldYaw,
+  scale,
+  shelfMeta,
+  poseFamily,
+  activePose,
+  detachedPlatformPlacement,
+  spillPlacement,
+  supportType,
+  shapes,
+}) {
+  const isOverturned = poseFamily === 'overturned'
+  const effectiveTierStates = shelfMeta.tierStates.map((st, idx) =>
+    idx === shelfMeta.detachedTierIdx && !detachedPlatformPlacement ? 'missing' : st
+  )
+  return {
+    id,
+    type: PROP_TYPES.STORAGE_SHELF,
+    row,
+    col,
+    wallSide,
+    wallMounted: false,
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+    scale: Math.round(scale * 10000) / 10000,
+    poseFamily,
+    isOverturned,
+    layoutMode: isOverturned ? activePose : activePose,
+    ...(isOverturned ? { fallenPose: activePose } : null),
+    structuralPreset: shelfMeta.structuralPreset,
+    tierStates: effectiveTierStates,
+    detachedTierIdx: detachedPlatformPlacement ? shelfMeta.detachedTierIdx : -1,
+    detachedPlatformPlacement,
+    contentDensity: shelfMeta.contentDensity,
+    contentTheme: shelfMeta.contentTheme,
+    tierContentConfigs: shelfMeta.tierContentConfigs,
+    spillArrangement: spillPlacement?.arrangement || 'none',
+    spillPlacement,
+    wearPreset: shelfMeta.wearPreset,
+    shelfTint: shelfMeta.shelfTint,
+    turnSign: shelfMeta.turnSign,
+    collapseDirSign: shelfMeta.collapseDirSign,
+    diagonalBasePose: shelfMeta.diagonalBasePose,
+    skewYaw: shelfMeta.skewYaw,
+    supportType,
+    height: shapes[0]?.height ?? (isOverturned ? 0.45 : 1.44),
+    blocksVision: false,
+    shapes,
+  }
+}
+
+function tryBuildCornerStorageShelfPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  shelfMeta,
+  poseFamily,
+  activePose,
+  rng,
+  placedProps,
+  id
+) {
+  const cornerPairs = findPerpendicularWallPairs(wallNeighbors)
+  if (cornerPairs.length === 0) return null
+
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.STORAGE_SHELF]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  const orderedPairs = shuffleWithRng(cornerPairs, rng)
+
+  const detachAttempts = shelfMeta.detachedTierIdx >= 0 ? [true, false] : [false]
+
+  for (let cp = 0; cp < orderedPairs.length; cp += 1) {
+    const [wallA, wallB] = orderedPairs[cp]
+    const combos = [
+      { backWall: wallA, sideWall: wallB },
+      { backWall: wallB, sideWall: wallA },
+    ]
+
+    for (let ci = 0; ci < combos.length; ci += 1) {
+      const { backWall, sideWall } = combos[ci]
+      const bisectorX = -(backWall.nx + sideWall.nx)
+      const bisectorZ = -(backWall.nz + sideWall.nz)
+      const bisectorYaw = Math.atan2(bisectorX, bisectorZ)
+
+      let worldYaw = backWall.yaw
+      if (activePose === 'corner_supported' || activePose === 'corner_supported_fall') {
+        worldYaw = bisectorYaw + shelfMeta.jitterNorm * 0.08
+      } else if (activePose === 'leaning_left' || activePose === 'leaning_right') {
+        worldYaw = backWall.yaw + shelfMeta.jitterNorm * 0.05
+      }
+
+      for (let da = 0; da < detachAttempts.length; da += 1) {
+        const { shapes, detachedPlatformPlacement, frameSpec } = buildStorageShelfColliderShapes(
+          shelfMeta,
+          poseFamily,
+          activePose,
+          detachAttempts[da]
+        )
+
+        const backSteps =
+          activePose === 'corner_supported_fall'
+            ? [0.78, 0.88, 0.98]
+            : activePose === 'corner_supported'
+              ? [0.42, 0.52, 0.62]
+              : [0.3, 0.38, 0.48]
+        const sideSteps =
+          activePose === 'corner_supported_fall'
+            ? [0.76, 0.88, 1.0]
+            : [0.54, 0.66, 0.78]
+
+        for (let bi = 0; bi < backSteps.length; bi += 1) {
+          for (let si = 0; si < sideSteps.length; si += 1) {
+            const worldX =
+              cellCx +
+              backWall.nx * (CELL_HALF - backSteps[bi] * scale) +
+              sideWall.nx * (CELL_HALF - sideSteps[si] * scale)
+            const worldZ =
+              cellCz +
+              backWall.nz * (CELL_HALF - backSteps[bi] * scale) +
+              sideWall.nz * (CELL_HALF - sideSteps[si] * scale)
+
+            const worldShapes = getWorldTransformForDescriptorShapes(
+              shapes,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale
+            )
+            if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+              continue
+            }
+            if (
+              !checkCellCorridorClearanceForWorldShapes(
+                grid,
+                row,
+                col,
+                worldShapes,
+                MIN_CORRIDOR_PASSAGE_WIDTH
+              )
+            ) {
+              continue
+            }
+            if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+              continue
+            }
+
+            const spillPlacement = resolveShelfSpillPlacement(
+              grid,
+              row,
+              col,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale,
+              shelfMeta,
+              poseFamily,
+              activePose,
+              frameSpec,
+              shapes,
+              placedProps
+            )
+            const primary = worldShapes[0]
+            const descriptor = buildStorageShelfDescriptorObject({
+              id,
+              row,
+              col,
+              wallSide: backWall.name,
+              offsetX: worldX - cellCx,
+              offsetZ: worldZ - cellCz,
+              worldYaw,
+              scale,
+              shelfMeta,
+              poseFamily,
+              activePose,
+              detachedPlatformPlacement,
+              spillPlacement,
+              supportType: 'wall_corner',
+              shapes,
+            })
+            return {
+              descriptor,
+              worldX,
+              worldZ,
+              boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.08,
+              boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.08,
+              worldShapes,
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function tryBuildStorageShelfPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  rng,
+  placedProps,
+  id
+) {
+  const shelfMeta = resolveStorageShelfMetadata(rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.STORAGE_SHELF]
+  const orderedWalls = shuffleWithRng(wallNeighbors, rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+
+  const initialPose = shelfMeta.isOverturned ? shelfMeta.fallenPose : shelfMeta.preferredLayout
+  const wantsCorner =
+    initialPose === 'corner_supported' ||
+    initialPose === 'corner_supported_fall' ||
+    initialPose === 'leaning_left' ||
+    initialPose === 'leaning_right'
+
+  if (wantsCorner) {
+    const cornerPlaced = tryBuildCornerStorageShelfPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      shelfMeta,
+      shelfMeta.poseFamily,
+      initialPose,
+      rng,
+      placedProps,
+      id
+    )
+    if (cornerPlaced) return cornerPlaced
+  }
+
+  // Ordered fallback plan preserving requested poseFamily first, ending with clean upright wall_backed for Sandbox caps
+  const posePlan = []
+  if (shelfMeta.isOverturned) {
+    if (initialPose !== 'corner_supported_fall') {
+      posePlan.push({ poseFamily: 'overturned', activePose: initialPose })
+    }
+    for (let i = 0; i < SHELF_OVERTURNED_FALLBACKS.length; i += 1) {
+      const fb = SHELF_OVERTURNED_FALLBACKS[i]
+      if (fb !== initialPose) {
+        posePlan.push({ poseFamily: 'overturned', activePose: fb })
+      }
+    }
+    posePlan.push({ poseFamily: 'upright', activePose: 'wall_backed' })
+  } else {
+    if (initialPose !== 'corner_supported') {
+      posePlan.push({ poseFamily: 'upright', activePose: initialPose })
+    }
+    if (initialPose !== 'wall_backed') {
+      posePlan.push({ poseFamily: 'upright', activePose: 'wall_backed' })
+    }
+    if (initialPose !== 'parallel_corridor') {
+      posePlan.push({ poseFamily: 'upright', activePose: 'parallel_corridor' })
+    }
+  }
+
+  const detachAttempts = shelfMeta.detachedTierIdx >= 0 ? [true, false] : [false]
+
+  for (let pIdx = 0; pIdx < posePlan.length; pIdx += 1) {
+    const { poseFamily, activePose } = posePlan[pIdx]
+    const isOverturned = poseFamily === 'overturned'
+
+    for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+      const wallDir = orderedWalls[wIdx]
+      const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+
+      const yawDeltas = []
+      if (!isOverturned) {
+        if (activePose === 'angled_wall') {
+          yawDeltas.push(shelfMeta.turnSign * (0.24 + Math.abs(shelfMeta.jitterNorm) * 0.22))
+        } else if (activePose === 'parallel_corridor') {
+          yawDeltas.push(shelfMeta.turnSign * (Math.PI * 0.5) + shelfMeta.jitterNorm * 0.05)
+        } else if (activePose === 'facing_wall') {
+          yawDeltas.push(Math.PI + shelfMeta.jitterNorm * 0.09)
+        } else if (activePose === 'leaning_left' || activePose === 'leaning_right') {
+          yawDeltas.push(shelfMeta.jitterNorm * 0.04)
+        } else {
+          yawDeltas.push(shelfMeta.jitterNorm * 0.06)
+        }
+      } else if (activePose === 'backward_fall' || activePose === 'forward_fall') {
+        // Keep forward/backward falls tightly wall-anchored (perpendicular when clearance allows, else parallel)
+        yawDeltas.push(shelfMeta.jitterNorm * 0.06)
+      } else if (
+        activePose === 'sideways_fall_left' ||
+        activePose === 'sideways_fall_right' ||
+        activePose === 'corridor_parallel_fallen' ||
+        activePose === 'wall_supported_fall'
+      ) {
+        yawDeltas.push(shelfMeta.jitterNorm * 0.05)
+      } else {
+        // diagonal_fall
+        yawDeltas.push(shelfMeta.jitterNorm * 0.06)
+      }
+
+      for (let yIdx = 0; yIdx < yawDeltas.length; yIdx += 1) {
+        const yawDelta = yawDeltas[yIdx]
+        const worldYaw = wallDir.yaw + yawDelta
+
+        for (let da = 0; da < detachAttempts.length; da += 1) {
+          const { shapes, detachedPlatformPlacement, frameSpec } = buildStorageShelfColliderShapes(
+            shelfMeta,
+            poseFamily,
+            activePose,
+            detachAttempts[da]
+          )
+
+          const localRelShapes = getWorldTransformForDescriptorShapes(
+            shapes,
+            0,
+            0,
+            yawDelta,
+            scale
+          )
+          let minRelX = Infinity
+          let maxRelX = -Infinity
+          let minRelZ = Infinity
+          for (let s = 0; s < localRelShapes.length; s += 1) {
+            const rs = localRelShapes[s]
+            if (rs.minX < minRelX) minRelX = rs.minX
+            if (rs.maxX > maxRelX) maxRelX = rs.maxX
+            if (rs.minZ < minRelZ) minRelZ = rs.minZ
+          }
+          const backReach = Math.max(0.22 * scale, -minRelZ)
+          const leftReach = Math.max(0.22 * scale, -minRelX)
+          const rightReach = Math.max(0.22 * scale, maxRelX)
+
+          const lateralOffsets = [
+            0,
+            shelfMeta.turnSign * 0.36,
+            -shelfMeta.turnSign * 0.36,
+            shelfMeta.turnSign * 0.72,
+            -shelfMeta.turnSign * 0.72,
+          ]
+          const normalPaddingSteps =
+            activePose === 'wall_supported_fall' ||
+            activePose === 'backward_fall' ||
+            activePose === 'forward_fall'
+              ? [0.025, 0.06]
+              : [0.028, 0.12, 0.24]
+
+          for (let np = 0; np < normalPaddingSteps.length; np += 1) {
+            const normalDist = CELL_HALF - (backReach + normalPaddingSteps[np])
+            for (let lt = 0; lt < lateralOffsets.length; lt += 1) {
+              const lateralT = lateralOffsets[lt]
+              if (
+                lateralT - leftReach < -CELL_HALF + 0.04 ||
+                lateralT + rightReach > CELL_HALF - 0.04
+              ) {
+                continue
+              }
+              const offsetX = wallDir.nx * normalDist + wallDir.tx * lateralT
+              const offsetZ = wallDir.nz * normalDist + wallDir.tz * lateralT
+              const worldX = cellCx + offsetX
+              const worldZ = cellCz + offsetZ
+
+              const worldShapes = getWorldTransformForDescriptorShapes(
+                shapes,
+                worldX,
+                worldZ,
+                worldYaw,
+                scale
+              )
+              if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+                continue
+              }
+              if (
+                !checkCellCorridorClearanceForWorldShapes(
+                  grid,
+                  row,
+                  col,
+                  worldShapes,
+                  MIN_CORRIDOR_PASSAGE_WIDTH
+                )
+              ) {
+                continue
+              }
+              if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+                continue
+              }
+
+              const spillPlacement = resolveShelfSpillPlacement(
+                grid,
+                row,
+                col,
+                worldX,
+                worldZ,
+                worldYaw,
+                scale,
+                shelfMeta,
+                poseFamily,
+                activePose,
+                frameSpec,
+                shapes,
+                placedProps
+              )
+              const primary = worldShapes[0]
+              const supportType = isOverturned
+                ? activePose === 'wall_supported_fall'
+                  ? 'wall'
+                  : 'floor'
+                : activePose === 'leaning_left' || activePose === 'leaning_right'
+                  ? 'wall_lean'
+                  : 'wall'
+
+              const descriptor = buildStorageShelfDescriptorObject({
+                id,
+                row,
+                col,
+                wallSide: wallDir.name,
+                offsetX,
+                offsetZ,
+                worldYaw,
+                scale,
+                shelfMeta,
+                poseFamily,
+                activePose,
+                detachedPlatformPlacement,
+                spillPlacement,
+                supportType,
+                shapes,
+              })
+              return {
+                descriptor,
+                worldX,
+                worldZ,
+                boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.08,
+                boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.08,
+                worldShapes,
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
 /**
  * Evaluates a candidate prop placement inside `(row, col)` against wall geometry,
  * pilaster zones, navigable corridor width, and nearby placed props.
@@ -4999,6 +6159,18 @@ function tryBuildPropPlacement(
 
   if (propType === PROP_TYPES.STORAGE_LOCKER) {
     return tryBuildStorageLockerPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      rng,
+      placedProps,
+      id
+    )
+  }
+
+  if (propType === PROP_TYPES.STORAGE_SHELF) {
+    return tryBuildStorageShelfPlacement(
       grid,
       row,
       col,

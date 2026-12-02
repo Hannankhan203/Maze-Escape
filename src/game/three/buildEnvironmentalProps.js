@@ -438,6 +438,11 @@ export function getEnvironmentalPropMaterials(options = {}) {
       { ...PROP_MATERIAL_PALETTE.lockerBlue, vertexColors: true },
       texSet.agedPaint
     ),
+    shelfSteel: getPooledPropMaterial(
+      `${preset}:mat:shelfSteel`,
+      { ...PROP_MATERIAL_PALETTE.darkSteel, vertexColors: true },
+      texSet.steelGrime
+    ),
     warningYellow: getPooledPropMaterial(`${preset}:mat:warningYellow`, PROP_MATERIAL_PALETTE.warningYellow, texSet.agedPaint),
     paperWhite: getPooledPropMaterial(`${preset}:mat:paperWhite`, PROP_MATERIAL_PALETTE.paperWhite, texSet.stainedPaper),
     debrisConcrete: debrisMat,
@@ -453,6 +458,8 @@ export function disposeEnvironmentalPropPools() {
   cabinetDetachedDrawerPoseCache.clear()
   lockerPoseTransformCache.clear()
   lockerDetachedDoorPoseCache.clear()
+  shelfPoseTransformCache.clear()
+  shelfDetachedPlatformPoseCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -485,6 +492,8 @@ export function getEnvironmentalPropPoolStats() {
     cabinetDetachedPoseCache: cabinetDetachedDrawerPoseCache.size,
     lockerPoseCache: lockerPoseTransformCache.size,
     lockerDetachedDoorCache: lockerDetachedDoorPoseCache.size,
+    shelfPoseCache: shelfPoseTransformCache.size,
+    shelfDetachedPlatformCache: shelfDetachedPlatformPoseCache.size,
   }
 }
 
@@ -699,7 +708,11 @@ export const NON_SHADOW_CASTING_PROP_PARTS = new Set([
   'cabinet-spilled-paper',
   'locker-hardware',
   'locker-contents',
+  'shelf-brackets',
   'shelf-cargo-papers',
+  'shelf-cargo-detail',
+  'shelf-spill-papers',
+  'shelf-spill-debris',
   'barrel-hoops',
   'crate-brackets',
   'toolbox-latches',
@@ -6255,69 +6268,1221 @@ function buildStorageLocker(materials = getEnvironmentalPropMaterials(), desc = 
   return group
 }
 
-function buildStorageShelf(materials = getEnvironmentalPropMaterials()) {
-  const group = new THREE.Group()
-  group.name = 'prop-storage-shelf'
+// ---------------------------------------------------------------------------
+// Procedural Storage Shelf (Upright, Leaning, Damaged & Overturned) — Modular Pooled Builders
+// ---------------------------------------------------------------------------
 
-  // Open 4-post industrial slotted steel rack (`shelf-frame`), footprint +/-0.45 x +/-0.21, height 1.44m
-  const frameGeo = getPooledPropGeometry('storage_shelf:frame', () => {
+const shelfPoseTransformCache = new Map()
+const shelfDetachedPlatformPoseCache = new Map()
+
+const SHELF_TIER_HEIGHTS = Object.freeze([0.12, 0.52, 0.96, 1.4])
+
+function resolveShelfWearTone(wearPreset = 'aged_galvanized') {
+  if (wearPreset === 'rust_pitted' || wearPreset === 'bent_oxidized') return 'oxidized'
+  if (wearPreset === 'grime_stained') return 'grime'
+  return 'galvanized'
+}
+
+function resolveShelfFrameStyle(structuralPreset = 'intact_industrial') {
+  switch (structuralPreset) {
+    case 'broken_beams':
+      return 'broken_beams'
+    case 'bent_uprights':
+      return 'bent_uprights'
+    case 'partially_collapsed':
+      return 'partially_collapsed'
+    case 'twisted_frame':
+      return 'twisted_frame'
+    default:
+      return 'intact'
+  }
+}
+
+function shadeShelfSteelVertex(vx, vy, vz, wearTone = 'galvanized', strain = 0) {
+  const n1 = Math.sin(vx * 18.7 + vy * 7.4 + vz * 14.3) * 0.5 + 0.5
+  const n2 = Math.cos(vx * 10.2 - vy * 15.8 + vz * 11.1) * 0.5 + 0.5
+  let r = 0.95 + (n1 - 0.5) * 0.08
+  let g = 0.96 + (n2 - 0.5) * 0.08
+  let b = 0.98 + (n1 - 0.5) * 0.07
+
+  // Floor moisture grime gradient at post bases
+  const damp = 1 - smoothstep(0.0, 0.34, vy)
+  r *= 1 - damp * 0.2
+  g *= 1 - damp * 0.23
+  b *= 1 - damp * 0.27
+
+  if (wearTone === 'oxidized') {
+    const rust = smoothstep(0.46, 0.88, n1 * 0.58 + n2 * 0.42) * (0.55 + damp * 0.45)
+    r = lerp(r, 0.72, rust * 0.65)
+    g = lerp(g, 0.46, rust * 0.72)
+    b = lerp(b, 0.34, rust * 0.78)
+  } else if (wearTone === 'grime') {
+    const soot = smoothstep(0.38, 0.86, n2 * 0.65 + n1 * 0.35)
+    r *= 1 - soot * 0.26
+    g *= 1 - soot * 0.27
+    b *= 1 - soot * 0.24
+  } else {
+    const scuff = smoothstep(0.66, 0.94, n1)
+    r *= 1 - scuff * 0.1
+    g *= 1 - scuff * 0.1
+    b *= 1 - scuff * 0.08
+  }
+
+  if (strain > 0.001) {
+    const k = clamp(strain * 12, 0, 0.34)
+    r *= 1 - k * 0.75
+    g *= 1 - k * 0.88
+    b *= 1 - k
+  }
+  return [clamp(r, 0.28, 1.06), clamp(g, 0.25, 1.06), clamp(b, 0.23, 1.06)]
+}
+
+function applyShelfSteelSurface(geo, wearTone = 'galvanized', deformFn = null) {
+  const pos = geo.attributes.position
+  const count = pos.count
+  const colors = new Float32Array(count * 3)
+  let needsNormals = false
+
+  for (let i = 0; i < count; i += 1) {
+    let vx = pos.getX(i)
+    let vy = pos.getY(i)
+    let vz = pos.getZ(i)
+    let strain = 0
+
+    if (deformFn) {
+      const d = deformFn(vx, vy, vz)
+      if (d) {
+        vx += d.dx
+        vy += d.dy
+        vz += d.dz
+        strain = Math.hypot(d.dx, d.dy, d.dz)
+        pos.setXYZ(i, vx, vy, vz)
+        needsNormals = true
+      }
+    }
+
+    const [cr, cg, cb] = shadeShelfSteelVertex(vx, vy, vz, wearTone, strain)
+    colors[i * 3] = cr
+    colors[i * 3 + 1] = cg
+    colors[i * 3 + 2] = cb
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  if (needsNormals) {
+    geo.computeVertexNormals()
+  }
+  return geo
+}
+
+function createSubdivBoxPart(w, h, d, sw, sh, sd, opts) {
+  return [new THREE.BoxGeometry(w, h, d, sw, sh, sd), opts]
+}
+
+// Pooled industrial shelf steel uprights + beams (`storage_shelf:frame:<style>:<wearTone>`)
+function getPooledShelfFrameGeometry(frameStyle = 'intact', wearTone = 'galvanized') {
+  return getPooledPropGeometry(`storage_shelf:frame:${frameStyle}:${wearTone}`, () => {
     const postX = [-0.43, 0.43]
     const postZ = [-0.19, 0.19]
     const parts = []
+
     for (const px of postX) {
       for (const pz of postZ) {
-        parts.push(createBoxPart(0.036, 1.44, 0.036, { x: px, y: 0.72, z: pz }))
-        parts.push(createBoxPart(0.058, 0.012, 0.058, { x: px, y: 0.006, z: pz }))
+        // Subdivided slotted vertical upright post
+        parts.push(createSubdivBoxPart(0.036, 1.44, 0.036, 1, 6, 1, { x: px, y: 0.72, z: pz }))
+        // Footpad grounded flush at y = 0
+        parts.push(createBoxPart(0.056, 0.012, 0.056, { x: px, y: 0.006, z: pz }))
+        // Top post end-cap
+        parts.push(createBoxPart(0.042, 0.01, 0.042, { x: px, y: 1.435, z: pz }))
       }
     }
-    // Rear diagonal cross-braces
-    parts.push(createBoxPart(0.018, 1.32, 0.012, { x: 0, y: 0.74, z: -0.2, rz: 0.56 }))
-    parts.push(createBoxPart(0.018, 1.32, 0.012, { x: 0, y: 0.74, z: -0.2, rz: -0.56 }))
-    // Side tie rails
-    parts.push(createBoxPart(0.014, 0.028, 0.36, { x: -0.435, y: 0.75, z: 0 }))
-    parts.push(createBoxPart(0.014, 0.028, 0.36, { x: 0.435, y: 0.75, z: 0 }))
-    return mergePartGeometries(parts)
-  })
-  group.add(makePropMesh(frameGeo, materials.rustyMetal, 'shelf-frame'))
 
-  // 4 Open horizontal shelf trays (`shelf-tiers`)
-  const tiersGeo = getPooledPropGeometry('storage_shelf:tiers', () => {
-    const heights = [0.12, 0.52, 0.96, 1.4]
-    const parts = []
-    for (const h of heights) {
-      parts.push(createBoxPart(0.88, 0.03, 0.4, { y: h }))
+    // Perimeter horizontal tie beams (top + bottom)
+    if (frameStyle !== 'broken_beams') {
+      parts.push(createBoxPart(0.84, 0.024, 0.018, { x: 0, y: 0.11, z: -0.19 }))
+      parts.push(createBoxPart(0.84, 0.024, 0.018, { x: 0, y: 1.39, z: -0.19 }))
+      parts.push(createBoxPart(0.016, 0.028, 0.36, { x: -0.432, y: 0.75, z: 0 }))
+      parts.push(createBoxPart(0.016, 0.028, 0.36, { x: 0.432, y: 0.75, z: 0 }))
+    } else {
+      // Sheared lower tie beam + sagging broken side tie rail
+      parts.push(createBoxPart(0.84, 0.024, 0.018, { x: 0, y: 0.11, z: -0.19 }))
+      parts.push(createBoxPart(0.42, 0.024, 0.018, { x: -0.21, y: 1.385, z: -0.19, rz: -0.04 }))
+      parts.push(createBoxPart(0.36, 0.024, 0.018, { x: 0.24, y: 1.33, z: -0.19, rz: -0.28 }))
+      parts.push(createBoxPart(0.016, 0.028, 0.36, { x: -0.432, y: 0.75, z: 0 }))
+      parts.push(createBoxPart(0.016, 0.028, 0.21, { x: 0.432, y: 0.7, z: -0.075, rx: 0.34 }))
     }
+
+    const merged = mergePartGeometries(parts)
+
+    let deformFn = null
+    if (frameStyle === 'bent_uprights') {
+      deformFn = (vx, vy) => {
+        const hNorm = clamp(vy / 1.44, 0, 1)
+        const midBow = Math.sin(hNorm * Math.PI)
+        const sideSign = vx >= 0 ? 1 : -1
+        return {
+          dx: sideSign * midBow * 0.02 + Math.sin(hNorm * Math.PI * 0.7) * 0.012,
+          dy: 0,
+          dz: midBow * 0.012 * (vx >= 0 ? 1 : -0.6),
+        }
+      }
+    } else if (frameStyle === 'partially_collapsed') {
+      deformFn = (vx, vy) => {
+        const hNorm = clamp(vy / 1.44, 0, 1)
+        const rightWeight = smoothstep(-0.1, 0.35, vx)
+        const sag = hNorm * hNorm
+        return {
+          dx: -rightWeight * sag * 0.028 + (1 - rightWeight) * sag * 0.016,
+          dy: -rightWeight * sag * 0.045,
+          dz: rightWeight * Math.sin(hNorm * Math.PI) * 0.014,
+        }
+      }
+    } else if (frameStyle === 'twisted_frame') {
+      deformFn = (vx, vy, vz) => {
+        const hNorm = clamp(vy / 1.44, 0, 1)
+        const theta = hNorm * 0.052
+        const c = Math.cos(theta)
+        const s = Math.sin(theta)
+        const nx = vx * c - vz * s
+        const nz = vx * s + vz * c
+        return {
+          dx: nx - vx,
+          dy: 0,
+          dz: nz - vz,
+        }
+      }
+    }
+
+    applyShelfSteelSurface(merged, wearTone, deformFn)
+    merged.computeBoundingBox()
+    if (merged.boundingBox && Math.abs(merged.boundingBox.min.y) > 1e-5) {
+      merged.translate(0, -merged.boundingBox.min.y, 0)
+    }
+    return merged
+  })
+}
+
+// Pooled rusted rear X-braces, gusset plates & corner brackets (`storage_shelf:hw:<style>`)
+function getPooledShelfHardwareGeometry(frameStyle = 'intact', heavyRust = false) {
+  const hwKey = `${frameStyle}:${heavyRust ? 'rust' : 'std'}`
+  return getPooledPropGeometry(`storage_shelf:hw:${hwKey}`, () => {
+    const parts = []
+    // Rear diagonal cross-bracing
+    if (frameStyle === 'broken_beams' || frameStyle === 'partially_collapsed') {
+      parts.push(createBoxPart(0.018, 1.3, 0.01, { x: 0, y: 0.74, z: -0.204, rz: 0.56 }))
+      // Snapped lower-half of second cross-brace hanging at steeper angle
+      parts.push(createBoxPart(0.018, 0.64, 0.01, { x: 0.16, y: 0.41, z: -0.204, rz: -0.32 }))
+    } else {
+      parts.push(createBoxPart(0.018, 1.32, 0.01, { x: 0, y: 0.74, z: -0.204, rz: 0.56 }))
+      parts.push(createBoxPart(0.018, 1.32, 0.01, { x: 0, y: 0.74, z: -0.204, rz: -0.56 }))
+    }
+
+    // Corner L-gusset reinforcement brackets at top and bottom corners
+    const gussetY = [0.12, 1.39]
+    const postX = [-0.41, 0.41]
+    const postZ = [-0.19, 0.19]
+    for (const gy of gussetY) {
+      for (const px of postX) {
+        for (const pz of postZ) {
+          parts.push(createBoxPart(0.056, 0.052, 0.008, { x: px, y: gy, z: pz + (pz > 0 ? 0.018 : -0.018) }))
+        }
+      }
+    }
+
+    if (heavyRust) {
+      // Mid-post corroded tie brackets & base flange plates
+      for (const px of [-0.43, 0.43]) {
+        parts.push(createBoxPart(0.012, 0.044, 0.36, { x: px + (px > 0 ? 0.016 : -0.016), y: 0.52, z: 0 }))
+        parts.push(createBoxPart(0.012, 0.044, 0.36, { x: px + (px > 0 ? 0.016 : -0.016), y: 0.96, z: 0 }))
+      }
+    }
+
     return mergePartGeometries(parts)
   })
-  group.add(makePropMesh(tiersGeo, materials.darkSteel, 'shelf-tiers'))
+}
 
-  // Restrained shelf cargo resting flush on tier tops (0.135, 0.535, and 0.975)
-  const crateCargoGeo = getPooledPropGeometry('storage_shelf:cargo_crate', () =>
-    mergePartGeometries([
-      // Small slatted wood crate on tier 2 (top = 0.535)
-      createBoxPart(0.32, 0.24, 0.3, { x: -0.2, y: 0.655, z: 0, ry: 0.08 }),
-      createBoxPart(0.34, 0.04, 0.32, { x: -0.2, y: 0.755, z: 0, ry: 0.08 }),
-    ])
-  )
-  group.add(makePropMesh(crateCargoGeo, materials.weatheredWood, 'shelf-cargo-crate'))
+// Pooled independent shelf deck platforms (`storage_shelf:platform:<variant>:<wearTone>`)
+// Origin at bottom-center (minY === 0), top surface at y = 0.032, footprint 0.86m x 0.39m
+function getPooledShelfPlatformGeometry(variant = 'intact', wearTone = 'galvanized') {
+  return getPooledPropGeometry(`storage_shelf:platform:${variant}:${wearTone}`, () => {
+    const parts = []
+    if (variant === 'broken_half') {
+      // Sheared industrial steel deck with bent drop-edge on right side
+      parts.push(createSubdivBoxPart(0.56, 0.014, 0.386, 4, 1, 2, { x: -0.14, y: 0.025, z: 0 }))
+      parts.push(createBoxPart(0.24, 0.014, 0.37, { x: 0.25, y: 0.016, z: 0, rz: -0.14 }))
+      parts.push(createBoxPart(0.56, 0.024, 0.012, { x: -0.14, y: 0.012, z: 0.188 }))
+      parts.push(createBoxPart(0.56, 0.024, 0.012, { x: -0.14, y: 0.012, z: -0.188 }))
+      parts.push(createBoxPart(0.014, 0.026, 0.386, { x: -0.422, y: 0.013, z: 0 }))
+    } else {
+      // Full folded steel shelf deck with perimeter C-channel lip + central underside stiffening rib
+      parts.push(createSubdivBoxPart(0.86, 0.014, 0.388, 6, 1, 3, { x: 0, y: 0.025, z: 0 }))
+      parts.push(createBoxPart(0.86, 0.024, 0.012, { x: 0, y: 0.012, z: 0.188 }))
+      parts.push(createBoxPart(0.86, 0.024, 0.012, { x: 0, y: 0.012, z: -0.188 }))
+      parts.push(createBoxPart(0.014, 0.024, 0.364, { x: -0.423, y: 0.012, z: 0 }))
+      parts.push(createBoxPart(0.014, 0.024, 0.364, { x: 0.423, y: 0.012, z: 0 }))
+      // Underside longitudinal stiffener channel
+      parts.push(createBoxPart(0.82, 0.016, 0.026, { x: 0, y: 0.01, z: 0 }))
+    }
 
-  const tinCargoGeo = getPooledPropGeometry('storage_shelf:cargo_tin', () =>
-    mergePartGeometries([
-      // Battered industrial tin/toolbox on tier 3 (top = 0.975)
-      createBoxPart(0.28, 0.16, 0.22, { x: 0.16, y: 1.055, z: 0.01, ry: -0.18 }),
-      // Canister on bottom tier (top = 0.135)
-      createCylPart(0.085, 0.085, 0.26, 10, { x: 0.22, y: 0.265, z: -0.02 }),
-    ])
-  )
-  group.add(makePropMesh(tinCargoGeo, materials.warningYellow, 'shelf-cargo-container'))
+    const merged = mergePartGeometries(parts)
+    let deformFn = null
+    if (variant === 'warped') {
+      deformFn = (vx, vy, vz) => {
+        const xNorm = clamp(vx / 0.43, -1, 1)
+        const sag = (1 - xNorm * xNorm) * -0.011
+        const twist = xNorm * vz * 0.032
+        return { dx: 0, dy: sag + twist, dz: 0 }
+      }
+    } else if (variant === 'bent_collapsed') {
+      deformFn = (vx, vy, vz) => {
+        const xNorm = clamp(vx / 0.43, -1, 1)
+        const buckle = Math.sin(xNorm * Math.PI * 0.5) * -0.014 + (1 - xNorm * xNorm) * -0.014
+        const ripple = Math.sin(vx * 9.5 + vz * 8.0) * 0.004
+        return { dx: 0, dy: buckle + ripple, dz: 0 }
+      }
+    }
 
-  const shelfPapersGeo = getPooledPropGeometry('storage_shelf:cargo_papers', () =>
-    mergePartGeometries([
-      createBoxPart(0.22, 0.026, 0.18, { x: -0.18, y: 0.988, z: 0.02, ry: 0.26 }),
-    ])
-  )
-  group.add(makePropMesh(shelfPapersGeo, materials.paperWhite, 'shelf-cargo-papers'))
+    applyShelfSteelSurface(merged, wearTone, deformFn)
+    merged.computeBoundingBox()
+    if (merged.boundingBox && Math.abs(merged.boundingBox.min.y) > 1e-5) {
+      merged.translate(0, -merged.boundingBox.min.y, 0)
+    }
+    return merged
+  })
+}
 
+// 13 Reusable Shelf-Bound Cargo Kits (all strictly grounded at minY = 0, sized inside +/-0.17m X x +/-0.16m Z x <=0.29m H)
+function getPooledShelfCargoKitParts(kitId = 'crates_stacked') {
+  switch (kitId) {
+    case 'crates_stacked':
+      return [
+        {
+          name: 'shelf-cargo-crate',
+          materialKey: 'weatheredWood',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:crates_stacked:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.28, 0.16, 0.26, { x: -0.015, y: 0.08, z: 0, ry: 0.05 }),
+              createBoxPart(0.3, 0.022, 0.28, { x: -0.015, y: 0.165, z: 0, ry: 0.05 }),
+              createBoxPart(0.18, 0.1, 0.18, { x: 0.03, y: 0.226, z: -0.01, ry: -0.16 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'rustyMetal',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:crates_stacked:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.292, 0.02, 0.272, { x: -0.015, y: 0.025, z: 0, ry: 0.05 }),
+              createBoxPart(0.292, 0.02, 0.272, { x: -0.015, y: 0.135, z: 0, ry: 0.05 }),
+            ])
+          ),
+        },
+      ]
+    case 'steel_tins':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'darkSteel',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:steel_tins:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.18, 0.18, 0.18, { x: -0.065, y: 0.09, z: -0.02, ry: 0.12 }),
+              createCylPart(0.056, 0.058, 0.15, 10, { x: 0.085, y: 0.075, z: 0.04 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'warningYellow',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:steel_tins:b', () =>
+            mergePartGeometries([
+              createCylPart(0.068, 0.068, 0.22, 10, { x: 0.075, y: 0.11, z: -0.065 }),
+              createCylPart(0.072, 0.072, 0.018, 10, { x: 0.075, y: 0.22, z: -0.065 }),
+            ])
+          ),
+        },
+      ]
+    case 'plastic_bins':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'lockerBlue',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:plastic_bins:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.15, 0.13, 0.26, { x: -0.082, y: 0.065, z: 0, ry: 0.04 }),
+              createBoxPart(0.15, 0.13, 0.26, { x: 0.082, y: 0.065, z: -0.008, ry: -0.06 }),
+              createBoxPart(0.145, 0.11, 0.24, { x: -0.075, y: 0.185, z: -0.01, ry: 0.09 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'darkSteel',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:plastic_bins:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.11, 0.025, 0.18, { x: 0.082, y: 0.138, z: -0.01, ry: -0.06 }),
+            ])
+          ),
+        },
+      ]
+    case 'toolbox_wrenches':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'rustyMetal',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:toolbox_wrenches:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.28, 0.14, 0.17, { x: -0.01, y: 0.07, z: -0.03, ry: -0.08 }),
+              createBoxPart(0.285, 0.032, 0.175, { x: -0.01, y: 0.152, z: -0.03, ry: -0.08 }),
+              createBoxPart(0.11, 0.016, 0.016, { x: -0.01, y: 0.188, z: -0.03, ry: -0.08 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'darkSteel',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:toolbox_wrenches:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.24, 0.014, 0.026, { x: 0.02, y: 0.007, z: 0.095, ry: 0.18 }),
+              createBoxPart(0.18, 0.014, 0.022, { x: -0.04, y: 0.018, z: 0.085, ry: -0.22 }),
+            ])
+          ),
+        },
+      ]
+    case 'oil_cans_rags':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'warningYellow',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:oil_cans_rags:a', () =>
+            mergePartGeometries([
+              createCylPart(0.062, 0.064, 0.21, 10, { x: -0.08, y: 0.105, z: -0.03 }),
+              createCylPart(0.016, 0.018, 0.036, 6, { x: -0.08, y: 0.228, z: -0.03 }),
+              createCylPart(0.052, 0.052, 0.17, 10, { x: 0.025, y: 0.085, z: -0.05 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'cabinetGreen',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:oil_cans_rags:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.16, 0.032, 0.15, { x: 0.065, y: 0.016, z: 0.055, ry: 0.28 }),
+              createBoxPart(0.13, 0.028, 0.13, { x: 0.06, y: 0.046, z: 0.05, ry: -0.18 }),
+            ])
+          ),
+        },
+      ]
+    case 'cable_spools':
+      return [
+        {
+          name: 'shelf-cargo-crate',
+          materialKey: 'weatheredWood',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:cable_spools:a', () =>
+            mergePartGeometries([
+              createCylPart(0.125, 0.125, 0.018, 12, { x: -0.03, y: 0.009, z: -0.01 }),
+              createCylPart(0.125, 0.125, 0.018, 12, { x: -0.03, y: 0.165, z: -0.01 }),
+              createCylPart(0.055, 0.055, 0.145, 8, { x: -0.03, y: 0.088, z: -0.01 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'cableBlack',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:cable_spools:b', () =>
+            mergePartGeometries([
+              createCylPart(0.108, 0.108, 0.138, 12, { x: -0.03, y: 0.088, z: -0.01 }),
+              createTorusPart(0.066, 0.015, 6, 12, { x: 0.095, y: 0.015, z: 0.045, rx: Math.PI * 0.5 }),
+              createTorusPart(0.056, 0.014, 6, 12, { x: 0.092, y: 0.038, z: 0.045, rx: Math.PI * 0.5 }),
+            ])
+          ),
+        },
+      ]
+    case 'gear_housing':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'darkSteel',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:gear_housing:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.19, 0.14, 0.17, { x: -0.04, y: 0.07, z: -0.01, ry: 0.1 }),
+              createCylPart(0.062, 0.062, 0.08, 10, { x: -0.04, y: 0.18, z: -0.01 }),
+              createCylPart(0.048, 0.048, 0.042, 10, { x: 0.095, y: 0.021, z: 0.055 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'rustyMetal',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:gear_housing:b', () =>
+            mergePartGeometries([
+              createCylPart(0.026, 0.026, 0.19, 8, { x: 0.075, y: 0.068, z: -0.045, rz: Math.PI * 0.5, ry: 0.32 }),
+              createTorusPart(0.052, 0.012, 6, 10, { x: 0.095, y: 0.055, z: 0.055, rx: Math.PI * 0.5 }),
+            ])
+          ),
+        },
+      ]
+    case 'pipe_fittings':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'rustyMetal',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:pipe_fittings:a', () =>
+            mergePartGeometries([
+              createCylPart(0.042, 0.042, 0.24, 8, { x: -0.02, y: 0.042, z: -0.055, rz: Math.PI * 0.5, ry: 0.12 }),
+              createCylPart(0.042, 0.042, 0.22, 8, { x: -0.03, y: 0.042, z: 0.04, rz: Math.PI * 0.5, ry: -0.1 }),
+              createCylPart(0.038, 0.038, 0.16, 8, { x: 0.06, y: 0.08, z: -0.01 }),
+              createCylPart(0.058, 0.058, 0.018, 8, { x: 0.06, y: 0.009, z: -0.01 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'darkSteel',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:pipe_fittings:b', () =>
+            mergePartGeometries([
+              createCylPart(0.052, 0.052, 0.032, 8, { x: -0.09, y: 0.016, z: 0.095 }),
+              createCylPart(0.052, 0.052, 0.032, 8, { x: -0.085, y: 0.048, z: 0.092 }),
+            ])
+          ),
+        },
+      ]
+    case 'valve_spares':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'darkSteel',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:valve_spares:a', () =>
+            mergePartGeometries([
+              createCylPart(0.054, 0.054, 0.18, 10, { x: -0.03, y: 0.054, z: -0.01, rz: Math.PI * 0.5 }),
+              createCylPart(0.072, 0.072, 0.022, 10, { x: -0.12, y: 0.072, z: -0.01, rz: Math.PI * 0.5 }),
+              createCylPart(0.072, 0.072, 0.022, 10, { x: 0.06, y: 0.072, z: -0.01, rz: Math.PI * 0.5 }),
+              createCylPart(0.034, 0.038, 0.14, 8, { x: -0.03, y: 0.12, z: -0.01 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'rustyMetal',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:valve_spares:b', () =>
+            mergePartGeometries([
+              createTorusPart(0.078, 0.013, 6, 12, { x: -0.03, y: 0.195, z: -0.01, rx: Math.PI * 0.5 }),
+              createBoxPart(0.145, 0.014, 0.014, { x: -0.03, y: 0.195, z: -0.01 }),
+              createBoxPart(0.014, 0.014, 0.145, { x: -0.03, y: 0.195, z: -0.01 }),
+            ])
+          ),
+        },
+      ]
+    case 'archive_binders':
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'cabinetGreen',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:archive_binders:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.044, 0.24, 0.21, { x: -0.11, y: 0.12, z: -0.01 }),
+              createBoxPart(0.044, 0.24, 0.21, { x: -0.06, y: 0.12, z: -0.008 }),
+              createBoxPart(0.044, 0.24, 0.21, { x: -0.006, y: 0.12, z: -0.012, rz: -0.08 }),
+              createBoxPart(0.044, 0.23, 0.21, { x: 0.065, y: 0.114, z: -0.006, rz: -0.28 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-papers',
+          materialKey: 'paperWhite',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:archive_binders:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.026, 0.06, 0.008, { x: -0.11, y: 0.18, z: 0.098 }),
+              createBoxPart(0.026, 0.06, 0.008, { x: -0.06, y: 0.18, z: 0.1 }),
+              createBoxPart(0.16, 0.026, 0.2, { x: 0.09, y: 0.013, z: 0.02, ry: 0.14 }),
+            ])
+          ),
+        },
+      ]
+    case 'file_folders_stack':
+      return [
+        {
+          name: 'shelf-cargo-crate',
+          materialKey: 'weatheredWood',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:file_folders:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.28, 0.048, 0.24, { x: 0, y: 0.024, z: 0, ry: -0.06 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-papers',
+          materialKey: 'paperWhite',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:file_folders:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.24, 0.036, 0.2, { x: -0.008, y: 0.066, z: 0.004, ry: 0.08 }),
+              createBoxPart(0.23, 0.032, 0.19, { x: 0.006, y: 0.1, z: -0.006, ry: -0.14 }),
+              createBoxPart(0.21, 0.026, 0.18, { x: -0.004, y: 0.129, z: 0.005, ry: 0.22 }),
+              [createCreasedPaperGeometry(0.19, 0.15, 0.004, 0.005), { x: 0.01, y: 0.143, z: 0.01, ry: -0.35 }],
+            ])
+          ),
+        },
+      ]
+    case 'ledger_boxes':
+      return [
+        {
+          name: 'shelf-cargo-crate',
+          materialKey: 'weatheredWood',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:ledger_boxes:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.27, 0.19, 0.25, { x: -0.01, y: 0.095, z: -0.005, ry: 0.04 }),
+              createBoxPart(0.286, 0.032, 0.266, { x: -0.006, y: 0.2, z: 0.004, ry: -0.05 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-papers',
+          materialKey: 'paperWhite',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:ledger_boxes:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.11, 0.055, 0.008, { x: -0.01, y: 0.11, z: 0.125, ry: 0.04 }),
+              [createCreasedPaperGeometry(0.18, 0.14, 0.004, 0.005), { x: 0.015, y: 0.218, z: 0.01, ry: 0.24 }],
+            ])
+          ),
+        },
+      ]
+    case 'protective_gear':
+    default:
+      return [
+        {
+          name: 'shelf-cargo-container',
+          materialKey: 'warningYellow',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:protective_gear:a', () =>
+            mergePartGeometries([
+              createCylPart(0.072, 0.092, 0.092, 8, { x: -0.065, y: 0.056, z: 0.02 }),
+              createCylPart(0.1, 0.108, 0.014, 8, { x: -0.065, y: 0.007, z: 0.02 }),
+              createBoxPart(0.088, 0.012, 0.045, { x: -0.065, y: 0.008, z: 0.102 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-cargo-detail',
+          materialKey: 'cabinetGreen',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:cargo:protective_gear:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.17, 0.04, 0.21, { x: 0.075, y: 0.02, z: -0.02, ry: -0.14 }),
+              createBoxPart(0.155, 0.036, 0.19, { x: 0.07, y: 0.058, z: -0.015, ry: 0.1 }),
+              createBoxPart(0.14, 0.03, 0.16, { x: 0.068, y: 0.091, z: -0.018, ry: -0.08 }),
+            ])
+          ),
+        },
+      ]
+  }
+}
+
+// 8 Reusable Floor-Grounded Spill Kits (strictly grounded at minY === 0, radius <= 0.21m)
+function getPooledShelfSpillKitParts(kitId = 'spill_mixed_abandoned') {
+  switch (kitId) {
+    case 'spill_boxes_crates':
+      return [
+        {
+          name: 'shelf-spill-crate',
+          materialKey: 'weatheredWood',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:spill:boxes_crates:a', () => {
+            const g = mergePartGeometries([
+              createBoxPart(0.22, 0.13, 0.19, { x: -0.03, y: 0.065, z: 0, ry: 0.35 }),
+              createBoxPart(0.16, 0.018, 0.14, { x: 0.09, y: 0.009, z: 0.08, ry: -0.5 }),
+            ])
+            g.computeBoundingBox()
+            if (g.boundingBox && Math.abs(g.boundingBox.min.y) > 1e-5) g.translate(0, -g.boundingBox.min.y, 0)
+            return g
+          }),
+        },
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'darkSteel',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:boxes_crates:b', () =>
+            mergePartGeometries([
+              createCylPart(0.044, 0.044, 0.12, 8, { x: 0.1, y: 0.044, z: -0.06, rz: Math.PI * 0.5, ry: 0.42 }),
+            ])
+          ),
+        },
+      ]
+    case 'spill_tools_oil':
+      return [
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'warningYellow',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:spill:tools_oil:a', () =>
+            mergePartGeometries([
+              createCylPart(0.056, 0.056, 0.17, 10, { x: -0.04, y: 0.056, z: 0.02, rz: Math.PI * 0.5, ry: -0.35 }),
+              createCylPart(0.015, 0.015, 0.03, 6, { x: -0.13, y: 0.056, z: -0.015, rz: Math.PI * 0.5, ry: -0.35 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'darkSteel',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:tools_oil:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.22, 0.015, 0.026, { x: 0.06, y: 0.0075, z: 0.075, ry: 0.62 }),
+              createBoxPart(0.18, 0.014, 0.02, { x: 0.04, y: 0.007, z: -0.085, ry: -0.4 }),
+            ])
+          ),
+        },
+      ]
+    case 'spill_docs_folders':
+      return [
+        {
+          name: 'shelf-spill-papers',
+          materialKey: 'paperWhite',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:docs_folders:a', () =>
+            mergePartGeometries([
+              [createCreasedPaperGeometry(0.19, 0.14, 0.004, 0.005), { x: -0.05, y: 0.001, z: 0.04, ry: 0.55 }],
+              [createCreasedPaperGeometry(0.17, 0.13, 0.004, 0.006), { x: 0.07, y: 0.002, z: -0.04, ry: -0.78 }],
+              [createCreasedPaperGeometry(0.15, 0.12, 0.004, 0.004), { x: -0.01, y: 0.004, z: -0.08, ry: 1.1 }],
+            ])
+          ),
+        },
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'cabinetGreen',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:docs_folders:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.21, 0.038, 0.17, { x: 0.04, y: 0.019, z: 0.06, ry: -0.28 }),
+            ])
+          ),
+        },
+      ]
+    case 'spill_heavy_containers':
+      return [
+        {
+          name: 'shelf-spill-crate',
+          materialKey: 'lockerBlue',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:spill:heavy_containers:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.16, 0.12, 0.22, { x: -0.04, y: 0.06, z: -0.02, ry: 0.24 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'rustyMetal',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:heavy_containers:b', () =>
+            mergePartGeometries([
+              createCylPart(0.054, 0.054, 0.15, 8, { x: 0.095, y: 0.054, z: 0.055, rz: Math.PI * 0.5, ry: 0.7 }),
+              createCylPart(0.036, 0.036, 0.03, 8, { x: -0.09, y: 0.015, z: 0.1 }),
+            ])
+          ),
+        },
+      ]
+    case 'spill_protective_gear':
+      return [
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'warningYellow',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:spill:protective_gear:a', () =>
+            mergePartGeometries([
+              createCylPart(0.072, 0.092, 0.088, 8, { x: -0.06, y: 0.054, z: 0.04 }),
+              createCylPart(0.098, 0.106, 0.014, 8, { x: -0.06, y: 0.007, z: 0.04 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'cabinetGreen',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:protective_gear:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.19, 0.032, 0.16, { x: 0.06, y: 0.016, z: -0.04, ry: 0.45 }),
+              createBoxPart(0.15, 0.024, 0.13, { x: 0.055, y: 0.042, z: -0.035, ry: -0.25 }),
+            ])
+          ),
+        },
+      ]
+    case 'spill_mechanical_parts':
+      return [
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'rustyMetal',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:mechanical_parts:a', () =>
+            mergePartGeometries([
+              createCylPart(0.038, 0.038, 0.21, 8, { x: -0.03, y: 0.038, z: -0.05, rz: Math.PI * 0.5, ry: 0.35 }),
+              createTorusPart(0.068, 0.013, 6, 10, { x: 0.075, y: 0.013, z: 0.06, rx: Math.PI * 0.5 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'darkSteel',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:mechanical_parts:b', () =>
+            mergePartGeometries([
+              createBoxPart(0.13, 0.08, 0.11, { x: -0.065, y: 0.04, z: 0.065, ry: -0.42 }),
+              createCylPart(0.034, 0.034, 0.028, 8, { x: 0.09, y: 0.014, z: -0.06 }),
+            ])
+          ),
+        },
+      ]
+    case 'spill_bracket_debris':
+      return [
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'rustyMetal',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:bracket_debris:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.28, 0.018, 0.024, { x: -0.01, y: 0.009, z: 0.03, ry: 0.42 }),
+              createBoxPart(0.19, 0.016, 0.022, { x: 0.05, y: 0.008, z: -0.065, ry: -0.68 }),
+              createBoxPart(0.06, 0.048, 0.012, { x: -0.09, y: 0.024, z: -0.05, ry: 0.3 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-spill-debris',
+          materialKey: 'debrisConcrete',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:bracket_debris:b', () =>
+            mergePartGeometries([
+              [createIrregularConcreteGeometry(8311, 0.075, 0.055, 0.068), { x: 0.08, y: 0, z: 0.06, ry: 0.4 }],
+              [createIrregularConcreteGeometry(8377, 0.058, 0.04, 0.052), { x: -0.08, y: 0, z: 0.08, ry: -0.9 }],
+            ])
+          ),
+        },
+      ]
+    case 'spill_mixed_abandoned':
+    default:
+      return [
+        {
+          name: 'shelf-spill-crate',
+          materialKey: 'weatheredWood',
+          castShadow: true,
+          geometry: getPooledPropGeometry('storage_shelf:spill:mixed_abandoned:a', () =>
+            mergePartGeometries([
+              createBoxPart(0.19, 0.11, 0.16, { x: -0.05, y: 0.055, z: -0.03, ry: -0.26 }),
+            ])
+          ),
+        },
+        {
+          name: 'shelf-spill-papers',
+          materialKey: 'paperWhite',
+          castShadow: false,
+          geometry: getPooledPropGeometry('storage_shelf:spill:mixed_abandoned:b', () =>
+            mergePartGeometries([
+              [createCreasedPaperGeometry(0.17, 0.13, 0.004, 0.005), { x: 0.07, y: 0.001, z: 0.055, ry: 0.65 }],
+              [createCreasedPaperGeometry(0.14, 0.11, 0.004, 0.005), { x: -0.04, y: 0.002, z: 0.095, ry: -0.45 }],
+            ])
+          ),
+        },
+      ]
+  }
+}
+
+function resolveShelfPoseRotationSpec(desc = null) {
+  const isOverturned = Boolean(desc?.isOverturned) || desc?.poseFamily === 'overturned'
+  const activePose = isOverturned
+    ? desc?.fallenPose || desc?.layoutMode || 'corridor_parallel_fallen'
+    : desc?.layoutMode || 'wall_backed'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+
+  if (!isOverturned) {
+    if (activePose === 'leaning_left') {
+      return { rx: 0, ry: 0, rz: 0.088, centerX: true, centerXZ: false }
+    }
+    if (activePose === 'leaning_right') {
+      return { rx: 0, ry: 0, rz: -0.088, centerX: true, centerXZ: false }
+    }
+    return { rx: 0, ry: 0, rz: 0, centerX: false, centerXZ: false }
+  }
+
+  switch (activePose) {
+    case 'sideways_fall_left':
+      return { rx: 0, ry: 0, rz: Math.PI * 0.5, centerX: false, centerXZ: true }
+    case 'sideways_fall_right':
+      return { rx: 0, ry: 0, rz: -Math.PI * 0.5, centerX: false, centerXZ: true }
+    case 'corridor_parallel_fallen':
+      return { rx: -Math.PI * 0.5, ry: turnSign * Math.PI * 0.5, rz: 0, centerX: false, centerXZ: true }
+    case 'backward_fall':
+      return { rx: -Math.PI * 0.5, ry: 0, rz: 0, centerX: false, centerXZ: true }
+    case 'forward_fall':
+      return { rx: Math.PI * 0.5, ry: 0, rz: 0, centerX: false, centerXZ: true }
+    case 'diagonal_fall': {
+      const skewYaw = Number.isFinite(desc?.skewYaw) ? desc.skewYaw : turnSign * 0.48
+      if (desc?.diagonalBasePose === 'sideways') {
+        return { rx: 0, ry: skewYaw, rz: turnSign * Math.PI * 0.5, centerX: false, centerXZ: true }
+      }
+      return { rx: -Math.PI * 0.5, ry: skewYaw, rz: 0, centerX: false, centerXZ: true }
+    }
+    case 'wall_supported_fall':
+      return { rx: -1.24, ry: 0, rz: 0, centerX: false, centerXZ: true }
+    case 'corner_supported_fall':
+      return { rx: -1.26, ry: 0, rz: 0, centerX: false, centerXZ: true }
+    default:
+      return { rx: -Math.PI * 0.5, ry: turnSign * Math.PI * 0.5, rz: 0, centerX: false, centerXZ: true }
+  }
+}
+
+function getShelfPoseTransformData(desc, hullParts, cacheKey) {
+  const cached = shelfPoseTransformCache.get(cacheKey)
+  if (cached) return cached
+
+  const rotSpec = resolveShelfPoseRotationSpec(desc)
+  const euler = new THREE.Euler(rotSpec.rx, rotSpec.ry, rotSpec.rz, 'YXZ')
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(euler)
+  const tmpMat = new THREE.Matrix4()
+  const v = new THREE.Vector3()
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let i = 0; i < hullParts.length; i += 1) {
+    const part = hullParts[i]
+    tmpMat.multiplyMatrices(rotMat, part.localMatrix)
+    const posAttr = part.geometry.attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(tmpMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const shiftX = (rotSpec.centerXZ || rotSpec.centerX) && Number.isFinite(minX) ? -(minX + maxX) * 0.5 : 0
+  const shiftY = Number.isFinite(minY) ? -minY : 0
+  const shiftZ = rotSpec.centerXZ && Number.isFinite(minZ) ? -(minZ + maxZ) * 0.5 : 0
+
+  const poseMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    poseMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  shelfPoseTransformCache.set(cacheKey, result)
+  return result
+}
+
+function getShelfDetachedPlatformFitData(mode = 'floor_flat', sideSign = 1, variant = 'warped', wearTone = 'galvanized') {
+  const s = sideSign >= 0 ? 1 : -1
+  const key = `${mode}:${s}:${variant}:${wearTone}`
+  const cached = shelfDetachedPlatformPoseCache.get(key)
+  if (cached) return cached
+
+  const platGeo = getPooledShelfPlatformGeometry(variant, wearTone)
+  let rotEuler
+  if (mode === 'leaning_frame') {
+    // Lean top inward against the shelf upright on sideSign side
+    rotEuler = new THREE.Euler(0, 0, s * (Math.PI * 0.5 + 0.105), 'YXZ')
+  } else if (mode === 'floor_angled') {
+    rotEuler = new THREE.Euler(0.08, 0, s * 0.06, 'YXZ')
+  } else {
+    rotEuler = new THREE.Euler(0, 0, 0, 'YXZ')
+  }
+
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(rotEuler)
+  const posAttr = platGeo.attributes.position
+  const v = new THREE.Vector3()
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let k = 0; k < posAttr.count; k += 1) {
+    v.fromBufferAttribute(posAttr, k).applyMatrix4(rotMat)
+    if (v.x < minX) minX = v.x
+    if (v.x > maxX) maxX = v.x
+    if (v.y < minY) minY = v.y
+    if (v.y > maxY) maxY = v.y
+    if (v.z < minZ) minZ = v.z
+    if (v.z > maxZ) maxZ = v.z
+  }
+
+  const shiftX = -(minX + maxX) * 0.5
+  const shiftY = -minY
+  const shiftZ = -(minZ + maxZ) * 0.5
+  const localFitMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    localFitMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  shelfDetachedPlatformPoseCache.set(key, result)
+  return result
+}
+
+function getStorageShelfDescriptorParts(desc = null) {
+  const isOverturned = Boolean(desc?.isOverturned) || desc?.poseFamily === 'overturned'
+  const activePose = isOverturned
+    ? desc?.fallenPose || desc?.layoutMode || 'corridor_parallel_fallen'
+    : desc?.layoutMode || 'wall_backed'
+  const structuralPreset = desc?.structuralPreset || 'intact_industrial'
+  const wearPreset = desc?.wearPreset || 'aged_galvanized'
+  const wearTone = resolveShelfWearTone(wearPreset)
+  const frameStyle = resolveShelfFrameStyle(structuralPreset)
+  const heavyRust = wearPreset === 'rust_pitted' || wearPreset === 'bent_oxidized'
+  const collapseDirSign = desc?.collapseDirSign >= 0 ? 1 : -1
+
+  const tierStates =
+    Array.isArray(desc?.tierStates) && desc.tierStates.length === 4
+      ? desc.tierStates
+      : ['intact', 'intact', 'intact', 'intact']
+
+  const defaultConfigs = [
+    [
+      { bay: 'left', occupied: false, kitId: 'crates_stacked', yawJitter: 0, dxJitter: 0, dzJitter: 0, isOverflow: false },
+      { bay: 'right', occupied: true, kitId: 'steel_tins', yawJitter: -0.1, dxJitter: 0, dzJitter: 0, isOverflow: false },
+    ],
+    [
+      { bay: 'left', occupied: true, kitId: 'crates_stacked', yawJitter: 0.08, dxJitter: 0, dzJitter: 0, isOverflow: false },
+      { bay: 'right', occupied: false, kitId: 'toolbox_wrenches', yawJitter: 0, dxJitter: 0, dzJitter: 0, isOverflow: false },
+    ],
+    [
+      { bay: 'left', occupied: true, kitId: 'file_folders_stack', yawJitter: 0.14, dxJitter: 0, dzJitter: 0, isOverflow: false },
+      { bay: 'right', occupied: true, kitId: 'toolbox_wrenches', yawJitter: -0.12, dxJitter: 0, dzJitter: 0, isOverflow: false },
+    ],
+    [
+      { bay: 'left', occupied: false, kitId: 'plastic_bins', yawJitter: 0, dxJitter: 0, dzJitter: 0, isOverflow: false },
+      { bay: 'right', occupied: false, kitId: 'archive_binders', yawJitter: 0, dxJitter: 0, dzJitter: 0, isOverflow: false },
+    ],
+  ]
+  const tierContentConfigs =
+    Array.isArray(desc?.tierContentConfigs) && desc.tierContentConfigs.length === 4
+      ? desc.tierContentConfigs
+      : defaultConfigs
+
+  const identityMat = new THREE.Matrix4()
+  const localRackParts = []
+  const hullParts = []
+
+  // 1. Structural steel frame + rusted cross-braces & corner gussets
+  const frameEntry = {
+    name: 'shelf-frame',
+    geometry: getPooledShelfFrameGeometry(frameStyle, wearTone),
+    materialKey: 'shelfSteel',
+    castShadow: true,
+    localMatrix: identityMat,
+  }
+  localRackParts.push(frameEntry)
+  hullParts.push(frameEntry)
+
+  const hwEntry = {
+    name: 'shelf-brackets',
+    geometry: getPooledShelfHardwareGeometry(frameStyle, heavyRust),
+    materialKey: 'rustyMetal',
+    castShadow: false,
+    localMatrix: identityMat,
+  }
+  localRackParts.push(hwEntry)
+  hullParts.push(hwEntry)
+
+  // 2. Independent 4-tier platforms + tier-bound cargo items
+  for (let tierIdx = 0; tierIdx < 4; tierIdx += 1) {
+    const tState = tierStates[tierIdx]
+    if (tState === 'missing' || tState === 'detached') {
+      continue
+    }
+
+    const baseY = SHELF_TIER_HEIGHTS[tierIdx]
+    let platVariant = 'intact'
+    let tierPosX = 0
+    let tierPosY = baseY
+    let tierRx = 0
+    let tierRz = 0
+
+    if (tState === 'warped') {
+      platVariant = 'warped'
+      tierRx = 0.012
+      tierRz = collapseDirSign * 0.022
+    } else if (tState === 'tilted_collapsed') {
+      platVariant =
+        structuralPreset === 'partially_collapsed' && tierIdx >= 2 ? 'broken_half' : 'bent_collapsed'
+      tierPosX = collapseDirSign * 0.014
+      tierPosY = Math.max(0.16, baseY - 0.085)
+      tierRx = 0.022
+      tierRz = collapseDirSign * 0.21
+    }
+
+    const tierMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(tierPosX, tierPosY, 0),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(tierRx, 0, tierRz, 'YXZ')),
+      new THREE.Vector3(1, 1, 1)
+    )
+
+    const platEntry = {
+      name: `shelf-tier-${tierIdx}`,
+      geometry: getPooledShelfPlatformGeometry(platVariant, wearTone),
+      materialKey: 'shelfSteel',
+      castShadow: true,
+      localMatrix: tierMat,
+    }
+    localRackParts.push(platEntry)
+
+    // Attach shelf-bound cargo directly to the transformed platform top surface (y = 0.032)
+    const slots = Array.isArray(tierContentConfigs[tierIdx]) ? tierContentConfigs[tierIdx] : []
+    for (let sIdx = 0; sIdx < slots.length; sIdx += 1) {
+      const slot = slots[sIdx]
+      if (!slot || !slot.occupied) continue
+      // Avoid placing cargo on the sheared-off right side of a broken_half tier
+      if (platVariant === 'broken_half' && slot.bay === 'right') continue
+
+      const bayBaseX = slot.bay === 'left' ? -0.205 : 0.205
+      const sx = clamp(bayBaseX + (slot.dxJitter || 0), -0.24, 0.24)
+      const overflowZ = slot.isOverflow ? 0.026 : 0
+      const sz = clamp((slot.dzJitter || 0) + overflowZ, -0.025, 0.038)
+      const sy = platVariant === 'warped' ? 0.024 : 0.032
+      const yaw = Number.isFinite(slot.yawJitter) ? slot.yawJitter : 0
+
+      const slotMat = new THREE.Matrix4().compose(
+        new THREE.Vector3(sx, sy, sz),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, yaw, 0)),
+        new THREE.Vector3(1, 1, 1)
+      )
+      const itemLocalMat = new THREE.Matrix4().multiplyMatrices(tierMat, slotMat)
+      const kitParts = getPooledShelfCargoKitParts(slot.kitId)
+      for (let k = 0; k < kitParts.length; k += 1) {
+        const kp = kitParts[k]
+        localRackParts.push({
+          name: kp.name,
+          geometry: kp.geometry,
+          materialKey: kp.materialKey,
+          castShadow: Boolean(kp.castShadow),
+          localMatrix: itemLocalMat,
+        })
+      }
+    }
+  }
+
+  // 3. Apply unified pose & grounding matrix M_pose to rack frame + attached platforms + attached cargo
+  const poseCacheKey = [
+    isOverturned ? 'ovt' : 'up',
+    activePose,
+    frameStyle,
+    desc?.turnSign >= 0 ? 1 : -1,
+    activePose === 'diagonal_fall' ? desc?.diagonalBasePose || 'backward_fall' : 'na',
+    activePose === 'diagonal_fall' && Number.isFinite(desc?.skewYaw) ? Math.round(desc.skewYaw * 100) : 0,
+  ].join(':')
+  const { poseMat } = getShelfPoseTransformData(desc, hullParts, poseCacheKey)
+
+  const parts = []
+  for (let i = 0; i < localRackParts.length; i += 1) {
+    const lp = localRackParts[i]
+    parts.push({
+      name: lp.name,
+      geometry: lp.geometry,
+      materialKey: lp.materialKey,
+      castShadow: lp.castShadow,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, lp.localMatrix),
+    })
+  }
+
+  // 4. Optional detached shelf platform grounded independently on the floor or leaning against the frame
+  const det = desc?.detachedPlatformPlacement
+  if (det && Number.isFinite(det.lx) && Number.isFinite(det.lz)) {
+    const detVariant = structuralPreset === 'partially_collapsed' ? 'bent_collapsed' : 'warped'
+    const fitData = getShelfDetachedPlatformFitData(det.mode || 'floor_flat', det.sideSign ?? 1, detVariant, wearTone)
+    const detPlaceMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(det.lx, 0, det.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, det.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    parts.push({
+      name: 'shelf-detached-platform',
+      geometry: getPooledShelfPlatformGeometry(detVariant, wearTone),
+      materialKey: 'shelfSteel',
+      castShadow: true,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(detPlaceMat, fitData.localFitMat),
+    })
+  }
+
+  // 5. Floor-grounded spill clusters (placed strictly at world y = 0, never tilted by M_pose)
+  const spillClusters = desc?.spillPlacement?.clusters
+  if (Array.isArray(spillClusters) && spillClusters.length > 0) {
+    for (let c = 0; c < spillClusters.length; c += 1) {
+      const cl = spillClusters[c]
+      if (!cl || !Number.isFinite(cl.lx) || !Number.isFinite(cl.lz)) continue
+      const clMat = new THREE.Matrix4().compose(
+        new THREE.Vector3(cl.lx, 0, cl.lz),
+        new THREE.Quaternion().setFromAxisAngle(_propUpAxis, cl.yaw || 0),
+        new THREE.Vector3(1, 1, 1)
+      )
+      const spillParts = getPooledShelfSpillKitParts(cl.kitId)
+      for (let sp = 0; sp < spillParts.length; sp += 1) {
+        const sPart = spillParts[sp]
+        parts.push({
+          name: sPart.name,
+          geometry: sPart.geometry,
+          materialKey: sPart.materialKey,
+          castShadow: Boolean(sPart.castShadow),
+          localMatrix: clMat,
+        })
+      }
+    }
+  }
+
+  return parts
+}
+
+function buildStorageShelf(materials = getEnvironmentalPropMaterials(), desc = null) {
+  const group = new THREE.Group()
+  group.name = desc?.isOverturned ? 'prop-storage-shelf-overturned' : 'prop-storage-shelf'
+  const parts = getStorageShelfDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.shelfSteel || materials.darkSteel
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -6632,6 +7797,9 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.STORAGE_LOCKER) {
     return buildStorageLocker(materials, desc)
   }
+  if (propType === PROP_TYPES.STORAGE_SHELF) {
+    return buildStorageShelf(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -6666,6 +7834,9 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.STORAGE_LOCKER) {
     return getStorageLockerDescriptorParts(desc)
+  }
+  if (propType === PROP_TYPES.STORAGE_SHELF) {
+    return getStorageShelfDescriptorParts(desc)
   }
 
   let cached = propPrototypeCache.get(propType)
@@ -6814,6 +7985,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.cabinetTint > 0
         ? desc.cabinetTint
         : 1.0
+    const isShelfTintedProp = desc.type === PROP_TYPES.STORAGE_SHELF
+    const shelfTint =
+      isShelfTintedProp &&
+      Number.isFinite(desc.shelfTint) &&
+      desc.shelfTint > 0
+        ? desc.shelfTint
+        : 1.0
 
     const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
@@ -6854,9 +8032,17 @@ export function buildEnvironmentalProps(maze, options = {}) {
         (matKey === 'deskWood' || matKey === 'chairWood') && Math.abs(woodTint - 1.0) > 1e-3
       const applyCabinetTint =
         matKey === 'cabinetPaint' && Math.abs(cabinetTint - 1.0) > 1e-3
-      const activeTint = applyWoodTint ? woodTint : applyCabinetTint ? cabinetTint : 1.0
+      const applyShelfTint =
+        matKey === 'shelfSteel' && Math.abs(shelfTint - 1.0) > 1e-3
+      const activeTint = applyWoodTint
+        ? woodTint
+        : applyCabinetTint
+          ? cabinetTint
+          : applyShelfTint
+            ? shelfTint
+            : 1.0
       bucket.chunkTints[chunkIdx].push(activeTint)
-      if (applyWoodTint || applyCabinetTint) {
+      if (applyWoodTint || applyCabinetTint || applyShelfTint) {
         bucket.hasTint[chunkIdx] = true
       }
 
@@ -6914,6 +8100,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(typeof desc.rightDoorCrooked === 'boolean' ? { rightDoorCrooked: desc.rightDoorCrooked } : null),
       ...(typeof desc.leftDoorBent === 'boolean' ? { leftDoorBent: desc.leftDoorBent } : null),
       ...(typeof desc.rightDoorBent === 'boolean' ? { rightDoorBent: desc.rightDoorBent } : null),
+      ...(desc.structuralPreset ? { structuralPreset: desc.structuralPreset } : null),
+      ...(Array.isArray(desc.tierStates) ? { tierStates: desc.tierStates } : null),
+      ...(desc.contentDensity ? { contentDensity: desc.contentDensity } : null),
+      ...(desc.contentTheme ? { contentTheme: desc.contentTheme } : null),
+      ...(desc.spillArrangement ? { spillArrangement: desc.spillArrangement } : null),
+      ...(desc.wearPreset ? { wearPreset: desc.wearPreset } : null),
+      ...(Number.isFinite(desc.shelfTint) ? { shelfTint: desc.shelfTint } : null),
       ...(desc.drawerState ? { drawerState: desc.drawerState } : null),
       ...(Number.isInteger(desc.drawerStoryVariant) ? { drawerStoryVariant: desc.drawerStoryVariant } : null),
       ...(Number.isInteger(desc.spilledPaperVariant) ? { spilledPaperVariant: desc.spilledPaperVariant } : null),
