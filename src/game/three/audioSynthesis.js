@@ -7777,6 +7777,12 @@ export function triggerEnvironmentalFurnitureCue(
     cueDur = 0.46
   } else if (cueType === 'locker_door_settle') {
     cueDur = 0.44
+  } else if (cueType === 'shelf_metal_resonance') {
+    cueDur = 0.42
+  } else if (cueType === 'barrel_metal_creak') {
+    cueDur = 0.4
+  } else if (cueType === 'barrel_drip') {
+    cueDur = 0.22
   }
 
   const handle = createAmbientCueHandle(ctx, dest, cueDur)
@@ -8064,6 +8070,88 @@ export function triggerEnvironmentalFurnitureCue(
         })
       )
     }
+    return handle.finish()
+  }
+
+  if (cueType === 'shelf_metal_resonance') {
+    // Faint damped industrial shelving rack settle & light loose-item rattle
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 228 * scale,
+        freqEnd: 204 * scale,
+        duration: 0.24,
+        attack: 0.018,
+        gain: 0.042 * amp,
+        filterType: 'bandpass',
+        filterFreq: 620 * scale,
+        filterQ: 5.4,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.14,
+          attack: 0.012,
+          gain: 0.04 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1620 * scale,
+          filterFreqEnd: 980 * scale,
+          filterQ: 3.6,
+          delay: 0.04,
+          offset: 0.26,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'barrel_metal_creak') {
+    // Low hollow steel 55-gallon drum thermal/pressure flex creak
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sine',
+        freqStart: 132 * scale,
+        freqEnd: 98 * scale,
+        duration: 0.26,
+        attack: 0.02,
+        gain: 0.052 * amp,
+        filterType: 'lowpass',
+        filterFreq: 340 * scale,
+      })
+    )
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 285 * scale,
+        freqEnd: 236 * scale,
+        duration: 0.16,
+        attack: 0.014,
+        gain: 0.028 * amp,
+        filterType: 'bandpass',
+        filterFreq: 540 * scale,
+        filterQ: 5.8,
+        delay: 0.03,
+      })
+    )
+    return handle.finish()
+  }
+
+  if (cueType === 'barrel_drip') {
+    // Soft muted single droplet plink onto concrete/sludge (strictly ambient, never a hazard cue)
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sine',
+        freqStart: 620 * scale,
+        freqEnd: 980 * scale,
+        duration: 0.085,
+        attack: 0.003,
+        gain: 0.046 * amp,
+        filterType: 'bandpass',
+        filterFreq: 860 * scale,
+        filterQ: 4.2,
+      })
+    )
     return handle.finish()
   }
 

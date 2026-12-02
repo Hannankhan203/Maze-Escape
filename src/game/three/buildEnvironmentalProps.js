@@ -416,6 +416,15 @@ export function getEnvironmentalPropMaterials(options = {}) {
     rustyMetal: getPooledPropMaterial(`${preset}:mat:rustyMetal`, PROP_MATERIAL_PALETTE.rustyMetal, texSet.rustMetal),
     darkSteel: getPooledPropMaterial(`${preset}:mat:darkSteel`, PROP_MATERIAL_PALETTE.darkSteel, texSet.steelGrime),
     weatheredWood: getPooledPropMaterial(`${preset}:mat:weatheredWood`, PROP_MATERIAL_PALETTE.weatheredWood, texSet.weatheredWood),
+    crateWood: getPooledPropMaterial(
+      `${preset}:mat:crateWood`,
+      {
+        ...PROP_MATERIAL_PALETTE.weatheredWood,
+        color: 0xffffff,
+        vertexColors: true,
+      },
+      texSet.weatheredWood
+    ),
     deskWood: getPooledPropMaterial(
       `${preset}:mat:deskWood`,
       { ...PROP_MATERIAL_PALETTE.weatheredWood, vertexColors: true },
@@ -488,6 +497,8 @@ export function disposeEnvironmentalPropPools() {
   shelfDetachedPlatformPoseCache.clear()
   barrelPoseTransformCache.clear()
   barrelDetachedLidPoseCache.clear()
+  cratePoseTransformCache.clear()
+  crateDetachedPartPoseCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -524,6 +535,8 @@ export function getEnvironmentalPropPoolStats() {
     shelfDetachedPlatformCache: shelfDetachedPlatformPoseCache.size,
     barrelPoseCache: barrelPoseTransformCache.size,
     barrelDetachedLidCache: barrelDetachedLidPoseCache.size,
+    cratePoseCache: cratePoseTransformCache.size,
+    crateDetachedPartCache: crateDetachedPartPoseCache.size,
   }
 }
 
@@ -7558,7 +7571,7 @@ function deformBarrelPoint(vx, vy, vz, damagePreset = 'minor_dents_worn') {
   const theta = Math.atan2(vz, vx)
   const cosT = vx / r
   const sinT = vz / r
-  const rWeight = clamp(r / 0.308, 0, 1.06)
+  const rWeight = clamp(r / 0.285, 0, 1.0)
 
   let dr = 0
   let dy = 0
@@ -7793,12 +7806,12 @@ function getPooledBarrelHoopsGeometry(damagePreset = 'minor_dents_worn') {
   return getPooledPropGeometry(`industrial_barrel:hoops:${damagePreset}`, () => {
     const merged = mergePartGeometries([
       // Bottom chime rim grounded flush at y = 0
-      createTorusPart(0.307, 0.015, 6, 24, { y: 0.014, rx: Math.PI * 0.5 }),
+      createTorusPart(0.3055, 0.0095, 6, 24, { y: 0.0095, rx: Math.PI * 0.5 }),
       // Top chime rim
-      createTorusPart(0.31, 0.015, 6, 24, { y: 0.882, rx: Math.PI * 0.5 }),
-      // Dual rolled waist stiffening hoops
-      createTorusPart(0.313, 0.015, 6, 24, { y: 0.305, rx: Math.PI * 0.5 }),
-      createTorusPart(0.313, 0.015, 6, 24, { y: 0.595, rx: Math.PI * 0.5 }),
+      createTorusPart(0.308, 0.0095, 6, 24, { y: 0.882, rx: Math.PI * 0.5 }),
+      // Dual rolled waist stiffening hoops closely hugging the deformed shell surface
+      createTorusPart(0.309, 0.0105, 6, 24, { y: 0.305, rx: Math.PI * 0.5 }),
+      createTorusPart(0.309, 0.0105, 6, 24, { y: 0.595, rx: Math.PI * 0.5 }),
     ])
     applyBarrelDeformationOnly(merged, damagePreset, 1.0)
     return merged
@@ -8383,57 +8396,1328 @@ function buildIndustrialBarrel(materials = getEnvironmentalPropMaterials(), desc
   return group
 }
 
-function buildWoodenCrate(materials = getEnvironmentalPropMaterials()) {
-  const group = new THREE.Group()
-  group.name = 'prop-wooden-crate'
+// ===========================================================================
+// PROCEDURAL WOODEN CRATE GEOMETRY & POOLING (`wooden_crate`)
+// ===========================================================================
 
-  // Recessed inner crate plank body (`crate-core`)
-  const coreGeo = getPooledPropGeometry('wooden_crate:core', () =>
-    mergePartGeometries([createBoxPart(0.5, 0.5, 0.5, { y: 0.27 })])
+const cratePoseTransformCache = new Map()
+const crateDetachedPartPoseCache = new Map()
+
+const CRATE_FINISH_PALETTES = Object.freeze({
+  damp_stained_timber: {
+    baseR: 0.34,
+    baseG: 0.255,
+    baseB: 0.195,
+    dampR: 0.2,
+    dampG: 0.155,
+    dampB: 0.125,
+    splinterR: 0.44,
+    splinterG: 0.345,
+    splinterB: 0.25,
+    cavityScale: 0.4,
+    seed: 9103,
+  },
+  dry_splintered_pine: {
+    baseR: 0.45,
+    baseG: 0.345,
+    baseB: 0.24,
+    dampR: 0.31,
+    dampG: 0.235,
+    dampB: 0.165,
+    splinterR: 0.56,
+    splinterG: 0.45,
+    splinterB: 0.32,
+    cavityScale: 0.42,
+    seed: 9209,
+  },
+  dark_oil_soaked_wood: {
+    baseR: 0.255,
+    baseG: 0.205,
+    baseB: 0.168,
+    dampR: 0.145,
+    dampG: 0.12,
+    dampB: 0.105,
+    splinterR: 0.35,
+    splinterG: 0.28,
+    splinterB: 0.215,
+    cavityScale: 0.36,
+    seed: 9311,
+  },
+  aged_bleached_slats: {
+    baseR: 0.395,
+    baseG: 0.365,
+    baseB: 0.32,
+    dampR: 0.26,
+    dampG: 0.235,
+    dampB: 0.205,
+    splinterR: 0.48,
+    splinterG: 0.43,
+    splinterB: 0.36,
+    cavityScale: 0.42,
+    seed: 9419,
+  },
+})
+
+function applyCrateWoodVertexColors(geo, finishPreset = 'damp_stained_timber', opts = null) {
+  const pal = CRATE_FINISH_PALETTES[finishPreset] || CRATE_FINISH_PALETTES.damp_stained_timber
+  const posAttr = geo.attributes.position
+  const normAttr = geo.attributes.normal
+  const count = posAttr.count
+  const colors = new Float32Array(count * 3)
+  const isDetachedOrLid = Boolean(opts?.isDetachedOrLid)
+  const isSplinterPiece = Boolean(opts?.isSplinterPiece)
+  const stainBoost = Number.isFinite(opts?.stainBoost) ? opts.stainBoost : 0
+
+  for (let i = 0; i < count; i += 1) {
+    const vx = posAttr.getX(i)
+    const vy = posAttr.getY(i)
+    const vz = posAttr.getZ(i)
+    const nx = normAttr ? normAttr.getX(i) : 0
+    const ny = normAttr ? normAttr.getY(i) : 1
+    const nz = normAttr ? normAttr.getZ(i) : 0
+
+    const nVal = hash2i(
+      Math.round((vx + 1.2) * 26),
+      Math.round((vy + vz + 1.2) * 26),
+      pal.seed
+    )
+    const grainJitter = 0.91 + nVal * 0.18
+    const dampFactor = isDetachedOrLid
+      ? 0.22 + nVal * 0.18
+      : clamp(1.0 - vy / 0.26, 0, 1) * 0.65 + stainBoost * 0.25
+
+    let r = lerp(pal.baseR, pal.dampR, dampFactor) * grainJitter
+    let g = lerp(pal.baseG, pal.dampG, dampFactor) * grainJitter
+    let b = lerp(pal.baseB, pal.dampB, dampFactor) * grainJitter
+
+    if (isSplinterPiece) {
+      r = lerp(r, pal.splinterR, 0.55)
+      g = lerp(g, pal.splinterG, 0.55)
+      b = lerp(b, pal.splinterB, 0.55)
+    }
+
+    // Darken genuine inner cavity surfaces so open-top & broken-plank views read as a deep dark interior
+    if (!isDetachedOrLid && !isSplinterPiece) {
+      const inwardFacing =
+        (vx > 0.14 && nx < -0.5) ||
+        (vx < -0.14 && nx > 0.5) ||
+        (vz > 0.14 && nz < -0.5) ||
+        (vz < -0.14 && nz > 0.5) ||
+        (vy < 0.065 && ny > 0.5 && Math.abs(vx) < 0.235 && Math.abs(vz) < 0.235)
+      if (inwardFacing) {
+        const depthDark = lerp(pal.cavityScale, pal.cavityScale + 0.14, clamp(vy / 0.5, 0, 1))
+        r *= depthDark
+        g *= depthDark
+        b *= depthDark
+      } else if (Math.abs(vx) > 0.252 || Math.abs(vz) > 0.252) {
+        // Subtle outer framing batten contrast
+        r *= 0.94
+        g *= 0.93
+        b *= 0.92
+      }
+    }
+
+    colors[i * 3] = clamp(r, 0.04, 0.85)
+    colors[i * 3 + 1] = clamp(g, 0.04, 0.85)
+    colors[i * 3 + 2] = clamp(b, 0.04, 0.85)
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return geo
+}
+
+function getPooledCrateCarcassGeometry(
+  damagePreset = 'intact_industrial',
+  finishPreset = 'damp_stained_timber'
+) {
+  const key = `wooden_crate:carcass:${damagePreset}:${finishPreset}`
+  return getPooledPropGeometry(key, () => {
+    const parts = []
+
+    // 1. Bottom runner skids (flush at y = 0..0.016) & 4 base floor planks (y = 0.016..0.042, thickness 0.026)
+    parts.push(createBoxPart(0.54, 0.016, 0.052, { y: 0.008, z: 0.232 }))
+    parts.push(createBoxPart(0.54, 0.016, 0.052, { y: 0.008, z: -0.232 }))
+    for (let i = 0; i < 4; i += 1) {
+      const fz = -0.186 + i * 0.124
+      parts.push(createBoxPart(0.492, 0.026, 0.114, { y: 0.029, z: fz }))
+    }
+
+    // 2. Corner posts (4 vertical posts, outer face at ±0.267, inner cavity at ±0.221)
+    const cornerPostSpecs = [
+      { key: 'BL', x: -0.244, z: -0.244, h: 0.544, rx: 0, rz: 0 },
+      { key: 'BR', x: 0.244, z: -0.244, h: 0.544, rx: 0, rz: 0 },
+      { key: 'FL', x: -0.244, z: 0.244, h: 0.544, rx: 0, rz: 0 },
+      { key: 'FR', x: 0.244, z: 0.244, h: 0.544, rx: 0, rz: 0 },
+    ]
+    if (damagePreset === 'crushed_corner_frame') {
+      cornerPostSpecs[3].h = 0.448
+      cornerPostSpecs[3].x = 0.23
+      cornerPostSpecs[3].z = 0.232
+      cornerPostSpecs[3].rx = 0.11
+      cornerPostSpecs[3].rz = 0.13
+    } else if (damagePreset === 'partially_collapsed') {
+      cornerPostSpecs[3].h = 0.375
+      cornerPostSpecs[3].x = 0.248
+      cornerPostSpecs[3].z = 0.252
+      cornerPostSpecs[3].rx = 0.16
+      cornerPostSpecs[3].rz = -0.14
+      cornerPostSpecs[2].h = 0.435
+      cornerPostSpecs[2].rz = -0.08
+    } else if (damagePreset === 'severely_broken') {
+      cornerPostSpecs[3].h = 0.285
+      cornerPostSpecs[3].x = 0.254
+      cornerPostSpecs[3].z = 0.254
+      cornerPostSpecs[3].rx = 0.22
+      cornerPostSpecs[3].rz = -0.18
+      cornerPostSpecs[2].h = 0.335
+      cornerPostSpecs[2].rx = 0.12
+      cornerPostSpecs[1].h = 0.365
+      cornerPostSpecs[1].rz = -0.1
+      cornerPostSpecs[0].h = 0.382
+    }
+
+    for (let i = 0; i < cornerPostSpecs.length; i += 1) {
+      const p = cornerPostSpecs[i]
+      parts.push(
+        createBoxPart(0.046, p.h, 0.046, {
+          x: p.x,
+          y: 0.008 + p.h * 0.5,
+          z: p.z,
+          rx: p.rx,
+          rz: p.rz,
+        })
+      )
+    }
+
+    // 3. Four hollow surrounding plank walls (4 horizontal tiers per wall, thickness 0.026m)
+    // Inner face at ±0.230m -> true 0.460 × 0.460 × 0.482m hollow interior cavity; outer face at ±0.256m.
+    const tierYs = [0.098, 0.218, 0.338, 0.458]
+    const plankH = 0.11
+    const plankT = 0.026
+    const plankSpan = 0.464
+    const wallOffset = 0.243
+
+    const addHorizontalWallPlank = (face, y, span, opts = null) => {
+      const dx = opts?.dx || 0
+      const dy = opts?.dy || 0
+      const dz = opts?.dz || 0
+      const rx = opts?.rx || 0
+      const ry = opts?.ry || 0
+      const rz = opts?.rz || 0
+      const h = opts?.h || plankH
+      const t = opts?.t || plankT
+      if (face === 'front') {
+        parts.push(createBoxPart(span, h, t, { x: dx, y: y + dy, z: wallOffset + dz, rx, ry, rz }))
+      } else if (face === 'back') {
+        parts.push(createBoxPart(span, h, t, { x: dx, y: y + dy, z: -wallOffset - dz, rx: -rx, ry, rz }))
+      } else if (face === 'right') {
+        parts.push(createBoxPart(t, h, span, { x: wallOffset + dx, y: y + dy, z: dz, rx, ry, rz }))
+      } else {
+        parts.push(createBoxPart(t, h, span, { x: -wallOffset - dx, y: y + dy, z: dz, rx, ry, rz: -rz }))
+      }
+    }
+
+    const faces = ['front', 'back', 'right', 'left']
+    for (let f = 0; f < faces.length; f += 1) {
+      const face = faces[f]
+      for (let tIdx = 0; tIdx < tierYs.length; tIdx += 1) {
+        const py = tierYs[tIdx]
+
+        if (damagePreset === 'intact_industrial') {
+          addHorizontalWallPlank(face, py, plankSpan)
+        } else if (damagePreset === 'worn_weathered') {
+          const jitter = ((f * 3 + tIdx) % 2 === 0 ? 1 : -1) * 0.004
+          addHorizontalWallPlank(face, py, plankSpan, {
+            dy: jitter * 0.5,
+            rz: face === 'front' || face === 'back' ? jitter * 2.4 : 0,
+            rx: face === 'right' || face === 'left' ? jitter * 2.4 : 0,
+          })
+        } else if (damagePreset === 'cracked_panels') {
+          if ((face === 'front' && (tIdx === 1 || tIdx === 2)) || (face === 'right' && tIdx === 2)) {
+            // Split horizontal plank with real visible fracture gap exposing dark interior
+            addHorizontalWallPlank(face, py, 0.205, {
+              dx: face === 'front' ? -0.125 : 0.005,
+              dz: face === 'right' ? -0.125 : 0.005,
+              rz: face === 'front' ? -0.028 : 0,
+              rx: face === 'right' ? 0.028 : 0,
+            })
+            addHorizontalWallPlank(face, py, 0.215, {
+              dx: face === 'front' ? 0.122 : -0.004,
+              dz: face === 'right' ? 0.122 : -0.004,
+              rz: face === 'front' ? 0.035 : 0,
+              rx: face === 'right' ? -0.035 : 0,
+            })
+            // Small jagged splinter tooth at fracture seam
+            addHorizontalWallPlank(face, py + 0.014, 0.048, {
+              h: 0.028,
+              t: 0.016,
+              dx: face === 'front' ? -0.01 : 0.008,
+              dz: face === 'right' ? -0.01 : 0.008,
+              rz: face === 'front' ? 0.24 : 0,
+              rx: face === 'right' ? 0.24 : 0,
+            })
+          } else {
+            addHorizontalWallPlank(face, py, plankSpan)
+          }
+        } else if (damagePreset === 'broken_missing_planks') {
+          if (face === 'front' && tIdx === 2) {
+            // Missing central plank with jagged broken stubs on left and right posts
+            addHorizontalWallPlank(face, py, 0.095, { dx: -0.184, rz: -0.08 })
+            addHorizontalWallPlank(face, py, 0.072, { dx: 0.194, h: 0.076, dy: -0.014, rz: 0.12 })
+          } else if (face === 'right' && tIdx === 1) {
+            // Partially snapped side board exposing interior cargo
+            addHorizontalWallPlank(face, py, 0.145, { dz: -0.155, rx: 0.09 })
+            addHorizontalWallPlank(face, py, 0.085, { dz: 0.186, h: 0.068, rx: -0.15 })
+          } else {
+            addHorizontalWallPlank(face, py, plankSpan)
+          }
+        } else if (damagePreset === 'split_separated_boards') {
+          if (face === 'front' || face === 'right') {
+            const bowOut = tIdx === 1 || tIdx === 2 ? 0.019 : 0.008
+            const tilt = (tIdx % 2 === 0 ? 1 : -1) * 0.048
+            addHorizontalWallPlank(face, py, plankSpan * 0.96, {
+              dx: face === 'right' ? bowOut : 0,
+              dz: face === 'front' ? bowOut : 0,
+              dy: tIdx === 2 ? 0.012 : 0,
+              rx: face === 'front' ? 0.06 : tilt,
+              rz: face === 'right' ? -0.06 : tilt,
+            })
+          } else {
+            addHorizontalWallPlank(face, py, plankSpan)
+          }
+        } else if (damagePreset === 'crushed_corner_frame') {
+          if (face === 'front' && tIdx >= 2) {
+            const drop = tIdx === 3 ? -0.044 : -0.022
+            addHorizontalWallPlank(face, py, plankSpan * 0.94, {
+              dy: drop,
+              dz: -0.008,
+              rz: -0.14,
+            })
+          } else if (face === 'right' && tIdx >= 2) {
+            const drop = tIdx === 3 ? -0.044 : -0.022
+            addHorizontalWallPlank(face, py, plankSpan * 0.94, {
+              dy: drop,
+              dx: -0.008,
+              rx: 0.14,
+            })
+          } else {
+            addHorizontalWallPlank(face, py, plankSpan)
+          }
+        } else if (damagePreset === 'partially_collapsed') {
+          if (face === 'front' && tIdx === 3) {
+            // Top front board completely missing
+          } else if (face === 'front' && tIdx === 2) {
+            // Sagged half-broken board angled inward
+            addHorizontalWallPlank(face, py - 0.028, 0.24, { dx: -0.11, dz: -0.018, rz: -0.22 })
+          } else if (face === 'right' && tIdx === 3) {
+            // Splayed broken upper side plank
+            addHorizontalWallPlank(face, py - 0.055, 0.22, { dz: -0.12, dx: 0.018, rx: 0.26 })
+          } else if (face === 'right' && tIdx === 2) {
+            addHorizontalWallPlank(face, py - 0.02, plankSpan * 0.94, { dx: 0.02, rx: 0.12 })
+          } else if (face === 'left' && tIdx === 3) {
+            addHorizontalWallPlank(face, py - 0.025, 0.34, { dz: -0.06, rx: -0.1 })
+          } else {
+            addHorizontalWallPlank(face, py, plankSpan)
+          }
+        } else if (damagePreset === 'severely_broken') {
+          if (tIdx === 3) {
+            // All top tier planks gone on severely broken crate
+          } else if (tIdx === 2 && (face === 'front' || face === 'right')) {
+            // Only jagged short corner stub remains on front/right
+            addHorizontalWallPlank(face, py - 0.036, 0.125, {
+              dx: face === 'front' ? -0.17 : 0.014,
+              dz: face === 'right' ? -0.17 : 0.014,
+              h: 0.072,
+              rz: face === 'front' ? -0.26 : 0,
+              rx: face === 'right' ? 0.26 : 0,
+            })
+          } else if (tIdx === 2 && (face === 'left' || face === 'back')) {
+            addHorizontalWallPlank(face, py - 0.022, 0.31, {
+              dx: face === 'back' ? -0.07 : 0,
+              dz: face === 'left' ? -0.07 : 0,
+              rz: face === 'back' ? 0.14 : 0,
+              rx: face === 'left' ? -0.14 : 0,
+            })
+          } else if (tIdx === 1 && face === 'front') {
+            addHorizontalWallPlank(face, py - 0.01, 0.36, { dx: -0.04, dz: 0.018, rz: -0.11 })
+          } else {
+            addHorizontalWallPlank(face, py, plankSpan)
+          }
+        }
+      }
+    }
+
+    // 4. Outer perimeter battens & diagonal cross-braces (cleanly outside ±0.256 -> ±0.278m, zero z-fighting)
+    const battenOffset = 0.267
+    const battenT = 0.021
+    const battenH = 0.048
+    const battenSpan = 0.542
+
+    // Bottom perimeter battens (present on all presets)
+    parts.push(createBoxPart(battenSpan, battenH, battenT, { y: 0.034, z: battenOffset }))
+    parts.push(createBoxPart(battenSpan, battenH, battenT, { y: 0.034, z: -battenOffset }))
+    parts.push(createBoxPart(battenT, battenH, battenSpan, { x: battenOffset, y: 0.034 }))
+    parts.push(createBoxPart(battenT, battenH, battenSpan, { x: -battenOffset, y: 0.034 }))
+
+    // Top perimeter battens (omitted or buckled on collapsed/broken presets)
+    if (damagePreset !== 'severely_broken') {
+      if (damagePreset === 'partially_collapsed') {
+        parts.push(createBoxPart(battenSpan, battenH, battenT, { y: 0.526, z: -battenOffset }))
+        parts.push(createBoxPart(battenT, battenH, 0.4, { x: -battenOffset, y: 0.506, z: -0.06, rx: -0.1 }))
+        parts.push(createBoxPart(0.28, battenH * 0.85, battenT, { x: -0.12, y: 0.455, z: battenOffset, rz: -0.18 }))
+      } else if (damagePreset === 'crushed_corner_frame') {
+        parts.push(createBoxPart(battenSpan, battenH, battenT, { y: 0.526, z: -battenOffset }))
+        parts.push(createBoxPart(battenT, battenH, battenSpan, { x: -battenOffset, y: 0.526 }))
+        parts.push(createBoxPart(battenSpan * 0.96, battenH, battenT, { y: 0.486, z: battenOffset - 0.006, rz: -0.15 }))
+        parts.push(createBoxPart(battenT, battenH, battenSpan * 0.96, { x: battenOffset - 0.006, y: 0.486, rx: 0.15 }))
+      } else {
+        const topSpread = damagePreset === 'split_separated_boards' ? 0.012 : 0
+        parts.push(createBoxPart(battenSpan, battenH, battenT, { y: 0.528, z: battenOffset + topSpread }))
+        parts.push(createBoxPart(battenSpan, battenH, battenT, { y: 0.528, z: -battenOffset }))
+        parts.push(createBoxPart(battenT, battenH, battenSpan, { x: battenOffset + topSpread, y: 0.528 }))
+        parts.push(createBoxPart(battenT, battenH, battenSpan, { x: -battenOffset, y: 0.528 }))
+      }
+    }
+
+    // Diagonal structural cross-braces
+    const braceOff = 0.264
+    if (damagePreset === 'intact_industrial' || damagePreset === 'cracked_panels') {
+      parts.push(createBoxPart(0.04, 0.6, 0.018, { y: 0.28, z: braceOff, rz: 0.78 }))
+      parts.push(createBoxPart(0.04, 0.6, 0.018, { y: 0.28, z: -braceOff, rz: -0.78 }))
+      parts.push(createBoxPart(0.018, 0.6, 0.04, { x: braceOff, y: 0.28, rx: 0.78 }))
+      parts.push(createBoxPart(0.018, 0.6, 0.04, { x: -braceOff, y: 0.28, rx: -0.78 }))
+    } else if (damagePreset === 'worn_weathered') {
+      parts.push(createBoxPart(0.04, 0.6, 0.018, { y: 0.28, z: -braceOff, rz: -0.78 }))
+      parts.push(createBoxPart(0.018, 0.6, 0.04, { x: braceOff, y: 0.28, rx: 0.78 }))
+      parts.push(createBoxPart(0.018, 0.6, 0.04, { x: -braceOff, y: 0.28, rx: -0.78 }))
+    } else if (damagePreset === 'broken_missing_planks' || damagePreset === 'split_separated_boards') {
+      parts.push(createBoxPart(0.04, 0.6, 0.018, { y: 0.28, z: -braceOff, rz: -0.78 }))
+      parts.push(createBoxPart(0.018, 0.6, 0.04, { x: -braceOff, y: 0.28, rx: -0.78 }))
+      // Snapped lower half of front diagonal brace
+      parts.push(createBoxPart(0.038, 0.26, 0.018, { x: -0.12, y: 0.15, z: braceOff + 0.008, rz: 0.78 }))
+    } else if (damagePreset === 'crushed_corner_frame') {
+      parts.push(createBoxPart(0.04, 0.6, 0.018, { y: 0.28, z: -braceOff, rz: -0.78 }))
+      parts.push(createBoxPart(0.018, 0.6, 0.04, { x: -braceOff, y: 0.28, rx: -0.78 }))
+      parts.push(createBoxPart(0.038, 0.34, 0.018, { x: -0.09, y: 0.18, z: braceOff, rz: 0.68 }))
+    } else if (damagePreset === 'partially_collapsed') {
+      parts.push(createBoxPart(0.04, 0.56, 0.018, { y: 0.27, z: -braceOff, rz: -0.78 }))
+      parts.push(createBoxPart(0.018, 0.36, 0.04, { x: -braceOff, y: 0.2, z: -0.08, rx: -0.74 }))
+    } else if (damagePreset === 'severely_broken') {
+      parts.push(createBoxPart(0.04, 0.3, 0.018, { x: -0.11, y: 0.16, z: -braceOff, rz: -0.78 }))
+    }
+
+    const merged = mergePartGeometries(parts)
+    const stainBoost =
+      damagePreset === 'worn_weathered' ||
+      damagePreset === 'partially_collapsed' ||
+      damagePreset === 'severely_broken'
+        ? 0.45
+        : 0.15
+    return applyCrateWoodVertexColors(merged, finishPreset, { stainBoost })
+  })
+}
+
+function getPooledCrateBracketsGeometry(damagePreset = 'intact_industrial') {
+  const bucket =
+    damagePreset === 'crushed_corner_frame'
+      ? 'crushed'
+      : damagePreset === 'partially_collapsed'
+        ? 'collapsed'
+        : damagePreset === 'severely_broken'
+          ? 'severely_broken'
+          : 'standard'
+  const key = `wooden_crate:brackets:${bucket}`
+  return getPooledPropGeometry(key, () => {
+    const parts = []
+    // Bottom steel corner straps (all crates)
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        parts.push(createBoxPart(0.068, 0.036, 0.068, { x: sx * 0.245, y: 0.034, z: sz * 0.245 }))
+      }
+    }
+    // Top steel corner reinforcement straps (state-aware)
+    if (bucket === 'standard') {
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          parts.push(createBoxPart(0.068, 0.042, 0.068, { x: sx * 0.245, y: 0.528, z: sz * 0.245 }))
+        }
+      }
+    } else if (bucket === 'crushed') {
+      parts.push(createBoxPart(0.068, 0.042, 0.068, { x: -0.245, y: 0.528, z: -0.245 }))
+      parts.push(createBoxPart(0.068, 0.042, 0.068, { x: 0.245, y: 0.528, z: -0.245 }))
+      parts.push(createBoxPart(0.068, 0.042, 0.068, { x: -0.245, y: 0.528, z: 0.245 }))
+      // Bent lower strap on crushed FR corner
+      parts.push(createBoxPart(0.064, 0.04, 0.064, { x: 0.23, y: 0.445, z: 0.232, rx: 0.14, rz: 0.16 }))
+    } else if (bucket === 'collapsed') {
+      parts.push(createBoxPart(0.068, 0.042, 0.068, { x: -0.245, y: 0.526, z: -0.245 }))
+      parts.push(createBoxPart(0.068, 0.042, 0.068, { x: 0.245, y: 0.526, z: -0.245 }))
+    }
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledCrateLidGeometry(lidVariant = 'intact', finishPreset = 'damp_stained_timber') {
+  const key = `wooden_crate:lid:${lidVariant}:${finishPreset}`
+  return getPooledPropGeometry(key, () => {
+    const parts = []
+    if (lidVariant === 'broken_split') {
+      // Two split, unevenly tilted lid board sections exposing dark interior seam
+      parts.push(createBoxPart(0.24, 0.024, 0.5, { x: -0.135, y: 0.54, z: 0.01, rz: 0.16, ry: -0.05 }))
+      parts.push(createBoxPart(0.21, 0.024, 0.44, { x: 0.125, y: 0.498, z: -0.02, rz: -0.24, rx: 0.08 }))
+      // Cross cleat on intact half + splinter edge
+      parts.push(createBoxPart(0.24, 0.02, 0.06, { x: -0.135, y: 0.562, z: -0.14, rz: 0.16 }))
+      parts.push(createBoxPart(0.08, 0.014, 0.045, { x: -0.01, y: 0.532, z: 0.1, rz: -0.22, ry: 0.3 }))
+    } else if (lidVariant === 'detached') {
+      // Complete 4-plank lid with underside cleats centered at y = 0..0.046 for independent grounding
+      for (let i = 0; i < 4; i += 1) {
+        const lz = -0.189 + i * 0.126
+        parts.push(createBoxPart(0.516, 0.024, 0.118, { y: 0.034, z: lz }))
+      }
+      parts.push(createBoxPart(0.058, 0.022, 0.45, { x: -0.165, y: 0.011 }))
+      parts.push(createBoxPart(0.058, 0.022, 0.45, { x: 0.165, y: 0.011 }))
+    } else {
+      // Standard 4-plank lid fitting cleanly onto upper frame (y = 0.526..0.560)
+      for (let i = 0; i < 4; i += 1) {
+        const lz = -0.189 + i * 0.126
+        parts.push(createBoxPart(0.516, 0.024, 0.118, { y: 0.542, z: lz }))
+      }
+      // Top reinforcing cleats
+      parts.push(createBoxPart(0.49, 0.018, 0.068, { y: 0.556, z: 0.155 }))
+      parts.push(createBoxPart(0.49, 0.018, 0.068, { y: 0.556, z: -0.155 }))
+    }
+    const merged = mergePartGeometries(parts)
+    return applyCrateWoodVertexColors(merged, finishPreset, { isDetachedOrLid: true })
+  })
+}
+
+function getPooledCrateDetachedPlankGeometry(variant = 0, finishPreset = 'damp_stained_timber') {
+  const vIdx = variant % 2
+  const key = `wooden_crate:detached_plank:${vIdx}:${finishPreset}`
+  return getPooledPropGeometry(key, () => {
+    const parts =
+      vIdx === 0
+        ? [
+            createBoxPart(0.42, 0.024, 0.105, { y: 0.012 }),
+            createBoxPart(0.09, 0.016, 0.052, { x: 0.215, y: 0.008, z: 0.016, ry: 0.22 }),
+          ]
+        : [
+            createBoxPart(0.36, 0.024, 0.096, { y: 0.012 }),
+            createBoxPart(0.11, 0.018, 0.044, { x: -0.19, y: 0.009, z: -0.015, ry: -0.18 }),
+          ]
+    const merged = mergePartGeometries(parts)
+    return applyCrateWoodVertexColors(merged, finishPreset, {
+      isDetachedOrLid: true,
+      isSplinterPiece: true,
+    })
+  })
+}
+
+function getPooledCrateSplinterClusterGeometry(finishPreset = 'damp_stained_timber') {
+  const key = `wooden_crate:splinters:${finishPreset}`
+  return getPooledPropGeometry(key, () => {
+    const parts = [
+      createBoxPart(0.18, 0.012, 0.028, { x: -0.04, y: 0.006, z: 0.02, ry: 0.35 }),
+      createBoxPart(0.15, 0.01, 0.022, { x: 0.05, y: 0.005, z: -0.03, ry: -0.62 }),
+      createBoxPart(0.11, 0.012, 0.024, { x: 0.01, y: 0.013, z: 0.01, ry: 1.12, rz: 0.12 }),
+      createBoxPart(0.12, 0.01, 0.02, { x: -0.06, y: 0.005, z: -0.05, ry: 0.85 }),
+    ]
+    const merged = mergePartGeometries(parts)
+    merged.computeBoundingBox()
+    if (merged.boundingBox && merged.boundingBox.min.y !== 0) {
+      merged.translate(0, -merged.boundingBox.min.y, 0)
+    }
+    return applyCrateWoodVertexColors(merged, finishPreset, {
+      isDetachedOrLid: true,
+      isSplinterPiece: true,
+    })
+  })
+}
+
+function getPooledCrateCargoParts(
+  contentTheme = 'mixed_abandoned',
+  contentDensity = 'partially_filled',
+  isOverturned = false,
+  activePose = 'wall_backed',
+  damagePreset = 'intact_industrial',
+  lidState = 'fully_open_missing'
+) {
+  if (contentDensity === 'empty') return []
+  // Upside-down open crates dump their cargo to floor spills rather than holding items in mid-air
+  if (activePose === 'upside_down') return []
+  // Clamp overflowing height if lid is partially seated or crate is collapsed/severely broken
+  const isSeverelyLow = damagePreset === 'severely_broken'
+  const effectiveDensity =
+    isOverturned
+      ? 'wedged_side'
+      : isSeverelyLow && contentDensity === 'overflowing'
+        ? 'partially_filled'
+        : lidState === 'slightly_open_ajar' && contentDensity === 'overflowing'
+          ? 'heavily_filled'
+          : contentDensity
+
+  const identity = new THREE.Matrix4()
+  const keyBase = `wooden_crate:cargo:${contentTheme}:${effectiveDensity}`
+  const parts = []
+
+  if (effectiveDensity === 'wedged_side') {
+    // Physically wedged items resting against the inner floor & lower side wall of a side-lying crate
+    const geoA = getPooledPropGeometry(`${keyBase}:a`, () => {
+      if (contentTheme === 'cables_maintenance') {
+        return mergePartGeometries([
+          createTorusPart(0.1, 0.026, 6, 12, { x: 0.06, y: 0.14, z: -0.06, rx: Math.PI * 0.5, rz: 0.25 }),
+          createCylPart(0.055, 0.055, 0.16, 8, { x: -0.08, y: 0.13, z: 0.08, rz: Math.PI * 0.5 }),
+        ])
+      }
+      if (contentTheme === 'archive_materials') {
+        return mergePartGeometries([
+          createBoxPart(0.18, 0.14, 0.24, { x: 0.05, y: 0.12, z: -0.04, ry: 0.18 }),
+          createBoxPart(0.15, 0.09, 0.2, { x: -0.06, y: 0.11, z: 0.07, rz: 0.24 }),
+        ])
+      }
+      return mergePartGeometries([
+        createBoxPart(0.18, 0.14, 0.22, { x: 0.06, y: 0.12, z: -0.05, ry: 0.12 }),
+        createCylPart(0.048, 0.048, 0.24, 8, { x: -0.06, y: 0.11, z: 0.08, rx: Math.PI * 0.5 }),
+      ])
+    })
+    parts.push({
+      name: 'crate-cargo-wedged',
+      geometry: geoA,
+      materialKey:
+        contentTheme === 'cables_maintenance'
+          ? 'cableBlack'
+          : contentTheme === 'archive_materials'
+            ? 'paperWhite'
+            : 'darkSteel',
+      castShadow: false,
+      localMatrix: identity,
+    })
+    return parts
+  }
+
+  const isHeavy = effectiveDensity === 'heavily_filled' || effectiveDensity === 'overflowing'
+  const isOverflow = effectiveDensity === 'overflowing'
+
+  if (contentTheme === 'tools_parts') {
+    const primaryGeo = getPooledPropGeometry(`${keyBase}:primary`, () => {
+      const p = [
+        createBoxPart(0.24, 0.14, 0.16, { x: -0.07, y: 0.114, z: -0.06, ry: 0.14 }),
+        createBoxPart(0.16, 0.12, 0.22, { x: 0.1, y: 0.104, z: 0.05, ry: -0.18 }),
+      ]
+      if (isHeavy) {
+        p.push(createBoxPart(0.28, 0.14, 0.17, { x: 0.02, y: 0.26, z: -0.04, ry: -0.22 }))
+        p.push(createCylPart(0.026, 0.026, 0.34, 7, { x: -0.12, y: 0.28, z: 0.09, rx: 0.38, rz: -0.22 }))
+      }
+      if (isOverflow) {
+        // Protruding wrench/bar & upper parts caddy rising cleanly past top rim
+        p.push(createBoxPart(0.24, 0.12, 0.15, { x: -0.04, y: 0.45, z: 0.04, ry: 0.32, rz: 0.14 }))
+        p.push(createBoxPart(0.032, 0.32, 0.016, { x: 0.11, y: 0.46, z: -0.06, rx: -0.24, rz: -0.35 }))
+      }
+      return mergePartGeometries(p)
+    })
+    const accentGeo = getPooledPropGeometry(`${keyBase}:accent`, () => {
+      const p = [
+        createBoxPart(0.18, 0.09, 0.13, { x: -0.08, y: 0.23, z: 0.08, ry: 0.28 }),
+      ]
+      if (isHeavy) {
+        p.push(createBoxPart(0.2, 0.1, 0.14, { x: 0.07, y: 0.38, z: 0.04, ry: -0.14 }))
+      }
+      if (isOverflow) {
+        p.push(createBoxPart(0.19, 0.1, 0.13, { x: 0.05, y: 0.51, z: -0.03, ry: -0.38, rx: 0.12 }))
+      }
+      return mergePartGeometries(p)
+    })
+    parts.push(
+      { name: 'crate-cargo-primary', geometry: primaryGeo, materialKey: 'darkSteel', castShadow: false, localMatrix: identity },
+      { name: 'crate-cargo-accent', geometry: accentGeo, materialKey: 'warningYellow', castShadow: false, localMatrix: identity }
+    )
+  } else if (contentTheme === 'metal_components') {
+    const primaryGeo = getPooledPropGeometry(`${keyBase}:primary`, () => {
+      const p = [
+        createCylPart(0.075, 0.075, 0.24, 9, { x: -0.08, y: 0.164, z: -0.06, rz: 0.12 }),
+        createBoxPart(0.2, 0.13, 0.18, { x: 0.08, y: 0.11, z: 0.06, ry: -0.25 }),
+      ]
+      if (isHeavy) {
+        p.push(createCylPart(0.065, 0.065, 0.3, 8, { x: 0.04, y: 0.27, z: -0.05, rx: Math.PI * 0.5, ry: 0.35 }))
+        p.push(createBoxPart(0.24, 0.11, 0.18, { x: -0.05, y: 0.35, z: 0.04, ry: 0.2 }))
+      }
+      if (isOverflow) {
+        p.push(createCylPart(0.052, 0.052, 0.34, 8, { x: 0.08, y: 0.47, z: 0.02, rx: 0.35, rz: -0.45 }))
+      }
+      return mergePartGeometries(p)
+    })
+    const accentGeo = getPooledPropGeometry(`${keyBase}:accent`, () => {
+      const p = [
+        createCylPart(0.095, 0.095, 0.026, 9, { x: -0.08, y: 0.28, z: -0.06 }),
+        createBoxPart(0.16, 0.036, 0.16, { x: 0.09, y: 0.19, z: 0.06, ry: 0.4 }),
+      ]
+      if (isHeavy) {
+        p.push(createCylPart(0.08, 0.08, 0.028, 8, { x: -0.05, y: 0.42, z: 0.04, rz: 0.18 }))
+      }
+      if (isOverflow) {
+        p.push(createBoxPart(0.22, 0.08, 0.16, { x: -0.06, y: 0.51, z: -0.04, ry: 0.32, rz: 0.15 }))
+      }
+      return mergePartGeometries(p)
+    })
+    parts.push(
+      { name: 'crate-cargo-primary', geometry: primaryGeo, materialKey: 'darkSteel', castShadow: false, localMatrix: identity },
+      { name: 'crate-cargo-accent', geometry: accentGeo, materialKey: 'rustyMetal', castShadow: false, localMatrix: identity }
+    )
+  } else if (contentTheme === 'cables_maintenance') {
+    const primaryGeo = getPooledPropGeometry(`${keyBase}:primary`, () => {
+      const p = [
+        createTorusPart(0.125, 0.032, 7, 14, { x: -0.04, y: 0.076, z: 0.03, rx: Math.PI * 0.5 }),
+        createTorusPart(0.115, 0.03, 7, 14, { x: 0.03, y: 0.14, z: -0.04, rx: Math.PI * 0.5, ry: 0.3 }),
+      ]
+      if (isHeavy) {
+        p.push(createTorusPart(0.12, 0.032, 7, 14, { x: -0.03, y: 0.28, z: 0.02, rx: Math.PI * 0.5 + 0.18 }))
+        p.push(createTorusPart(0.11, 0.028, 7, 14, { x: 0.05, y: 0.36, z: -0.03, rx: Math.PI * 0.5 - 0.14 }))
+      }
+      if (isOverflow) {
+        p.push(createTorusPart(0.125, 0.03, 7, 14, { x: 0.02, y: 0.49, z: 0.03, rx: Math.PI * 0.5 + 0.28, rz: 0.22 }))
+      }
+      return mergePartGeometries(p)
+    })
+    const accentGeo = getPooledPropGeometry(`${keyBase}:accent`, () => {
+      const p = [
+        createCylPart(0.068, 0.068, 0.18, 8, { x: 0.11, y: 0.134, z: 0.09 }),
+      ]
+      if (isHeavy) {
+        p.push(createCylPart(0.062, 0.062, 0.17, 8, { x: -0.1, y: 0.24, z: -0.09, rz: 0.12 }))
+      }
+      if (isOverflow) {
+        p.push(createCylPart(0.058, 0.058, 0.16, 8, { x: -0.08, y: 0.48, z: -0.05, rx: 0.22, rz: -0.25 }))
+      }
+      return mergePartGeometries(p)
+    })
+    parts.push(
+      { name: 'crate-cargo-primary', geometry: primaryGeo, materialKey: 'cableBlack', castShadow: false, localMatrix: identity },
+      { name: 'crate-cargo-accent', geometry: accentGeo, materialKey: 'warningYellow', castShadow: false, localMatrix: identity }
+    )
+  } else if (contentTheme === 'archive_materials') {
+    const primaryGeo = getPooledPropGeometry(`${keyBase}:primary`, () => {
+      const p = [
+        createBoxPart(0.24, 0.15, 0.18, { x: -0.06, y: 0.12, z: -0.05, ry: 0.08 }),
+        createBoxPart(0.22, 0.14, 0.18, { x: 0.06, y: 0.114, z: 0.08, ry: -0.16 }),
+      ]
+      if (isHeavy) {
+        p.push(createBoxPart(0.25, 0.14, 0.2, { x: 0.02, y: 0.27, z: -0.03, ry: 0.18 }))
+        p.push(createBoxPart(0.22, 0.12, 0.18, { x: -0.04, y: 0.39, z: 0.04, ry: -0.22 }))
+      }
+      if (isOverflow) {
+        p.push(createBoxPart(0.23, 0.11, 0.18, { x: 0.03, y: 0.505, z: 0.02, ry: 0.34, rz: -0.16 }))
+      }
+      return mergePartGeometries(p)
+    })
+    const accentGeo = getPooledPropGeometry(`${keyBase}:accent`, () => {
+      const p = [
+        createBoxPart(0.18, 0.04, 0.24, { x: 0.06, y: 0.21, z: 0.04, ry: 0.24 }),
+      ]
+      if (isHeavy) {
+        p.push(createBoxPart(0.19, 0.048, 0.22, { x: -0.05, y: 0.35, z: -0.04, ry: -0.12 }))
+      }
+      if (isOverflow) {
+        p.push(createBoxPart(0.18, 0.042, 0.22, { x: -0.05, y: 0.54, z: -0.02, ry: -0.35, rx: 0.14 }))
+      }
+      return mergePartGeometries(p)
+    })
+    parts.push(
+      { name: 'crate-cargo-primary', geometry: primaryGeo, materialKey: 'cabinetGreen', castShadow: false, localMatrix: identity },
+      { name: 'crate-cargo-accent', geometry: accentGeo, materialKey: 'paperWhite', castShadow: false, localMatrix: identity }
+    )
+  } else {
+    // mixed_abandoned
+    const primaryGeo = getPooledPropGeometry(`${keyBase}:primary`, () => {
+      const p = [
+        createBoxPart(0.22, 0.16, 0.19, { x: -0.07, y: 0.124, z: -0.05, ry: 0.15 }),
+        createCylPart(0.065, 0.065, 0.18, 8, { x: 0.1, y: 0.134, z: 0.08 }),
+      ]
+      if (isHeavy) {
+        p.push(createBoxPart(0.24, 0.14, 0.18, { x: 0.04, y: 0.28, z: -0.03, ry: -0.2 }))
+        p.push(createTorusPart(0.1, 0.026, 6, 12, { x: -0.05, y: 0.37, z: 0.04, rx: Math.PI * 0.5 + 0.12 }))
+      }
+      if (isOverflow) {
+        p.push(createBoxPart(0.22, 0.12, 0.16, { x: -0.03, y: 0.49, z: 0.02, ry: 0.3, rz: 0.18 }))
+      }
+      return mergePartGeometries(p)
+    })
+    const accentGeo = getPooledPropGeometry(`${keyBase}:accent`, () => {
+      const p = [
+        createBoxPart(0.17, 0.05, 0.22, { x: 0.06, y: 0.24, z: -0.06, ry: 0.32 }),
+      ]
+      if (isHeavy) {
+        p.push(createBoxPart(0.18, 0.045, 0.21, { x: -0.04, y: 0.41, z: -0.04, ry: -0.25 }))
+      }
+      if (isOverflow) {
+        p.push(createBoxPart(0.17, 0.04, 0.21, { x: 0.05, y: 0.54, z: -0.03, ry: -0.4, rx: 0.15 }))
+      }
+      return mergePartGeometries(p)
+    })
+    parts.push(
+      { name: 'crate-cargo-primary', geometry: primaryGeo, materialKey: 'darkSteel', castShadow: false, localMatrix: identity },
+      { name: 'crate-cargo-accent', geometry: accentGeo, materialKey: 'paperWhite', castShadow: false, localMatrix: identity }
+    )
+  }
+
+  return parts
+}
+
+function getPooledCrateSpillParts(
+  spillArrangement = 'none',
+  contentTheme = 'mixed_abandoned',
+  finishPreset = 'damp_stained_timber'
+) {
+  if (!spillArrangement || spillArrangement === 'none') return []
+  const identity = new THREE.Matrix4()
+  const keyBase = `wooden_crate:spill:${spillArrangement}`
+
+  const groundGeometry = (geo) => {
+    geo.computeBoundingBox()
+    if (geo.boundingBox && geo.boundingBox.min.y !== 0) {
+      geo.translate(0, -geo.boundingBox.min.y, 0)
+    }
+    return geo
+  }
+
+  if (spillArrangement === 'upper_drop_scatter') {
+    const geoA = getPooledPropGeometry(`${keyBase}:a`, () =>
+      groundGeometry(
+        mergePartGeometries([
+          createBoxPart(0.16, 0.08, 0.12, { x: -0.05, y: 0.04, z: 0.02, ry: 0.42 }),
+          createCylPart(0.032, 0.032, 0.15, 7, { x: 0.09, y: 0.032, z: -0.03, rx: Math.PI * 0.5, ry: -0.35 }),
+        ])
+      )
+    )
+    const geoB = getPooledPropGeometry(`${keyBase}:b`, () =>
+      groundGeometry(
+        mergePartGeometries([
+          createBoxPart(0.14, 0.018, 0.18, { x: 0.05, y: 0.009, z: 0.06, ry: -0.28 }),
+        ])
+      )
+    )
+    return [
+      {
+        name: 'crate-spill-primary',
+        geometry: geoA,
+        materialKey: contentTheme === 'cables_maintenance' ? 'cableBlack' : 'darkSteel',
+        castShadow: false,
+        localMatrix: identity,
+      },
+      {
+        name: 'crate-spill-accent',
+        geometry: geoB,
+        materialKey: contentTheme === 'archive_materials' ? 'paperWhite' : 'warningYellow',
+        castShadow: false,
+        localMatrix: identity,
+      },
+    ]
+  }
+
+  if (spillArrangement === 'floor_boxes_equipment') {
+    const geoA = getPooledPropGeometry(`${keyBase}:a`, () =>
+      groundGeometry(
+        mergePartGeometries([
+          createBoxPart(0.22, 0.13, 0.16, { x: -0.05, y: 0.065, z: -0.02, ry: 0.24 }),
+          createBoxPart(0.15, 0.09, 0.13, { x: 0.11, y: 0.045, z: 0.05, ry: -0.45 }),
+        ])
+      )
+    )
+    const geoB = getPooledPropGeometry(`${keyBase}:b`, () =>
+      groundGeometry(
+        mergePartGeometries([
+          createCylPart(0.046, 0.046, 0.12, 8, { x: 0.06, y: 0.06, z: -0.08 }),
+        ])
+      )
+    )
+    return [
+      {
+        name: 'crate-spill-primary',
+        geometry: geoA,
+        materialKey: contentTheme === 'archive_materials' ? 'cabinetGreen' : 'darkSteel',
+        castShadow: false,
+        localMatrix: identity,
+      },
+      {
+        name: 'crate-spill-accent',
+        geometry: geoB,
+        materialKey: 'rustyMetal',
+        castShadow: false,
+        localMatrix: identity,
+      },
+    ]
+  }
+
+  if (spillArrangement === 'scattered_tools_docs') {
+    const geoA = getPooledPropGeometry(`${keyBase}:a`, () =>
+      groundGeometry(
+        mergePartGeometries([
+          createBoxPart(0.24, 0.016, 0.028, { x: -0.05, y: 0.008, z: 0.05, ry: 0.52 }),
+          createCylPart(0.014, 0.014, 0.2, 6, { x: 0.08, y: 0.014, z: -0.04, rx: Math.PI * 0.5, ry: -0.4 }),
+          createBoxPart(0.11, 0.05, 0.08, { x: 0.09, y: 0.025, z: 0.05, ry: 0.22 }),
+        ])
+      )
+    )
+    const geoB = getPooledPropGeometry(`${keyBase}:b`, () =>
+      groundGeometry(
+        mergePartGeometries([
+          [createCreasedPaperGeometry(0.19, 0.14, 0.004, 0.005), { x: -0.06, y: 0.002, z: -0.05, ry: 0.72 }],
+          [createCreasedPaperGeometry(0.16, 0.12, 0.004, 0.004), { x: 0.02, y: 0.003, z: 0.01, ry: -0.35 }],
+        ])
+      )
+    )
+    return [
+      { name: 'crate-spill-primary', geometry: geoA, materialKey: 'rustyMetal', castShadow: false, localMatrix: identity },
+      { name: 'crate-spill-accent', geometry: geoB, materialKey: 'paperWhite', castShadow: false, localMatrix: identity },
+    ]
+  }
+
+  if (spillArrangement === 'collapsed_pile_beside') {
+    const geoWood = getPooledPropGeometry(`${keyBase}:wood:${finishPreset}`, () => {
+      const g = groundGeometry(
+        mergePartGeometries([
+          createBoxPart(0.32, 0.022, 0.088, { x: -0.02, y: 0.011, z: -0.04, ry: 0.28 }),
+          createBoxPart(0.26, 0.022, 0.076, { x: 0.04, y: 0.032, z: 0.04, ry: -0.46, rz: 0.08 }),
+          createBoxPart(0.18, 0.016, 0.045, { x: -0.08, y: 0.008, z: 0.06, ry: 0.92 }),
+        ])
+      )
+      return applyCrateWoodVertexColors(g, finishPreset, {
+        isDetachedOrLid: true,
+        isSplinterPiece: true,
+      })
+    })
+    const geoCargo = getPooledPropGeometry(`${keyBase}:cargo`, () =>
+      groundGeometry(
+        mergePartGeometries([
+          createBoxPart(0.16, 0.1, 0.13, { x: 0.08, y: 0.05, z: -0.05, ry: -0.32 }),
+          createCylPart(0.038, 0.038, 0.14, 7, { x: -0.1, y: 0.038, z: -0.02, rx: Math.PI * 0.5, ry: 0.4 }),
+        ])
+      )
+    )
+    return [
+      { name: 'crate-spill-wood', geometry: geoWood, materialKey: 'crateWood', castShadow: false, localMatrix: identity },
+      { name: 'crate-spill-cargo', geometry: geoCargo, materialKey: 'darkSteel', castShadow: false, localMatrix: identity },
+    ]
+  }
+
+  // dense_overflow_spill
+  const geoA = getPooledPropGeometry(`${keyBase}:a`, () =>
+    groundGeometry(
+      mergePartGeometries([
+        createBoxPart(0.21, 0.12, 0.15, { x: -0.07, y: 0.06, z: -0.03, ry: 0.22 }),
+        createTorusPart(0.085, 0.024, 6, 12, { x: 0.1, y: 0.024, z: 0.05, rx: Math.PI * 0.5 }),
+        createCylPart(0.045, 0.045, 0.16, 8, { x: 0.09, y: 0.045, z: -0.06, rx: Math.PI * 0.5, ry: 0.55 }),
+      ])
+    )
   )
-  group.add(makePropMesh(coreGeo, materials.weatheredWood, 'crate-core'))
+  const geoB = getPooledPropGeometry(`${keyBase}:b`, () =>
+    groundGeometry(
+      mergePartGeometries([
+        createBoxPart(0.15, 0.08, 0.12, { x: 0.01, y: 0.04, z: 0.07, ry: -0.38 }),
+        [createCreasedPaperGeometry(0.18, 0.13, 0.004, 0.005), { x: -0.11, y: 0.002, z: 0.07, ry: 0.55 }],
+      ])
+    )
+  )
+  return [
+    {
+      name: 'crate-spill-primary',
+      geometry: geoA,
+      materialKey: contentTheme === 'cables_maintenance' ? 'cableBlack' : 'darkSteel',
+      castShadow: false,
+      localMatrix: identity,
+    },
+    {
+      name: 'crate-spill-accent',
+      geometry: geoB,
+      materialKey: contentTheme === 'archive_materials' ? 'paperWhite' : 'warningYellow',
+      castShadow: false,
+      localMatrix: identity,
+    },
+  ]
+}
 
-  // Outer slatted perimeter framing battens & diagonal cross-braces (`crate-slats`)
-  // Max extent +/-0.275 <= 0.29, min.y = 0
-  const slatsGeo = getPooledPropGeometry('wooden_crate:slats', () => {
-    const parts = []
-    // 4 heavy corner posts
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        parts.push(createBoxPart(0.056, 0.56, 0.056, { x: sx * 0.246, y: 0.28, z: sz * 0.246 }))
-      }
-    }
-    // Top & bottom perimeter horizontal battens
-    for (const hy of [0.028, 0.532]) {
-      parts.push(createBoxPart(0.54, 0.056, 0.026, { y: hy, z: 0.261 }))
-      parts.push(createBoxPart(0.54, 0.056, 0.026, { y: hy, z: -0.261 }))
-      parts.push(createBoxPart(0.026, 0.056, 0.54, { x: 0.261, y: hy }))
-      parts.push(createBoxPart(0.026, 0.056, 0.54, { x: -0.261, y: hy }))
-    }
-    // Diagonal brace slats on front/back & left/right
-    parts.push(createBoxPart(0.044, 0.62, 0.022, { y: 0.28, z: 0.258, rz: 0.78 }))
-    parts.push(createBoxPart(0.044, 0.62, 0.022, { y: 0.28, z: -0.258, rz: -0.78 }))
-    parts.push(createBoxPart(0.022, 0.62, 0.044, { x: 0.258, y: 0.28, rx: 0.78 }))
-    parts.push(createBoxPart(0.022, 0.62, 0.044, { x: -0.258, y: 0.28, rx: -0.78 }))
-    // Top lid rim slats
-    parts.push(createBoxPart(0.52, 0.026, 0.08, { y: 0.547, z: 0.14 }))
-    parts.push(createBoxPart(0.52, 0.026, 0.08, { y: 0.547, z: -0.14 }))
-    return mergePartGeometries(parts)
-  })
-  group.add(makePropMesh(slatsGeo, materials.weatheredWood, 'crate-slats'))
+function resolveCratePoseRotationSpec(desc) {
+  const poseFamily = desc?.poseFamily || (desc?.isOverturned ? 'overturned' : 'upright')
+  const activePose =
+    poseFamily === 'overturned'
+      ? desc?.fallenPose || desc?.layoutMode || 'lying_on_side'
+      : desc?.layoutMode || 'wall_backed'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
 
-  // Rusted steel corner reinforcement straps (`crate-brackets`)
-  const bracketsGeo = getPooledPropGeometry('wooden_crate:brackets', () => {
-    const parts = []
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        parts.push(createBoxPart(0.068, 0.044, 0.068, { x: sx * 0.244, y: 0.538, z: sz * 0.244 }))
-      }
+  if (poseFamily === 'leaning') {
+    if (activePose === 'corner_wedged_tilt') {
+      return { rx: -0.2, ry: 0, rz: turnSign * 0.16, centerXZ: true }
     }
-    return mergePartGeometries(parts)
-  })
-  group.add(makePropMesh(bracketsGeo, materials.rustyMetal, 'crate-brackets'))
+    if (activePose === 'prop_supported_lean') {
+      return { rx: -0.22, ry: 0, rz: 0, centerXZ: true }
+    }
+    return { rx: -0.24, ry: 0, rz: 0, centerXZ: true }
+  }
 
+  if (poseFamily === 'overturned') {
+    if (activePose === 'upside_down') {
+      return { rx: Math.PI, ry: 0, rz: 0, centerXZ: true }
+    }
+    if (activePose === 'overturned_collapsed') {
+      return { rx: 0.09, ry: 0, rz: turnSign * 1.44, centerXZ: true }
+    }
+    // lying_on_side
+    return { rx: 0, ry: 0, rz: turnSign * Math.PI * 0.5, centerXZ: true }
+  }
+
+  // Upright modes (yaw is applied via descriptor rotationYaw)
+  return { rx: 0, ry: 0, rz: 0, centerXZ: false }
+}
+
+function getCratePoseTransformData(desc, hullParts, cacheKey) {
+  const cached = cratePoseTransformCache.get(cacheKey)
+  if (cached) return cached
+
+  const rotSpec = resolveCratePoseRotationSpec(desc)
+  const euler = new THREE.Euler(rotSpec.rx, rotSpec.ry, rotSpec.rz, 'YXZ')
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(euler)
+  const tmpMat = new THREE.Matrix4()
+  const v = new THREE.Vector3()
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let i = 0; i < hullParts.length; i += 1) {
+    const part = hullParts[i]
+    tmpMat.multiplyMatrices(rotMat, part.localMatrix)
+    const posAttr = part.geometry.attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(tmpMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const shiftX = rotSpec.centerXZ && Number.isFinite(minX) ? -(minX + maxX) * 0.5 : 0
+  const shiftY = Number.isFinite(minY) ? -minY : 0
+  const shiftZ = rotSpec.centerXZ && Number.isFinite(minZ) ? -(minZ + maxZ) * 0.5 : 0
+
+  const poseMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    poseMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  cratePoseTransformCache.set(cacheKey, result)
+  return result
+}
+
+function getCrateDetachedLidFitData(
+  mode = 'floor_flat',
+  sideSign = 1,
+  finishPreset = 'damp_stained_timber'
+) {
+  const s = sideSign >= 0 ? 1 : -1
+  const key = `lid:${mode}:${s}`
+  const cached = crateDetachedPartPoseCache.get(key)
+  if (cached) return cached
+
+  const lidGeo = getPooledCrateLidGeometry('detached', finishPreset)
+  const rotEuler =
+    mode === 'leaning_crate'
+      ? new THREE.Euler(0, 0, s * (Math.PI * 0.5 + 0.18), 'YXZ')
+      : new THREE.Euler(0, 0, 0, 'YXZ')
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(rotEuler)
+  const posAttr = lidGeo.attributes.position
+  const v = new THREE.Vector3()
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let k = 0; k < posAttr.count; k += 1) {
+    v.fromBufferAttribute(posAttr, k).applyMatrix4(rotMat)
+    if (v.x < minX) minX = v.x
+    if (v.x > maxX) maxX = v.x
+    if (v.y < minY) minY = v.y
+    if (v.y > maxY) maxY = v.y
+    if (v.z < minZ) minZ = v.z
+    if (v.z > maxZ) maxZ = v.z
+  }
+
+  const shiftX = -(minX + maxX) * 0.5
+  const shiftY = -minY
+  const shiftZ = -(minZ + maxZ) * 0.5
+  const localFitMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    localFitMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  crateDetachedPartPoseCache.set(key, result)
+  return result
+}
+
+function getWoodenCrateDescriptorParts(desc = null) {
+  const poseFamily = desc?.poseFamily || (desc?.isOverturned ? 'overturned' : 'upright')
+  const isOverturned = Boolean(desc?.isOverturned) || poseFamily === 'overturned'
+  const activePose = isOverturned
+    ? desc?.fallenPose || desc?.layoutMode || 'lying_on_side'
+    : desc?.layoutMode || 'wall_backed'
+  const damagePreset = desc?.damagePreset || 'intact_industrial'
+  const lidState = desc?.lidState || 'sealed_closed'
+  const contentDensity = desc?.contentDensity || 'empty'
+  const contentTheme = desc?.contentTheme || 'mixed_abandoned'
+  const spillArrangement = desc?.spillArrangement || 'none'
+  const finishPreset = desc?.finishPreset || 'damp_stained_timber'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+
+  const identityMat = new THREE.Matrix4()
+  const localCrateParts = []
+  const hullParts = []
+
+  // 1. Hollow modular wooden crate carcass (no solid opaque core cube)
+  const carcassEntry = {
+    name: 'crate-carcass',
+    geometry: getPooledCrateCarcassGeometry(damagePreset, finishPreset),
+    materialKey: 'crateWood',
+    castShadow: true,
+    localMatrix: identityMat,
+  }
+  localCrateParts.push(carcassEntry)
+  hullParts.push(carcassEntry)
+
+  // 2. Rusted steel corner reinforcement brackets
+  const bracketsEntry = {
+    name: 'crate-brackets',
+    geometry: getPooledCrateBracketsGeometry(damagePreset),
+    materialKey: 'rustyMetal',
+    castShadow: false,
+    localMatrix: identityMat,
+  }
+  localCrateParts.push(bracketsEntry)
+  hullParts.push(bracketsEntry)
+
+  // 3. Attached lid states (fully_open_missing & detached_lid_nearby leave top genuinely open)
+  let lidKey = 'open'
+  if (lidState === 'sealed_closed') {
+    const lidEntry = {
+      name: 'crate-lid',
+      geometry: getPooledCrateLidGeometry('intact', finishPreset),
+      materialKey: 'crateWood',
+      castShadow: true,
+      localMatrix: identityMat,
+    }
+    localCrateParts.push(lidEntry)
+    hullParts.push(lidEntry)
+    lidKey = 'sealed'
+  } else if (lidState === 'slightly_open_ajar') {
+    // Pried up along front edge around rear hinge (z = -0.25, y = 0.542)
+    const lidMat = new THREE.Matrix4()
+      .makeTranslation(0, 0.542, -0.25)
+      .multiply(new THREE.Matrix4().makeRotationX(-0.14))
+      .multiply(new THREE.Matrix4().makeTranslation(0, -0.542, 0.25))
+    const lidEntry = {
+      name: 'crate-lid',
+      geometry: getPooledCrateLidGeometry('intact', finishPreset),
+      materialKey: 'crateWood',
+      castShadow: true,
+      localMatrix: lidMat,
+    }
+    localCrateParts.push(lidEntry)
+    hullParts.push(lidEntry)
+    lidKey = 'ajar'
+  } else if (lidState === 'partially_open_shifted') {
+    // Shifted & angled sideways to expose hollow interior cavity and cargo
+    const lidMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(0.062 * turnSign, 0.012, -0.028),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0.02, 0.24 * turnSign, -0.02 * turnSign)),
+      new THREE.Vector3(1, 1, 1)
+    )
+    const lidEntry = {
+      name: 'crate-lid',
+      geometry: getPooledCrateLidGeometry('intact', finishPreset),
+      materialKey: 'crateWood',
+      castShadow: true,
+      localMatrix: lidMat,
+    }
+    localCrateParts.push(lidEntry)
+    hullParts.push(lidEntry)
+    lidKey = `shifted:${turnSign}`
+  } else if (lidState === 'broken_split_lid') {
+    let lidMat = identityMat
+    if (damagePreset === 'severely_broken') {
+      // Rest directly on the broken ~0.392m upper rim instead of floating above missing top tier
+      lidMat = new THREE.Matrix4().makeTranslation(0, -0.152, 0)
+    } else if (damagePreset === 'partially_collapsed') {
+      // Drape broken lid from intact rear rim slightly downward toward collapsed front wall
+      lidMat = new THREE.Matrix4()
+        .makeTranslation(0, 0.525, -0.24)
+        .multiply(new THREE.Matrix4().makeRotationX(0.11))
+        .multiply(new THREE.Matrix4().makeTranslation(0, -0.54, 0.24))
+    }
+    const lidEntry = {
+      name: 'crate-lid',
+      geometry: getPooledCrateLidGeometry('broken_split', finishPreset),
+      materialKey: 'crateWood',
+      castShadow: true,
+      localMatrix: lidMat,
+    }
+    localCrateParts.push(lidEntry)
+    hullParts.push(lidEntry)
+    lidKey = `broken_split:${damagePreset === 'severely_broken' ? 'sev' : damagePreset === 'partially_collapsed' ? 'col' : 'std'}`
+  }
+
+  // 4. Interior cargo inside hollow cavity (only rendered when visible through open lid or damaged walls)
+  const interiorVisible =
+    lidState !== 'sealed_closed' ||
+    damagePreset === 'cracked_panels' ||
+    damagePreset === 'broken_missing_planks' ||
+    damagePreset === 'split_separated_boards' ||
+    damagePreset === 'crushed_corner_frame' ||
+    damagePreset === 'partially_collapsed' ||
+    damagePreset === 'severely_broken'
+  if (interiorVisible) {
+    const cargoParts = getPooledCrateCargoParts(
+      contentTheme,
+      contentDensity,
+      isOverturned,
+      activePose,
+      damagePreset,
+      lidState
+    )
+    for (let i = 0; i < cargoParts.length; i += 1) {
+      localCrateParts.push(cargoParts[i])
+    }
+  }
+
+  // 5. Unified pose & floor-grounding transform M_pose
+  const poseCacheKey = [poseFamily, activePose, damagePreset, turnSign, lidKey].join(':')
+  const { poseMat } = getCratePoseTransformData(desc, hullParts, poseCacheKey)
+
+  const parts = []
+  for (let i = 0; i < localCrateParts.length; i += 1) {
+    const lp = localCrateParts[i]
+    parts.push({
+      name: lp.name,
+      geometry: lp.geometry,
+      materialKey: lp.materialKey,
+      castShadow: lp.castShadow,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, lp.localMatrix),
+    })
+  }
+
+  // 6. Detached lid grounded independently at world y = 0 (never tilted by M_pose)
+  const detLid = desc?.detachedLidPlacement
+  if (lidState === 'detached_lid_nearby' && detLid && Number.isFinite(detLid.lx) && Number.isFinite(detLid.lz)) {
+    const fitData = getCrateDetachedLidFitData(
+      detLid.mode || 'floor_flat',
+      detLid.sideSign ?? 1,
+      finishPreset
+    )
+    const detPlaceMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(detLid.lx, 0, detLid.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, detLid.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    parts.push({
+      name: 'crate-detached-lid',
+      geometry: getPooledCrateLidGeometry('detached', finishPreset),
+      materialKey: 'crateWood',
+      castShadow: true,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(detPlaceMat, fitData.localFitMat),
+    })
+  }
+
+  // 7. Independently grounded detached planks (0..2)
+  const detPlanks = desc?.detachedPlankPlacements
+  if (Array.isArray(detPlanks) && detPlanks.length > 0) {
+    for (let i = 0; i < detPlanks.length; i += 1) {
+      const dp = detPlanks[i]
+      if (!dp || !Number.isFinite(dp.lx) || !Number.isFinite(dp.lz)) continue
+      const plankMat = new THREE.Matrix4().compose(
+        new THREE.Vector3(dp.lx, 0, dp.lz),
+        new THREE.Quaternion().setFromAxisAngle(_propUpAxis, dp.yaw || 0),
+        new THREE.Vector3(1, 1, 1)
+      )
+      parts.push({
+        name: `crate-detached-plank-${i}`,
+        geometry: getPooledCrateDetachedPlankGeometry(dp.variant || 0, finishPreset),
+        materialKey: 'crateWood',
+        castShadow: false,
+        localMatrix: plankMat,
+      })
+    }
+  }
+
+  // 8. Independently grounded splinter cluster
+  const spl = desc?.splinterPlacement
+  if (spl && Number.isFinite(spl.lx) && Number.isFinite(spl.lz)) {
+    const splMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(spl.lx, 0, spl.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, spl.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    parts.push({
+      name: 'crate-splinter-cluster',
+      geometry: getPooledCrateSplinterClusterGeometry(finishPreset),
+      materialKey: 'crateWood',
+      castShadow: false,
+      localMatrix: splMat,
+    })
+  }
+
+  // 9. Independently grounded decorative floor spill cluster (zero gameplay collision)
+  const sp = desc?.spillPlacement
+  if (spillArrangement !== 'none' && sp && Number.isFinite(sp.lx) && Number.isFinite(sp.lz)) {
+    const spillMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(sp.lx, 0, sp.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, sp.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    const spillParts = getPooledCrateSpillParts(spillArrangement, contentTheme, finishPreset)
+    for (let i = 0; i < spillParts.length; i += 1) {
+      const spPart = spillParts[i]
+      parts.push({
+        name: spPart.name,
+        geometry: spPart.geometry,
+        materialKey: spPart.materialKey,
+        castShadow: false,
+        localMatrix: new THREE.Matrix4().multiplyMatrices(spillMat, spPart.localMatrix),
+      })
+    }
+  }
+
+  return parts
+}
+
+function buildWoodenCrate(materials = getEnvironmentalPropMaterials(), desc = null) {
+  const group = new THREE.Group()
+  group.name = desc?.isOverturned ? 'prop-wooden-crate-overturned' : 'prop-wooden-crate'
+  const parts = getWoodenCrateDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.crateWood || materials.weatheredWood
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -8666,6 +9950,9 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.INDUSTRIAL_BARREL) {
     return buildIndustrialBarrel(materials, desc)
   }
+  if (propType === PROP_TYPES.WOODEN_CRATE) {
+    return buildWoodenCrate(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -8706,6 +9993,9 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.INDUSTRIAL_BARREL) {
     return getIndustrialBarrelDescriptorParts(desc)
+  }
+  if (propType === PROP_TYPES.WOODEN_CRATE) {
+    return getWoodenCrateDescriptorParts(desc)
   }
 
   let cached = propPrototypeCache.get(propType)
@@ -8809,12 +10099,31 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.doorState !== 'both_detached_missing' &&
       ((desc.leftDoorPresent && (desc.leftDoorAngle || 0) >= 0.2) ||
         (desc.rightDoorPresent && (desc.rightDoorAngle || 0) >= 0.2))
+    const isShelfAnimCandidate =
+      desc.type === PROP_TYPES.STORAGE_SHELF &&
+      !desc.isOverturned &&
+      desc.poseFamily !== 'overturned' &&
+      (desc.layoutMode === 'wall_backed' ||
+        desc.layoutMode === 'corner_supported' ||
+        desc.layoutMode === 'slightly_angled') &&
+      desc.structuralPreset !== 'partially_collapsed' &&
+      desc.structuralPreset !== 'missing_upright_collapsed' &&
+      desc.contentDensity !== 'empty_stripped'
+    const isBarrelAnimCandidate =
+      desc.type === PROP_TYPES.INDUSTRIAL_BARREL &&
+      !desc.isOverturned &&
+      desc.poseFamily !== 'overturned' &&
+      (desc.layoutMode === 'upright_wall' || desc.layoutMode === 'corner_supported') &&
+      desc.damagePreset !== 'severely_crushed' &&
+      desc.damagePreset !== 'crushed_side_panel'
     const isAnimatableFurniture =
       desc.type === PROP_TYPES.DESK_BROKEN ||
       desc.type === PROP_TYPES.CHAIR_BROKEN ||
       isOverturnedChairAnimCandidate ||
       isCabinetAnimCandidate ||
-      isLockerAnimCandidate
+      isLockerAnimCandidate ||
+      isShelfAnimCandidate ||
+      isBarrelAnimCandidate
     const hasDynamicTranslation =
       desc.type === PROP_TYPES.CHAIR_BROKEN ||
       (isOverturnedChairAnimCandidate &&
@@ -8868,6 +10177,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.barrelTint > 0
         ? desc.barrelTint
         : 1.0
+    const isCrateTintedProp = desc.type === PROP_TYPES.WOODEN_CRATE
+    const crateTint =
+      isCrateTintedProp &&
+      Number.isFinite(desc.crateTint) &&
+      desc.crateTint > 0
+        ? desc.crateTint
+        : 1.0
 
     const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
@@ -8912,6 +10228,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
         matKey === 'shelfSteel' && Math.abs(shelfTint - 1.0) > 1e-3
       const applyBarrelTint =
         matKey === 'barrelPaint' && Math.abs(barrelTint - 1.0) > 1e-3
+      const applyCrateTint =
+        matKey === 'crateWood' && Math.abs(crateTint - 1.0) > 1e-3
       const activeTint = applyWoodTint
         ? woodTint
         : applyCabinetTint
@@ -8920,9 +10238,11 @@ export function buildEnvironmentalProps(maze, options = {}) {
             ? shelfTint
             : applyBarrelTint
               ? barrelTint
-              : 1.0
+              : applyCrateTint
+                ? crateTint
+                : 1.0
       bucket.chunkTints[chunkIdx].push(activeTint)
-      if (applyWoodTint || applyCabinetTint || applyShelfTint || applyBarrelTint) {
+      if (applyWoodTint || applyCabinetTint || applyShelfTint || applyBarrelTint || applyCrateTint) {
         bucket.hasTint[chunkIdx] = true
       }
 
@@ -8992,6 +10312,12 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.contentState ? { contentState: desc.contentState } : null),
       ...(desc.leakagePreset ? { leakagePreset: desc.leakagePreset } : null),
       ...(Number.isFinite(desc.barrelTint) ? { barrelTint: desc.barrelTint } : null),
+      ...(Number.isFinite(desc.crateTint) ? { crateTint: desc.crateTint } : null),
+      ...(desc.tierOrPanelStates ? { tierOrPanelStates: desc.tierOrPanelStates } : null),
+      ...(desc.detachedLidPlacement ? { detachedLidPlacement: desc.detachedLidPlacement } : null),
+      ...(Array.isArray(desc.detachedPlankPlacements) ? { detachedPlankPlacements: desc.detachedPlankPlacements } : null),
+      ...(desc.splinterPlacement ? { splinterPlacement: desc.splinterPlacement } : null),
+      ...(desc.spillPlacement ? { spillPlacement: desc.spillPlacement } : null),
       ...(desc.drawerState ? { drawerState: desc.drawerState } : null),
       ...(Number.isInteger(desc.drawerStoryVariant) ? { drawerStoryVariant: desc.drawerStoryVariant } : null),
       ...(Number.isInteger(desc.spilledPaperVariant) ? { spilledPaperVariant: desc.spilledPaperVariant } : null),

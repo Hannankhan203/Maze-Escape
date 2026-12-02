@@ -194,6 +194,8 @@ export class EnvironmentalFurnitureController {
     this._overturnedChairs = []
     this._cabinets = []
     this._lockers = []
+    this._shelves = []
+    this._barrels = []
     this._elapsedSec = 0
     this._allTargets = []
     this._dynamicColliderIds = []
@@ -446,6 +448,10 @@ export class EnvironmentalFurnitureController {
         animatedCabinetCount: 0,
         lockerCount: 0,
         animatedLockerCount: 0,
+        shelfCount: 0,
+        animatedShelfCount: 0,
+        barrelCount: 0,
+        animatedBarrelCount: 0,
       }
     }
 
@@ -465,6 +471,8 @@ export class EnvironmentalFurnitureController {
     let totalOverturnedPlaced = 0
     let totalCabinetPlaced = 0
     let totalUprightLockerPlaced = 0
+    let totalUprightShelfPlaced = 0
+    let totalUprightBarrelPlaced = 0
     for (let i = 0; i < placedMetaList.length; i += 1) {
       const item = placedMetaList[i]
       if (!item) continue
@@ -485,6 +493,18 @@ export class EnvironmentalFurnitureController {
         item.poseFamily !== 'overturned'
       ) {
         totalUprightLockerPlaced += 1
+      } else if (
+        pType === PROP_TYPES.STORAGE_SHELF &&
+        !item.isOverturned &&
+        item.poseFamily !== 'overturned'
+      ) {
+        totalUprightShelfPlaced += 1
+      } else if (
+        pType === PROP_TYPES.INDUSTRIAL_BARREL &&
+        !item.isOverturned &&
+        item.poseFamily !== 'overturned'
+      ) {
+        totalUprightBarrelPlaced += 1
       }
     }
 
@@ -493,6 +513,8 @@ export class EnvironmentalFurnitureController {
     const overturnedChairTargets = []
     const cabinetTargets = []
     const lockerTargets = []
+    const shelfTargets = []
+    const barrelTargets = []
     for (let i = 0; i < targets.length; i += 1) {
       const target = targets[i]
       if (!target || !Array.isArray(target.parts) || target.parts.length === 0) continue
@@ -507,6 +529,10 @@ export class EnvironmentalFurnitureController {
         cabinetTargets.push(target)
       } else if (target.propType === PROP_TYPES.STORAGE_LOCKER) {
         lockerTargets.push(target)
+      } else if (target.propType === PROP_TYPES.STORAGE_SHELF) {
+        shelfTargets.push(target)
+      } else if (target.propType === PROP_TYPES.INDUSTRIAL_BARREL) {
+        barrelTargets.push(target)
       }
     }
 
@@ -1215,6 +1241,146 @@ export class EnvironmentalFurnitureController {
       })
     }
 
+    // Deterministic Upright Storage Shelf Role Allocation (<=12% upright non-host shelves; 100% overturned/leaning/collapsed/spills/detached static)
+    const effectiveShelfTotal = Math.max(totalUprightShelfPlaced, shelfTargets.length)
+    const maxAnimatedShelves =
+      effectiveShelfTotal >= 8
+        ? Math.max(1, Math.floor(effectiveShelfTotal * 0.12))
+        : shelfTargets.length >= 3
+          ? 1
+          : 0
+
+    const rankedShelves = shelfTargets
+      .map((target) => {
+        const meta = target.meta || {}
+        if (
+          meta.isOverturned ||
+          meta.poseFamily === 'overturned' ||
+          (meta.layoutMode !== 'wall_backed' &&
+            meta.layoutMode !== 'corner_supported' &&
+            meta.layoutMode !== 'slightly_angled') ||
+          meta.structuralPreset === 'partially_collapsed' ||
+          meta.structuralPreset === 'missing_upright_collapsed'
+        ) {
+          return null
+        }
+
+        // Only animate up to 2 loose on-shelf cargo items; never move frame, brackets, detached platforms, or floor spills
+        const looseParts = []
+        for (let p = 0; p < target.parts.length; p += 1) {
+          const part = target.parts[p]
+          if (!part.instancedMesh) continue
+          if (part.name === 'shelf-cargo-container' || part.name === 'shelf-cargo-detail') {
+            if (looseParts.length < 2) {
+              looseParts.push(part)
+            }
+          }
+        }
+        if (looseParts.length === 0) return null
+
+        return {
+          target,
+          looseParts,
+          rankScore: hashStringToUnitFloat(`${seedPrefix}:shelfRank:${target.propId}`),
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.rankScore - b.rankScore)
+
+    const shelfBudget = Math.min(maxAnimatedShelves, rankedShelves.length)
+    for (let i = 0; i < shelfBudget; i += 1) {
+      const entry = rankedShelves[i]
+      const phase = hashStringToUnitFloat(`${seedPrefix}:shelfPhase:${entry.target.propId}`) * Math.PI * 2
+      this._shelves.push({
+        propId: entry.target.propId,
+        target: entry.target,
+        behavior: 'shelf_item_rattle',
+        worldX: entry.target.worldPos[0],
+        worldZ: entry.target.worldPos[2],
+        looseParts: entry.looseParts,
+        phase,
+        silenceBlend: 1,
+        burstTimer: 5.5 + (phase / (Math.PI * 2)) * 8.5,
+        burstProgress: -1,
+        burstDurationSec: 0.44,
+        lastAudioAt: -100,
+        nextAudioDelay: 6.5 + (phase / (Math.PI * 2)) * 7.5,
+        lastVisualZeroed: true,
+      })
+    }
+
+    // Deterministic Upright Industrial Barrel Role Allocation (<=12% stable upright non-host barrels; 100% overturned/upside-down/leaning/crushed/detached/leaks static)
+    const effectiveBarrelTotal = Math.max(totalUprightBarrelPlaced, barrelTargets.length)
+    const maxAnimatedBarrels =
+      effectiveBarrelTotal >= 8
+        ? Math.max(1, Math.floor(effectiveBarrelTotal * 0.12))
+        : barrelTargets.length >= 3
+          ? 1
+          : 0
+
+    const rankedBarrels = barrelTargets
+      .map((target) => {
+        const meta = target.meta || {}
+        if (
+          meta.isOverturned ||
+          meta.poseFamily === 'overturned' ||
+          (meta.layoutMode !== 'upright_wall' && meta.layoutMode !== 'corner_supported') ||
+          meta.damagePreset === 'severely_crushed' ||
+          meta.damagePreset === 'crushed_side_panel'
+        ) {
+          return null
+        }
+
+        const shellParts = []
+        for (let p = 0; p < target.parts.length; p += 1) {
+          const part = target.parts[p]
+          if (!part.instancedMesh) continue
+          // Strictly exclude detached lids (`barrel-detached-lid`) and floor leakage (`barrel-leakage`)
+          if (
+            part.name === 'barrel-body' ||
+            part.name === 'barrel-hoops' ||
+            part.name === 'barrel-interior' ||
+            part.name === 'barrel-contents' ||
+            part.name === 'barrel-lid'
+          ) {
+            shellParts.push(part)
+          }
+        }
+        if (shellParts.length === 0) return null
+
+        const hasLeak = Boolean(meta.leakagePreset && meta.leakagePreset !== 'none')
+        return {
+          target,
+          shellParts,
+          hasLeak,
+          rankScore: hashStringToUnitFloat(`${seedPrefix}:barrelRank:${target.propId}`),
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.rankScore - b.rankScore)
+
+    const barrelBudget = Math.min(maxAnimatedBarrels, rankedBarrels.length)
+    for (let i = 0; i < barrelBudget; i += 1) {
+      const entry = rankedBarrels[i]
+      const phase = hashStringToUnitFloat(`${seedPrefix}:barrelPhase:${entry.target.propId}`) * Math.PI * 2
+      this._barrels.push({
+        propId: entry.target.propId,
+        target: entry.target,
+        behavior: entry.hasLeak ? 'barrel_drip' : 'barrel_creak',
+        worldX: entry.target.worldPos[0],
+        worldZ: entry.target.worldPos[2],
+        shellParts: entry.shellParts,
+        phase,
+        silenceBlend: 1,
+        burstTimer: 6.0 + (phase / (Math.PI * 2)) * 9.0,
+        burstProgress: -1,
+        burstDurationSec: 0.42,
+        lastAudioAt: -100,
+        nextAudioDelay: 7.0 + (phase / (Math.PI * 2)) * 8.0,
+        lastVisualZeroed: true,
+      })
+    }
+
     return {
       deskCount: deskTargets.length,
       animatedDeskCount: this._desks.length,
@@ -1228,6 +1394,10 @@ export class EnvironmentalFurnitureController {
       animatedCabinetCount: this._cabinets.length,
       lockerCount: effectiveLockerTotal,
       animatedLockerCount: this._lockers.length,
+      shelfCount: effectiveShelfTotal,
+      animatedShelfCount: this._shelves.length,
+      barrelCount: effectiveBarrelTotal,
+      animatedBarrelCount: this._barrels.length,
     }
   }
 
@@ -2442,6 +2612,167 @@ export class EnvironmentalFurnitureController {
     }
   }
 
+  _updateShelf(shelf, delta, playerX, playerZ, motionGain, allowAudio) {
+    const dx = shelf.worldX - playerX
+    const dz = shelf.worldZ - playerZ
+    const distSq = dx * dx + dz * dz
+    if (distSq > MAX_ACTIVE_DISTANCE_SQ) return
+
+    const tooClose = distSq < 4.0
+    const targetBlend = tooClose ? 0 : 1
+    shelf.silenceBlend += (targetBlend - shelf.silenceBlend) * Math.min(1, delta * 8.0)
+
+    if (shelf.burstProgress < 0) {
+      shelf.burstTimer -= delta
+      if (shelf.burstTimer <= 0 && !tooClose && motionGain > 0.001) {
+        shelf.burstProgress = 0
+        shelf.burstTimer = 12.0 + shelf.nextAudioDelay
+        if (
+          allowAudio &&
+          !this.reducedMotion &&
+          distSq <= 144 &&
+          this._elapsedSec - shelf.lastAudioAt >= 12.0
+        ) {
+          shelf.lastAudioAt = this._elapsedSec
+          _scratchAudioPos.x = shelf.worldX
+          _scratchAudioPos.y = 0.96
+          _scratchAudioPos.z = shelf.worldZ
+          this.engine?.audioEngine?.playFurnitureCue?.('shelf_metal_resonance', _scratchAudioPos, {
+            propId: shelf.propId,
+            intensity: 0.56,
+          })
+        }
+      }
+      return
+    }
+
+    shelf.burstProgress += delta / shelf.burstDurationSec
+    if (shelf.burstProgress >= 1 || shelf.silenceBlend <= 0.005 || motionGain <= 0.001) {
+      shelf.burstProgress = -1
+      if (!shelf.lastVisualZeroed) {
+        shelf.lastVisualZeroed = true
+        _scratchMatDelta.identity()
+        for (let p = 0; p < shelf.looseParts.length; p += 1) {
+          this._applyPartDeltaTransform(shelf.target, shelf.looseParts[p], _scratchMatDelta)
+        }
+      }
+      return
+    }
+
+    shelf.lastVisualZeroed = false
+    const u = shelf.burstProgress
+    const env = Math.sin(u * Math.PI) * (1 - u * 0.45) * motionGain * shelf.silenceBlend
+    const osc = Math.sin(u * Math.PI * 10 + shelf.phase)
+    // Ultra-subtle micro-rattle strictly inside shelf tier bounds (<= 2.2mm shift, <= 0.005 rad)
+    const shiftX = 0.0022 * osc * env
+    const liftY = Math.abs(osc) * 0.0012 * env
+    const tiltZ = 0.005 * osc * env
+
+    _scratchEuler.set(tiltZ * 0.5, 0, tiltZ, 'XYZ')
+    _scratchQuatA.setFromEuler(_scratchEuler)
+    _scratchVecA.set(shiftX, liftY, 0)
+    _scratchScale.set(1, 1, 1)
+    _scratchMatDelta.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+    for (let p = 0; p < shelf.looseParts.length; p += 1) {
+      const part = shelf.looseParts[p]
+      _scratchMatLocal.multiplyMatrices(part.baseLocalMatrix, _scratchMatDelta)
+      _scratchMatWorld.multiplyMatrices(shelf.target.baseWorldMatrix, _scratchMatLocal)
+      part.instancedMesh.setMatrixAt(part.instanceIndex, _scratchMatWorld)
+      part.instancedMesh.instanceMatrix.needsUpdate = true
+    }
+  }
+
+  _updateBarrel(barrel, delta, playerX, playerZ, motionGain, allowAudio) {
+    const dx = barrel.worldX - playerX
+    const dz = barrel.worldZ - playerZ
+    const distSq = dx * dx + dz * dz
+    if (distSq > MAX_ACTIVE_DISTANCE_SQ) return
+
+    const tooClose = distSq < 4.0
+    const targetBlend = tooClose ? 0 : 1
+    barrel.silenceBlend += (targetBlend - barrel.silenceBlend) * Math.min(1, delta * 8.0)
+
+    if (barrel.behavior === 'barrel_drip') {
+      // Strictly visually static; occasional muted droplet cue governed by FURNITURE_AUDIO_LIMITS
+      barrel.burstTimer -= delta
+      if (barrel.burstTimer <= 0) {
+        barrel.burstTimer = 12.5 + barrel.nextAudioDelay
+        if (
+          allowAudio &&
+          !this.reducedMotion &&
+          !tooClose &&
+          distSq <= 100 &&
+          this._elapsedSec - barrel.lastAudioAt >= 12.0
+        ) {
+          barrel.lastAudioAt = this._elapsedSec
+          _scratchAudioPos.x = barrel.worldX
+          _scratchAudioPos.y = 0.14
+          _scratchAudioPos.z = barrel.worldZ
+          this.engine?.audioEngine?.playFurnitureCue?.('barrel_drip', _scratchAudioPos, {
+            propId: barrel.propId,
+            intensity: 0.48,
+          })
+        }
+      }
+      return
+    }
+
+    if (barrel.burstProgress < 0) {
+      barrel.burstTimer -= delta
+      if (barrel.burstTimer <= 0 && !tooClose && motionGain > 0.001) {
+        barrel.burstProgress = 0
+        barrel.burstTimer = 13.0 + barrel.nextAudioDelay
+        if (
+          allowAudio &&
+          !this.reducedMotion &&
+          distSq <= 144 &&
+          this._elapsedSec - barrel.lastAudioAt >= 12.5
+        ) {
+          barrel.lastAudioAt = this._elapsedSec
+          _scratchAudioPos.x = barrel.worldX
+          _scratchAudioPos.y = 0.48
+          _scratchAudioPos.z = barrel.worldZ
+          this.engine?.audioEngine?.playFurnitureCue?.('barrel_metal_creak', _scratchAudioPos, {
+            propId: barrel.propId,
+            intensity: 0.54,
+          })
+        }
+      }
+      return
+    }
+
+    barrel.burstProgress += delta / barrel.burstDurationSec
+    if (barrel.burstProgress >= 1 || barrel.silenceBlend <= 0.005 || motionGain <= 0.001) {
+      barrel.burstProgress = -1
+      if (!barrel.lastVisualZeroed) {
+        barrel.lastVisualZeroed = true
+        _scratchMatDelta.identity()
+        for (let p = 0; p < barrel.shellParts.length; p += 1) {
+          this._applyPartDeltaTransform(barrel.target, barrel.shellParts[p], _scratchMatDelta)
+        }
+      }
+      return
+    }
+
+    barrel.lastVisualZeroed = false
+    const u = barrel.burstProgress
+    const env = Math.sin(u * Math.PI) * (1 - u * 0.4) * motionGain * barrel.silenceBlend
+    const osc = Math.sin(u * Math.PI * 8 + barrel.phase)
+    // Subtle thermal steel shudder (<= 0.0018 rad, < 1.6mm top deflection, stays cleanly inside shell OBB)
+    const rx = 0.0014 * osc * env
+    const rz = 0.0018 * osc * env
+    const floorLiftY = (Math.abs(rx) + Math.abs(rz)) * 0.32
+
+    _scratchEuler.set(rx, 0, rz, 'XYZ')
+    _scratchQuatA.setFromEuler(_scratchEuler)
+    _scratchVecA.set(0, floorLiftY, 0)
+    _scratchScale.set(1, 1, 1)
+    _scratchMatDelta.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+    for (let p = 0; p < barrel.shellParts.length; p += 1) {
+      this._applyPartDeltaTransform(barrel.target, barrel.shellParts[p], _scratchMatDelta)
+    }
+  }
+
   update(delta, playerWorldPos = null, options = null) {
     if (this.isDisposed || this.isPaused || !this._maze) {
       return
@@ -2507,6 +2838,28 @@ export class EnvironmentalFurnitureController {
       )
     }
 
+    for (let i = 0; i < this._shelves.length; i += 1) {
+      this._updateShelf(
+        this._shelves[i],
+        safeDelta,
+        playerX,
+        playerZ,
+        metalMotionGain,
+        allowAudio
+      )
+    }
+
+    for (let i = 0; i < this._barrels.length; i += 1) {
+      this._updateBarrel(
+        this._barrels[i],
+        safeDelta,
+        playerX,
+        playerZ,
+        metalMotionGain,
+        allowAudio
+      )
+    }
+
     this._updateParticles(safeDelta)
   }
 
@@ -2548,6 +2901,8 @@ export class EnvironmentalFurnitureController {
     this._overturnedChairs.length = 0
     this._cabinets.length = 0
     this._lockers.length = 0
+    this._shelves.length = 0
+    this._barrels.length = 0
     this._allTargets = []
     this._maze = null
     this._elapsedSec = 0

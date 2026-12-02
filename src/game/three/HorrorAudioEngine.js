@@ -2035,7 +2035,13 @@ export class HorrorAudioEngine {
                         ? 0.48
                         : cueType === 'locker_door_settle'
                           ? 0.46
-                          : 0.65
+                          : cueType === 'shelf_metal_resonance'
+                            ? 0.44
+                            : cueType === 'barrel_metal_creak'
+                              ? 0.42
+                              : cueType === 'barrel_drip'
+                                ? 0.24
+                                : 0.65
 
     const { dest, attenuation, cleanup } = this._createPositionalDestination(worldPos, {
       maxDistance: FURNITURE_AUDIO_LIMITS.maxDistance,

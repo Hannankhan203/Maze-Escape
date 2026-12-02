@@ -258,10 +258,10 @@ export const PROP_COLLIDER_SPECS = {
     { kind: 'obb', x: 0, z: 0, halfW: 0.46, halfD: 0.22, yaw: 0, height: 1.44, blocksVision: false, partRole: 'frame' },
   ],
   [PROP_TYPES.INDUSTRIAL_BARREL]: [
-    { kind: 'obb', x: 0, z: 0, halfW: 0.332, halfD: 0.332, yaw: 0, height: 0.9, blocksVision: false, partRole: 'shell' },
+    { kind: 'obb', x: 0, z: 0, halfW: 0.324, halfD: 0.324, yaw: 0, height: 0.896, blocksVision: false, partRole: 'shell' },
   ],
   [PROP_TYPES.WOODEN_CRATE]: [
-    { kind: 'obb', x: 0, z: 0, halfW: 0.28, halfD: 0.28, yaw: 0 },
+    { kind: 'obb', x: 0, z: 0, halfW: 0.282, halfD: 0.282, yaw: 0, height: 0.562, blocksVision: false, partRole: 'carcass' },
   ],
   [PROP_TYPES.TOOLBOX]: [
     { kind: 'obb', x: 0, z: 0, halfW: 0.22, halfD: 0.135, yaw: 0 },
@@ -1966,6 +1966,9 @@ function tryBuildPropSupportedChairPlacement(
     if (d.type === PROP_TYPES.INDUSTRIAL_BARREL && !isIndustrialBarrelEligibleAsHost(d)) {
       continue
     }
+    if (d.type === PROP_TYPES.WOODEN_CRATE && !isWoodenCrateEligibleAsHost(d)) {
+      continue
+    }
     if (usedHostIds && usedHostIds.has(d.id)) continue
     if (!allowPairedReanchor && (d.row !== targetRow || d.col !== targetCol)) continue
     if (
@@ -3032,6 +3035,9 @@ function isHostEligibleForSupportedCabinet(desc) {
   }
   if (desc.type === PROP_TYPES.INDUSTRIAL_BARREL) {
     return isIndustrialBarrelEligibleAsHost(desc)
+  }
+  if (desc.type === PROP_TYPES.WOODEN_CRATE) {
+    return isWoodenCrateEligibleAsHost(desc)
   }
   return true
 }
@@ -6148,21 +6154,22 @@ function isIndustrialBarrelEligibleAsHost(desc) {
 function getBarrelBaseDimensionsForDamage(damagePreset = 'minor_dents_worn') {
   switch (damagePreset) {
     case 'deep_impact_dent':
-      return { halfX: 0.336, halfZ: 0.336, height: 0.9 }
+      return { halfX: 0.32, halfZ: 0.32, height: 0.896 }
     case 'crushed_side_panel':
-      return { halfX: 0.295, halfZ: 0.356, height: 0.9 }
+      return { halfX: 0.312, halfZ: 0.339, height: 0.896 }
     case 'severely_crushed':
-      return { halfX: 0.268, halfZ: 0.372, height: 0.875 }
+      return { halfX: 0.289, halfZ: 0.358, height: 0.876 }
     case 'bent_rim_warped':
-      return { halfX: 0.352, halfZ: 0.348, height: 0.908 }
+      return { halfX: 0.333, halfZ: 0.324, height: 0.902 }
     case 'corroded_base':
-      return { halfX: 0.336, halfZ: 0.336, height: 0.9 }
+      return { halfX: 0.322, halfZ: 0.322, height: 0.896 }
     case 'burnt_blackened':
+      return { halfX: 0.326, halfZ: 0.323, height: 0.896 }
     case 'soot_scorched':
-      return { halfX: 0.338, halfZ: 0.338, height: 0.9 }
+      return { halfX: 0.325, halfZ: 0.322, height: 0.896 }
     case 'minor_dents_worn':
     default:
-      return { halfX: 0.334, halfZ: 0.334, height: 0.9 }
+      return { halfX: 0.32, halfZ: 0.32, height: 0.896 }
   }
 }
 
@@ -6268,25 +6275,25 @@ function getBarrelShellSpec(barrelMeta, poseFamily, activePose) {
   if (poseFamily !== 'overturned') {
     if (activePose === 'leaning_wall') {
       return {
-        halfW: base.halfX + 0.008,
-        halfD: base.halfZ * 0.972 + base.height * 0.12 + 0.014,
+        halfW: base.halfX + 0.004,
+        halfD: base.halfZ * 0.972 + base.height * 0.105 + 0.006,
         height: base.height * 0.972 + base.halfZ * 0.48,
         yaw: 0,
       }
     }
     if (activePose === 'angled_corner_lean') {
       return {
-        halfW: base.halfX + base.height * 0.044 + 0.014,
-        halfD: base.halfZ * 0.968 + base.height * 0.132 + 0.014,
+        halfW: base.halfX + base.height * 0.036 + 0.006,
+        halfD: base.halfZ * 0.968 + base.height * 0.115 + 0.006,
         height: base.height * 0.968 + base.halfZ * 0.52,
         yaw: 0,
       }
     }
     // upright_wall, upside_down, corner_supported
     return {
-      halfW: base.halfX + 0.006,
-      halfD: base.halfZ + 0.006,
-      height: base.height,
+      halfW: base.halfX + 0.004,
+      halfD: base.halfZ + 0.004,
+      height: base.height + 0.004,
       yaw: 0,
     }
   }
@@ -6295,44 +6302,44 @@ function getBarrelShellSpec(barrelMeta, poseFamily, activePose) {
     case 'horizontal_parallel_wall':
     case 'corner_wedged_fallen':
       return {
-        halfW: base.height * 0.5 + 0.01,
-        halfD: base.halfZ + 0.008,
-        height: base.halfX * 2,
+        halfW: base.height * 0.5 + 0.006,
+        halfD: base.halfZ + 0.004,
+        height: base.halfX * 2 + 0.006,
         yaw: 0,
       }
     case 'horizontal_angled':
       return {
-        halfW: base.height * 0.5 + 0.01,
-        halfD: base.halfZ + 0.008,
-        height: base.halfX * 2,
+        halfW: base.height * 0.5 + 0.006,
+        halfD: base.halfZ + 0.004,
+        height: base.halfX * 2 + 0.006,
         yaw: barrelMeta.skewYawSmall,
       }
     case 'horizontal_diagonal':
       return {
-        halfW: base.height * 0.5 + 0.01,
-        halfD: base.halfZ + 0.008,
-        height: base.halfX * 2,
+        halfW: base.height * 0.5 + 0.006,
+        halfD: base.halfZ + 0.004,
+        height: base.halfX * 2 + 0.006,
         yaw: barrelMeta.skewYawDiag,
       }
     case 'partially_overturned_wall':
       return {
-        halfW: base.halfX + 0.01,
-        halfD: base.height * 0.412 + base.halfZ * 0.578 + 0.016,
-        height: base.height * 0.578 + base.halfZ * 1.64,
+        halfW: base.halfX + 0.004,
+        halfD: base.height * 0.412 + base.halfZ * 0.578 + 0.006,
+        height: base.height * 0.578 + base.halfZ * 1.56,
         yaw: 0,
       }
     case 'distorted_resting':
       return {
-        halfW: base.height * 0.5 + base.halfX * 0.14 + 0.018,
-        halfD: base.halfZ + base.halfX * 0.22 + 0.018,
-        height: base.halfX * 2 + 0.15,
+        halfW: base.height * 0.5 + base.halfX * 0.12 + 0.008,
+        halfD: base.halfZ + base.halfX * 0.06 + 0.008,
+        height: base.halfX * 2 + 0.095,
         yaw: barrelMeta.skewYawDistorted,
       }
     default:
       return {
-        halfW: base.height * 0.5 + 0.01,
-        halfD: base.halfZ + 0.008,
-        height: base.halfX * 2,
+        halfW: base.height * 0.5 + 0.006,
+        halfD: base.halfZ + 0.004,
+        height: base.halfX * 2 + 0.006,
         yaw: 0,
       }
   }
@@ -6354,6 +6361,8 @@ function buildIndustrialBarrelColliderShapes(barrelMeta, poseFamily, activePose,
     },
   ]
 
+  // Keep detached lids outside gameplay collision; validate them against walls, pilasters, and neighboring props only.
+  const validationShapes = [shapes[0]]
   let detachedLidPlacement = null
   const wantsDetached =
     includeDetached &&
@@ -6380,7 +6389,7 @@ function buildIndustrialBarrelColliderShapes(barrelMeta, poseFamily, activePose,
         lz: Math.round(lz * 10000) / 10000,
         yaw: 0,
       }
-      shapes.push({
+      validationShapes.push({
         kind: 'obb',
         x: detachedLidPlacement.lx,
         z: detachedLidPlacement.lz,
@@ -6389,7 +6398,7 @@ function buildIndustrialBarrelColliderShapes(barrelMeta, poseFamily, activePose,
         yaw: 0,
         height: 0.61,
         blocksVision: false,
-        partRole: 'detached_lid',
+        partRole: 'detached_lid_probe',
       })
     } else {
       // Grounded flat lid placed near the barrel's mouth or front flank
@@ -6424,19 +6433,19 @@ function buildIndustrialBarrelColliderShapes(barrelMeta, poseFamily, activePose,
         lz: Math.round(lz * 10000) / 10000,
         yaw: Math.round(barrelMeta.jitterNorm * 0.85 * 10000) / 10000,
       }
-      shapes.push({
+      validationShapes.push({
         kind: 'circle',
         x: detachedLidPlacement.lx,
         z: detachedLidPlacement.lz,
         radius: 0.31,
         height: 0.036,
         blocksVision: false,
-        partRole: 'detached_lid',
+        partRole: 'detached_lid_probe',
       })
     }
   }
 
-  return { shapes, detachedLidPlacement, shellSpec }
+  return { shapes, validationShapes, detachedLidPlacement, shellSpec }
 }
 
 function resolveBarrelLeakPlacement(
@@ -6680,24 +6689,21 @@ function tryBuildCornerIndustrialBarrelPlacement(
           : [0.52, 0.62, 0.72, 0.82]
 
     for (let da = 0; da < detachAttempts.length; da += 1) {
-      const { shapes, detachedLidPlacement, shellSpec } = buildIndustrialBarrelColliderShapes(
-        barrelMeta,
-        poseFamily,
-        activePose,
-        detachAttempts[da]
-      )
+      const { shapes, validationShapes, detachedLidPlacement, shellSpec } =
+        buildIndustrialBarrelColliderShapes(barrelMeta, poseFamily, activePose, detachAttempts[da])
       for (let dIdx = 0; dIdx < distSteps.length; dIdx += 1) {
         const dist = distSteps[dIdx] * scale
         const worldX = cornerX + inX * dist
         const worldZ = cornerZ + inZ * dist
-        const worldShapes = getWorldTransformForDescriptorShapes(
-          shapes,
+        const validationWorldShapes = getWorldTransformForDescriptorShapes(
+          validationShapes,
           worldX,
           worldZ,
           worldYaw,
           scale
         )
-        if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+        const worldShapes = [validationWorldShapes[0]]
+        if (!checkChairCellWallAndPilasterClearance(grid, row, col, validationWorldShapes, 0.015)) {
           continue
         }
         if (
@@ -6711,7 +6717,7 @@ function tryBuildCornerIndustrialBarrelPlacement(
         ) {
           continue
         }
-        if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+        if (overlapsPlacedProps2D(validationWorldShapes, row, col, placedProps, null, 0.035)) {
           continue
         }
 
@@ -6870,12 +6876,8 @@ function tryBuildIndustrialBarrelPlacement(
       ]
 
       for (let da = 0; da < detachOrder.length; da += 1) {
-        const { shapes, detachedLidPlacement, shellSpec } = buildIndustrialBarrelColliderShapes(
-          barrelMeta,
-          poseFamily,
-          activePose,
-          detachOrder[da]
-        )
+        const { shapes, validationShapes, detachedLidPlacement, shellSpec } =
+          buildIndustrialBarrelColliderShapes(barrelMeta, poseFamily, activePose, detachOrder[da])
 
         const baseGap =
           activePose === 'leaning_wall' || activePose === 'partially_overturned_wall'
@@ -6898,15 +6900,24 @@ function tryBuildIndustrialBarrelPlacement(
 
             const worldX = cellCx + wall.nx * distFromCenter + tangX * slide
             const worldZ = cellCz + wall.nz * distFromCenter + tangZ * slide
-            const worldShapes = getWorldTransformForDescriptorShapes(
-              shapes,
+            const validationWorldShapes = getWorldTransformForDescriptorShapes(
+              validationShapes,
               worldX,
               worldZ,
               worldYaw,
               scale
             )
+            const worldShapes = [validationWorldShapes[0]]
 
-            if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+            if (
+              !checkChairCellWallAndPilasterClearance(
+                grid,
+                row,
+                col,
+                validationWorldShapes,
+                0.015
+              )
+            ) {
               continue
             }
             if (
@@ -6920,7 +6931,7 @@ function tryBuildIndustrialBarrelPlacement(
             ) {
               continue
             }
-            if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+            if (overlapsPlacedProps2D(validationWorldShapes, row, col, placedProps, null, 0.035)) {
               continue
             }
 
@@ -6968,6 +6979,1277 @@ function tryBuildIndustrialBarrelPlacement(
               contentState,
               detachedLidPlacement,
               leakPlacement,
+              supportType,
+              shapes,
+            })
+            return {
+              descriptor,
+              worldX,
+              worldZ,
+              boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.06,
+              boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.06,
+              worldShapes,
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+// ===========================================================================
+// PROCEDURAL WOODEN CRATE SYSTEM (canonical `wooden_crate` identity)
+// ===========================================================================
+
+const WOODEN_CRATE_DAMAGE_PRESETS = Object.freeze([
+  { id: 'intact_industrial', weight: 16 },
+  { id: 'worn_weathered', weight: 15 },
+  { id: 'cracked_panels', weight: 14 },
+  { id: 'broken_missing_planks', weight: 14 },
+  { id: 'split_separated_boards', weight: 12 },
+  { id: 'crushed_corner_frame', weight: 11 },
+  { id: 'partially_collapsed', weight: 10 },
+  { id: 'severely_broken', weight: 8 },
+])
+
+const WOODEN_CRATE_LID_STATES = Object.freeze([
+  { id: 'sealed_closed', weight: 20 },
+  { id: 'slightly_open_ajar', weight: 18 },
+  { id: 'partially_open_shifted', weight: 18 },
+  { id: 'fully_open_missing', weight: 16 },
+  { id: 'broken_split_lid', weight: 14 },
+  { id: 'detached_lid_nearby', weight: 14 },
+])
+
+const WOODEN_CRATE_LAYOUT_MODES = Object.freeze([
+  // Upright (4)
+  { id: 'wall_backed', family: 'upright', weight: 20 },
+  { id: 'angled_wall', family: 'upright', weight: 14 },
+  { id: 'rotated_sideways', family: 'upright', weight: 12 },
+  { id: 'corner_supported', family: 'upright', weight: 12 },
+  // Leaning (3)
+  { id: 'tilted_wall', family: 'leaning', weight: 10 },
+  { id: 'corner_wedged_tilt', family: 'leaning', weight: 8 },
+  { id: 'prop_supported_lean', family: 'leaning', weight: 7 },
+  // Overturned (3)
+  { id: 'lying_on_side', family: 'overturned', weight: 7 },
+  { id: 'upside_down', family: 'overturned', weight: 5 },
+  { id: 'overturned_collapsed', family: 'overturned', weight: 5 },
+])
+
+const WOODEN_CRATE_CONTENT_DENSITIES = Object.freeze([
+  { id: 'empty', weight: 18 },
+  { id: 'partially_filled', weight: 32 },
+  { id: 'heavily_filled', weight: 32 },
+  { id: 'overflowing', weight: 18 },
+])
+
+const WOODEN_CRATE_CONTENT_THEMES = Object.freeze([
+  { id: 'tools_parts', weight: 22 },
+  { id: 'metal_components', weight: 20 },
+  { id: 'cables_maintenance', weight: 20 },
+  { id: 'archive_materials', weight: 18 },
+  { id: 'mixed_abandoned', weight: 20 },
+])
+
+const WOODEN_CRATE_SPILL_ARRANGEMENTS = Object.freeze([
+  { id: 'none', weight: 26 },
+  { id: 'upper_drop_scatter', weight: 16 },
+  { id: 'floor_boxes_equipment', weight: 16 },
+  { id: 'scattered_tools_docs', weight: 15 },
+  { id: 'collapsed_pile_beside', weight: 14 },
+  { id: 'dense_overflow_spill', weight: 13 },
+])
+
+const WOODEN_CRATE_FINISH_PRESETS = Object.freeze([
+  { id: 'damp_stained_timber', weight: 28 },
+  { id: 'dry_splintered_pine', weight: 26 },
+  { id: 'dark_oil_soaked_wood', weight: 24 },
+  { id: 'aged_bleached_slats', weight: 22 },
+])
+
+const WOODEN_CRATE_OVERTURNED_FALLBACKS = Object.freeze([
+  'lying_on_side',
+  'upside_down',
+  'overturned_collapsed',
+])
+
+const WOODEN_CRATE_DETACHED_LID_CANDIDATES = Object.freeze([
+  { sideSign: 1, mode: 'floor_flat', dx: 0.44, dz: 0.24, yaw: 0.34 },
+  { sideSign: -1, mode: 'floor_flat', dx: -0.44, dz: 0.24, yaw: -0.38 },
+  { sideSign: 1, mode: 'floor_flat', dx: 0.14, dz: 0.52, yaw: 0.18 },
+  { sideSign: -1, mode: 'floor_flat', dx: -0.14, dz: 0.52, yaw: -0.22 },
+  { sideSign: 1, mode: 'leaning_crate', dx: 0.34, dz: 0.12, yaw: 0.12 },
+  { sideSign: -1, mode: 'leaning_crate', dx: -0.34, dz: 0.12, yaw: -0.12 },
+])
+
+const WOODEN_CRATE_DETACHED_PLANK_CANDIDATES = Object.freeze([
+  { slot: 0, dx: 0.32, dz: 0.38, yaw: 0.46 },
+  { slot: 1, dx: -0.32, dz: 0.38, yaw: -0.52 },
+  { slot: 2, dx: 0.42, dz: 0.06, yaw: 1.24 },
+  { slot: 3, dx: -0.42, dz: 0.06, yaw: -1.18 },
+  { slot: 4, dx: 0.06, dz: 0.44, yaw: 0.16 },
+])
+
+const WOODEN_CRATE_SPILL_CANDIDATES = Object.freeze([
+  { dx: 0.04, dz: 0.46, yaw: 0.18 },
+  { dx: 0.38, dz: 0.3, yaw: 0.52 },
+  { dx: -0.38, dz: 0.3, yaw: -0.48 },
+  { dx: 0.46, dz: 0.04, yaw: 1.15 },
+  { dx: -0.46, dz: 0.04, yaw: -1.15 },
+])
+
+function isWoodenCrateEligibleAsHost(desc) {
+  if (!desc || desc.type !== PROP_TYPES.WOODEN_CRATE) return false
+  if (desc.isOverturned || desc.poseFamily !== 'upright') return false
+  if (
+    desc.layoutMode === 'tilted_wall' ||
+    desc.layoutMode === 'corner_wedged_tilt' ||
+    desc.layoutMode === 'prop_supported_lean'
+  ) {
+    return false
+  }
+  if (desc.lidState !== 'sealed_closed') return false
+  if (Array.isArray(desc.detachedParts) && desc.detachedParts.length > 0) return false
+  return (
+    desc.damagePreset === 'intact_industrial' ||
+    desc.damagePreset === 'worn_weathered' ||
+    desc.damagePreset === 'cracked_panels'
+  )
+}
+
+function resolveCratePanelStates(damagePreset, rng) {
+  const faces = ['front', 'right', 'left', 'back']
+  const states = { front: 'intact', right: 'intact', left: 'intact', back: 'intact' }
+  const primarySide = rng() < 0.5 ? 'front' : rng() < 0.5 ? 'right' : 'left'
+  const secondarySide = primarySide === 'front' ? (rng() < 0.5 ? 'right' : 'left') : 'front'
+
+  switch (damagePreset) {
+    case 'worn_weathered':
+      states[primarySide] = 'scuffed'
+      break
+    case 'cracked_panels':
+      states[primarySide] = 'cracked'
+      states[secondarySide] = rng() < 0.6 ? 'cracked' : 'scuffed'
+      break
+    case 'broken_missing_planks':
+      states[primarySide] = 'missing_plank'
+      states[secondarySide] = rng() < 0.55 ? 'cracked' : 'intact'
+      break
+    case 'split_separated_boards':
+      states[primarySide] = 'split_bowed'
+      states[secondarySide] = 'split_bowed'
+      break
+    case 'crushed_corner_frame':
+      states.front = 'buckled'
+      states[rng() < 0.5 ? 'right' : 'left'] = 'buckled'
+      break
+    case 'partially_collapsed':
+      states[primarySide] = 'collapsed'
+      states[secondarySide] = 'missing_plank'
+      break
+    case 'severely_broken':
+      states.front = 'collapsed'
+      states[rng() < 0.5 ? 'right' : 'left'] = 'collapsed'
+      states.back = 'broken_upper'
+      break
+    case 'intact_industrial':
+    default:
+      for (let i = 0; i < faces.length; i += 1) {
+        states[faces[i]] = 'intact'
+      }
+      break
+  }
+  return states
+}
+
+function resolveWoodenCrateMetadata(rng) {
+  const layoutEntry = pickWeightedEntry(rng, WOODEN_CRATE_LAYOUT_MODES)
+  let damagePreset = pickWeightedEntry(rng, WOODEN_CRATE_DAMAGE_PRESETS).id
+  let lidState = pickWeightedEntry(rng, WOODEN_CRATE_LID_STATES).id
+  let contentDensity = pickWeightedEntry(rng, WOODEN_CRATE_CONTENT_DENSITIES).id
+  const contentTheme = pickWeightedEntry(rng, WOODEN_CRATE_CONTENT_THEMES).id
+  let spillArrangement = pickWeightedEntry(rng, WOODEN_CRATE_SPILL_ARRANGEMENTS).id
+  const finishPreset = pickWeightedEntry(rng, WOODEN_CRATE_FINISH_PRESETS).id
+
+  const poseFamily = layoutEntry.family
+  const preferredLayout = layoutEntry.id
+  const isOverturned = poseFamily === 'overturned'
+  const turnSign = rng() < 0.5 ? -1 : 1
+  const damagedCorner = turnSign >= 0 ? 'FR' : 'FL'
+  const crateTint = Math.round((0.88 + rng() * 0.18) * 1000) / 1000
+  const jitterNorm = (rng() - 0.5) * 2
+  const angleRoll = rng()
+  const lidRoll = rng()
+  const spillRoll = rng()
+  const detachRoll = rng()
+
+  // Coherent structural & lid pairings
+  if (preferredLayout === 'overturned_collapsed') {
+    if (damagePreset !== 'partially_collapsed' && damagePreset !== 'severely_broken') {
+      damagePreset = rng() < 0.55 ? 'partially_collapsed' : 'severely_broken'
+    }
+  }
+  if (damagePreset === 'partially_collapsed' || damagePreset === 'severely_broken') {
+    if (
+      lidState === 'sealed_closed' ||
+      lidState === 'slightly_open_ajar' ||
+      lidState === 'partially_open_shifted'
+    ) {
+      lidState =
+        lidRoll < 0.36
+          ? 'broken_split_lid'
+          : lidRoll < 0.7
+            ? 'detached_lid_nearby'
+            : 'fully_open_missing'
+    }
+  } else if (damagePreset === 'crushed_corner_frame' && lidState === 'sealed_closed') {
+    lidState =
+      lidRoll < 0.35
+        ? 'slightly_open_ajar'
+        : lidRoll < 0.68
+          ? 'broken_split_lid'
+          : 'partially_open_shifted'
+  }
+
+  // Coherent content density & spill arrangement
+  if (lidState === 'sealed_closed' && (damagePreset === 'intact_industrial' || damagePreset === 'worn_weathered')) {
+    if (contentDensity === 'overflowing') {
+      contentDensity = 'heavily_filled'
+    }
+    spillArrangement = 'none'
+  } else if (contentDensity === 'empty') {
+    if (
+      damagePreset === 'partially_collapsed' ||
+      damagePreset === 'severely_broken' ||
+      damagePreset === 'broken_missing_planks'
+    ) {
+      spillArrangement = spillRoll < 0.45 ? 'collapsed_pile_beside' : 'none'
+    } else {
+      spillArrangement = 'none'
+    }
+  } else if (contentDensity === 'overflowing' && spillArrangement === 'none') {
+    spillArrangement =
+      spillRoll < 0.45
+        ? 'dense_overflow_spill'
+        : spillRoll < 0.75
+          ? 'upper_drop_scatter'
+          : 'floor_boxes_equipment'
+  } else if (isOverturned && spillArrangement === 'none' && lidState !== 'sealed_closed') {
+    spillArrangement =
+      damagePreset === 'partially_collapsed' || damagePreset === 'severely_broken'
+        ? 'collapsed_pile_beside'
+        : spillRoll < 0.5
+          ? 'scattered_tools_docs'
+          : 'floor_boxes_equipment'
+  }
+
+  const wantsDetachedPlanks =
+    damagePreset === 'broken_missing_planks' ||
+    damagePreset === 'split_separated_boards' ||
+    damagePreset === 'partially_collapsed' ||
+    damagePreset === 'severely_broken'
+  const detachedPlankCount = wantsDetachedPlanks
+    ? damagePreset === 'severely_broken' || damagePreset === 'partially_collapsed'
+      ? detachRoll < 0.6
+        ? 2
+        : 1
+      : detachRoll < 0.65
+        ? 1
+        : 0
+    : 0
+  const hasSplinterCluster =
+    damagePreset === 'cracked_panels' ||
+    damagePreset === 'broken_missing_planks' ||
+    damagePreset === 'split_separated_boards' ||
+    damagePreset === 'partially_collapsed' ||
+    damagePreset === 'severely_broken'
+
+  const panelStates = resolveCratePanelStates(damagePreset, rng)
+
+  return {
+    poseFamily,
+    isOverturned,
+    preferredLayout,
+    fallenPose: isOverturned ? preferredLayout : null,
+    damagePreset,
+    lidState,
+    contentDensity,
+    contentTheme,
+    spillArrangement,
+    finishPreset,
+    crateTint,
+    turnSign,
+    damagedCorner,
+    jitterNorm,
+    angleRoll,
+    lidRoll,
+    spillRoll,
+    detachedPlankCount,
+    hasSplinterCluster,
+    panelStates,
+  }
+}
+
+function sanitizeWoodenCrateLidForPose(crateMeta, poseFamily, activePose, hasDetachedLid) {
+  let lidState = crateMeta.lidState
+  if (
+    crateMeta.damagePreset === 'partially_collapsed' ||
+    crateMeta.damagePreset === 'severely_broken'
+  ) {
+    if (
+      lidState === 'sealed_closed' ||
+      lidState === 'slightly_open_ajar' ||
+      lidState === 'partially_open_shifted'
+    ) {
+      lidState = hasDetachedLid ? 'detached_lid_nearby' : 'broken_split_lid'
+    }
+  }
+  if (lidState === 'detached_lid_nearby' && !hasDetachedLid) {
+    lidState =
+      crateMeta.damagePreset === 'partially_collapsed' ||
+      crateMeta.damagePreset === 'severely_broken'
+        ? 'broken_split_lid'
+        : 'fully_open_missing'
+  }
+  if (activePose === 'upside_down') {
+    if (lidState === 'slightly_open_ajar' || lidState === 'partially_open_shifted') {
+      lidState = hasDetachedLid ? 'detached_lid_nearby' : 'fully_open_missing'
+    }
+  } else if (poseFamily === 'leaning') {
+    if (lidState === 'partially_open_shifted' && crateMeta.lidRoll < 0.45) {
+      lidState = 'slightly_open_ajar'
+    }
+  }
+  return lidState
+}
+
+function getWoodenCrateBaseDimensionsForDamage(damagePreset = 'intact_industrial') {
+  switch (damagePreset) {
+    case 'worn_weathered':
+      return { minX: -0.279, maxX: 0.279, minZ: -0.279, maxZ: 0.279, height: 0.552 }
+    case 'cracked_panels':
+      return { minX: -0.279, maxX: 0.279, minZ: -0.279, maxZ: 0.279, height: 0.552 }
+    case 'broken_missing_planks':
+      return { minX: -0.279, maxX: 0.279, minZ: -0.279, maxZ: 0.281, height: 0.552 }
+    case 'split_separated_boards':
+      return { minX: -0.279, maxX: 0.29, minZ: -0.279, maxZ: 0.29, height: 0.552 }
+    case 'crushed_corner_frame':
+      return { minX: -0.279, maxX: 0.282, minZ: -0.279, maxZ: 0.28, height: 0.552 }
+    case 'partially_collapsed':
+      return { minX: -0.285, maxX: 0.297, minZ: -0.279, maxZ: 0.305, height: 0.552 }
+    case 'severely_broken':
+      return { minX: -0.279, maxX: 0.303, minZ: -0.279, maxZ: 0.308, height: 0.392 }
+    case 'intact_industrial':
+    default:
+      return { minX: -0.279, maxX: 0.279, minZ: -0.279, maxZ: 0.279, height: 0.552 }
+  }
+}
+
+function getWoodenCratePoseSpec(crateMeta, poseFamily, activePose, lidState) {
+  const base = getWoodenCrateBaseDimensionsForDamage(crateMeta.damagePreset)
+  const turnSign = crateMeta.turnSign >= 0 ? 1 : -1
+
+  // Exact unrotated hull extents including any attached lid
+  let minX = base.minX
+  let maxX = base.maxX
+  let minZ = base.minZ
+  let maxZ = base.maxZ
+  let maxY = base.height
+
+  if (lidState === 'sealed_closed') {
+    maxY = Math.max(maxY, 0.565)
+  } else if (lidState === 'slightly_open_ajar') {
+    maxY = Math.max(maxY, 0.635)
+  } else if (lidState === 'partially_open_shifted') {
+    if (turnSign >= 0) {
+      maxX = Math.max(maxX, 0.383)
+    } else {
+      minX = Math.min(minX, -0.383)
+    }
+    minZ = Math.min(minZ, -0.323)
+    maxZ = Math.max(maxZ, 0.283)
+    maxY = Math.max(maxY, 0.586)
+  } else if (lidState === 'broken_split_lid') {
+    if (crateMeta.damagePreset === 'severely_broken') {
+      maxY = Math.max(maxY, 0.44)
+    } else if (crateMeta.damagePreset === 'partially_collapsed') {
+      maxY = Math.max(maxY, 0.582)
+      maxZ = Math.max(maxZ, 0.305)
+    } else {
+      maxY = Math.max(maxY, 0.591)
+    }
+  }
+
+  // Match resolveCratePoseRotationSpec (YXZ Euler with ry=0 -> M = Rx(rx) * Rz(rz))
+  let rx = 0
+  let rz = 0
+  let centerXZ = false
+
+  if (poseFamily === 'leaning') {
+    centerXZ = true
+    if (activePose === 'corner_wedged_tilt') {
+      rx = -0.2
+      rz = turnSign * 0.16
+    } else if (activePose === 'prop_supported_lean') {
+      rx = -0.22
+      rz = 0
+    } else {
+      rx = -0.24
+      rz = 0
+    }
+  } else if (poseFamily === 'overturned') {
+    centerXZ = true
+    if (activePose === 'upside_down') {
+      rx = Math.PI
+      rz = 0
+    } else if (activePose === 'overturned_collapsed') {
+      rx = 0.09
+      rz = turnSign * 1.44
+    } else {
+      rx = 0
+      rz = turnSign * Math.PI * 0.5
+    }
+  }
+
+  if (!centerXZ) {
+    return {
+      halfW: Math.round((Math.max(Math.abs(minX), Math.abs(maxX)) + 0.003) * 10000) / 10000,
+      halfD: Math.round((Math.max(Math.abs(minZ), Math.abs(maxZ)) + 0.003) * 10000) / 10000,
+      height: Math.round((maxY + 0.003) * 10000) / 10000,
+      yaw: 0,
+    }
+  }
+
+  const hx = (maxX - minX) * 0.5
+  const hy = maxY * 0.5
+  const hz = (maxZ - minZ) * 0.5
+  const cx = Math.cos(rx)
+  const sx = Math.sin(rx)
+  const cz = Math.cos(rz)
+  const sz = Math.sin(rz)
+
+  const halfW = hx * Math.abs(cz) + hy * Math.abs(sz) + 0.003
+  const height = 2 * (hx * Math.abs(cx * sz) + hy * Math.abs(cx * cz) + hz * Math.abs(sx)) + 0.003
+  const halfD = hx * Math.abs(sx * sz) + hy * Math.abs(sx * cz) + hz * Math.abs(cx) + 0.003
+
+  return {
+    halfW: Math.round(halfW * 10000) / 10000,
+    halfD: Math.round(halfD * 10000) / 10000,
+    height: Math.round(height * 10000) / 10000,
+    yaw: 0,
+  }
+}
+
+function getWoodenCrateSpillEnvelopeHalfSize(spillArrangement) {
+  switch (spillArrangement) {
+    case 'dense_overflow_spill':
+      return { halfW: 0.24, halfD: 0.18 }
+    case 'collapsed_pile_beside':
+      return { halfW: 0.24, halfD: 0.17 }
+    case 'floor_boxes_equipment':
+      return { halfW: 0.21, halfD: 0.16 }
+    case 'scattered_tools_docs':
+      return { halfW: 0.2, halfD: 0.15 }
+    case 'upper_drop_scatter':
+      return { halfW: 0.18, halfD: 0.14 }
+    case 'none':
+    default:
+      return null
+  }
+}
+
+function buildWoodenCrateColliderShapes(
+  crateMeta,
+  poseFamily,
+  activePose,
+  allowDetachedLid = false
+) {
+  const effectiveLid = sanitizeWoodenCrateLidForPose(
+    crateMeta,
+    poseFamily,
+    activePose,
+    allowDetachedLid
+  )
+  const poseSpec = getWoodenCratePoseSpec(crateMeta, poseFamily, activePose, effectiveLid)
+
+  // Authoritative gameplay collider: primary crate carcass OBB ONLY, strictly non-vision-blocking.
+  const carcassShape = {
+    kind: 'obb',
+    x: 0,
+    z: 0,
+    halfW: poseSpec.halfW,
+    halfD: poseSpec.halfD,
+    yaw: poseSpec.yaw || 0,
+    height: poseSpec.height,
+    blocksVision: false,
+    partRole: 'carcass',
+  }
+  const shapes = [carcassShape]
+  const validationShapes = [carcassShape]
+
+  let detachedLidPlacement = null
+  if (allowDetachedLid && effectiveLid === 'detached_lid_nearby') {
+    const startIdx = Math.floor(crateMeta.lidRoll * WOODEN_CRATE_DETACHED_LID_CANDIDATES.length)
+    const cand =
+      WOODEN_CRATE_DETACHED_LID_CANDIDATES[startIdx % WOODEN_CRATE_DETACHED_LID_CANDIDATES.length]
+    const lx = Math.round(cand.dx * (poseSpec.halfW / 0.282) * 1000) / 1000
+    const lz = Math.round(cand.dz * (poseSpec.halfD / 0.282) * 1000) / 1000
+    const lyaw = Math.round((cand.yaw + crateMeta.jitterNorm * 0.12) * 1000) / 1000
+    detachedLidPlacement = {
+      mode: cand.mode,
+      sideSign: cand.sideSign,
+      lx,
+      lz,
+      yaw: lyaw,
+    }
+    // Included in validationShapes ONLY so detached lids never clip walls/pilasters/props,
+    // while strictly excluded from gameplay `shapes`.
+    validationShapes.push({
+      kind: 'obb',
+      x: lx,
+      z: lz,
+      halfW: cand.mode === 'leaning_crate' ? 0.08 : 0.27,
+      halfD: 0.27,
+      yaw: lyaw,
+      height: cand.mode === 'leaning_crate' ? 0.48 : 0.06,
+      blocksVision: false,
+      partRole: 'detached_lid_validation',
+    })
+  }
+
+  return {
+    shapes,
+    validationShapes,
+    detachedLidPlacement,
+    effectiveLid,
+    poseSpec,
+  }
+}
+
+function resolveWoodenCrateDecorativePlacements(
+  grid,
+  row,
+  col,
+  worldX,
+  worldZ,
+  worldYaw,
+  scale,
+  crateMeta,
+  poseFamily,
+  activePose,
+  effectiveLid,
+  detachedLidPlacement,
+  placedProps,
+  ignoreHostId = null
+) {
+  const cosY = Math.cos(worldYaw)
+  const sinY = Math.sin(worldYaw)
+  const toWorldShape = (localShape) =>
+    getWorldTransformForDescriptorShapes([localShape], worldX, worldZ, worldYaw, scale)[0]
+
+  const isLocalDecorBoxClear = (localShape) => {
+    const ws = toWorldShape(localShape)
+    if (!checkChairCellWallAndPilasterClearance(grid, row, col, [ws], 0.018)) {
+      return false
+    }
+    if (overlapsPlacedProps2D([ws], row, col, placedProps, ignoreHostId, 0.025)) {
+      return false
+    }
+    if (detachedLidPlacement) {
+      const dlx = localShape.x - detachedLidPlacement.lx
+      const dlz = localShape.z - detachedLidPlacement.lz
+      if (Math.hypot(dlx, dlz) < 0.28) return false
+    }
+    return true
+  }
+
+  // 1. Independently grounded floor spill cluster (validated, zero gameplay collision)
+  let spillArrangement = crateMeta.spillArrangement
+  if (
+    effectiveLid === 'sealed_closed' &&
+    (crateMeta.damagePreset === 'intact_industrial' ||
+      crateMeta.damagePreset === 'worn_weathered')
+  ) {
+    spillArrangement = 'none'
+  }
+  let spillPlacement = null
+  const spillEnv = getWoodenCrateSpillEnvelopeHalfSize(spillArrangement)
+  if (spillEnv) {
+    const startIdx = Math.floor(crateMeta.spillRoll * WOODEN_CRATE_SPILL_CANDIDATES.length)
+    for (let i = 0; i < WOODEN_CRATE_SPILL_CANDIDATES.length; i += 1) {
+      const cand =
+        WOODEN_CRATE_SPILL_CANDIDATES[(startIdx + i) % WOODEN_CRATE_SPILL_CANDIDATES.length]
+      const lx = Math.round(cand.dx * 1000) / 1000
+      const lz = Math.round(cand.dz * 1000) / 1000
+      const lyaw = Math.round((cand.yaw + crateMeta.jitterNorm * 0.14) * 1000) / 1000
+      const testShape = {
+        kind: 'obb',
+        x: lx,
+        z: lz,
+        halfW: spillEnv.halfW,
+        halfD: spillEnv.halfD,
+        yaw: lyaw,
+      }
+      if (isLocalDecorBoxClear(testShape)) {
+        spillPlacement = {
+          arrangement: spillArrangement,
+          lx,
+          lz,
+          yaw: lyaw,
+        }
+        break
+      }
+    }
+    if (!spillPlacement) {
+      spillArrangement = 'none'
+    }
+  }
+
+  // 2. Independently grounded detached planks (0..2)
+  const detachedPlankPlacements = []
+  if (crateMeta.detachedPlankCount > 0) {
+    const startIdx = Math.floor(crateMeta.angleRoll * WOODEN_CRATE_DETACHED_PLANK_CANDIDATES.length)
+    for (
+      let i = 0;
+      i < WOODEN_CRATE_DETACHED_PLANK_CANDIDATES.length &&
+      detachedPlankPlacements.length < crateMeta.detachedPlankCount;
+      i += 1
+    ) {
+      const cand =
+        WOODEN_CRATE_DETACHED_PLANK_CANDIDATES[
+          (startIdx + i) % WOODEN_CRATE_DETACHED_PLANK_CANDIDATES.length
+        ]
+      const lx = Math.round(cand.dx * 1000) / 1000
+      const lz = Math.round(cand.dz * 1000) / 1000
+      const lyaw = Math.round((cand.yaw + crateMeta.jitterNorm * 0.18) * 1000) / 1000
+      if (spillPlacement && Math.hypot(lx - spillPlacement.lx, lz - spillPlacement.lz) < 0.24) {
+        continue
+      }
+      const testShape = {
+        kind: 'obb',
+        x: lx,
+        z: lz,
+        halfW: 0.24,
+        halfD: 0.06,
+        yaw: lyaw,
+      }
+      if (isLocalDecorBoxClear(testShape)) {
+        detachedPlankPlacements.push({
+          variant: detachedPlankPlacements.length % 2,
+          lx,
+          lz,
+          yaw: lyaw,
+        })
+      }
+    }
+  }
+
+  // 3. Optional compact splinter cluster beside damaged faces
+  let splinterPlacement = null
+  if (crateMeta.hasSplinterCluster) {
+    const splinterCands = [
+      { lx: 0.24 * crateMeta.turnSign, lz: 0.34, yaw: 0.42 * crateMeta.turnSign },
+      { lx: -0.24 * crateMeta.turnSign, lz: 0.34, yaw: -0.36 * crateMeta.turnSign },
+      { lx: 0.34 * crateMeta.turnSign, lz: 0.14, yaw: 1.1 * crateMeta.turnSign },
+    ]
+    for (let i = 0; i < splinterCands.length; i += 1) {
+      const sc = splinterCands[i]
+      const testShape = { kind: 'obb', x: sc.lx, z: sc.lz, halfW: 0.14, halfD: 0.11, yaw: sc.yaw }
+      if (isLocalDecorBoxClear(testShape)) {
+        splinterPlacement = {
+          lx: Math.round(sc.lx * 1000) / 1000,
+          lz: Math.round(sc.lz * 1000) / 1000,
+          yaw: Math.round(sc.yaw * 1000) / 1000,
+        }
+        break
+      }
+    }
+  }
+
+  // Reference cosY/sinY cleanly to keep transform contract explicit
+  void cosY
+  void sinY
+
+  const detachedParts = []
+  if (detachedLidPlacement) detachedParts.push('crate-detached-lid')
+  for (let i = 0; i < detachedPlankPlacements.length; i += 1) {
+    detachedParts.push(`crate-detached-plank-${i}`)
+  }
+  if (splinterPlacement) detachedParts.push('crate-splinter-cluster')
+
+  return {
+    spillArrangement,
+    spillPlacement,
+    detachedPlankPlacements,
+    splinterPlacement,
+    detachedParts,
+  }
+}
+
+function buildWoodenCrateDescriptorObject({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  worldYaw,
+  scale,
+  crateMeta,
+  poseFamily,
+  activePose,
+  effectiveLid,
+  detachedLidPlacement,
+  decor,
+  supportType,
+  hostPropId = null,
+  shapes,
+}) {
+  const isOverturned = poseFamily === 'overturned'
+  const effectiveContentDensity =
+    effectiveLid === 'sealed_closed' &&
+    (crateMeta.damagePreset === 'intact_industrial' ||
+      crateMeta.damagePreset === 'worn_weathered') &&
+    crateMeta.contentDensity === 'overflowing'
+      ? 'heavily_filled'
+      : crateMeta.contentDensity
+
+  return {
+    id,
+    type: PROP_TYPES.WOODEN_CRATE,
+    row,
+    col,
+    wallSide,
+    wallMounted: false,
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+    scale: Math.round(scale * 10000) / 10000,
+    poseFamily,
+    isOverturned,
+    layoutMode: activePose,
+    fallenPose: isOverturned ? activePose : null,
+    damagePreset: crateMeta.damagePreset,
+    damagedCorner: crateMeta.damagedCorner,
+    lidState: effectiveLid,
+    contentDensity: effectiveContentDensity,
+    contentTheme: crateMeta.contentTheme,
+    spillArrangement: decor.spillArrangement,
+    finishPreset: crateMeta.finishPreset,
+    crateTint: crateMeta.crateTint,
+    turnSign: crateMeta.turnSign,
+    supportType,
+    ...(hostPropId ? { hostPropId } : null),
+    tierOrPanelStates: { ...crateMeta.panelStates },
+    detachedParts: decor.detachedParts,
+    ...(detachedLidPlacement ? { detachedLidPlacement } : null),
+    ...(decor.detachedPlankPlacements.length > 0
+      ? { detachedPlankPlacements: decor.detachedPlankPlacements }
+      : null),
+    ...(decor.splinterPlacement ? { splinterPlacement: decor.splinterPlacement } : null),
+    ...(decor.spillPlacement ? { spillPlacement: decor.spillPlacement } : null),
+    shapes,
+  }
+}
+
+function tryBuildPropSupportedWoodenCratePlacement(
+  grid,
+  row,
+  col,
+  crateMeta,
+  rng,
+  placedProps,
+  id,
+  options = null
+) {
+  const usedHostIds = options?.usedHostIds || null
+  const allowPairedReanchor = options?.allowPairedReanchor !== false
+  const requireSameOrAdjacentCell = Boolean(options?.requireSameOrAdjacentCell)
+
+  const candidates = []
+  for (let i = 0; i < placedProps.length; i += 1) {
+    const host = placedProps[i]
+    const d = host.descriptor
+    if (!isHostEligibleForSupportedCabinet(d)) continue
+    if (usedHostIds && usedHostIds.has(d.id)) continue
+    if (!allowPairedReanchor && (d.row !== row || d.col !== col)) continue
+    if (
+      requireSameOrAdjacentCell &&
+      Math.abs(d.row - row) + Math.abs(d.col - col) > 1
+    ) {
+      continue
+    }
+    candidates.push(host)
+  }
+  if (candidates.length === 0) return null
+
+  const orderedHosts = shuffleWithRng(candidates, rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.WOODEN_CRATE]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const sideOptions = shuffleWithRng(
+    [
+      { nx: 0, nz: 1, yawOff: 0 },
+      { nx: 1, nz: 0, yawOff: -Math.PI * 0.5 },
+      { nx: -1, nz: 0, yawOff: Math.PI * 0.5 },
+    ],
+    rng
+  )
+
+  const detachAttempts = crateMeta.lidState === 'detached_lid_nearby' ? [true, false] : [false]
+
+  for (let h = 0; h < orderedHosts.length; h += 1) {
+    const host = orderedHosts[h]
+    const hd = host.descriptor
+    const hostYaw = hd.rotationYaw || 0
+    const hostScale = Number.isFinite(hd.scale) && hd.scale > 0 ? hd.scale : 1
+    const hostSpec = PROP_PLACEMENT_SPECS[hd.type]
+    if (!hostSpec) continue
+    const cosH = Math.cos(hostYaw)
+    const sinH = Math.sin(hostYaw)
+    const cellCx = hd.col * CELL_SIZE
+    const cellCz = hd.row * CELL_SIZE
+
+    for (let da = 0; da < detachAttempts.length; da += 1) {
+      const { shapes, validationShapes, detachedLidPlacement, effectiveLid, poseSpec } =
+        buildWoodenCrateColliderShapes(
+          crateMeta,
+          'leaning',
+          'prop_supported_lean',
+          detachAttempts[da]
+        )
+
+      for (let s = 0; s < sideOptions.length; s += 1) {
+        const side = sideOptions[s]
+        const hostEdgeDist =
+          side.nz > 0
+            ? (hostSpec.halfDepthFront || 0.3) * hostScale
+            : hostSpec.halfWidth * hostScale
+        const crateDist = poseSpec.halfD * scale + 0.012
+        const totalDist = hostEdgeDist + crateDist
+        const lx = side.nx * totalDist
+        const lz = side.nz * totalDist
+        const worldX = host.worldX + (lx * cosH + lz * sinH)
+        const worldZ = host.worldZ + (-lx * sinH + lz * cosH)
+        const worldYaw = hostYaw + side.yawOff + crateMeta.jitterNorm * 0.05
+
+        const validationWorldShapes = getWorldTransformForDescriptorShapes(
+          validationShapes,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale
+        )
+        const worldShapes = [validationWorldShapes[0]]
+        if (!checkChairCellWallAndPilasterClearance(grid, hd.row, hd.col, validationWorldShapes, 0.015)) {
+          continue
+        }
+        if (
+          !checkCellCorridorClearanceForWorldShapes(
+            grid,
+            hd.row,
+            hd.col,
+            worldShapes,
+            MIN_CORRIDOR_PASSAGE_WIDTH
+          )
+        ) {
+          continue
+        }
+        if (overlapsPlacedProps2D(validationWorldShapes, hd.row, hd.col, placedProps, hd.id, 0.025)) {
+          continue
+        }
+
+        // Allow flush lean contact against host without deep interpenetration
+        const hostShapes = getWorldShapesForPlacedEntry(host)
+        let clipsDeep = false
+        for (let cs = 0; cs < validationWorldShapes.length; cs += 1) {
+          for (let hs = 0; hs < hostShapes.length; hs += 1) {
+            if (shapeOverlapsShape2D(validationWorldShapes[cs], hostShapes[hs], -0.02)) {
+              clipsDeep = true
+              break
+            }
+          }
+          if (clipsDeep) break
+        }
+        if (clipsDeep) continue
+
+        const decor = resolveWoodenCrateDecorativePlacements(
+          grid,
+          hd.row,
+          hd.col,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale,
+          crateMeta,
+          'leaning',
+          'prop_supported_lean',
+          effectiveLid,
+          detachedLidPlacement,
+          placedProps,
+          hd.id
+        )
+        const primary = worldShapes[0]
+        const descriptor = buildWoodenCrateDescriptorObject({
+          id,
+          row: hd.row,
+          col: hd.col,
+          wallSide: hd.wallSide || 'north',
+          offsetX: worldX - cellCx,
+          offsetZ: worldZ - cellCz,
+          worldYaw,
+          scale,
+          crateMeta,
+          poseFamily: 'leaning',
+          activePose: 'prop_supported_lean',
+          effectiveLid,
+          detachedLidPlacement,
+          decor,
+          supportType: 'prop_lean',
+          hostPropId: hd.id,
+          shapes,
+        })
+        return {
+          descriptor,
+          worldX,
+          worldZ,
+          boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.06,
+          boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.06,
+          worldShapes,
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function tryBuildCornerWoodenCratePlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  crateMeta,
+  poseFamily,
+  activePose,
+  rng,
+  placedProps,
+  id
+) {
+  const cornerPairs = findPerpendicularWallPairs(wallNeighbors)
+  if (cornerPairs.length === 0) return null
+
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.WOODEN_CRATE]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  const orderedPairs = shuffleWithRng(cornerPairs, rng)
+  const detachAttempts = crateMeta.lidState === 'detached_lid_nearby' ? [true, false] : [false]
+
+  for (let cp = 0; cp < orderedPairs.length; cp += 1) {
+    const [wallA, wallB] = orderedPairs[cp]
+    const cnx = wallA.nx + wallB.nx
+    const cnz = wallA.nz + wallB.nz
+    const invDiag = Math.SQRT1_2
+    const inX = -cnx * invDiag
+    const inZ = -cnz * invDiag
+    const cornerX = cellCx + cnx * CELL_HALF
+    const cornerZ = cellCz + cnz * CELL_HALF
+    const worldYaw = Math.atan2(-cnx, -cnz) + crateMeta.jitterNorm * 0.08
+
+    const distSteps =
+      activePose === 'corner_wedged_tilt'
+        ? [0.54, 0.62, 0.72, 0.82]
+        : [0.46, 0.54, 0.64, 0.74]
+
+    for (let da = 0; da < detachAttempts.length; da += 1) {
+      const { shapes, validationShapes, detachedLidPlacement, effectiveLid } =
+        buildWoodenCrateColliderShapes(crateMeta, poseFamily, activePose, detachAttempts[da])
+
+      for (let dIdx = 0; dIdx < distSteps.length; dIdx += 1) {
+        const dist = distSteps[dIdx] * scale
+        const worldX = cornerX + inX * dist
+        const worldZ = cornerZ + inZ * dist
+        const validationWorldShapes = getWorldTransformForDescriptorShapes(
+          validationShapes,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale
+        )
+        const worldShapes = [validationWorldShapes[0]]
+        if (!checkChairCellWallAndPilasterClearance(grid, row, col, validationWorldShapes, 0.015)) {
+          continue
+        }
+        if (
+          !checkCellCorridorClearanceForWorldShapes(
+            grid,
+            row,
+            col,
+            worldShapes,
+            MIN_CORRIDOR_PASSAGE_WIDTH
+          )
+        ) {
+          continue
+        }
+        if (overlapsPlacedProps2D(validationWorldShapes, row, col, placedProps, null, 0.03)) {
+          continue
+        }
+
+        const decor = resolveWoodenCrateDecorativePlacements(
+          grid,
+          row,
+          col,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale,
+          crateMeta,
+          poseFamily,
+          activePose,
+          effectiveLid,
+          detachedLidPlacement,
+          placedProps
+        )
+        const primary = worldShapes[0]
+        const supportType = activePose === 'corner_wedged_tilt' ? 'corner_lean' : 'corner'
+        const descriptor = buildWoodenCrateDescriptorObject({
+          id,
+          row,
+          col,
+          wallSide: wallA.name,
+          offsetX: worldX - cellCx,
+          offsetZ: worldZ - cellCz,
+          worldYaw,
+          scale,
+          crateMeta,
+          poseFamily,
+          activePose,
+          effectiveLid,
+          detachedLidPlacement,
+          decor,
+          supportType,
+          shapes,
+        })
+        return {
+          descriptor,
+          worldX,
+          worldZ,
+          boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.06,
+          boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.06,
+          worldShapes,
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function tryBuildWoodenCratePlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  rng,
+  placedProps,
+  id,
+  options = null
+) {
+  const crateMeta = resolveWoodenCrateMetadata(rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.WOODEN_CRATE]
+  const orderedWalls = shuffleWithRng(wallNeighbors, rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+
+  const attemptOrder = []
+  if (crateMeta.poseFamily === 'overturned') {
+    attemptOrder.push({ family: 'overturned', pose: crateMeta.preferredLayout })
+    for (let i = 0; i < WOODEN_CRATE_OVERTURNED_FALLBACKS.length; i += 1) {
+      const fb = WOODEN_CRATE_OVERTURNED_FALLBACKS[i]
+      if (fb !== crateMeta.preferredLayout) {
+        attemptOrder.push({ family: 'overturned', pose: fb })
+      }
+    }
+    attemptOrder.push({ family: 'upright', pose: 'wall_backed' })
+  } else if (crateMeta.poseFamily === 'leaning') {
+    attemptOrder.push({ family: 'leaning', pose: crateMeta.preferredLayout })
+    if (crateMeta.preferredLayout !== 'tilted_wall') {
+      attemptOrder.push({ family: 'leaning', pose: 'tilted_wall' })
+    }
+    attemptOrder.push({ family: 'upright', pose: 'wall_backed' })
+  } else {
+    attemptOrder.push({ family: 'upright', pose: crateMeta.preferredLayout })
+    if (crateMeta.preferredLayout !== 'wall_backed') {
+      attemptOrder.push({ family: 'upright', pose: 'wall_backed' })
+    }
+  }
+
+  const detachOrder = crateMeta.lidState === 'detached_lid_nearby' ? [true, false] : [false]
+
+  for (let aIdx = 0; aIdx < attemptOrder.length; aIdx += 1) {
+    const { family: poseFamily, pose: activePose } = attemptOrder[aIdx]
+
+    if (activePose === 'prop_supported_lean') {
+      const propRes = tryBuildPropSupportedWoodenCratePlacement(
+        grid,
+        row,
+        col,
+        crateMeta,
+        rng,
+        placedProps,
+        id,
+        options
+      )
+      if (propRes) return propRes
+      continue
+    }
+
+    if (activePose === 'corner_supported' || activePose === 'corner_wedged_tilt') {
+      const cornerRes = tryBuildCornerWoodenCratePlacement(
+        grid,
+        row,
+        col,
+        wallNeighbors,
+        crateMeta,
+        poseFamily,
+        activePose,
+        rng,
+        placedProps,
+        id
+      )
+      if (cornerRes) return cornerRes
+      continue
+    }
+
+    const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+
+    for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+      const wall = orderedWalls[wIdx]
+      const { minT, maxT } = computeWallLateralBounds(grid, row, col, wall)
+      const spanT = maxT - minT
+      if (spanT <= 0.2) continue
+
+      let yawDelta = 0
+      if (activePose === 'wall_backed') {
+        yawDelta = crateMeta.jitterNorm * 0.06
+      } else if (activePose === 'angled_wall') {
+        yawDelta = crateMeta.turnSign * (0.28 + crateMeta.angleRoll * 0.28)
+      } else if (activePose === 'rotated_sideways') {
+        yawDelta = crateMeta.turnSign * (Math.PI * 0.5) + crateMeta.jitterNorm * 0.08
+      } else if (activePose === 'tilted_wall') {
+        yawDelta = crateMeta.jitterNorm * 0.05
+      } else if (activePose === 'lying_on_side' || activePose === 'overturned_collapsed') {
+        yawDelta = crateMeta.jitterNorm * 0.16
+      } else if (activePose === 'upside_down') {
+        yawDelta = crateMeta.turnSign * (0.12 + crateMeta.angleRoll * 0.42)
+      }
+      const worldYaw = wall.yaw + yawDelta
+
+      const absCosY = Math.abs(Math.cos(yawDelta))
+      const absSinY = Math.abs(Math.sin(yawDelta))
+
+      for (let da = 0; da < detachOrder.length; da += 1) {
+        const { shapes, validationShapes, detachedLidPlacement, effectiveLid, poseSpec } =
+          buildWoodenCrateColliderShapes(crateMeta, poseFamily, activePose, detachOrder[da])
+
+        const projHalfW = (poseSpec.halfW * absCosY + poseSpec.halfD * absSinY) * scale
+        const projHalfD = (poseSpec.halfD * absCosY + poseSpec.halfW * absSinY) * scale
+        const minAllowedT = minT + projHalfW
+        const maxAllowedT = maxT - projHalfW
+        if (minAllowedT > maxAllowedT) continue
+
+        const centerT = (minAllowedT + maxAllowedT) * 0.5
+        const slackT = maxAllowedT - minAllowedT
+        const slideSteps =
+          slackT > 0.04
+            ? [
+                centerT + (rng() - 0.5) * Math.min(slackT, 0.9),
+                centerT,
+                minAllowedT + slackT * 0.2,
+                minAllowedT + slackT * 0.8,
+              ]
+            : [centerT]
+
+        const baseGap = activePose === 'tilted_wall' ? 0.018 : 0.032
+        const extraOffsets = activePose === 'tilted_wall' ? [0, 0.025] : [0, 0.05, 0.12]
+
+        for (let so = 0; so < slideSteps.length; so += 1) {
+          const lateralT = slideSteps[so]
+          for (let eo = 0; eo < extraOffsets.length; eo += 1) {
+            const normalDist = CELL_HALF - baseGap - extraOffsets[eo] * scale - projHalfD
+            const offsetX = wall.nx * normalDist + wall.tx * lateralT
+            const offsetZ = wall.nz * normalDist + wall.tz * lateralT
+            const worldX = cellCx + offsetX
+            const worldZ = cellCz + offsetZ
+
+            const validationWorldShapes = getWorldTransformForDescriptorShapes(
+              validationShapes,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale
+            )
+            const worldShapes = [validationWorldShapes[0]]
+
+            if (!checkChairCellWallAndPilasterClearance(grid, row, col, validationWorldShapes, 0.015)) {
+              continue
+            }
+            if (
+              !checkCellCorridorClearanceForWorldShapes(
+                grid,
+                row,
+                col,
+                worldShapes,
+                MIN_CORRIDOR_PASSAGE_WIDTH
+              )
+            ) {
+              continue
+            }
+            if (overlapsPlacedProps2D(validationWorldShapes, row, col, placedProps, null, 0.03)) {
+              continue
+            }
+
+            const decor = resolveWoodenCrateDecorativePlacements(
+              grid,
+              row,
+              col,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale,
+              crateMeta,
+              poseFamily,
+              activePose,
+              effectiveLid,
+              detachedLidPlacement,
+              placedProps
+            )
+            const primary = worldShapes[0]
+            const supportType =
+              activePose === 'tilted_wall'
+                ? 'wall_lean'
+                : poseFamily === 'overturned'
+                  ? 'floor'
+                  : 'wall'
+
+            const descriptor = buildWoodenCrateDescriptorObject({
+              id,
+              row,
+              col,
+              wallSide: wall.name,
+              offsetX,
+              offsetZ,
+              worldYaw,
+              scale,
+              crateMeta,
+              poseFamily,
+              activePose,
+              effectiveLid,
+              detachedLidPlacement,
+              decor,
               supportType,
               shapes,
             })
@@ -7132,6 +8414,19 @@ function tryBuildPropPlacement(
       rng,
       placedProps,
       id
+    )
+  }
+
+  if (propType === PROP_TYPES.WOODEN_CRATE) {
+    return tryBuildWoodenCratePlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      rng,
+      placedProps,
+      id,
+      options
     )
   }
 
