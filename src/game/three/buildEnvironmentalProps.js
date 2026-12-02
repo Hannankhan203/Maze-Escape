@@ -1,6 +1,10 @@
 import * as THREE from 'three'
 import { gridToWorld } from '../world/worldCoords.js'
-import { placeEnvironmentalProps, PROP_TYPES } from '../generation/environmentalPropPlacement.js'
+import {
+  getElectricalPanelFootprintSpec,
+  placeEnvironmentalProps,
+  PROP_TYPES,
+} from '../generation/environmentalPropPlacement.js'
 import { mergeIndexedGeometries } from './geometryOptimization.js'
 import {
   TEXTURE_QUALITY_PRESETS,
@@ -491,6 +495,18 @@ export function getEnvironmentalPropMaterials(options = {}) {
       },
       texSet.agedPaint
     ),
+    panelPaint: getPooledPropMaterial(
+      `${preset}:mat:panelPaint`,
+      {
+        color: 0xffffff,
+        roughness: 0.86,
+        metalness: 0.28,
+        envMapIntensity: 0.28,
+        bumpScale: 0.022,
+        vertexColors: true,
+      },
+      texSet.agedPaint
+    ),
     paperWhite: getPooledPropMaterial(`${preset}:mat:paperWhite`, PROP_MATERIAL_PALETTE.paperWhite, texSet.stainedPaper),
     debrisConcrete: debrisMat,
     cableBlack: getPooledPropMaterial(`${preset}:mat:cableBlack`, PROP_MATERIAL_PALETTE.cableBlack, texSet.steelGrime),
@@ -513,6 +529,8 @@ export function disposeEnvironmentalPropPools() {
   crateDetachedPartPoseCache.clear()
   toolboxPoseTransformCache.clear()
   toolboxDetachedPartPoseCache.clear()
+  electricalPanelPoseTransformCache.clear()
+  electricalPanelDetachedDoorCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -553,6 +571,8 @@ export function getEnvironmentalPropPoolStats() {
     crateDetachedPartCache: crateDetachedPartPoseCache.size,
     toolboxPoseCache: toolboxPoseTransformCache.size,
     toolboxDetachedPartCache: toolboxDetachedPartPoseCache.size,
+    electricalPanelPoseCache: electricalPanelPoseTransformCache.size,
+    electricalPanelDetachedDoorCache: electricalPanelDetachedDoorCache.size,
   }
 }
 
@@ -779,7 +799,15 @@ export const NON_SHADOW_CASTING_PROP_PARTS = new Set([
   'crate-brackets',
   'toolbox-latches',
   'toolbox-handle',
+  'panel-wall-cavity',
+  'panel-wall-recess',
+  'panel-wall-hardware',
+  'panel-interior',
+  'panel-breakers',
+  'panel-busbars',
+  'panel-service-loops',
   'panel-hardware',
+  'panel-door-hardware',
   'panel-warning',
   'panel-cables',
   'debris-rebar',
@@ -10835,82 +10863,1569 @@ function buildToolbox(materials = getEnvironmentalPropMaterials(), desc = null) 
   return group
 }
 
-function buildElectricalPanel(materials = getEnvironmentalPropMaterials()) {
-  const group = new THREE.Group()
-  group.name = 'prop-electrical-panel'
+// ===========================================================================
+// PROCEDURAL WALL ELECTRICAL PANEL GEOMETRY & POOLING (`electrical_panel`)
+// ===========================================================================
 
-  // NEMA wall-mounted cabinet enclosure (`panel-enclosure`), back face strictly at z = -0.10
-  // Vertical elevation stays inside min.y [0.35..0.55], max.y [1.40..1.75]
-  const enclosureGeo = getPooledPropGeometry('electrical_panel:enclosure', () =>
-    mergePartGeometries([
-      // Wall-mounting flange plate (back face flush at z = -0.10)
-      createBoxPart(0.51, 0.68, 0.016, { y: 1.25, z: -0.092 }),
-      // Main enclosure body (z from -0.10 to +0.048)
-      createBoxPart(0.45, 0.63, 0.148, { y: 1.25, z: -0.026 }),
-      // Top conduit collar & vertical riser pipe up to y = 1.635 (stays <= 1.75m at scaleMax=1.05)
-      createCylPart(0.036, 0.04, 0.028, 8, { x: -0.09, y: 1.575, z: -0.03 }),
-      createCylPart(0.022, 0.022, 0.08, 8, { x: -0.09, y: 1.6, z: -0.03 }),
-    ])
+const electricalPanelPoseTransformCache = new Map()
+const electricalPanelDetachedDoorCache = new Map()
+
+const ELECTRICAL_PANEL_FINISH_PALETTES = Object.freeze({
+  slate_utility_blue: {
+    baseR: 0.205,
+    baseG: 0.275,
+    baseB: 0.355,
+    chipR: 0.145,
+    chipG: 0.165,
+    chipB: 0.195,
+    edgeR: 0.285,
+    edgeG: 0.36,
+    edgeB: 0.445,
+    cavityScale: 0.33,
+    seed: 9103,
+  },
+  industrial_grey_steel: {
+    baseR: 0.245,
+    baseG: 0.265,
+    baseB: 0.29,
+    chipR: 0.155,
+    chipG: 0.16,
+    chipB: 0.17,
+    edgeR: 0.33,
+    edgeG: 0.35,
+    edgeB: 0.38,
+    cavityScale: 0.34,
+    seed: 9209,
+  },
+  oxidized_cabinet_olive: {
+    baseR: 0.235,
+    baseG: 0.295,
+    baseB: 0.245,
+    chipR: 0.165,
+    chipG: 0.175,
+    chipB: 0.14,
+    edgeR: 0.315,
+    edgeG: 0.38,
+    edgeB: 0.32,
+    cavityScale: 0.33,
+    seed: 9319,
+  },
+  rusted_primer_brown: {
+    baseR: 0.31,
+    baseG: 0.215,
+    baseB: 0.175,
+    chipR: 0.195,
+    chipG: 0.135,
+    chipB: 0.11,
+    edgeR: 0.395,
+    edgeG: 0.285,
+    edgeB: 0.23,
+    cavityScale: 0.32,
+    seed: 9431,
+  },
+})
+
+function applyElectricalPanelVertexColors(
+  geo,
+  finishPreset = 'slate_utility_blue',
+  damagePreset = 'rusted_weathered',
+  isDoor = false
+) {
+  const pal =
+    ELECTRICAL_PANEL_FINISH_PALETTES[finishPreset] ||
+    ELECTRICAL_PANEL_FINISH_PALETTES.slate_utility_blue
+  const posAttr = geo.attributes.position
+  const normAttr = geo.attributes.normal
+  const count = posAttr.count
+  const colors = new Float32Array(count * 3)
+
+  const wearStrength =
+    damagePreset === 'severely_detached_wrecked' ||
+    damagePreset === 'torn_brackets_hanging'
+      ? 0.68
+      : damagePreset === 'pried_breached' || damagePreset === 'dented_housing'
+        ? 0.52
+        : damagePreset === 'rusted_weathered'
+          ? 0.38
+          : 0.2
+
+  for (let i = 0; i < count; i += 1) {
+    const x = posAttr.getX(i)
+    const y = posAttr.getY(i)
+    const z = posAttr.getZ(i)
+    const nx = normAttr ? normAttr.getX(i) : 0
+    const ny = normAttr ? normAttr.getY(i) : 0
+    const nz = normAttr ? normAttr.getZ(i) : 1
+
+    const isInteriorCavity =
+      !isDoor &&
+      Math.abs(x) < 0.205 &&
+      y > 0.95 &&
+      y < 1.55 &&
+      z > -0.082 &&
+      z < 0.042 &&
+      (nx * x < -0.01 || ny * (y - 1.25) < -0.01 || (z < -0.065 && nz > 0.4))
+
+    const n1 = Math.sin(x * 29.3 + y * 24.7 + z * 31.1 + pal.seed) * 0.5 + 0.5
+    const n2 =
+      Math.cos(x * 47.9 - y * 39.1 + z * 43.3 + pal.seed * 0.41) * 0.5 + 0.5
+    const edgeDist = Math.max(Math.abs(x) / 0.225, Math.abs(y - 1.25) / 0.315)
+    const chipMask = Math.max(
+      0,
+      Math.min(1, (edgeDist - 0.68) * 2.1 + (n1 - 0.45) * wearStrength)
+    )
+    const verticalGrime = 0.8 + 0.2 * Math.min(1, Math.max(0, (y - 0.92) / 0.65))
+
+    let r = pal.baseR * (1 - chipMask * 0.58) + pal.chipR * (chipMask * 0.58)
+    let g = pal.baseG * (1 - chipMask * 0.58) + pal.chipG * (chipMask * 0.58)
+    let b = pal.baseB * (1 - chipMask * 0.58) + pal.chipB * (chipMask * 0.58)
+
+    if (edgeDist > 0.82 && !isInteriorCavity) {
+      const edgeHighlight = Math.max(0, (n2 - 0.48) * 0.25)
+      r += (pal.edgeR - r) * edgeHighlight
+      g += (pal.edgeG - g) * edgeHighlight
+      b += (pal.edgeB - b) * edgeHighlight
+    }
+
+    const cavityFactor = isInteriorCavity ? pal.cavityScale : 1.0
+    const grain = 0.91 + (n1 * 0.58 + n2 * 0.42) * 0.18
+    const mult = verticalGrime * cavityFactor * grain
+
+    colors[i * 3] = Math.max(0.03, Math.min(1, r * mult))
+    colors[i * 3 + 1] = Math.max(0.03, Math.min(1, g * mult))
+    colors[i * 3 + 2] = Math.max(0.03, Math.min(1, b * mult))
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return geo
+}
+
+/**
+ * Part 1: Stationary Wall Cavity / Recessed Mounting Assembly.
+ * Remains anchored to the wall at original mounting elevation (y ~ 0.94..1.58m, z ~ -0.098..-0.072m)
+ * when the panel enclosure is tilted, hanging, slumped, or fallen to the floor below.
+ */
+function clampWallCavityBackZ(geo, minZLimit = -0.098) {
+  geo.computeBoundingBox()
+  if (geo.boundingBox && geo.boundingBox.min.z < minZLimit) {
+    geo.translate(0, 0, minZLimit - geo.boundingBox.min.z)
+  }
+  return geo
+}
+
+function getPooledElectricalPanelWallCavityParts(
+  wallCavityState = 'none_concealed'
+) {
+  if (!wallCavityState || wallCavityState === 'none_concealed') {
+    return []
+  }
+
+  const identityMat = new THREE.Matrix4()
+  const parts = []
+
+  if (wallCavityState === 'cracked_plaster_scar') {
+    const scarMasonryGeo = getPooledPropGeometry(
+      'electrical_panel:wall_cavity:scar_masonry',
+      () =>
+        clampWallCavityBackZ(
+          mergePartGeometries([
+            // Upper and side cracked mortar/plaster backing strips behind loose skewed mount
+            createBoxPart(0.46, 0.07, 0.012, { x: 0, y: 1.545, z: -0.092 }),
+            createBoxPart(0.07, 0.56, 0.012, { x: -0.205, y: 1.25, z: -0.092 }),
+            createBoxPart(0.07, 0.56, 0.012, { x: 0.205, y: 1.25, z: -0.092 }),
+            [
+              createIrregularConcreteGeometry(9511, 0.09, 0.07, 0.014),
+              { x: -0.18, y: 1.52, z: -0.088, rz: 0.22 },
+            ],
+            [
+              createIrregularConcreteGeometry(9527, 0.09, 0.07, 0.014),
+              { x: 0.18, y: 1.51, z: -0.088, rz: -0.19 },
+            ],
+          ])
+        )
+    )
+    const scarHardwareGeo = getPooledPropGeometry(
+      'electrical_panel:wall_cavity:scar_hardware',
+      () =>
+        clampWallCavityBackZ(
+          mergePartGeometries([
+            // Pulled upper anchor stud sleeves & wall conduit feed collar
+            createCylPart(0.01, 0.01, 0.022, 6, {
+              x: -0.21,
+              y: 1.54,
+              z: -0.087,
+              rx: Math.PI * 0.5,
+            }),
+            createCylPart(0.01, 0.01, 0.022, 6, {
+              x: 0.21,
+              y: 1.54,
+              z: -0.087,
+              rx: Math.PI * 0.5,
+            }),
+            createCylPart(0.026, 0.03, 0.02, 8, {
+              x: -0.09,
+              y: 1.52,
+              z: -0.087,
+              rx: Math.PI * 0.5,
+            }),
+          ])
+        )
+    )
+
+    parts.push({
+      name: 'panel-wall-cavity',
+      geometry: scarMasonryGeo,
+      materialKey: 'debrisConcrete',
+      castShadow: false,
+      localMatrix: identityMat,
+    })
+    parts.push({
+      name: 'panel-wall-hardware',
+      geometry: scarHardwareGeo,
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: identityMat,
+    })
+    return parts
+  }
+
+  const isDeepTorn = wallCavityState === 'deep_torn_conduit_cavity'
+
+  // Dark recessed interior wall void plane
+  const recessBackplaneGeo = getPooledPropGeometry(
+    `electrical_panel:wall_cavity:recess:${wallCavityState}`,
+    () =>
+      clampWallCavityBackZ(
+        mergePartGeometries([
+          createBoxPart(0.39, 0.55, 0.008, { x: 0, y: 1.25, z: -0.094 }),
+          ...(isDeepTorn
+            ? [
+                createBoxPart(0.28, 0.38, 0.01, {
+                  x: -0.02,
+                  y: 1.26,
+                  z: -0.091,
+                }),
+              ]
+            : []),
+        ])
+      )
   )
-  group.add(makePropMesh(enclosureGeo, materials.darkSteel, 'panel-enclosure'))
 
-  // Hinged front access door (`panel-door`)
-  const doorGeo = getPooledPropGeometry('electrical_panel:door', () =>
-    mergePartGeometries([
-      createBoxPart(0.41, 0.57, 0.022, { y: 1.25, z: 0.058 }),
-      // Embossed panel border frame
-      createBoxPart(0.36, 0.51, 0.008, { y: 1.25, z: 0.07 }),
-    ])
+  // Broken masonry/plaster perimeter framing the dark cavity
+  const cavityMasonryGeo = getPooledPropGeometry(
+    `electrical_panel:wall_cavity:masonry:${wallCavityState}`,
+    () =>
+      clampWallCavityBackZ(
+        mergePartGeometries([
+          // Top, bottom, left, right jagged concrete cavity ledges
+          createBoxPart(0.47, 0.048, 0.022, { x: 0, y: 1.545, z: -0.085 }),
+          createBoxPart(0.47, 0.048, 0.022, { x: 0, y: 0.955, z: -0.085 }),
+          createBoxPart(0.048, 0.54, 0.022, { x: -0.21, y: 1.25, z: -0.085 }),
+          createBoxPart(0.048, 0.54, 0.022, { x: 0.21, y: 1.25, z: -0.085 }),
+          // Spalled concrete corner chunks around torn anchor holes
+          [
+            createIrregularConcreteGeometry(9601, 0.1, 0.08, 0.024),
+            { x: -0.185, y: 1.5, z: -0.082, rz: 0.35 },
+          ],
+          [
+            createIrregularConcreteGeometry(9613, 0.1, 0.08, 0.024),
+            { x: 0.185, y: 1.49, z: -0.082, rz: -0.28 },
+          ],
+          [
+            createIrregularConcreteGeometry(9629, 0.095, 0.075, 0.022),
+            { x: -0.18, y: 0.98, z: -0.082, rz: -0.32 },
+          ],
+          [
+            createIrregularConcreteGeometry(9643, 0.095, 0.075, 0.022),
+            { x: 0.18, y: 0.985, z: -0.082, rz: 0.29 },
+          ],
+        ])
+      )
   )
-  group.add(makePropMesh(doorGeo, materials.lockerBlue, 'panel-door'))
 
-  // Hinge knuckles, rotary disconnect lever, breaker bezel & bottom cable glands (`panel-hardware`)
-  const hardwareGeo = getPooledPropGeometry('electrical_panel:hardware', () =>
-    mergePartGeometries([
-      // 2 cylindrical hinge knuckles on left door edge
-      createCylPart(0.011, 0.011, 0.055, 6, { x: -0.205, y: 1.44, z: 0.062 }),
-      createCylPart(0.011, 0.011, 0.055, 6, { x: -0.205, y: 1.06, z: 0.062 }),
-      // Rotary isolator switch plate & handle on right side
-      createBoxPart(0.065, 0.085, 0.012, { x: 0.13, y: 1.32, z: 0.076 }),
-      createBoxPart(0.02, 0.055, 0.016, { x: 0.13, y: 1.33, z: 0.084, rz: -0.35 }),
-      // Latch clasp
-      createBoxPart(0.022, 0.05, 0.014, { x: 0.175, y: 1.18, z: 0.076 }),
-      // Dual bottom gland collars for hanging cables
+  // Internal wall junction box, exposed conduit collars, sheared anchor studs & rebar
+  const cavityHardwareGeo = getPooledPropGeometry(
+    `electrical_panel:wall_cavity:hardware:${wallCavityState}`,
+    () =>
+      clampWallCavityBackZ(
+        mergePartGeometries([
+          // Recessed wall junction box & upper conduit feed termination
+          createBoxPart(0.14, 0.16, 0.018, { x: -0.05, y: 1.42, z: -0.086 }),
+          createCylPart(0.026, 0.03, 0.026, 8, {
+            x: -0.09,
+            y: 1.51,
+            z: -0.083,
+            rx: Math.PI * 0.5,
+          }),
+          createCylPart(0.022, 0.024, 0.024, 8, {
+            x: 0.07,
+            y: 1.46,
+            z: -0.084,
+            rx: Math.PI * 0.5,
+          }),
+          // Lower wall conduit stub inside cavity
+          createCylPart(0.02, 0.022, 0.024, 8, {
+            x: 0.05,
+            y: 1.02,
+            z: -0.084,
+            rx: Math.PI * 0.5,
+          }),
+          // 4 torn wall mounting bracket ears / sheared bolt studs
+          createBoxPart(0.045, 0.032, 0.016, {
+            x: -0.215,
+            y: 1.52,
+            z: -0.084,
+            rz: 0.22,
+          }),
+          createBoxPart(0.045, 0.032, 0.016, {
+            x: 0.215,
+            y: 1.52,
+            z: -0.084,
+            rz: -0.28,
+          }),
+          createBoxPart(0.042, 0.03, 0.016, {
+            x: -0.215,
+            y: 0.975,
+            z: -0.084,
+            rz: -0.18,
+          }),
+          createBoxPart(0.042, 0.03, 0.016, {
+            x: 0.215,
+            y: 0.975,
+            z: -0.084,
+            rz: 0.24,
+          }),
+          ...(isDeepTorn
+            ? [
+                // Exposed horizontal wall rebar / conduit strap across deep torn cavity
+                createCylPart(0.008, 0.008, 0.36, 6, {
+                  x: 0,
+                  y: 1.29,
+                  z: -0.086,
+                  rz: Math.PI * 0.5,
+                }),
+                createCylPart(0.008, 0.008, 0.34, 6, {
+                  x: 0.01,
+                  y: 1.13,
+                  z: -0.087,
+                  rz: Math.PI * 0.5 - 0.06,
+                }),
+                // Bent junction cover plate hanging crooked inside wall recess
+                createBoxPart(0.12, 0.13, 0.008, {
+                  x: -0.04,
+                  y: 1.4,
+                  z: -0.078,
+                  ry: 0.18,
+                  rz: -0.34,
+                }),
+              ]
+            : []),
+        ])
+      )
+  )
+
+  parts.push({
+    name: 'panel-wall-recess',
+    geometry: recessBackplaneGeo,
+    materialKey: 'darkOil',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+  parts.push({
+    name: 'panel-wall-cavity',
+    geometry: cavityMasonryGeo,
+    materialKey: 'debrisConcrete',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+  parts.push({
+    name: 'panel-wall-hardware',
+    geometry: cavityHardwareGeo,
+    materialKey: 'rustyMetal',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+
+  return parts
+}
+
+/**
+ * Part 2: Genuinely Hollow Sheet-Metal Electrical Panel Enclosure.
+ * Features rear mounting plate, rear housing wall, 4 perimeter side walls,
+ * folded front flange lip around the central 0.38m x 0.54m opening, and top conduit riser.
+ */
+function getPooledElectricalPanelEnclosureGeometry(
+  damagePreset = 'rusted_weathered',
+  finishPreset = 'slate_utility_blue'
+) {
+  const key = `electrical_panel:enclosure:${damagePreset}:${finishPreset}`
+  return getPooledPropGeometry(key, () => {
+    const isTornBrackets =
+      damagePreset === 'torn_brackets_hanging' ||
+      damagePreset === 'severely_detached_wrecked'
+    const isPried =
+      damagePreset === 'pried_breached' ||
+      damagePreset === 'severely_detached_wrecked'
+    const isDented =
+      damagePreset === 'dented_housing' ||
+      damagePreset === 'pried_breached' ||
+      damagePreset === 'torn_brackets_hanging' ||
+      damagePreset === 'severely_detached_wrecked'
+
+    const parts = [
+      // Rear mounting flange plate
+      createBoxPart(0.49, 0.66, 0.012, { x: 0, y: 1.25, z: -0.091 }),
+      // Rear enclosure backplate
+      createBoxPart(0.45, 0.63, 0.014, { x: 0, y: 1.25, z: -0.082 }),
+      // Left and right sheet-metal side walls (z from -0.082 to +0.046)
+      createBoxPart(0.02, 0.63, 0.128, { x: -0.215, y: 1.25, z: -0.018 }),
+      createBoxPart(0.02, 0.63, 0.128, { x: 0.215, y: 1.25, z: -0.018 }),
+      // Top header and bottom sill walls enclosing the hollow cavity
+      createBoxPart(0.41, 0.022, 0.128, { x: 0, y: 1.554, z: -0.018 }),
+      createBoxPart(0.41, 0.022, 0.128, { x: 0, y: 0.946, z: -0.018 }),
+      // Folded front perimeter flange lip framing the hollow 0.37m x 0.53m opening
+      createBoxPart(0.016, 0.586, 0.008, { x: -0.197, y: 1.25, z: 0.044 }),
+      createBoxPart(0.016, 0.586, 0.008, {
+        x: 0.197,
+        y: 1.25,
+        z: 0.044,
+        ry: isPried ? -0.14 : 0,
+      }),
+      createBoxPart(0.378, 0.018, 0.008, { x: 0, y: 1.534, z: 0.044 }),
+      createBoxPart(0.378, 0.018, 0.008, { x: 0, y: 0.966, z: 0.044 }),
+      // Top conduit collar & vertical riser stub
+      createCylPart(0.035, 0.039, 0.026, 8, {
+        x: -0.09,
+        y: 1.576,
+        z: -0.028,
+        rz: isTornBrackets ? 0.12 : 0,
+      }),
+      createCylPart(0.021, 0.021, 0.068, 8, {
+        x: -0.09,
+        y: 1.602,
+        z: -0.028,
+        rx: isTornBrackets ? 0.16 : 0,
+        rz: isTornBrackets ? -0.18 : 0,
+      }),
+      // Corner mounting ears (bent or sheared when damaged)
+      createBoxPart(0.044, 0.034, 0.01, {
+        x: -0.238,
+        y: 1.545,
+        z: -0.09,
+        ry: isTornBrackets ? 0.35 : 0,
+        rz: isTornBrackets ? -0.28 : 0,
+      }),
+      createBoxPart(0.044, 0.034, 0.01, {
+        x: 0.238,
+        y: 1.545,
+        z: -0.09,
+        ry: isTornBrackets ? -0.42 : 0,
+        rz: isTornBrackets ? 0.34 : 0,
+      }),
+      createBoxPart(0.044, 0.034, 0.01, {
+        x: -0.238,
+        y: 0.955,
+        z: -0.09,
+        rz: isTornBrackets ? 0.2 : 0,
+      }),
+      createBoxPart(0.044, 0.034, 0.01, {
+        x: 0.238,
+        y: 0.955,
+        z: -0.09,
+        rz: isTornBrackets ? -0.22 : 0,
+      }),
+    ]
+
+    const merged = mergePartGeometries(parts)
+
+    if (isDented) {
+      const pos = merged.attributes.position
+      const dentAmp =
+        damagePreset === 'severely_detached_wrecked'
+          ? 0.011
+          : damagePreset === 'pried_breached' ||
+              damagePreset === 'torn_brackets_hanging'
+            ? 0.008
+            : 0.0055
+      for (let i = 0; i < pos.count; i += 1) {
+        let x = pos.getX(i)
+        let y = pos.getY(i)
+        let z = pos.getZ(i)
+        // Dent along upper-right side wall and pried right lip
+        if (x > 0.14 && y > 1.08 && y < 1.46 && z > -0.06) {
+          const w = Math.sin(((y - 1.08) / 0.38) * Math.PI)
+          x -= dentAmp * w
+          if (isPried && z > 0.02) {
+            z += dentAmp * 0.85 * w
+          }
+        }
+        // Subtle lower-left side buckle
+        if (x < -0.15 && y > 0.98 && y < 1.24) {
+          const w2 = Math.sin(((y - 0.98) / 0.26) * Math.PI)
+          x += dentAmp * 0.65 * w2
+        }
+        pos.setXYZ(i, x, y, z)
+      }
+      merged.computeVertexNormals()
+    }
+
+    return applyElectricalPanelVertexColors(
+      merged,
+      finishPreset,
+      damagePreset,
+      false
+    )
+  })
+}
+
+function getPooledElectricalPanelEnclosureHardwareGeometry(
+  damagePreset = 'rusted_weathered'
+) {
+  const key = `electrical_panel:enc_hardware:${damagePreset}`
+  return getPooledPropGeometry(key, () => {
+    const isPried =
+      damagePreset === 'pried_breached' ||
+      damagePreset === 'severely_detached_wrecked'
+    return mergePartGeometries([
+      // Fixed upper and lower left hinge pin brackets on enclosure body
+      createBoxPart(0.018, 0.042, 0.022, { x: -0.214, y: 1.44, z: 0.048 }),
+      createBoxPart(0.018, 0.042, 0.022, { x: -0.214, y: 1.06, z: 0.048 }),
+      // Right-side latch strike keeper (pried outward when breached)
+      createBoxPart(0.018, 0.048, 0.02, {
+        x: 0.214,
+        y: 1.18,
+        z: 0.046,
+        ry: isPried ? -0.35 : 0,
+        rz: isPried ? 0.24 : 0,
+      }),
+      // Dual bottom cable gland collars
       createCylPart(0.024, 0.028, 0.028, 6, { x: 0.08, y: 0.922, z: -0.025 }),
       createCylPart(0.02, 0.024, 0.026, 6, { x: -0.11, y: 0.923, z: -0.03 }),
-    ])
-  )
-  group.add(makePropMesh(hardwareGeo, materials.rustyMetal, 'panel-hardware'))
-
-  // Faded weathered warning plaque on door (`panel-warning`)
-  const warningGeo = getPooledPropGeometry('electrical_panel:warning', () =>
-    mergePartGeometries([
-      createBoxPart(0.115, 0.075, 0.008, { x: -0.03, y: 1.38, z: 0.076 }),
-    ])
-  )
-  group.add(makePropMesh(warningGeo, materials.warningYellow, 'panel-warning'))
-
-  // Dual curved matte rubber cables hanging from bottom glands (y min ~ 0.44, z in [-0.08..+0.04])
-  const cablesGeo = getPooledPropGeometry('electrical_panel:cables', () => {
-    const curveA = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0.08, 0.915, -0.02),
-      new THREE.Vector3(0.11, 0.76, 0.01),
-      new THREE.Vector3(0.15, 0.58, -0.02),
-      new THREE.Vector3(0.09, 0.45, -0.05),
-    ])
-    const curveB = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.11, 0.915, -0.025),
-      new THREE.Vector3(-0.14, 0.77, 0.005),
-      new THREE.Vector3(-0.1, 0.62, -0.03),
-      new THREE.Vector3(-0.15, 0.49, -0.06),
-    ])
-    return mergePartGeometries([
-      [new THREE.TubeGeometry(curveA, 8, 0.016, 5, false), {}],
-      [new THREE.TubeGeometry(curveB, 7, 0.012, 5, false), {}],
+      // Secondary rear/top knockout bushing
+      createCylPart(0.018, 0.022, 0.022, 6, { x: 0.09, y: 1.568, z: -0.032 }),
     ])
   })
-  group.add(makePropMesh(cablesGeo, materials.cableBlack, 'panel-cables'))
+}
 
+/**
+ * Part 3: Exposed Interior Breaker & Busbar Architecture inside the hollow cavity.
+ */
+function getPooledElectricalPanelInteriorParts(
+  interiorState = 'intact_breakers'
+) {
+  const identityMat = new THREE.Matrix4()
+  const parts = []
+
+  // Internal backplane chassis, side wiring gutters & neutral/ground terminal strips
+  const backplaneGeo = getPooledPropGeometry(
+    `electrical_panel:interior_chassis:${interiorState}`,
+    () =>
+      mergePartGeometries([
+        // Recessed interior sub-panel plate
+        createBoxPart(0.34, 0.5, 0.01, { x: 0, y: 1.25, z: -0.068 }),
+        // Left and right terminal ground/neutral bus strips
+        createBoxPart(0.018, 0.42, 0.014, { x: -0.145, y: 1.24, z: -0.056 }),
+        createBoxPart(0.018, 0.42, 0.014, { x: 0.145, y: 1.24, z: -0.056 }),
+        // Upper main disconnect mounting block
+        createBoxPart(0.16, 0.075, 0.036, { x: 0, y: 1.44, z: -0.046 }),
+        // Lower feed lug block
+        createBoxPart(0.14, 0.048, 0.028, { x: 0, y: 1.03, z: -0.05 }),
+      ])
+  )
+  parts.push({
+    name: 'panel-interior',
+    geometry: backplaneGeo,
+    materialKey: 'darkSteel',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+
+  // Exposed copper/oxidized vertical busbars and stab fingers
+  const busbarsGeo = getPooledPropGeometry(
+    `electrical_panel:interior_busbars:${interiorState}`,
+    () => {
+      const busParts = [
+        // Twin vertical phase busbars running down the center of the sub-panel
+        createBoxPart(0.018, 0.34, 0.012, { x: -0.032, y: 1.23, z: -0.056 }),
+        createBoxPart(0.018, 0.34, 0.012, { x: 0.032, y: 1.23, z: -0.056 }),
+      ]
+      const rowYs = [1.36, 1.31, 1.26, 1.21, 1.16, 1.11]
+      for (let r = 0; r < rowYs.length; r += 1) {
+        const ry = rowYs[r]
+        busParts.push(
+          createBoxPart(0.045, 0.012, 0.016, { x: -0.045, y: ry, z: -0.046 }),
+          createBoxPart(0.045, 0.012, 0.016, { x: 0.045, y: ry, z: -0.046 })
+        )
+      }
+      return mergePartGeometries(busParts)
+    }
+  )
+  parts.push({
+    name: 'panel-busbars',
+    geometry: busbarsGeo,
+    materialKey: 'rustyMetal',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+
+  // Molded-case circuit breaker modules & toggle switches
+  const breakersGeo = getPooledPropGeometry(
+    `electrical_panel:interior_breakers:${interiorState}`,
+    () => {
+      const breakerParts = [
+        // Top main breaker toggle
+        createBoxPart(0.042, 0.022, 0.024, {
+          x: 0,
+          y: 1.44,
+          z: -0.022,
+          rz: interiorState === 'intact_breakers' ? 0 : -0.25,
+        }),
+      ]
+      const rowYs = [1.36, 1.31, 1.26, 1.21, 1.16, 1.11]
+      for (let r = 0; r < rowYs.length; r += 1) {
+        const ry = rowYs[r]
+        for (let side = -1; side <= 1; side += 2) {
+          const slotIdx = r * 2 + (side < 0 ? 0 : 1)
+          if (interiorState === 'gutted_busbars' && slotIdx !== 1 && slotIdx !== 8) {
+            continue
+          }
+          if (
+            interiorState === 'tripped_missing_breakers' &&
+            (slotIdx === 2 || slotIdx === 7 || slotIdx === 9)
+          ) {
+            continue
+          }
+          if (
+            interiorState === 'pulled_service_loops' &&
+            (slotIdx === 3 || slotIdx === 6)
+          ) {
+            continue
+          }
+
+          const isLoose =
+            (interiorState === 'tripped_missing_breakers' && slotIdx === 4) ||
+            (interiorState === 'gutted_busbars' && slotIdx === 8) ||
+            (interiorState === 'pulled_service_loops' && slotIdx === 10)
+          const isTripped =
+            interiorState !== 'intact_breakers' && (slotIdx % 3 === 0 || isLoose)
+
+          const bx = side * 0.068 + (isLoose ? side * 0.01 : 0)
+          const by = ry + (isLoose ? -0.008 : 0)
+          const bz = -0.036 + (isLoose ? 0.014 : 0)
+          const brx = isLoose ? 0.22 : 0
+          const brz = isLoose ? side * -0.28 : 0
+
+          // Molded breaker body
+          breakerParts.push(
+            createBoxPart(0.088, 0.04, 0.038, {
+              x: bx,
+              y: by,
+              z: bz,
+              rx: brx,
+              rz: brz,
+            })
+          )
+          // Breaker toggle handle near center aisle
+          const toggleX =
+            side * (isTripped ? 0.042 : 0.028) + (isLoose ? side * 0.01 : 0)
+          breakerParts.push(
+            createBoxPart(0.022, 0.014, 0.018, {
+              x: toggleX,
+              y: by,
+              z: bz + 0.022,
+              ry: isTripped ? side * 0.35 : 0,
+              rz: brz,
+            })
+          )
+        }
+      }
+      return mergePartGeometries(breakerParts)
+    }
+  )
+  parts.push({
+    name: 'panel-breakers',
+    geometry: breakersGeo,
+    materialKey: 'cableBlack',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+
+  // Internal branch wire looms / pulled service conductor loops
+  const loopsGeo = getPooledPropGeometry(
+    `electrical_panel:interior_loops:${interiorState}`,
+    () => {
+      const pullZ = interiorState === 'pulled_service_loops' ? 0.032 : -0.018
+      const loopA = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-0.08, 1.48, -0.048),
+        new THREE.Vector3(-0.13, 1.34, pullZ * 0.7),
+        new THREE.Vector3(-0.11, 1.16, pullZ),
+        new THREE.Vector3(-0.08, 1.01, -0.045),
+      ])
+      const loopB = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0.07, 1.47, -0.048),
+        new THREE.Vector3(0.13, 1.31, pullZ),
+        new THREE.Vector3(0.09, 1.14, pullZ * 0.8),
+        new THREE.Vector3(0.07, 1.0, -0.045),
+      ])
+      const tubeParts = [
+        [new THREE.TubeGeometry(loopA, 8, 0.0085, 5, false), {}],
+        [new THREE.TubeGeometry(loopB, 8, 0.0085, 5, false), {}],
+      ]
+      if (interiorState === 'pulled_service_loops') {
+        const pulledLoopC = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-0.03, 1.42, -0.035),
+          new THREE.Vector3(0.04, 1.28, 0.036),
+          new THREE.Vector3(-0.05, 1.15, 0.034),
+          new THREE.Vector3(0.02, 1.03, -0.038),
+        ])
+        tubeParts.push([
+          new THREE.TubeGeometry(pulledLoopC, 9, 0.0095, 5, false),
+          {},
+        ])
+      }
+      return mergePartGeometries(tubeParts)
+    }
+  )
+  parts.push({
+    name: 'panel-service-loops',
+    geometry: loopsGeo,
+    materialKey:
+      interiorState === 'pulled_service_loops' ? 'warningYellow' : 'cableBlack',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+
+  return parts
+}
+
+/**
+ * Part 4: Hinged or Detached Front Door + Door Hardware + Warning Plaque.
+ */
+function getPooledElectricalPanelDoorGeometry(
+  doorVariant = 'intact',
+  finishPreset = 'slate_utility_blue',
+  damagePreset = 'rusted_weathered'
+) {
+  const key = `electrical_panel:door:${doorVariant}:${finishPreset}:${damagePreset}`
+  return getPooledPropGeometry(key, () => {
+    const merged = mergePartGeometries([
+      // Main door slab (x from -0.205 to +0.205, y from 0.965 to 1.535, z centered at 0.056)
+      createBoxPart(0.41, 0.57, 0.018, { x: 0, y: 1.25, z: 0.056 }),
+      // Embossed front panel reinforcement frame
+      createBoxPart(0.356, 0.51, 0.007, { x: 0, y: 1.25, z: 0.067 }),
+      // Inner door stiffener channels (visible when door is open or detached)
+      createBoxPart(0.32, 0.024, 0.008, { x: 0, y: 1.44, z: 0.044 }),
+      createBoxPart(0.32, 0.024, 0.008, { x: 0, y: 1.06, z: 0.044 }),
+    ])
+
+    if (
+      doorVariant === 'warped' ||
+      doorVariant === 'detached' ||
+      damagePreset === 'pried_breached' ||
+      damagePreset === 'severely_detached_wrecked'
+    ) {
+      const pos = merged.attributes.position
+      for (let i = 0; i < pos.count; i += 1) {
+        const x = pos.getX(i)
+        const y = pos.getY(i)
+        let z = pos.getZ(i)
+        // Lower-right latch corner pried/bent outward
+        const rxNorm = Math.max(0, (x + 0.205) / 0.41)
+        const ryNorm = Math.max(0, (1.535 - y) / 0.57)
+        z += rxNorm * ryNorm * 0.012
+        pos.setZ(i, z)
+      }
+      merged.computeVertexNormals()
+    }
+
+    return applyElectricalPanelVertexColors(
+      merged,
+      finishPreset,
+      damagePreset,
+      true
+    )
+  })
+}
+
+function getPooledElectricalPanelDoorHardwareGeometry(
+  damagePreset = 'rusted_weathered'
+) {
+  const key = `electrical_panel:door_hardware:${damagePreset}`
+  return getPooledPropGeometry(key, () => {
+    const isBroken =
+      damagePreset === 'pried_breached' ||
+      damagePreset === 'torn_brackets_hanging' ||
+      damagePreset === 'severely_detached_wrecked'
+    return mergePartGeometries([
+      // 2 cylindrical hinge knuckles along left door edge (x = -0.205, z = 0.058)
+      createCylPart(0.011, 0.011, 0.052, 6, { x: -0.205, y: 1.44, z: 0.058 }),
+      createCylPart(0.011, 0.011, 0.052, 6, {
+        x: -0.205,
+        y: 1.06,
+        z: 0.058,
+        rz: isBroken ? 0.24 : 0,
+      }),
+      // Rotary isolator switch plate & angled handle on right door face
+      createBoxPart(0.064, 0.084, 0.01, { x: 0.13, y: 1.32, z: 0.072 }),
+      createBoxPart(0.02, 0.054, 0.015, {
+        x: 0.13,
+        y: 1.33,
+        z: 0.08,
+        rz: isBroken ? -0.78 : -0.35,
+      }),
+      // Latch clasp on right edge
+      createBoxPart(0.022, 0.048, 0.014, {
+        x: 0.176,
+        y: 1.18,
+        z: 0.072,
+        rz: isBroken ? 0.32 : 0,
+      }),
+    ])
+  })
+}
+
+function getPooledElectricalPanelWarningGeometry() {
+  return getPooledPropGeometry('electrical_panel:warning', () =>
+    mergePartGeometries([
+      createBoxPart(0.115, 0.075, 0.007, { x: -0.03, y: 1.38, z: 0.072 }),
+    ])
+  )
+}
+
+function resolveElectricalPanelMountingSpec(
+  mountingState = 'flush_mounted',
+  turnSign = 1
+) {
+  const s = turnSign >= 0 ? 1 : -1
+  if (mountingState === 'skewed_loose_mount') {
+    return {
+      dx: 0.016 * s,
+      dy: -0.02,
+      dz: 0.015,
+      rx: 0.035,
+      ry: 0.025 * s,
+      rz: -0.078 * s,
+      groundToFloor: false,
+    }
+  }
+  if (mountingState === 'top_pulled_away_tilted') {
+    return {
+      dx: 0.012 * s,
+      dy: -0.032,
+      dz: 0.095,
+      rx: 0.29,
+      ry: 0.03 * s,
+      rz: -0.045 * s,
+      groundToFloor: false,
+    }
+  }
+  if (mountingState === 'side_detached_hanging') {
+    return {
+      dx: 0.055 * s,
+      dy: -0.095,
+      dz: 0.072,
+      rx: 0.16,
+      ry: 0.048 * s,
+      rz: -0.33 * s,
+      groundToFloor: false,
+    }
+  }
+  if (mountingState === 'slumped_lower_conduit_hang') {
+    return {
+      dx: 0.032 * s,
+      dy: -0.255,
+      dz: 0.128,
+      rx: 0.36,
+      ry: 0.055 * s,
+      rz: -0.16 * s,
+      groundToFloor: false,
+    }
+  }
+  if (mountingState === 'fallen_below_wall_cavity') {
+    return {
+      dx: 0.038 * s,
+      dy: -1.1,
+      dz: 0.15,
+      rx: -0.26,
+      ry: 0.11 * s,
+      rz: -0.14 * s,
+      groundToFloor: true,
+    }
+  }
+  return {
+    dx: 0,
+    dy: 0,
+    dz: 0,
+    rx: 0,
+    ry: 0,
+    rz: 0,
+    groundToFloor: false,
+  }
+}
+
+function getElectricalPanelPoseTransformData(desc, hullParts, cacheKey) {
+  const cached = electricalPanelPoseTransformCache.get(cacheKey)
+  if (cached) return cached
+
+  const mountingState = desc?.mountingState || 'flush_mounted'
+  const doorState = desc?.doorState || 'latched_closed'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+  const mSpec = resolveElectricalPanelMountingSpec(mountingState, turnSign)
+
+  // Rotate around canonical enclosure center (0, 1.25, -0.026), then translate by (dx, dy, dz)
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(
+    new THREE.Euler(mSpec.rx, mSpec.ry, mSpec.rz, 'YXZ')
+  )
+  const baseMat = new THREE.Matrix4()
+    .makeTranslation(mSpec.dx, 1.25 + mSpec.dy, -0.026 + mSpec.dz)
+    .multiply(rotMat)
+    .multiply(new THREE.Matrix4().makeTranslation(0, -1.25, 0.026))
+
+  const tmpMat = new THREE.Matrix4()
+  const v = new THREE.Vector3()
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let i = 0; i < hullParts.length; i += 1) {
+    const part = hullParts[i]
+    tmpMat.multiplyMatrices(baseMat, part.localMatrix)
+    const posAttr = part.geometry.attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(tmpMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const footprint = getElectricalPanelFootprintSpec(
+    mountingState,
+    doorState,
+    turnSign,
+    true
+  )
+
+  let shiftX = 0
+  let shiftY = 0
+  let shiftZ = 0
+
+  if (mSpec.groundToFloor && Number.isFinite(minY)) {
+    shiftY = -minY
+  } else if (Number.isFinite(minY) && minY < 0.04) {
+    shiftY = 0.04 - minY
+  }
+
+  // Keep strictly inside the validated OBB footprint and in front of the wall plane (z >= -0.098)
+  const wallLimitZ = Math.max(footprint.minZ + 0.002, -0.098)
+  if (minZ + shiftZ < wallLimitZ) {
+    shiftZ = wallLimitZ - minZ
+  }
+  if (maxZ + shiftZ > footprint.maxZ - 0.003) {
+    shiftZ = footprint.maxZ - 0.003 - maxZ
+  }
+  if (minX + shiftX < footprint.minX + 0.003) {
+    shiftX = footprint.minX + 0.003 - minX
+  }
+  if (maxX + shiftX > footprint.maxX - 0.003) {
+    shiftX = footprint.maxX - 0.003 - maxX
+  }
+
+  const poseMat = new THREE.Matrix4()
+    .makeTranslation(shiftX, shiftY, shiftZ)
+    .multiply(baseMat)
+
+  const result = {
+    poseMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: minY + shiftY,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  electricalPanelPoseTransformCache.set(cacheKey, result)
+  return result
+}
+
+/**
+ * Part 5: Coherent Cavity-to-Enclosure Tether Cables & Lower Cable Drops.
+ * Connects the stationary wall cavity conduit ports to the exact transformed enclosure ports.
+ */
+function getPooledElectricalPanelWiringGeometry(
+  mountingState = 'flush_mounted',
+  wiringState = 'intact_bottom_drops',
+  turnSign = 1,
+  poseMat = new THREE.Matrix4(),
+  footprint = null
+) {
+  const s = turnSign >= 0 ? 1 : -1
+  const key = `electrical_panel:wiring:${mountingState}:${wiringState}:${s}`
+  return getPooledPropGeometry(key, () => {
+    const minAllowedZ = footprint ? Math.max(footprint.minZ + 0.022, -0.078) : -0.078
+    const maxAllowedZ = footprint ? footprint.maxZ - 0.022 : 0.34
+    const minAllowedX = footprint ? footprint.minX + 0.022 : -0.34
+    const maxAllowedX = footprint ? footprint.maxX - 0.022 : 0.34
+
+    const clampPt = (pt, minFloorY = 0.018) =>
+      new THREE.Vector3(
+        clamp(pt.x, minAllowedX, maxAllowedX),
+        Math.max(minFloorY, pt.y),
+        clamp(pt.z, minAllowedZ, maxAllowedZ)
+      )
+
+    const tubeParts = []
+
+    // 1. Stationary wall cavity to displaced enclosure tether cables (for non-flush states)
+    if (mountingState !== 'flush_mounted') {
+      const cavityTopA = new THREE.Vector3(-0.09, 1.51, -0.078)
+      const cavityTopB = new THREE.Vector3(0.07, 1.46, -0.078)
+      const cavityBotC = new THREE.Vector3(0.05, 1.02, -0.078)
+
+      const encTopA = clampPt(
+        new THREE.Vector3(-0.09, 1.585, -0.028).applyMatrix4(poseMat),
+        0.04
+      )
+      const encRearB = clampPt(
+        new THREE.Vector3(0.07, 1.47, -0.072).applyMatrix4(poseMat),
+        0.04
+      )
+      const encRearC = clampPt(
+        new THREE.Vector3(0.04, 0.99, -0.072).applyMatrix4(poseMat),
+        0.04
+      )
+
+      const sagA =
+        wiringState === 'tangled_hanging_looms'
+          ? 0.065
+          : wiringState === 'severed_dangling_whips'
+            ? 0.045
+            : 0.018
+      const midA = clampPt(
+        new THREE.Vector3(
+          (cavityTopA.x + encTopA.x) * 0.5 - 0.015 * s,
+          (cavityTopA.y + encTopA.y) * 0.5 - sagA,
+          Math.max(cavityTopA.z, encTopA.z) + 0.015
+        ),
+        0.03
+      )
+      const curveTetherA = new THREE.CatmullRomCurve3([
+        cavityTopA,
+        midA,
+        encTopA,
+      ])
+      tubeParts.push([
+        new THREE.TubeGeometry(curveTetherA, 8, 0.014, 5, false),
+        {},
+      ])
+
+      const midB = clampPt(
+        new THREE.Vector3(
+          (cavityTopB.x + encRearB.x) * 0.5 + 0.02 * s,
+          (cavityTopB.y + encRearB.y) * 0.5 - sagA * 1.2,
+          (cavityTopB.z + encRearB.z) * 0.5 + 0.02
+        ),
+        0.03
+      )
+      const curveTetherB = new THREE.CatmullRomCurve3([
+        cavityTopB,
+        midB,
+        encRearB,
+      ])
+      tubeParts.push([
+        new THREE.TubeGeometry(curveTetherB, 8, 0.011, 5, false),
+        {},
+      ])
+
+      if (
+        wiringState === 'stretched_cavity_tethers' ||
+        wiringState === 'tangled_hanging_looms' ||
+        mountingState === 'slumped_lower_conduit_hang' ||
+        mountingState === 'fallen_below_wall_cavity'
+      ) {
+        const midC = clampPt(
+          new THREE.Vector3(
+            (cavityBotC.x + encRearC.x) * 0.5 - 0.025 * s,
+            (cavityBotC.y + encRearC.y) * 0.5 - 0.04,
+            (cavityBotC.z + encRearC.z) * 0.5 + 0.022
+          ),
+          0.025
+        )
+        const curveTetherC = new THREE.CatmullRomCurve3([
+          cavityBotC,
+          midC,
+          encRearC,
+        ])
+        tubeParts.push([
+          new THREE.TubeGeometry(curveTetherC, 8, 0.01, 5, false),
+          {},
+        ])
+      }
+    }
+
+    // 2. Lower gland cable drops / tangled looms / severed whips from displaced enclosure bottom glands
+    const glandA = clampPt(
+      new THREE.Vector3(0.08, 0.915, -0.025).applyMatrix4(poseMat),
+      0.022
+    )
+    const glandB = clampPt(
+      new THREE.Vector3(-0.11, 0.915, -0.03).applyMatrix4(poseMat),
+      0.022
+    )
+
+    if (mountingState === 'fallen_below_wall_cavity') {
+      // Floor-resting cable whips curving out from the fallen panel glands along the floor
+      const whipA = new THREE.CatmullRomCurve3([
+        glandA,
+        clampPt(
+          new THREE.Vector3(glandA.x + 0.08 * s, glandA.y * 0.45, glandA.z + 0.04),
+          0.018
+        ),
+        clampPt(
+          new THREE.Vector3(glandA.x + 0.14 * s, 0.018, glandA.z + 0.07),
+          0.018
+        ),
+      ])
+      const whipB = new THREE.CatmullRomCurve3([
+        glandB,
+        clampPt(
+          new THREE.Vector3(glandB.x - 0.07 * s, glandB.y * 0.45, glandB.z + 0.035),
+          0.018
+        ),
+        clampPt(
+          new THREE.Vector3(glandB.x - 0.12 * s, 0.018, glandB.z + 0.06),
+          0.018
+        ),
+      ])
+      tubeParts.push(
+        [new THREE.TubeGeometry(whipA, 7, 0.014, 5, false), {}],
+        [new THREE.TubeGeometry(whipB, 7, 0.011, 5, false), {}]
+      )
+    } else {
+      const dropLen =
+        wiringState === 'severed_dangling_whips'
+          ? 0.34
+          : wiringState === 'tangled_hanging_looms'
+            ? 0.48
+            : 0.45
+      const curveDropA = new THREE.CatmullRomCurve3([
+        glandA,
+        clampPt(
+          new THREE.Vector3(glandA.x + 0.03, glandA.y - dropLen * 0.34, glandA.z + 0.025),
+          0.02
+        ),
+        clampPt(
+          new THREE.Vector3(glandA.x + 0.065, glandA.y - dropLen * 0.72, glandA.z - 0.005),
+          0.02
+        ),
+        clampPt(
+          new THREE.Vector3(
+            glandA.x + (wiringState === 'severed_dangling_whips' ? 0.09 : 0.01),
+            glandA.y - dropLen,
+            glandA.z - (wiringState === 'severed_dangling_whips' ? -0.02 : 0.025)
+          ),
+          0.02
+        ),
+      ])
+      const curveDropB = new THREE.CatmullRomCurve3([
+        glandB,
+        clampPt(
+          new THREE.Vector3(glandB.x - 0.03, glandB.y - dropLen * 0.32, glandB.z + 0.025),
+          0.02
+        ),
+        clampPt(
+          new THREE.Vector3(glandB.x + 0.01, glandB.y - dropLen * 0.68, glandB.z - 0.01),
+          0.02
+        ),
+        clampPt(
+          new THREE.Vector3(
+            glandB.x - (wiringState === 'severed_dangling_whips' ? 0.08 : 0.04),
+            glandB.y - dropLen * 0.93,
+            glandB.z - 0.025
+          ),
+          0.02
+        ),
+      ])
+      tubeParts.push(
+        [new THREE.TubeGeometry(curveDropA, 8, 0.015, 5, false), {}],
+        [new THREE.TubeGeometry(curveDropB, 7, 0.012, 5, false), {}]
+      )
+
+      if (wiringState === 'tangled_hanging_looms') {
+        const crossLoop = new THREE.CatmullRomCurve3([
+          glandA,
+          clampPt(
+            new THREE.Vector3(
+              (glandA.x + glandB.x) * 0.5 + 0.04,
+              glandA.y - 0.24,
+              Math.max(glandA.z, glandB.z) + 0.045
+            ),
+            0.03
+          ),
+          glandB,
+        ])
+        tubeParts.push([
+          new THREE.TubeGeometry(crossLoop, 8, 0.01, 5, false),
+          {},
+        ])
+      }
+    }
+
+    const merged = mergePartGeometries(tubeParts)
+    merged.computeBoundingBox()
+    if (merged.boundingBox && merged.boundingBox.min.y < 0.002) {
+      merged.translate(0, 0.002 - merged.boundingBox.min.y, 0)
+    }
+    return merged
+  })
+}
+
+function getElectricalPanelDetachedDoorFitData(
+  leanWall = false,
+  finishPreset = 'slate_utility_blue',
+  damagePreset = 'rusted_weathered'
+) {
+  const key = `electrical_panel:det_door:${leanWall ? 'lean' : 'flat'}:${damagePreset}`
+  const cached = electricalPanelDetachedDoorCache.get(key)
+  if (cached) return cached
+
+  const doorGeo = getPooledElectricalPanelDoorGeometry(
+    'detached',
+    finishPreset,
+    damagePreset
+  )
+  const hwGeo = getPooledElectricalPanelDoorHardwareGeometry(damagePreset)
+  const warnGeo = getPooledElectricalPanelWarningGeometry()
+  const geos = [doorGeo, hwGeo, warnGeo]
+
+  // Lay lengthwise along the wall (ry = PI/2) so the 0.57m span aligns with X and 0.41m aligns with Z
+  const rotEuler = leanWall
+    ? new THREE.Euler(-1.12, Math.PI * 0.5, 0.06, 'YXZ')
+    : new THREE.Euler(-Math.PI * 0.5 + 0.04, Math.PI * 0.5, 0.03, 'YXZ')
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(rotEuler)
+  const v = new THREE.Vector3()
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let g = 0; g < geos.length; g += 1) {
+    const posAttr = geos[g].attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(rotMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const shiftX = -(minX + maxX) * 0.5
+  const shiftY = -minY
+  const shiftZ = -(minZ + maxZ) * 0.5
+  const localFitMat = new THREE.Matrix4()
+    .makeTranslation(shiftX, shiftY, shiftZ)
+    .multiply(rotMat)
+
+  const result = {
+    localFitMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  electricalPanelDetachedDoorCache.set(key, result)
+  return result
+}
+
+function getElectricalPanelDescriptorParts(desc = null) {
+  const mountingState = desc?.mountingState || 'flush_mounted'
+  const wallCavityState =
+    desc?.wallCavityState ||
+    (mountingState === 'flush_mounted'
+      ? 'none_concealed'
+      : mountingState === 'skewed_loose_mount'
+        ? 'cracked_plaster_scar'
+        : 'recessed_masonry_cavity')
+  const doorState = desc?.doorState || 'latched_closed'
+  const damagePreset = desc?.damagePreset || 'rusted_weathered'
+  const interiorState = desc?.interiorState || 'intact_breakers'
+  const wiringState = desc?.wiringState || 'intact_bottom_drops'
+  const finishPreset = desc?.finishPreset || 'slate_utility_blue'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+
+  const identityMat = new THREE.Matrix4()
+  const parts = []
+
+  // 1. Stationary wall cavity / recessed mounting assembly (never transformed by poseMat)
+  const cavityParts = getPooledElectricalPanelWallCavityParts(wallCavityState)
+  for (let i = 0; i < cavityParts.length; i += 1) {
+    parts.push(cavityParts[i])
+  }
+
+  // 2. Hollow electrical panel enclosure & interior breaker architecture
+  const enclosureParts = []
+  const hullParts = []
+
+  const enclosureEntry = {
+    name: 'panel-enclosure',
+    geometry: getPooledElectricalPanelEnclosureGeometry(
+      damagePreset,
+      finishPreset
+    ),
+    materialKey: 'panelPaint',
+    castShadow: true,
+    localMatrix: identityMat,
+  }
+  enclosureParts.push(enclosureEntry)
+  hullParts.push(enclosureEntry)
+
+  const encHardwareEntry = {
+    name: 'panel-hardware',
+    geometry: getPooledElectricalPanelEnclosureHardwareGeometry(damagePreset),
+    materialKey: 'rustyMetal',
+    castShadow: false,
+    localMatrix: identityMat,
+  }
+  enclosureParts.push(encHardwareEntry)
+  hullParts.push(encHardwareEntry)
+
+  const interiorParts = getPooledElectricalPanelInteriorParts(interiorState)
+  for (let i = 0; i < interiorParts.length; i += 1) {
+    enclosureParts.push(interiorParts[i])
+  }
+
+  // 3. Articulated hinged door (when attached to enclosure)
+  let doorKey = 'detached'
+  if (doorState !== 'detached_door_below') {
+    const doorAngle = Number.isFinite(desc?.doorAngle)
+      ? desc.doorAngle
+      : doorState === 'ajar_unlatched'
+        ? 0.314
+        : doorState === 'half_open'
+          ? 1.012
+          : doorState === 'wide_open'
+            ? 1.833
+            : doorState === 'crooked_hinge_door'
+              ? 0.663
+              : 0
+    const isCrooked =
+      Boolean(desc?.doorCrooked) || doorState === 'crooked_hinge_door'
+    const isWarped =
+      isCrooked ||
+      Boolean(desc?.doorBent) ||
+      damagePreset === 'pried_breached' ||
+      damagePreset === 'severely_detached_wrecked'
+
+    const doorRotMat = new THREE.Matrix4().makeRotationFromEuler(
+      new THREE.Euler(
+        isCrooked ? 0.065 : 0,
+        -doorAngle,
+        isCrooked ? -0.105 : 0,
+        'YXZ'
+      )
+    )
+    const doorMat = new THREE.Matrix4()
+      .makeTranslation(-0.205, 1.25 + (isCrooked ? -0.018 : 0), 0.058)
+      .multiply(doorRotMat)
+      .multiply(new THREE.Matrix4().makeTranslation(0.205, -1.25, -0.058))
+
+    const doorEntry = {
+      name: 'panel-door',
+      geometry: getPooledElectricalPanelDoorGeometry(
+        isWarped ? 'warped' : 'intact',
+        finishPreset,
+        damagePreset
+      ),
+      materialKey: 'panelPaint',
+      castShadow: true,
+      localMatrix: doorMat,
+    }
+    enclosureParts.push(doorEntry)
+    hullParts.push(doorEntry)
+
+    const doorHwEntry = {
+      name: 'panel-door-hardware',
+      geometry: getPooledElectricalPanelDoorHardwareGeometry(damagePreset),
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: doorMat,
+    }
+    enclosureParts.push(doorHwEntry)
+    hullParts.push(doorHwEntry)
+
+    const warnEntry = {
+      name: 'panel-warning',
+      geometry: getPooledElectricalPanelWarningGeometry(),
+      materialKey: 'warningYellow',
+      castShadow: false,
+      localMatrix: doorMat,
+    }
+    enclosureParts.push(warnEntry)
+    hullParts.push(warnEntry)
+
+    doorKey = `${doorState}:${doorAngle.toFixed(3)}:${isCrooked ? 1 : 0}`
+  }
+
+  // 4. Compute unified pose transform M_pose for the enclosure assembly
+  const poseCacheKey = [
+    mountingState,
+    damagePreset,
+    doorKey,
+    turnSign,
+  ].join(':')
+  const { poseMat } = getElectricalPanelPoseTransformData(
+    desc,
+    hullParts,
+    poseCacheKey
+  )
+
+  for (let i = 0; i < enclosureParts.length; i += 1) {
+    const ep = enclosureParts[i]
+    parts.push({
+      name: ep.name,
+      geometry: ep.geometry,
+      materialKey: ep.materialKey,
+      castShadow: ep.castShadow,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, ep.localMatrix),
+    })
+  }
+
+  // 5. Coherent cavity-to-enclosure tether cables and lower cable drops
+  const footprint = getElectricalPanelFootprintSpec(
+    mountingState,
+    doorState,
+    turnSign,
+    true
+  )
+  const wiringGeo = getPooledElectricalPanelWiringGeometry(
+    mountingState,
+    wiringState,
+    turnSign,
+    poseMat,
+    footprint
+  )
+  parts.push({
+    name: 'panel-cables',
+    geometry: wiringGeo,
+    materialKey: 'cableBlack',
+    castShadow: false,
+    localMatrix: identityMat,
+  })
+
+  // 6. Independently grounded detached door below the panel (min.y === 0.0000m)
+  if (doorState === 'detached_door_below') {
+    const detDoor = desc?.detachedDoorPlacement || {
+      offsetX: 0.06 * turnSign,
+      offsetZ: mountingState === 'fallen_below_wall_cavity' ? 0.32 : 0.16,
+      yaw: 0.12 * turnSign,
+      leanWall: false,
+    }
+    const fitData = getElectricalPanelDetachedDoorFitData(
+      Boolean(detDoor.leanWall),
+      finishPreset,
+      damagePreset
+    )
+    const clampedYaw = clamp(
+      Number.isFinite(detDoor.yaw) ? detDoor.yaw : 0,
+      -0.16,
+      0.16
+    )
+    const rawHalfX = Math.max(
+      Math.abs(fitData.bounds.minX),
+      Math.abs(fitData.bounds.maxX)
+    )
+    const rawHalfZ = Math.max(
+      Math.abs(fitData.bounds.minZ),
+      Math.abs(fitData.bounds.maxZ)
+    )
+    const absCos = Math.abs(Math.cos(clampedYaw))
+    const absSin = Math.abs(Math.sin(clampedYaw))
+    const halfSpanX = rawHalfX * absCos + rawHalfZ * absSin + 0.008
+    const halfSpanZ = rawHalfX * absSin + rawHalfZ * absCos + 0.008
+    const clampedX = clamp(
+      Number.isFinite(detDoor.offsetX) ? detDoor.offsetX : 0,
+      footprint.minX + halfSpanX,
+      footprint.maxX - halfSpanX
+    )
+    const clampedZ = clamp(
+      Number.isFinite(detDoor.offsetZ) ? detDoor.offsetZ : 0.16,
+      Math.max(footprint.minZ + halfSpanZ, -0.095 + halfSpanZ),
+      footprint.maxZ - halfSpanZ
+    )
+
+    const detPlaceMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(clampedX, 0, clampedZ),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, clampedYaw),
+      new THREE.Vector3(1, 1, 1)
+    )
+    const finalDetMat = new THREE.Matrix4().multiplyMatrices(
+      detPlaceMat,
+      fitData.localFitMat
+    )
+
+    parts.push({
+      name: 'panel-detached-door',
+      geometry: getPooledElectricalPanelDoorGeometry(
+        'detached',
+        finishPreset,
+        damagePreset
+      ),
+      materialKey: 'panelPaint',
+      castShadow: true,
+      localMatrix: finalDetMat,
+    })
+    parts.push({
+      name: 'panel-door-hardware',
+      geometry: getPooledElectricalPanelDoorHardwareGeometry(damagePreset),
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: finalDetMat,
+    })
+    parts.push({
+      name: 'panel-warning',
+      geometry: getPooledElectricalPanelWarningGeometry(),
+      materialKey: 'warningYellow',
+      castShadow: false,
+      localMatrix: finalDetMat,
+    })
+  }
+
+  return parts
+}
+
+function buildElectricalPanel(
+  materials = getEnvironmentalPropMaterials(),
+  desc = null
+) {
+  const group = new THREE.Group()
+  group.name = 'prop-electrical-panel'
+  const parts = getElectricalPanelDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat =
+      materials[part.materialKey] || materials.panelPaint || materials.darkSteel
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -11024,6 +12539,9 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.TOOLBOX) {
     return buildToolbox(materials, desc)
   }
+  if (propType === PROP_TYPES.ELECTRICAL_PANEL) {
+    return buildElectricalPanel(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -11070,6 +12588,9 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.TOOLBOX) {
     return getToolboxDescriptorParts(desc)
+  }
+  if (propType === PROP_TYPES.ELECTRICAL_PANEL) {
+    return getElectricalPanelDescriptorParts(desc)
   }
 
   let cached = propPrototypeCache.get(propType)
@@ -11265,6 +12786,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.toolboxTint > 0
         ? desc.toolboxTint
         : 1.0
+    const isPanelTintedProp = desc.type === PROP_TYPES.ELECTRICAL_PANEL
+    const panelTint =
+      isPanelTintedProp &&
+      Number.isFinite(desc.panelTint) &&
+      desc.panelTint > 0
+        ? desc.panelTint
+        : 1.0
 
     const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
@@ -11313,6 +12841,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
         matKey === 'crateWood' && Math.abs(crateTint - 1.0) > 1e-3
       const applyToolboxTint =
         matKey === 'toolboxPaint' && Math.abs(toolboxTint - 1.0) > 1e-3
+      const applyPanelTint =
+        matKey === 'panelPaint' && Math.abs(panelTint - 1.0) > 1e-3
       const activeTint = applyWoodTint
         ? woodTint
         : applyCabinetTint
@@ -11325,7 +12855,9 @@ export function buildEnvironmentalProps(maze, options = {}) {
                 ? crateTint
                 : applyToolboxTint
                   ? toolboxTint
-                  : 1.0
+                  : applyPanelTint
+                    ? panelTint
+                    : 1.0
       bucket.chunkTints[chunkIdx].push(activeTint)
       if (
         applyWoodTint ||
@@ -11333,7 +12865,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
         applyShelfTint ||
         applyBarrelTint ||
         applyCrateTint ||
-        applyToolboxTint
+        applyToolboxTint ||
+        applyPanelTint
       ) {
         bucket.hasTint[chunkIdx] = true
       }
@@ -11383,7 +12916,18 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.supportHostId ? { supportHostId: desc.supportHostId } : null),
       ...(desc.poseFamily ? { poseFamily: desc.poseFamily } : null),
       ...(typeof desc.isOverturned === 'boolean' ? { isOverturned: desc.isOverturned } : null),
+      ...(desc.mountingState ? { mountingState: desc.mountingState } : null),
+      ...(desc.wallCavityState ? { wallCavityState: desc.wallCavityState } : null),
       ...(desc.doorState ? { doorState: desc.doorState } : null),
+      ...(Number.isFinite(desc.doorAngle) ? { doorAngle: desc.doorAngle } : null),
+      ...(typeof desc.doorPresent === 'boolean' ? { doorPresent: desc.doorPresent } : null),
+      ...(typeof desc.doorCrooked === 'boolean' ? { doorCrooked: desc.doorCrooked } : null),
+      ...(typeof desc.doorBent === 'boolean' ? { doorBent: desc.doorBent } : null),
+      ...(typeof desc.doorDetached === 'boolean' ? { doorDetached: desc.doorDetached } : null),
+      ...(desc.interiorState ? { interiorState: desc.interiorState } : null),
+      ...(desc.wiringState ? { wiringState: desc.wiringState } : null),
+      ...(Number.isFinite(desc.panelTint) ? { panelTint: desc.panelTint } : null),
+      ...(desc.detachedDoorPlacement ? { detachedDoorPlacement: desc.detachedDoorPlacement } : null),
       ...(typeof desc.leftDoorPresent === 'boolean' ? { leftDoorPresent: desc.leftDoorPresent } : null),
       ...(typeof desc.rightDoorPresent === 'boolean' ? { rightDoorPresent: desc.rightDoorPresent } : null),
       ...(Number.isFinite(desc.leftDoorAngle) ? { leftDoorAngle: desc.leftDoorAngle } : null),
@@ -11432,6 +12976,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(Number.isFinite(desc.woodTint) ? { woodTint: desc.woodTint } : null),
       ...(Number.isFinite(desc.cabinetTint) ? { cabinetTint: desc.cabinetTint } : null),
       ...(Array.isArray(desc.shapes) ? { shapes: desc.shapes } : null),
+      ...(Array.isArray(desc.validationShapes) ? { validationShapes: desc.validationShapes } : null),
+      ...(Array.isArray(desc.worldShapes) ? { worldShapes: desc.worldShapes } : null),
     }
     placedMeta.push(metaRecord)
     if (animTargetEntry) {

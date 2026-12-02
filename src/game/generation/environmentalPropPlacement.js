@@ -1325,9 +1325,11 @@ function getWorldShapesForPlacedEntry(entry) {
   const desc = entry.descriptor
   if (!desc) return []
   const rawShapes =
-    Array.isArray(desc.shapes) && desc.shapes.length > 0
-      ? desc.shapes
-      : PROP_COLLIDER_SPECS[desc.type]
+    Array.isArray(desc.validationShapes) && desc.validationShapes.length > 0
+      ? desc.validationShapes
+      : Array.isArray(desc.shapes) && desc.shapes.length > 0
+        ? desc.shapes
+        : PROP_COLLIDER_SPECS[desc.type]
   if (Array.isArray(rawShapes) && rawShapes.length > 0) {
     entry.worldShapes = getWorldTransformForDescriptorShapes(
       rawShapes,
@@ -2720,6 +2722,627 @@ function tryBuildToolboxPlacement(grid, row, col, wallNeighbors, rng, placedProp
               boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.05,
               worldShapes,
             }
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+// ============================================================================
+// Procedural Wall Electrical Panel (`electrical_panel`) Variation & Placement
+// ============================================================================
+
+const ELECTRICAL_PANEL_MOUNTING_STATES = [
+  { id: 'flush_mounted', weight: 22 },
+  { id: 'skewed_loose_mount', weight: 20 },
+  { id: 'top_pulled_away_tilted', weight: 18 },
+  { id: 'side_detached_hanging', weight: 16 },
+  { id: 'slumped_lower_conduit_hang', weight: 13 },
+  { id: 'fallen_below_wall_cavity', weight: 11 },
+]
+
+const ELECTRICAL_PANEL_DOOR_STATES = [
+  { id: 'latched_closed', weight: 20 },
+  { id: 'ajar_unlatched', weight: 20 },
+  { id: 'half_open', weight: 18 },
+  { id: 'wide_open', weight: 15 },
+  { id: 'crooked_hinge_door', weight: 15 },
+  { id: 'detached_door_below', weight: 12 },
+]
+
+const ELECTRICAL_PANEL_DAMAGE_PRESETS = [
+  { id: 'intact_aged', weight: 18 },
+  { id: 'rusted_weathered', weight: 20 },
+  { id: 'dented_housing', weight: 18 },
+  { id: 'pried_breached', weight: 16 },
+  { id: 'torn_brackets_hanging', weight: 15 },
+  { id: 'severely_detached_wrecked', weight: 13 },
+]
+
+const ELECTRICAL_PANEL_INTERIOR_STATES = [
+  { id: 'intact_breakers', weight: 28 },
+  { id: 'tripped_missing_breakers', weight: 28 },
+  { id: 'gutted_busbars', weight: 22 },
+  { id: 'pulled_service_loops', weight: 22 },
+]
+
+const ELECTRICAL_PANEL_WIRING_STATES = [
+  { id: 'intact_bottom_drops', weight: 26 },
+  { id: 'stretched_cavity_tethers', weight: 26 },
+  { id: 'tangled_hanging_looms', weight: 25 },
+  { id: 'severed_dangling_whips', weight: 23 },
+]
+
+const ELECTRICAL_PANEL_FINISH_PRESETS = [
+  { id: 'slate_utility_blue', weight: 28 },
+  { id: 'industrial_grey_steel', weight: 28 },
+  { id: 'oxidized_cabinet_olive', weight: 23 },
+  { id: 'rusted_primer_brown', weight: 21 },
+]
+
+const ELECTRICAL_PANEL_MOUNTING_FALLBACK_ORDER = [
+  'flush_mounted',
+  'skewed_loose_mount',
+  'top_pulled_away_tilted',
+  'side_detached_hanging',
+  'slumped_lower_conduit_hang',
+  'fallen_below_wall_cavity',
+]
+
+function resolveElectricalPanelWallCavityState(mountingState, damagePreset, rng) {
+  if (mountingState === 'flush_mounted') {
+    return 'none_concealed'
+  }
+  if (mountingState === 'skewed_loose_mount') {
+    return 'cracked_plaster_scar'
+  }
+  if (
+    mountingState === 'fallen_below_wall_cavity' ||
+    mountingState === 'slumped_lower_conduit_hang' ||
+    damagePreset === 'severely_detached_wrecked'
+  ) {
+    return rng() < 0.65 ? 'deep_torn_conduit_cavity' : 'recessed_masonry_cavity'
+  }
+  return rng() < 0.45 ? 'deep_torn_conduit_cavity' : 'recessed_masonry_cavity'
+}
+
+function sanitizeElectricalPanelStateForPose(
+  mountingState,
+  doorState,
+  damagePreset,
+  interiorState,
+  wiringState,
+  rng
+) {
+  let resolvedDamage = damagePreset
+  let resolvedDoor = doorState
+  let resolvedInterior = interiorState
+  let resolvedWiring = wiringState
+
+  if (mountingState === 'flush_mounted') {
+    if (
+      resolvedDamage === 'torn_brackets_hanging' ||
+      resolvedDamage === 'severely_detached_wrecked'
+    ) {
+      resolvedDamage = rng() < 0.5 ? 'intact_aged' : 'rusted_weathered'
+    }
+    if (resolvedWiring === 'stretched_cavity_tethers') {
+      resolvedWiring = 'intact_bottom_drops'
+    }
+  } else if (mountingState === 'skewed_loose_mount') {
+    if (resolvedDamage === 'severely_detached_wrecked') {
+      resolvedDamage = 'dented_housing'
+    }
+  } else if (
+    mountingState === 'side_detached_hanging' ||
+    mountingState === 'slumped_lower_conduit_hang'
+  ) {
+    if (resolvedDamage === 'intact_aged') {
+      resolvedDamage = 'torn_brackets_hanging'
+    }
+    if (resolvedWiring === 'intact_bottom_drops') {
+      resolvedWiring =
+        mountingState === 'slumped_lower_conduit_hang'
+          ? 'stretched_cavity_tethers'
+          : 'tangled_hanging_looms'
+    }
+  } else if (mountingState === 'fallen_below_wall_cavity') {
+    if (
+      resolvedDamage === 'intact_aged' ||
+      resolvedDamage === 'rusted_weathered'
+    ) {
+      resolvedDamage = 'severely_detached_wrecked'
+    }
+    if (resolvedWiring === 'intact_bottom_drops') {
+      resolvedWiring =
+        rng() < 0.55 ? 'stretched_cavity_tethers' : 'severed_dangling_whips'
+    }
+    if (resolvedDoor === 'latched_closed' && rng() < 0.5) {
+      resolvedDoor = 'ajar_unlatched'
+    }
+  }
+
+  if (
+    (resolvedDoor === 'half_open' ||
+      resolvedDoor === 'wide_open' ||
+      resolvedDoor === 'detached_door_below') &&
+    resolvedDamage === 'pried_breached' &&
+    resolvedInterior === 'intact_breakers'
+  ) {
+    resolvedInterior = 'tripped_missing_breakers'
+  }
+
+  const wallCavityState = resolveElectricalPanelWallCavityState(
+    mountingState,
+    resolvedDamage,
+    rng
+  )
+
+  return {
+    mountingState,
+    wallCavityState,
+    doorState: resolvedDoor,
+    damagePreset: resolvedDamage,
+    interiorState: resolvedInterior,
+    wiringState: resolvedWiring,
+  }
+}
+
+function getElectricalPanelDoorArticulation(doorState, damagePreset) {
+  let doorPresent = true
+  let doorDetached = false
+  let doorAngle = 0
+  let doorCrooked = false
+  let doorBent =
+    damagePreset === 'dented_housing' ||
+    damagePreset === 'pried_breached' ||
+    damagePreset === 'severely_detached_wrecked'
+
+  if (doorState === 'latched_closed') {
+    doorAngle = 0
+  } else if (doorState === 'ajar_unlatched') {
+    doorAngle = 0.314 // ~18 deg
+  } else if (doorState === 'half_open') {
+    doorAngle = 1.012 // ~58 deg
+  } else if (doorState === 'wide_open') {
+    doorAngle = 1.833 // ~105 deg
+  } else if (doorState === 'crooked_hinge_door') {
+    doorAngle = 0.663 // ~38 deg
+    doorCrooked = true
+    doorBent = true
+  } else if (doorState === 'detached_door_below') {
+    doorPresent = false
+    doorDetached = true
+    doorAngle = 0
+    doorBent = true
+  }
+
+  return {
+    doorPresent,
+    doorDetached,
+    doorAngle,
+    doorCrooked,
+    doorBent,
+  }
+}
+
+function resolveElectricalPanelMetadata(rng) {
+  const rawMountingState = pickWeightedEntry(
+    rng,
+    ELECTRICAL_PANEL_MOUNTING_STATES
+  ).id
+  const rawDoorState = pickWeightedEntry(rng, ELECTRICAL_PANEL_DOOR_STATES).id
+  const rawDamagePreset = pickWeightedEntry(
+    rng,
+    ELECTRICAL_PANEL_DAMAGE_PRESETS
+  ).id
+  const rawInteriorState = pickWeightedEntry(
+    rng,
+    ELECTRICAL_PANEL_INTERIOR_STATES
+  ).id
+  const rawWiringState = pickWeightedEntry(
+    rng,
+    ELECTRICAL_PANEL_WIRING_STATES
+  ).id
+  const finishPreset = pickWeightedEntry(rng, ELECTRICAL_PANEL_FINISH_PRESETS).id
+  const panelTint = Number((0.9 + rng() * 0.16).toFixed(3))
+  const turnSign = rng() < 0.5 ? -1 : 1
+  const detachedDoorSeed = rng()
+
+  return {
+    rawMountingState,
+    rawDoorState,
+    rawDamagePreset,
+    rawInteriorState,
+    rawWiringState,
+    finishPreset,
+    panelTint,
+    turnSign,
+    detachedDoorSeed,
+  }
+}
+
+export function getElectricalPanelFootprintSpec(
+  mountingState = 'flush_mounted',
+  doorState = 'latched_closed',
+  turnSign = 1,
+  allowDetachedDoor = true
+) {
+  const effectiveDoorState =
+    !allowDetachedDoor && doorState === 'detached_door_below'
+      ? 'crooked_hinge_door'
+      : doorState
+
+  let minX = -0.31
+  let maxX = 0.31
+  const minZ = -0.1
+  let maxZ = 0.12
+  const maxY = 1.68
+
+  if (mountingState === 'skewed_loose_mount') {
+    minX = -0.35
+    maxX = 0.35
+    maxZ = 0.16
+  } else if (mountingState === 'top_pulled_away_tilted') {
+    minX = -0.34
+    maxX = 0.34
+    maxZ = 0.27
+  } else if (mountingState === 'side_detached_hanging') {
+    minX = -0.4
+    maxX = 0.4
+    maxZ = 0.25
+  } else if (mountingState === 'slumped_lower_conduit_hang') {
+    minX = -0.38
+    maxX = 0.38
+    maxZ = 0.33
+  } else if (mountingState === 'fallen_below_wall_cavity') {
+    minX = -0.42
+    maxX = 0.42
+    maxZ = 0.39
+  }
+
+  if (effectiveDoorState === 'ajar_unlatched') {
+    maxZ += 0.15
+    minX = Math.min(minX, -0.34)
+  } else if (effectiveDoorState === 'crooked_hinge_door') {
+    maxZ += 0.26
+    minX = Math.min(minX, -0.36)
+  } else if (effectiveDoorState === 'half_open') {
+    maxZ += 0.36
+    minX = Math.min(minX, -0.38)
+  } else if (effectiveDoorState === 'wide_open') {
+    maxZ += 0.41
+    minX = Math.min(minX, -0.43)
+  } else if (effectiveDoorState === 'detached_door_below') {
+    maxZ = Math.max(maxZ + 0.18, 0.44)
+    minX = Math.min(minX, -0.43)
+    maxX = Math.max(maxX, 0.43)
+  }
+
+  if (turnSign < 0) {
+    minX = Math.min(minX, -0.42)
+  } else {
+    maxX = Math.max(maxX, 0.42)
+  }
+
+  return {
+    minX,
+    maxX,
+    minZ,
+    maxZ,
+    maxY,
+    effectiveDoorState,
+  }
+}
+
+function buildElectricalPanelDetachedDoorPlacement(
+  mountingState,
+  turnSign,
+  detachedDoorSeed
+) {
+  const sideSign = detachedDoorSeed < 0.5 ? -turnSign : turnSign
+  const baseZ =
+    mountingState === 'fallen_below_wall_cavity'
+      ? 0.33
+      : mountingState === 'slumped_lower_conduit_hang'
+        ? 0.21
+        : 0.15
+  const offsetX = Number((sideSign * (0.06 + (detachedDoorSeed % 0.11))).toFixed(3))
+  const offsetZ = Number((baseZ + ((detachedDoorSeed * 0.37) % 0.06)).toFixed(3))
+  const yaw = Number(((detachedDoorSeed - 0.5) * 0.75).toFixed(3))
+  const leanWall = mountingState !== 'fallen_below_wall_cavity' && detachedDoorSeed > 0.68
+
+  return {
+    offsetX,
+    offsetZ,
+    yaw,
+    leanWall,
+  }
+}
+
+function buildElectricalPanelValidationShapes(footprintSpec) {
+  const centerX = (footprintSpec.minX + footprintSpec.maxX) * 0.5
+  const centerZ = (footprintSpec.minZ + footprintSpec.maxZ) * 0.5
+  const halfW = (footprintSpec.maxX - footprintSpec.minX) * 0.5
+  const halfD = (footprintSpec.maxZ - footprintSpec.minZ) * 0.5
+
+  return [
+    {
+      kind: 'obb',
+      x: centerX,
+      z: centerZ,
+      halfW,
+      halfD,
+      yaw: 0,
+      height: footprintSpec.maxY,
+      blocksVision: false,
+    },
+  ]
+}
+
+function buildElectricalPanelDescriptorObject({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  rotationYaw,
+  scale,
+  mountingState,
+  wallCavityState,
+  doorState,
+  damagePreset,
+  interiorState,
+  wiringState,
+  finishPreset,
+  panelTint,
+  turnSign,
+  detachedDoorPlacement,
+  validationShapes,
+  worldShapes,
+}) {
+  const doorArticulation = getElectricalPanelDoorArticulation(
+    doorState,
+    damagePreset
+  )
+  const poseFamily =
+    mountingState === 'fallen_below_wall_cavity'
+      ? 'floor_fallen'
+      : mountingState === 'flush_mounted' || mountingState === 'skewed_loose_mount'
+        ? 'wall_mounted'
+        : 'wall_detached'
+  const supportType =
+    mountingState === 'fallen_below_wall_cavity' ? 'wall_and_floor' : 'wall'
+  const isOverturned = mountingState === 'fallen_below_wall_cavity'
+
+  return {
+    id,
+    type: PROP_TYPES.ELECTRICAL_PANEL,
+    row,
+    col,
+    wallSide,
+    offsetX,
+    offsetZ,
+    rotationYaw,
+    scale,
+    wallMounted: true,
+    blocksVision: false,
+    variant: mountingState,
+    poseFamily,
+    layoutMode: mountingState,
+    supportType,
+    isOverturned,
+    mountingState,
+    wallCavityState,
+    doorState,
+    doorAngle: doorArticulation.doorAngle,
+    doorPresent: doorArticulation.doorPresent,
+    doorCrooked: doorArticulation.doorCrooked,
+    doorBent: doorArticulation.doorBent,
+    doorDetached: doorArticulation.doorDetached,
+    damagePreset,
+    interiorState,
+    wiringState,
+    finishPreset,
+    panelTint,
+    turnSign,
+    detachedDoorPlacement: doorArticulation.doorDetached
+      ? detachedDoorPlacement
+      : null,
+    shapes: [],
+    validationShapes: Array.isArray(validationShapes) ? validationShapes : [],
+    worldShapes: Array.isArray(worldShapes) ? worldShapes : [],
+  }
+}
+
+function tryBuildElectricalPanelPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  rng,
+  placedProps,
+  id
+) {
+  if (!wallNeighbors || wallNeighbors.length === 0) {
+    return null
+  }
+
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.ELECTRICAL_PANEL]
+  const scale =
+    spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const meta = resolveElectricalPanelMetadata(rng)
+  const orderedWalls = shuffleWithRng(wallNeighbors, rng)
+
+  const mountingSequence = [
+    meta.rawMountingState,
+    ...ELECTRICAL_PANEL_MOUNTING_FALLBACK_ORDER.filter(
+      (m) => m !== meta.rawMountingState
+    ),
+  ]
+
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  const wallGap = 0.004
+  const anchorBackDist = 0.1 * scale
+
+  for (let mIdx = 0; mIdx < mountingSequence.length; mIdx += 1) {
+    const candidateMounting = mountingSequence[mIdx]
+    const sanitized = sanitizeElectricalPanelStateForPose(
+      candidateMounting,
+      meta.rawDoorState,
+      meta.rawDamagePreset,
+      meta.rawInteriorState,
+      meta.rawWiringState,
+      rng
+    )
+
+    const detachedOptions =
+      sanitized.doorState === 'detached_door_below' ? [true, false] : [true]
+
+    for (let dIdx = 0; dIdx < detachedOptions.length; dIdx += 1) {
+      const allowDetachedDoor = detachedOptions[dIdx]
+      const footprintSpec = getElectricalPanelFootprintSpec(
+        sanitized.mountingState,
+        sanitized.doorState,
+        meta.turnSign,
+        allowDetachedDoor
+      )
+      const effectiveDoorState = footprintSpec.effectiveDoorState
+      const validationLocalShapes =
+        buildElectricalPanelValidationShapes(footprintSpec)
+      const detachedDoorPlacement =
+        effectiveDoorState === 'detached_door_below'
+          ? buildElectricalPanelDetachedDoorPlacement(
+              sanitized.mountingState,
+              meta.turnSign,
+              meta.detachedDoorSeed
+            )
+          : null
+
+      const effHalfWidth =
+        Math.max(Math.abs(footprintSpec.minX), Math.abs(footprintSpec.maxX)) *
+        scale
+
+      for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+        const wall = orderedWalls[wIdx]
+        const { minT, maxT } = computeWallLateralBounds(grid, row, col, wall)
+        const minAllowedT = minT + effHalfWidth
+        const maxAllowedT = maxT - effHalfWidth
+        if (minAllowedT > maxAllowedT) continue
+
+        const centerT = (minAllowedT + maxAllowedT) * 0.5
+        const slackT = maxAllowedT - minAllowedT
+        const slideOffsets =
+          slackT > 0.04
+            ? [
+                centerT + (rng() - 0.5) * Math.min(slackT, 1.15),
+                centerT,
+                minAllowedT + slackT * 0.2,
+                minAllowedT + slackT * 0.8,
+                minAllowedT + slackT * 0.35,
+                minAllowedT + slackT * 0.65,
+              ]
+            : [centerT]
+
+        const rotationYaw = wall.yaw
+        const normalDist = CELL_HALF - wallGap - anchorBackDist
+
+        for (let sIdx = 0; sIdx < slideOffsets.length; sIdx += 1) {
+          const slide = slideOffsets[sIdx]
+          const offsetX = wall.nx * normalDist + wall.tx * slide
+          const offsetZ = wall.nz * normalDist + wall.tz * slide
+          const worldX = cellCx + offsetX
+          const worldZ = cellCz + offsetZ
+
+          const validationWorldShapes = getWorldTransformForDescriptorShapes(
+            validationLocalShapes,
+            worldX,
+            worldZ,
+            rotationYaw,
+            scale
+          )
+
+          if (
+            !checkChairCellWallAndPilasterClearance(
+              grid,
+              row,
+              col,
+              validationWorldShapes,
+              0.001
+            )
+          ) {
+            continue
+          }
+
+          if (
+            !checkCellCorridorClearanceForWorldShapes(
+              grid,
+              row,
+              col,
+              validationWorldShapes,
+              MIN_CORRIDOR_PASSAGE_WIDTH
+            )
+          ) {
+            continue
+          }
+
+          if (
+            overlapsPlacedProps2D(
+              validationWorldShapes,
+              row,
+              col,
+              placedProps,
+              null,
+              0.025
+            )
+          ) {
+            continue
+          }
+
+          const descriptor = buildElectricalPanelDescriptorObject({
+            id,
+            row,
+            col,
+            wallSide: wall.name,
+            offsetX,
+            offsetZ,
+            rotationYaw,
+            scale,
+            mountingState: sanitized.mountingState,
+            wallCavityState: sanitized.wallCavityState,
+            doorState: effectiveDoorState,
+            damagePreset: sanitized.damagePreset,
+            interiorState: sanitized.interiorState,
+            wiringState: sanitized.wiringState,
+            finishPreset: meta.finishPreset,
+            panelTint: meta.panelTint,
+            turnSign: meta.turnSign,
+            detachedDoorPlacement,
+            validationShapes: validationLocalShapes,
+            worldShapes: validationWorldShapes,
+          })
+
+          const primary = validationWorldShapes[0]
+          return {
+            descriptor,
+            worldX,
+            worldZ,
+            boundHalfX:
+              Math.max(
+                Math.abs(primary.minX - worldX),
+                Math.abs(primary.maxX - worldX)
+              ) + 0.04,
+            boundHalfZ:
+              Math.max(
+                Math.abs(primary.minZ - worldZ),
+                Math.abs(primary.maxZ - worldZ)
+              ) + 0.04,
+            worldShapes: validationWorldShapes,
           }
         }
       }
@@ -9350,6 +9973,18 @@ function tryBuildPropPlacement(
     )
   }
 
+  if (propType === PROP_TYPES.ELECTRICAL_PANEL) {
+    return tryBuildElectricalPanelPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      rng,
+      placedProps,
+      id
+    )
+  }
+
   const poseSequence = isOverturnedChair
     ? [
         ...(chairMeta.fallenPose !== 'under_desk' &&
@@ -9779,6 +10414,28 @@ function tryBuildPropPlacement(
           ) {
             overlapsNearby = true
             break
+          }
+          if (
+            Array.isArray(other.descriptor?.validationShapes) &&
+            other.descriptor.validationShapes.length > 0
+          ) {
+            const otherShapes = getWorldShapesForPlacedEntry(other)
+            for (let os = 0; os < otherShapes.length; os += 1) {
+              if (
+                shapeOverlapsAABB2D(
+                  otherShapes[os],
+                  worldX - boundHalfX,
+                  worldX + boundHalfX,
+                  worldZ - boundHalfZ,
+                  worldZ + boundHalfZ,
+                  0.025
+                )
+              ) {
+                overlapsNearby = true
+                break
+              }
+            }
+            if (overlapsNearby) break
           }
         }
         if (overlapsNearby) continue
