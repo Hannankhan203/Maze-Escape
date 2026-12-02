@@ -398,6 +398,135 @@ function computeWallLateralBounds(grid, row, col, wallDir) {
   return { minT, maxT }
 }
 
+const DESK_BROKEN_STRUCTURAL_VARIANTS = Object.freeze([
+  { id: 'intact_4leg', weight: 14, defaultCorner: 'none' },
+  { id: 'front_left_broken', weight: 20, defaultCorner: 'FL' },
+  { id: 'front_right_broken', weight: 20, defaultCorner: 'FR' },
+  { id: 'rear_corner_damaged', weight: 18, defaultCorner: 'BL' },
+  { id: 'two_leg_collapsed', weight: 15, defaultCorner: 'right_side' },
+  { id: 'warped_split_top', weight: 13, defaultCorner: 'BR' },
+])
+
+const DESK_DRAWER_STATES = Object.freeze([
+  { id: 'closed', weight: 22, extraFront: 0 },
+  { id: 'slightly_open', weight: 24, extraFront: 0.04 },
+  { id: 'half_open', weight: 18, extraFront: 0.09 },
+  { id: 'crooked', weight: 14, extraFront: 0.075 },
+  { id: 'detached_face', weight: 12, extraFront: 0.07 },
+  { id: 'exposed_rails', weight: 10, extraFront: 0 },
+])
+
+const DESK_DAMAGE_STYLES = Object.freeze([
+  { id: 'aged_clean', weight: 18 },
+  { id: 'pre_cracked', weight: 28 },
+  { id: 'weakened', weight: 22 },
+  { id: 'termite_rot', weight: 18 },
+  { id: 'water_stained', weight: 14 },
+])
+
+const DESK_LAYOUT_MODES = Object.freeze([
+  { id: 'wall_backed', weight: 46 },
+  { id: 'angled_wall', weight: 24 },
+  { id: 'facing_wall', weight: 16 },
+  { id: 'breadthwise', weight: 14 },
+])
+
+function pickWeightedEntry(rng, entries) {
+  let total = 0
+  for (let i = 0; i < entries.length; i += 1) {
+    total += entries[i].weight
+  }
+  let roll = rng() * total
+  for (let i = 0; i < entries.length; i += 1) {
+    roll -= entries[i].weight
+    if (roll <= 0) {
+      return entries[i]
+    }
+  }
+  return entries[0]
+}
+
+function resolveDeskBrokenMetadata(rng) {
+  const structural = pickWeightedEntry(rng, DESK_BROKEN_STRUCTURAL_VARIANTS)
+  let damagedCorner = structural.defaultCorner
+  if (structural.id === 'rear_corner_damaged') {
+    damagedCorner = rng() < 0.5 ? 'BL' : 'BR'
+  } else if (structural.id === 'two_leg_collapsed') {
+    damagedCorner = rng() < 0.45 ? 'left_side' : 'right_side'
+  } else if (structural.id === 'warped_split_top') {
+    const cornerRoll = rng()
+    damagedCorner = cornerRoll < 0.34 ? 'BR' : cornerRoll < 0.68 ? 'FL' : 'FR'
+  }
+
+  const drawerPicked = pickWeightedEntry(rng, DESK_DRAWER_STATES)
+  let damageStyle = pickWeightedEntry(rng, DESK_DAMAGE_STYLES).id
+  if (structural.id === 'warped_split_top' && damageStyle === 'aged_clean') {
+    damageStyle = 'pre_cracked'
+  }
+
+  const paperLayout = Math.floor(rng() * 6) % 6
+  const woodTint = Math.round((0.88 + rng() * 0.16) * 1000) / 1000
+  const preferredLayout = pickWeightedEntry(rng, DESK_LAYOUT_MODES).id
+  const layoutTurnSign = rng() < 0.5 ? -1 : 1
+  const jitterNorm = (rng() - 0.5) * 2
+  const lateralRoll = rng()
+
+  return {
+    structuralVariant: structural.id,
+    damagedCorner,
+    drawerState: drawerPicked.id,
+    drawerExtraFront: drawerPicked.extraFront,
+    damageStyle,
+    paperLayout,
+    woodTint,
+    preferredLayout,
+    layoutTurnSign,
+    jitterNorm,
+    lateralRoll,
+  }
+}
+
+function resolveDeskYawDelta(deskMeta, layoutMode) {
+  // Orient the damaged corner toward the corridor wall when the wall supports/braces it.
+  const corner = deskMeta.damagedCorner
+  let sign = deskMeta.layoutTurnSign
+
+  if (layoutMode === 'wall_backed') {
+    return deskMeta.jitterNorm * 0.1
+  }
+  if (layoutMode === 'angled_wall') {
+    if (corner === 'FL' || corner === 'BL' || corner === 'left_side') {
+      sign = -1
+    } else if (corner === 'FR' || corner === 'BR' || corner === 'right_side') {
+      sign = 1
+    }
+    const mag = 0.24 + Math.abs(deskMeta.jitterNorm) * 0.22
+    return sign * mag
+  }
+  if (layoutMode === 'facing_wall') {
+    return Math.PI + deskMeta.jitterNorm * 0.15
+  }
+  // breadthwise: +PI/2 puts desk local +X (right side) against wall; -PI/2 puts local -X (left side) against wall
+  if (corner === 'FR' || corner === 'BR' || corner === 'right_side') {
+    sign = 1
+  } else if (corner === 'FL' || corner === 'BL' || corner === 'left_side') {
+    sign = -1
+  }
+  return sign * (Math.PI * 0.5) + deskMeta.jitterNorm * 0.07
+}
+
+function buildDeskColliderShapes(deskMeta, drawerState) {
+  const halfW = deskMeta.structuralVariant === 'two_leg_collapsed' ? 0.58 : 0.59
+  const protrudingDrawer =
+    drawerState === 'half_open' ||
+    drawerState === 'crooked' ||
+    drawerState === 'detached_face'
+  if (protrudingDrawer) {
+    return [{ kind: 'obb', x: 0, z: 0.03, halfW, halfD: 0.36, yaw: 0 }]
+  }
+  return [{ kind: 'obb', x: 0, z: 0, halfW, halfD: 0.33, yaw: 0 }]
+}
+
 /**
  * Evaluates a candidate prop placement inside `(row, col)` against wall geometry,
  * pilaster zones, navigable corridor width, and nearby placed props.
@@ -414,6 +543,16 @@ function tryBuildPropPlacement(
 ) {
   const spec = PROP_PLACEMENT_SPECS[propType] || PROP_PLACEMENT_SPECS[PROP_TYPES.DEBRIS_PILE]
   const orderedWalls = shuffleWithRng(wallNeighbors, rng)
+  const isBrokenDesk = propType === PROP_TYPES.DESK_BROKEN
+  const deskMeta = isBrokenDesk ? resolveDeskBrokenMetadata(rng) : null
+
+  const deskLayoutSequence = isBrokenDesk
+    ? deskMeta.preferredLayout === 'breadthwise'
+      ? ['breadthwise', 'angled_wall', 'wall_backed']
+      : deskMeta.preferredLayout === 'wall_backed'
+        ? ['wall_backed']
+        : [deskMeta.preferredLayout, 'wall_backed']
+    : [null]
 
   for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
     const wallDir = orderedWalls[wIdx]
@@ -422,76 +561,149 @@ function tryBuildPropPlacement(
     if (spanT <= 0.2) continue
 
     const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
-    const yawDelta =
-      spec.maxYawJitter > 0 ? (rng() - 0.5) * 2 * spec.maxYawJitter : 0
-    const absYaw = Math.abs(yawDelta)
-    const cosY = Math.cos(absYaw)
-    const sinY = Math.sin(absYaw)
 
-    const maxDepth = Math.max(spec.halfDepthBack, spec.halfDepthFront)
-    const effHalfWidth = (spec.halfWidth * cosY + maxDepth * sinY) * scale
-    const effHalfBack = (spec.halfDepthBack * cosY + spec.halfWidth * sinY) * scale
-    const effHalfFront = (spec.halfDepthFront * cosY + spec.halfWidth * sinY) * scale
-
-    const minAllowedT = minT + effHalfWidth
-    const maxAllowedT = maxT - effHalfWidth
-    if (minAllowedT > maxAllowedT) {
-      continue
-    }
-
-    // Anchor wall-normal distance from cell center so back stays cleanly inside/against +/-2.0 wall face
-    const normalDist = CELL_HALF - spec.wallGap - effHalfBack
-
-    // Ensure navigable passage remains generous across this cell (including opposite pilaster margin)
-    const hasOppositeWall = isWallAt(grid, row - wallDir.dRow, col - wallDir.dCol)
-    if (hasOppositeWall) {
-      const oppPilasterReach = isEvenWallNode(grid, row - wallDir.dRow, col - wallDir.dCol)
-        ? PILASTER_PLINTH_OUTER_REACH
-        : 0
-      const frontEdgeInCell = normalDist - effHalfFront // relative to cell center toward +normal
-      const clearPassage = frontEdgeInCell - (-CELL_HALF + oppPilasterReach)
-      if (clearPassage < MIN_CORRIDOR_PASSAGE_WIDTH) {
-        continue
-      }
-    }
-
-    // Pick lateral offset inside safe wall segment (avoid overly centered symmetrical stiffness)
-    const slackT = maxAllowedT - minAllowedT
-    const maxJitterShift = Math.min(slackT * 0.5, 0.55)
-    const centerT = (minAllowedT + maxAllowedT) * 0.5
-    const lateralT =
-      slackT > 0.02 ? centerT + (rng() - 0.5) * 2 * maxJitterShift : centerT
-
-    const offsetX = wallDir.nx * normalDist + wallDir.tx * lateralT
-    const offsetZ = wallDir.nz * normalDist + wallDir.tz * lateralT
-    const worldX = col * CELL_SIZE + offsetX
-    const worldZ = row * CELL_SIZE + offsetZ
-
-    // Compute world-space axis-aligned 2D bounding box for fast exact overlap checking against nearby props
-    const worldYaw = wallDir.yaw + yawDelta
-    const absWorldCos = Math.abs(Math.cos(worldYaw))
-    const absWorldSin = Math.abs(Math.sin(worldYaw))
-    const boundHalfX = (spec.halfWidth * absWorldCos + maxDepth * absWorldSin) * scale + 0.08
-    const boundHalfZ = (maxDepth * absWorldCos + spec.halfWidth * absWorldSin) * scale + 0.08
-
-    let overlapsNearby = false
-    for (let pIdx = 0; pIdx < placedProps.length; pIdx += 1) {
-      const other = placedProps[pIdx]
-      if (Math.abs(other.descriptor.row - row) > 1 || Math.abs(other.descriptor.col - col) > 1) {
-        continue
-      }
+    for (let lIdx = 0; lIdx < deskLayoutSequence.length; lIdx += 1) {
+      const layoutMode = deskLayoutSequence[lIdx]
+      let activeDrawerState = deskMeta ? deskMeta.drawerState : null
+      let drawerExtraFront = deskMeta ? deskMeta.drawerExtraFront : 0
       if (
-        Math.abs(worldX - other.worldX) < boundHalfX + other.boundHalfX &&
-        Math.abs(worldZ - other.worldZ) < boundHalfZ + other.boundHalfZ
+        isBrokenDesk &&
+        layoutMode === 'facing_wall' &&
+        (activeDrawerState === 'half_open' ||
+          activeDrawerState === 'crooked' ||
+          activeDrawerState === 'detached_face')
       ) {
-        overlapsNearby = true
-        break
+        activeDrawerState =
+          deskMeta.lateralRoll < 0.45
+            ? 'closed'
+            : deskMeta.lateralRoll < 0.8
+              ? 'slightly_open'
+              : 'exposed_rails'
+        drawerExtraFront = activeDrawerState === 'slightly_open' ? 0.04 : 0
       }
-    }
-    if (overlapsNearby) continue
 
-    return {
-      descriptor: {
+      const yawDelta = isBrokenDesk
+        ? resolveDeskYawDelta(deskMeta, layoutMode)
+        : spec.maxYawJitter > 0
+          ? (rng() - 0.5) * 2 * spec.maxYawJitter
+          : 0
+
+      let effHalfWidth
+      let effHalfBack
+      let effHalfFront
+      let maxDepth
+      let effectiveWallGap = spec.wallGap
+
+      if (isBrokenDesk) {
+        const hw = spec.halfWidth
+        const hb = spec.halfDepthBack
+        const hf = spec.halfDepthFront + drawerExtraFront
+        const cosD = Math.cos(yawDelta)
+        const sinD = Math.sin(yawDelta)
+        let minTLocal = Infinity
+        let maxTLocal = -Infinity
+        let minZCorr = Infinity
+        let maxZCorr = -Infinity
+        const cornerX = [-hw, hw]
+        const cornerZ = [-hb, hf]
+        for (let ix = 0; ix < 2; ix += 1) {
+          for (let iz = 0; iz < 2; iz += 1) {
+            const lx = cornerX[ix]
+            const lz = cornerZ[iz]
+            const tRot = lx * cosD + lz * sinD
+            const zRot = -lx * sinD + lz * cosD
+            if (tRot < minTLocal) minTLocal = tRot
+            if (tRot > maxTLocal) maxTLocal = tRot
+            if (zRot < minZCorr) minZCorr = zRot
+            if (zRot > maxZCorr) maxZCorr = zRot
+          }
+        }
+        effHalfWidth = (maxTLocal - minTLocal) * 0.5 * scale
+        effHalfBack = -minZCorr * scale
+        effHalfFront = maxZCorr * scale
+        maxDepth = Math.max(hb, hf)
+        if (
+          deskMeta.structuralVariant === 'two_leg_collapsed' ||
+          layoutMode === 'angled_wall' ||
+          layoutMode === 'facing_wall'
+        ) {
+          effectiveWallGap = 0.022
+        }
+      } else {
+        const absYaw = Math.abs(yawDelta)
+        const cosY = Math.abs(Math.cos(absYaw))
+        const sinY = Math.abs(Math.sin(absYaw))
+        maxDepth = Math.max(spec.halfDepthBack, spec.halfDepthFront)
+        effHalfWidth = (spec.halfWidth * cosY + maxDepth * sinY) * scale
+        effHalfBack = (spec.halfDepthBack * cosY + spec.halfWidth * sinY) * scale
+        effHalfFront = (spec.halfDepthFront * cosY + spec.halfWidth * sinY) * scale
+      }
+
+      const minAllowedT = minT + effHalfWidth
+      const maxAllowedT = maxT - effHalfWidth
+      if (minAllowedT > maxAllowedT) {
+        continue
+      }
+
+      // Anchor wall-normal distance from cell center so back/damaged edge stays cleanly inside/against +/-2.0 wall face
+      const normalDist = CELL_HALF - effectiveWallGap - effHalfBack
+
+      // Ensure navigable passage remains generous across this cell (including opposite pilaster margin)
+      const frontEdgeInCell = normalDist - effHalfFront // relative to cell center toward +normal
+      const hasOppositeWall = isWallAt(grid, row - wallDir.dRow, col - wallDir.dCol)
+      if (hasOppositeWall) {
+        const oppPilasterReach = isEvenWallNode(grid, row - wallDir.dRow, col - wallDir.dCol)
+          ? PILASTER_PLINTH_OUTER_REACH
+          : 0
+        const clearPassage = frontEdgeInCell - (-CELL_HALF + oppPilasterReach)
+        if (clearPassage < MIN_CORRIDOR_PASSAGE_WIDTH) {
+          continue
+        }
+      } else if (layoutMode === 'breadthwise') {
+        // Also ensure breadthwise desks preserve at least MIN_CORRIDOR_PASSAGE_WIDTH inside their own cell span
+        const cellClearSpan = frontEdgeInCell - (-CELL_HALF)
+        if (cellClearSpan < MIN_CORRIDOR_PASSAGE_WIDTH) {
+          continue
+        }
+      }
+
+      // Pick lateral offset inside safe wall segment (avoid overly centered symmetrical stiffness)
+      const slackT = maxAllowedT - minAllowedT
+      const maxJitterShift = Math.min(slackT * 0.5, 0.55)
+      const centerT = (minAllowedT + maxAllowedT) * 0.5
+      const latFactor = isBrokenDesk ? deskMeta.lateralRoll : rng()
+      const lateralT =
+        slackT > 0.02 ? centerT + (latFactor - 0.5) * 2 * maxJitterShift : centerT
+
+      const offsetX = wallDir.nx * normalDist + wallDir.tx * lateralT
+      const offsetZ = wallDir.nz * normalDist + wallDir.tz * lateralT
+      const worldX = col * CELL_SIZE + offsetX
+      const worldZ = row * CELL_SIZE + offsetZ
+
+      // Compute world-space axis-aligned 2D bounding box for fast exact overlap checking against nearby props
+      const worldYaw = wallDir.yaw + yawDelta
+      const absWorldCos = Math.abs(Math.cos(worldYaw))
+      const absWorldSin = Math.abs(Math.sin(worldYaw))
+      const boundHalfX = (spec.halfWidth * absWorldCos + maxDepth * absWorldSin) * scale + 0.08
+      const boundHalfZ = (maxDepth * absWorldCos + spec.halfWidth * absWorldSin) * scale + 0.08
+
+      let overlapsNearby = false
+      for (let pIdx = 0; pIdx < placedProps.length; pIdx += 1) {
+        const other = placedProps[pIdx]
+        if (Math.abs(other.descriptor.row - row) > 1 || Math.abs(other.descriptor.col - col) > 1) {
+          continue
+        }
+        if (
+          Math.abs(worldX - other.worldX) < boundHalfX + other.boundHalfX &&
+          Math.abs(worldZ - other.worldZ) < boundHalfZ + other.boundHalfZ
+        ) {
+          overlapsNearby = true
+          break
+        }
+      }
+      if (overlapsNearby) continue
+
+      const descriptor = {
         id,
         type: propType,
         row,
@@ -502,11 +714,26 @@ function tryBuildPropPlacement(
         offsetZ: Math.round(offsetZ * 10000) / 10000,
         rotationYaw: Math.round(worldYaw * 10000) / 10000,
         scale: Math.round(scale * 10000) / 10000,
-      },
-      worldX,
-      worldZ,
-      boundHalfX,
-      boundHalfZ,
+      }
+
+      if (isBrokenDesk) {
+        descriptor.variant = deskMeta.structuralVariant
+        descriptor.damagedCorner = deskMeta.damagedCorner
+        descriptor.layoutMode = layoutMode
+        descriptor.drawerState = activeDrawerState
+        descriptor.damageStyle = deskMeta.damageStyle
+        descriptor.paperLayout = deskMeta.paperLayout
+        descriptor.woodTint = deskMeta.woodTint
+        descriptor.shapes = buildDeskColliderShapes(deskMeta, activeDrawerState)
+      }
+
+      return {
+        descriptor,
+        worldX,
+        worldZ,
+        boundHalfX,
+        boundHalfZ,
+      }
     }
   }
 

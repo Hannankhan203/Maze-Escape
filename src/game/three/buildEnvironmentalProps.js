@@ -363,6 +363,7 @@ function getPooledPropMaterial(key, spec, textures) {
         roughness: spec.roughness,
         metalness: spec.metalness,
         envMapIntensity: spec.envMapIntensity,
+        ...(spec.vertexColors ? { vertexColors: true } : null),
       })
     )
     propMaterialPool.set(key, mat)
@@ -415,6 +416,11 @@ export function getEnvironmentalPropMaterials(options = {}) {
     rustyMetal: getPooledPropMaterial(`${preset}:mat:rustyMetal`, PROP_MATERIAL_PALETTE.rustyMetal, texSet.rustMetal),
     darkSteel: getPooledPropMaterial(`${preset}:mat:darkSteel`, PROP_MATERIAL_PALETTE.darkSteel, texSet.steelGrime),
     weatheredWood: getPooledPropMaterial(`${preset}:mat:weatheredWood`, PROP_MATERIAL_PALETTE.weatheredWood, texSet.weatheredWood),
+    deskWood: getPooledPropMaterial(
+      `${preset}:mat:deskWood`,
+      { ...PROP_MATERIAL_PALETTE.weatheredWood, vertexColors: true },
+      texSet.weatheredWood
+    ),
     cabinetGreen: getPooledPropMaterial(`${preset}:mat:cabinetGreen`, PROP_MATERIAL_PALETTE.cabinetGreen, texSet.agedPaint),
     lockerBlue: getPooledPropMaterial(`${preset}:mat:lockerBlue`, PROP_MATERIAL_PALETTE.lockerBlue, texSet.agedPaint),
     warningYellow: getPooledPropMaterial(`${preset}:mat:warningYellow`, PROP_MATERIAL_PALETTE.warningYellow, texSet.agedPaint),
@@ -657,6 +663,7 @@ function createCreasedPaperGeometry(width, depth, thickness = 0.004, curlHeight 
 export const NON_SHADOW_CASTING_PROP_PARTS = new Set([
   'desk-paper',
   'desk-folder',
+  'desk-nails',
   'cabinet-handles',
   'cabinet-papers',
   'cabinet-spilled-paper',
@@ -708,120 +715,795 @@ function createAlignedCylinderBetween(rTop, rBot, segs, topPt, botPt, radForFloo
   return [geo, {}]
 }
 
-function buildBrokenDesk(materials = getEnvironmentalPropMaterials()) {
-  const group = new THREE.Group()
-  group.name = 'prop-desk-broken'
+// ---------------------------------------------------------------------------
+// Broken Desk Modular Variant Assembly (DESK-01..DESK-06 geometry & detail)
+// ---------------------------------------------------------------------------
 
-  // Right-front leg (+X, +Z) is snapped off, so that unsupported corner droops DOWNWARD
-  // (`topTiltZ < 0` lowers +X, `topTiltX > 0` lowers +Z) while the heavy left drawer
-  // pedestal (-X) anchors the center of mass inside the 3 remaining legs (BL, BR, FL).
-  const topHalfHeight = 0.023
-  const topTiltZ = -0.055
-  const topTiltX = 0.032
-  const topPivotY = 0.735
+const DESK_TOP_HALF_HEIGHT = 0.023
+const DESK_CORNER_LEG_COORDS = {
+  BL: { lx: -0.51, lz: -0.25 },
+  BR: { lx: 0.51, lz: -0.25 },
+  FL: { lx: -0.51, lz: 0.25 },
+  FR: { lx: 0.51, lz: 0.25 },
+}
 
-  const evalDeskPoint = (lx, ly, lz) => {
+const DESK_PAPER_LAYOUTS = [
+  {
+    p1: { x: -0.22, z: 0.09, ry: 0.34, rx: 0, rz: 0 },
+    p2: { x: 0.24, z: -0.08, ry: -0.56, rx: 0, rz: 0 },
+    folder: { x: 0.02, z: 0.01, ry: 0.14, rx: 0, rz: 0 },
+  },
+  {
+    p1: { x: -0.34, z: -0.06, ry: -0.42, rx: 0, rz: 0 },
+    p2: { x: 0.14, z: 0.13, ry: 0.78, rx: 0, rz: 0 },
+    folder: { x: -0.04, z: -0.04, ry: -0.28, rx: 0, rz: 0 },
+  },
+  {
+    p1: { x: 0.08, z: 0.11, ry: 0.19, rx: 0, rz: 0 },
+    p2: { x: 0.33, z: 0.05, ry: -1.12, rx: 0, rz: 0 },
+    folder: { x: -0.11, z: -0.01, ry: 0.48, rx: 0, rz: 0 },
+  },
+  {
+    p1: { x: -0.28, z: 0.14, ry: 0.92, rx: 0, rz: 0 },
+    p2: { x: -0.05, z: -0.14, ry: 0.21, rx: 0, rz: 0 },
+    folder: { x: 0.07, z: 0.03, ry: -0.16, rx: 0, rz: 0 },
+  },
+  {
+    p1: { x: 0.19, z: -0.11, ry: 1.24, rx: 0, rz: 0 },
+    p2: { x: -0.19, z: -0.09, ry: -0.25, rx: 0, rz: 0 },
+    folder: { x: 0.01, z: 0.06, ry: 0.65, rx: 0, rz: 0 },
+  },
+  {
+    p1: { x: -0.14, z: 0.07, ry: -0.84, rx: 0, rz: 0 },
+    p2: { x: 0.29, z: 0.11, ry: 0.41, rx: 0, rz: 0 },
+    folder: { x: 0.04, z: -0.03, ry: -0.44, rx: 0, rz: 0 },
+  },
+]
+
+function createWoodVertexColorBoxPart(w, h, d, opts = {}, colorFn = null) {
+  const segX = Math.max(1, opts.segX || 1)
+  const segZ = Math.max(1, opts.segZ || 1)
+  const geo = new THREE.BoxGeometry(w, h, d, segX, 1, segZ)
+  const prepared = preparePartGeometry(geo, opts)
+  const pos = prepared.attributes.position
+  const count = pos.count
+  const colors = new Float32Array(count * 3)
+  for (let i = 0; i < count; i += 1) {
+    const vx = pos.getX(i)
+    const vy = pos.getY(i)
+    const vz = pos.getZ(i)
+    let r = 1.0
+    let g = 1.0
+    let b = 1.0
+    if (typeof colorFn === 'function') {
+      const c = colorFn(vx, vy, vz, i)
+      if (c) {
+        r = c[0]
+        g = c[1]
+        b = c[2]
+      }
+    }
+    colors[i * 3] = r
+    colors[i * 3 + 1] = g
+    colors[i * 3 + 2] = b
+  }
+  prepared.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  return [prepared, {}]
+}
+
+function resolveDeskFrameConfig(variant = 'front_right_broken', damagedCorner = 'FR') {
+  const v = variant || 'front_right_broken'
+  let topTiltX = 0.032
+  let topTiltZ = -0.055
+  let topPivotY = 0.735
+  let standingKeys = ['BL', 'BR', 'FL']
+  let stubCorners = ['FR']
+  let brokenLegPose = 'fr_floor'
+  let bentLegKey = null
+
+  if (v === 'intact_4leg') {
+    topTiltX = 0.008
+    topTiltZ = -0.012
+    topPivotY = 0.742
+    standingKeys = ['BL', 'BR', 'FL', 'FR']
+    stubCorners = []
+    brokenLegPose = 'none'
+  } else if (v === 'front_left_broken') {
+    topTiltX = 0.036
+    topTiltZ = 0.054
+    topPivotY = 0.735
+    standingKeys = ['BL', 'BR', 'FR']
+    stubCorners = ['FL']
+    brokenLegPose = 'fl_floor'
+  } else if (v === 'front_right_broken') {
+    topTiltX = 0.034
+    topTiltZ = -0.055
+    topPivotY = 0.735
+    standingKeys = ['BL', 'BR', 'FL']
+    stubCorners = ['FR']
+    brokenLegPose = 'fr_floor'
+  } else if (v === 'rear_corner_damaged') {
+    if (damagedCorner === 'BR') {
+      topTiltX = -0.034
+      topTiltZ = -0.054
+      topPivotY = 0.736
+      standingKeys = ['BL', 'FL', 'FR']
+      stubCorners = ['BR']
+      brokenLegPose = 'rear_right_floor'
+    } else {
+      topTiltX = -0.035
+      topTiltZ = 0.052
+      topPivotY = 0.736
+      standingKeys = ['BR', 'FL', 'FR']
+      stubCorners = ['BL']
+      brokenLegPose = 'rear_left_floor'
+    }
+  } else if (v === 'two_leg_collapsed') {
+    if (damagedCorner === 'left_side') {
+      topTiltX = 0.016
+      topTiltZ = 0.52
+      standingKeys = ['BR', 'FR']
+      stubCorners = ['BL', 'FL']
+      brokenLegPose = 'double_left_floor'
+    } else {
+      topTiltX = 0.016
+      topTiltZ = -0.66
+      standingKeys = ['BL', 'FL']
+      stubCorners = ['BR', 'FR']
+      brokenLegPose = 'double_right_floor'
+    }
+    // Solve topPivotY analytically from collapsed tabletop/apron/modesty-panel/pedestal/stub points so min.y >= 0.002
     _propHelperEuler.set(topTiltX, 0, topTiltZ, 'XYZ')
-    _propHelperVec.set(lx, ly, lz).applyEuler(_propHelperEuler)
-    _propHelperVec.y += topPivotY
-    return { x: _propHelperVec.x, y: _propHelperVec.y, z: _propHelperVec.z }
+    const groundProbePts = [
+      // Tabletop bottom corners (width 1.16, depth 0.65)
+      [-0.58, -0.023, -0.325],
+      [0.58, -0.023, -0.325],
+      [-0.58, -0.023, 0.325],
+      [0.58, -0.023, 0.325],
+      // Underside framing lip
+      [-0.55, -0.039, -0.295],
+      [0.55, -0.039, -0.295],
+      [-0.55, -0.039, 0.295],
+      [0.55, -0.039, 0.295],
+      // Upper side & front aprons
+      [-0.511, -0.083, -0.24],
+      [0.511, -0.083, -0.24],
+      [-0.511, -0.083, 0.255],
+      [0.511, -0.083, 0.255],
+      // Rear modesty panel lower corners (height 0.18 centered at y=-0.115 -> bottom -0.205)
+      [-0.51, -0.205, -0.254],
+      [0.51, -0.205, -0.254],
+      // Left drawer pedestal bottom corners
+      [-0.48, -0.235, -0.235],
+      [-0.48, -0.235, 0.245],
+      [-0.16, -0.235, -0.235],
+      [-0.16, -0.235, 0.245],
+      // Snapped corner leg stub tips
+      [-0.53, -0.165, -0.27],
+      [0.53, -0.165, -0.27],
+      [-0.53, -0.165, 0.27],
+      [0.53, -0.165, 0.27],
+    ]
+    let minRelY = Infinity
+    for (let i = 0; i < groundProbePts.length; i += 1) {
+      const p = groundProbePts[i]
+      _propHelperVec.set(p[0], p[1], p[2]).applyEuler(_propHelperEuler)
+      if (_propHelperVec.y < minRelY) minRelY = _propHelperVec.y
+    }
+    topPivotY = -minRelY + 0.002
+  } else if (v === 'warped_split_top') {
+    if (damagedCorner === 'FL') {
+      topTiltX = 0.028
+      topTiltZ = 0.044
+      topPivotY = 0.737
+      standingKeys = ['BL', 'BR', 'FR']
+      stubCorners = ['FL']
+      brokenLegPose = 'fl_floor'
+      bentLegKey = 'BR'
+    } else if (damagedCorner === 'FR') {
+      topTiltX = 0.028
+      topTiltZ = -0.046
+      topPivotY = 0.737
+      standingKeys = ['BL', 'BR', 'FL']
+      stubCorners = ['FR']
+      brokenLegPose = 'fr_floor'
+      bentLegKey = 'BL'
+    } else {
+      topTiltX = -0.026
+      topTiltZ = -0.042
+      topPivotY = 0.738
+      standingKeys = ['BL', 'FL', 'FR']
+      stubCorners = ['BR']
+      brokenLegPose = 'rear_right_floor'
+      bentLegKey = 'FL'
+    }
   }
 
-  // Beveled/framed tabletop slab (`desk-top`)
-  const topGeo = getPooledPropGeometry('desk_broken:top', () =>
-    mergePartGeometries([
-      // Main slab (top face cleanly at localY = +0.023)
-      createBoxPart(1.18, 0.046, 0.66, { y: 0 }),
-      // Underside recessed edge apron lip so tabletop reads as framed & layered
-      createBoxPart(1.12, 0.018, 0.6, { y: -0.03 }),
-    ])
-  )
-  const topMesh = makePropMesh(topGeo, materials.weatheredWood, 'desk-top')
-  topMesh.position.set(0, topPivotY, 0)
-  topMesh.rotation.set(topTiltX, 0, topTiltZ, 'XYZ')
-  topMesh.userData.topHalfHeight = topHalfHeight
-  group.add(topMesh)
+  return {
+    variant: v,
+    damagedCorner,
+    topTiltX,
+    topTiltZ,
+    topPivotY,
+    standingKeys,
+    stubCorners,
+    brokenLegPose,
+    bentLegKey,
+  }
+}
 
-  // Steel apron rails, left under-desk drawer pedestal & snapped right-front leg stub (`desk-apron`)
-  const apronGeo = getPooledPropGeometry('desk_broken:apron', () =>
-    mergePartGeometries([
-      // Rear modesty panel
-      createBoxPart(1.02, 0.18, 0.018, { y: -0.115, z: -0.245 }),
-      // Side & front apron rails
-      createBoxPart(0.022, 0.055, 0.48, { x: -0.5, y: -0.055, z: 0 }),
-      createBoxPart(0.022, 0.055, 0.48, { x: 0.5, y: -0.055, z: 0 }),
-      createBoxPart(1.02, 0.045, 0.02, { y: -0.05, z: 0.245 }),
-      // Left-side drawer pedestal carcass
-      createBoxPart(0.32, 0.21, 0.48, { x: -0.32, y: -0.13, z: 0.005 }),
-      // Pedestal drawer face & pull bar
-      createBoxPart(0.28, 0.16, 0.018, { x: -0.32, y: -0.13, z: 0.252 }),
-      createBoxPart(0.1, 0.014, 0.022, { x: -0.32, y: -0.125, z: 0.268 }),
-      // Snapped right-front leg stub hanging from the drooping front-right corner
-      createBoxPart(0.036, 0.13, 0.036, { x: 0.495, y: -0.088, z: 0.245, rx: 0.08, rz: -0.18 }),
-    ])
-  )
-  topMesh.add(makePropMesh(apronGeo, materials.darkSteel, 'desk-apron'))
+function evalDeskFramePoint(frameCfg, lx, ly, lz) {
+  _propHelperEuler.set(frameCfg.topTiltX, 0, frameCfg.topTiltZ, 'XYZ')
+  _propHelperVec.set(lx, ly, lz).applyEuler(_propHelperEuler)
+  _propHelperVec.y += frameCfg.topPivotY
+  return { x: _propHelperVec.x, y: _propHelperVec.y, z: _propHelperVec.z }
+}
 
-  // 3 Standing tubular steel legs grounded flush at y = 0 up into the exact tilted underside sockets
-  const standingLegsGeo = getPooledPropGeometry('desk_broken:legs_standing', () => {
-    const legSpecs = [
-      { lx: -0.51, lz: -0.25 }, // Back-left
-      { lx: 0.51, lz: -0.25 }, // Back-right
-      { lx: -0.51, lz: 0.25 }, // Front-left
+function resolveDeskTopStyleKey(variant, damagedCorner, damageStyle) {
+  if (variant === 'warped_split_top') return 'warped_split'
+  if (variant === 'two_leg_collapsed') {
+    return damagedCorner === 'left_side' ? 'collapsed_left' : 'collapsed_right'
+  }
+  if (damageStyle === 'pre_cracked') {
+    return damagedCorner === 'FL' || damagedCorner === 'BL'
+      ? 'cracked_left'
+      : 'cracked_right'
+  }
+  if (damageStyle === 'termite_rot') return 'termite_rot'
+  if (damageStyle === 'water_stained') return 'water_stained'
+  if (damageStyle === 'weakened') return 'weakened'
+  return 'aged_clean'
+}
+
+function getPooledDeskTopGeometry(topStyleKey) {
+  return getPooledPropGeometry(`desk_broken:top:${topStyleKey}`, () => {
+    const shadeWood = (vx, vy, vz, variantTag) => {
+      const edgeProx = Math.max(Math.abs(vx) / 0.59, Math.abs(vz) / 0.33)
+      const edgeWear = smoothstep(0.72, 1.0, edgeProx)
+      const plankBand = 0.96 + 0.06 * Math.sin(vz * 34.0 + vx * 2.1)
+      let tone = plankBand - edgeWear * 0.14
+      if (vy < -0.015) tone *= 0.78
+
+      if (variantTag === 'water_stained' || variantTag === 'termite_rot' || variantTag === 'warped_split') {
+        const ring1 = Math.hypot(vx - 0.24, vz - 0.11)
+        const stain1 = 1 - smoothstep(0.06, 0.24, ring1)
+        const ring2 = Math.hypot(vx + 0.31, vz + 0.12)
+        const stain2 = 1 - smoothstep(0.05, 0.2, ring2)
+        tone *= 1 - stain1 * 0.28 - stain2 * 0.22
+      } else {
+        const spot = 1 - smoothstep(0.05, 0.22, Math.hypot(vx - 0.18, vz + 0.08))
+        tone *= 1 - spot * 0.16
+      }
+
+      if (variantTag === 'cracked_left' && vx < -0.15 && vz > 0.02) {
+        tone *= 0.84
+      } else if (variantTag === 'cracked_right' && vx > 0.15 && vz > 0.02) {
+        tone *= 0.84
+      } else if (variantTag === 'weakened') {
+        const seamDist = Math.abs(vx * 0.45 + vz - 0.18)
+        tone *= 1 - (1 - smoothstep(0.0, 0.05, seamDist)) * 0.18
+      }
+
+      const clampT = clamp(tone, 0.52, 1.05)
+      return [clampT, clampT * 0.98, clampT * 0.95]
+    }
+
+    const colorAt = (vx, vy, vz) => shadeWood(vx, vy, vz, topStyleKey)
+    const darkTint = () => [0.54, 0.52, 0.49]
+    const splinterTint = () => [0.88, 0.83, 0.76]
+
+    if (topStyleKey === 'warped_split') {
+      return mergePartGeometries([
+        createWoodVertexColorBoxPart(1.18, 0.044, 0.31, { z: -0.175, rx: -0.022, rz: 0.014, segX: 6, segZ: 2 }, colorAt),
+        createWoodVertexColorBoxPart(1.06, 0.044, 0.31, { x: -0.06, z: 0.175, rx: 0.026, rz: -0.022, segX: 6, segZ: 2 }, colorAt),
+        // Broken missing corner remnant & ragged split teeth along seam
+        createWoodVertexColorBoxPart(0.14, 0.022, 0.06, { x: 0.42, y: 0.01, z: 0.008, ry: 0.26, rz: -0.14 }, splinterTint),
+        createWoodVertexColorBoxPart(0.16, 0.016, 0.032, { x: -0.18, y: 0.014, z: 0.002, ry: -0.12, rx: 0.18 }, splinterTint),
+        createWoodVertexColorBoxPart(0.11, 0.018, 0.045, { x: 0.51, y: 0.008, z: 0.22, ry: -0.45, rz: -0.22 }, splinterTint),
+        // Darkened underside framing lip
+        createWoodVertexColorBoxPart(1.1, 0.018, 0.58, { y: -0.03, segX: 4, segZ: 2 }, darkTint),
+      ])
+    }
+
+    if (topStyleKey === 'cracked_left' || topStyleKey === 'cracked_right') {
+      const side = topStyleKey === 'cracked_right' ? 1 : -1
+      return mergePartGeometries([
+        // Main rear/core board section
+        createWoodVertexColorBoxPart(1.18, 0.046, 0.44, { z: -0.11, segX: 6, segZ: 2 }, colorAt),
+        // Front intact stretch (leaving missing corner fragment on damaged side)
+        createWoodVertexColorBoxPart(0.88, 0.046, 0.215, { x: -side * 0.15, z: 0.222, segX: 4, segZ: 1 }, colorAt),
+        // Broken drooped corner fragment still hung on front edge
+        createWoodVertexColorBoxPart(0.18, 0.04, 0.19, { x: side * 0.41, y: -0.006, z: 0.21, ry: side * 0.09, rz: -side * 0.08, segX: 2, segZ: 1 }, colorAt),
+        // Darkened fracture trough liner & protruding jagged splinters
+        createWoodVertexColorBoxPart(0.32, 0.026, 0.022, { x: side * 0.34, y: 0.011, z: 0.105, ry: -side * 0.32 }, darkTint),
+        createWoodVertexColorBoxPart(0.12, 0.014, 0.028, { x: side * 0.29, y: 0.022, z: 0.12, ry: side * 0.4, rx: 0.15 }, splinterTint),
+        createWoodVertexColorBoxPart(0.09, 0.012, 0.024, { x: side * 0.48, y: 0.016, z: 0.16, ry: -side * 0.55, rz: -side * 0.2 }, splinterTint),
+        createWoodVertexColorBoxPart(1.12, 0.018, 0.6, { y: -0.03, segX: 4, segZ: 2 }, darkTint),
+      ])
+    }
+
+    if (topStyleKey === 'termite_rot') {
+      return mergePartGeometries([
+        // Slightly shortened front-right / front-left eaten slab sections + bore pockets
+        createWoodVertexColorBoxPart(1.18, 0.046, 0.52, { z: -0.07, segX: 6, segZ: 3 }, colorAt),
+        createWoodVertexColorBoxPart(0.96, 0.046, 0.135, { x: 0.06, z: 0.26, segX: 5, segZ: 1 }, colorAt),
+        createWoodVertexColorBoxPart(0.12, 0.032, 0.1, { x: -0.52, y: -0.004, z: 0.24, ry: 0.24 }, darkTint),
+        // Termite bore pit inlays & worn corner splinters
+        createWoodVertexColorBoxPart(0.034, 0.008, 0.026, { x: -0.44, y: 0.021, z: 0.21 }, darkTint),
+        createWoodVertexColorBoxPart(0.026, 0.008, 0.024, { x: -0.37, y: 0.021, z: 0.25 }, darkTint),
+        createWoodVertexColorBoxPart(0.028, 0.008, 0.022, { x: 0.42, y: 0.021, z: -0.19 }, darkTint),
+        createWoodVertexColorBoxPart(0.11, 0.012, 0.022, { x: -0.49, y: 0.018, z: 0.29, ry: -0.38 }, splinterTint),
+        createWoodVertexColorBoxPart(1.12, 0.018, 0.58, { y: -0.03, segX: 4, segZ: 2 }, darkTint),
+      ])
+    }
+
+    if (topStyleKey === 'collapsed_left' || topStyleKey === 'collapsed_right') {
+      const side = topStyleKey === 'collapsed_right' ? 1 : -1
+      return mergePartGeometries([
+        createWoodVertexColorBoxPart(1.16, 0.046, 0.65, { segX: 6, segZ: 3 }, colorAt),
+        createWoodVertexColorBoxPart(0.24, 0.014, 0.024, { x: side * 0.44, y: 0.019, z: 0.18, ry: side * 0.28 }, darkTint),
+        createWoodVertexColorBoxPart(0.1, 0.014, 0.03, { x: side * 0.57, y: 0.009, z: -0.22, ry: -side * 0.3, rz: -side * 0.18 }, splinterTint),
+        createWoodVertexColorBoxPart(1.1, 0.018, 0.59, { y: -0.03, segX: 4, segZ: 2 }, darkTint),
+      ])
+    }
+
+    // 'aged_clean', 'weakened', 'water_stained'
+    const parts = [
+      createWoodVertexColorBoxPart(1.18, 0.046, 0.66, { segX: 6, segZ: 3 }, colorAt),
+      createWoodVertexColorBoxPart(1.12, 0.018, 0.6, { y: -0.03, segX: 4, segZ: 2 }, darkTint),
     ]
-    const parts = []
-    for (const c of legSpecs) {
-      const topSocket = evalDeskPoint(c.lx, -0.014, c.lz)
-      const legH = topSocket.y
-      parts.push(createBoxPart(0.038, legH, 0.038, { x: c.lx, y: legH * 0.5, z: c.lz }))
-      parts.push(createBoxPart(0.066, 0.012, 0.066, { x: c.lx, y: 0.006, z: c.lz }))
+    if (topStyleKey === 'weakened') {
+      // Hairline recessed dark stress crack + corner splinter waiting for future stress fracture
+      parts.push(
+        createWoodVertexColorBoxPart(0.38, 0.008, 0.016, { x: 0.26, y: 0.022, z: 0.14, ry: -0.44 }, darkTint),
+        createWoodVertexColorBoxPart(0.18, 0.008, 0.012, { x: -0.31, y: 0.022, z: -0.15, ry: 0.36 }, darkTint),
+        createWoodVertexColorBoxPart(0.08, 0.012, 0.02, { x: 0.54, y: 0.016, z: 0.29, ry: 0.4 }, splinterTint)
+      )
+    } else {
+      // Subtle bore pit & worn edge flake
+      parts.push(
+        createWoodVertexColorBoxPart(0.026, 0.007, 0.022, { x: 0.38, y: 0.022, z: 0.21 }, darkTint),
+        createWoodVertexColorBoxPart(0.022, 0.007, 0.02, { x: -0.45, y: 0.022, z: -0.2 }, darkTint)
+      )
     }
     return mergePartGeometries(parts)
   })
-  group.add(makePropMesh(standingLegsGeo, materials.rustyMetal, 'desk-legs-standing'))
+}
 
-  // Detached broken 4th leg resting flat on the floor (`min.y === 0`) near the snapped corner
-  const brokenLegGeo = getPooledPropGeometry('desk_broken:leg_broken', () => {
-    const merged = mergePartGeometries([
-      createBoxPart(0.038, 0.54, 0.038, { y: 0 }),
-      createBoxPart(0.066, 0.012, 0.066, { y: -0.264 }),
-    ])
-    merged.rotateX(Math.PI / 2)
-    merged.rotateY(0.55)
-    merged.computeBoundingBox()
-    merged.translate(0.28, -merged.boundingBox.min.y, 0.06)
-    return merged
+function getPooledDeskNailsGeometry(variant, damagedCorner) {
+  const key =
+    variant === 'warped_split_top'
+      ? 'split'
+      : variant === 'two_leg_collapsed'
+        ? 'collapsed'
+        : damagedCorner === 'FL' || damagedCorner === 'BL'
+          ? 'left'
+          : 'right'
+  return getPooledPropGeometry(`desk_broken:nails:${key}`, () => {
+    const parts = [
+      // Corner fastener nails under top lip
+      createCylPart(0.004, 0.003, 0.036, 4, { x: -0.5, y: -0.016, z: 0.27, rx: 0.32, rz: 0.25 }),
+      createCylPart(0.004, 0.003, 0.032, 4, { x: 0.5, y: -0.016, z: -0.27, rx: -0.28, rz: -0.2 }),
+    ]
+    if (key === 'split') {
+      parts.push(
+        createCylPart(0.0045, 0.003, 0.042, 4, { x: 0.12, y: 0.024, z: 0.004, rx: 0.72, rz: 0.4 }),
+        createCylPart(0.004, 0.003, 0.038, 4, { x: -0.24, y: 0.022, z: -0.004, rx: -0.64, rz: -0.35 }),
+        createCylPart(0.0045, 0.003, 0.036, 4, { x: 0.46, y: 0.019, z: 0.21, rx: 0.42, rz: -0.5 })
+      )
+    } else if (key === 'left') {
+      parts.push(
+        createCylPart(0.0045, 0.003, 0.04, 4, { x: -0.48, y: 0.014, z: 0.26, rx: 0.55, rz: 0.45 }),
+        createCylPart(0.004, 0.003, 0.034, 4, { x: -0.52, y: -0.035, z: 0.21, rz: 0.9 })
+      )
+    } else {
+      parts.push(
+        createCylPart(0.0045, 0.003, 0.04, 4, { x: 0.48, y: 0.014, z: 0.26, rx: 0.55, rz: -0.45 }),
+        createCylPart(0.004, 0.003, 0.034, 4, { x: 0.52, y: -0.035, z: 0.21, rz: -0.9 })
+      )
+    }
+    return mergePartGeometries(parts)
   })
-  group.add(makePropMesh(brokenLegGeo, materials.rustyMetal, 'desk-broken-leg'))
+}
 
-  // Scattered creased papers & folder resting flush on tilted tabletop (`localY = topHalfHeight`)
+function getPooledDeskApronGeometry(variant) {
+  const apronStyle = variant === 'warped_split_top' ? 'warped' : 'standard'
+  return getPooledPropGeometry(`desk_broken:apron:${apronStyle}`, () => {
+    const twist = apronStyle === 'warped' ? 0.045 : 0
+    return mergePartGeometries([
+      // Rear modesty panel
+      createBoxPart(1.02, 0.18, 0.018, { y: -0.115, z: -0.245, rz: twist * 0.4 }),
+      // Side & front upper apron rails
+      createBoxPart(0.022, 0.055, 0.48, { x: -0.5, y: -0.055, z: 0 }),
+      createBoxPart(0.022, 0.055, 0.48, { x: 0.5, y: -0.055, z: 0, rx: twist }),
+      createBoxPart(1.02, 0.045, 0.02, { y: -0.05, z: 0.245, rz: -twist * 0.5 }),
+      // Hollow left drawer pedestal carcass (left/right/rear/bottom walls so open/missing drawers reveal interior rails!)
+      createBoxPart(0.018, 0.21, 0.48, { x: -0.471, y: -0.13, z: 0.005 }),
+      createBoxPart(0.018, 0.21, 0.48, { x: -0.169, y: -0.13, z: 0.005 }),
+      createBoxPart(0.302, 0.21, 0.018, { x: -0.32, y: -0.13, z: -0.226 }),
+      createBoxPart(0.32, 0.018, 0.48, { x: -0.32, y: -0.226, z: 0.005 }),
+      // Inner steel runner guide rails inside pedestal
+      createBoxPart(0.016, 0.016, 0.44, { x: -0.456, y: -0.132, z: 0.015 }),
+      createBoxPart(0.016, 0.016, 0.44, { x: -0.184, y: -0.132, z: 0.015, rz: twist }),
+    ])
+  })
+}
+
+function getPooledDeskDrawerGeometry(drawerState) {
+  const safeState =
+    drawerState === 'detached_face'
+      ? 'detached_face'
+      : drawerState === 'exposed_rails'
+        ? 'exposed_rails'
+        : 'box'
+
+  return getPooledPropGeometry(`desk_broken:drawer:${safeState}`, () => {
+    if (safeState === 'exposed_rails') {
+      // Bent broken slide rail & snapped catch bracket left inside empty cavity
+      return mergePartGeometries([
+        createBoxPart(0.014, 0.014, 0.36, { x: -0.44, y: -0.135, z: 0.07, ry: 0.22, rx: 0.14 }),
+        createBoxPart(0.24, 0.016, 0.018, { x: -0.32, y: -0.21, z: 0.19, ry: -0.18 }),
+      ])
+    }
+    if (safeState === 'detached_face') {
+      // Hollow drawer tray + crooked dangling front face hung by one corner hinge
+      return mergePartGeometries([
+        createBoxPart(0.014, 0.125, 0.4, { x: -0.442, y: -0.138, z: 0.02 }),
+        createBoxPart(0.014, 0.125, 0.4, { x: -0.198, y: -0.138, z: 0.02 }),
+        createBoxPart(0.258, 0.014, 0.4, { x: -0.32, y: -0.194, z: 0.02 }),
+        createBoxPart(0.258, 0.125, 0.014, { x: -0.32, y: -0.138, z: -0.173 }),
+        // Dangling front face & pull handle skewed downward without dipping below pedestal bottom
+        createBoxPart(0.28, 0.155, 0.018, { x: -0.312, y: -0.125, z: 0.256, rx: 0.12, rz: -0.16 }),
+        createBoxPart(0.1, 0.014, 0.022, { x: -0.308, y: -0.12, z: 0.272, rx: 0.12, rz: -0.16 }),
+      ])
+    }
+    // Complete hollow steel drawer box + front face + pull handle
+    return mergePartGeometries([
+      createBoxPart(0.014, 0.125, 0.41, { x: -0.442, y: -0.138, z: 0.03 }),
+      createBoxPart(0.014, 0.125, 0.41, { x: -0.198, y: -0.138, z: 0.03 }),
+      createBoxPart(0.258, 0.014, 0.41, { x: -0.32, y: -0.194, z: 0.03 }),
+      createBoxPart(0.258, 0.125, 0.014, { x: -0.32, y: -0.138, z: -0.168 }),
+      createBoxPart(0.28, 0.16, 0.018, { x: -0.32, y: -0.13, z: 0.244 }),
+      createBoxPart(0.1, 0.014, 0.022, { x: -0.32, y: -0.125, z: 0.26 }),
+    ])
+  })
+}
+
+function getDeskDrawerRelativeMatrix(drawerState) {
+  const mat = new THREE.Matrix4()
+  let dx = 0
+  let dy = 0
+  let dz = 0.008
+  let rx = 0
+  let rz = 0
+
+  if (drawerState === 'slightly_open') {
+    dz = 0.085
+    rx = 0.03
+  } else if (drawerState === 'half_open') {
+    dz = 0.19
+    rx = 0.075
+  } else if (drawerState === 'crooked') {
+    dx = 0.01
+    dy = -0.008
+    dz = 0.15
+    rx = 0.095
+    rz = -0.13
+  } else if (drawerState === 'detached_face') {
+    dz = 0.095
+    rx = 0.05
+  } else if (drawerState === 'exposed_rails') {
+    dz = 0
+  }
+
+  _propHelperEuler.set(rx, 0, rz, 'XYZ')
+  _propHelperQuat.setFromEuler(_propHelperEuler)
+  _propHelperVec.set(dx, dy, dz)
+  mat.compose(_propHelperVec, _propHelperQuat, new THREE.Vector3(1, 1, 1))
+  return mat
+}
+
+function getPooledDeskStandingLegsGeometry(frameCfg) {
+  const key = `${frameCfg.variant}:${frameCfg.damagedCorner || 'none'}`
+  return getPooledPropGeometry(`desk_broken:legs:${key}`, () => {
+    const parts = []
+    for (let i = 0; i < frameCfg.standingKeys.length; i += 1) {
+      const k = frameCfg.standingKeys[i]
+      const c = DESK_CORNER_LEG_COORDS[k]
+      const topSocket = evalDeskFramePoint(frameCfg, c.lx, -0.014, c.lz)
+      const legH = Math.max(0.12, topSocket.y)
+      if (frameCfg.bentLegKey === k) {
+        const splayX = c.lx + Math.sign(c.lx) * 0.045
+        const splayZ = c.lz + Math.sign(c.lz) * 0.035
+        const midY = legH * 0.48
+        const midX = (topSocket.x + splayX) * 0.5 + Math.sign(c.lx) * 0.02
+        const midZ = (topSocket.z + splayZ) * 0.5
+        parts.push(
+          createAlignedCylinderBetween(
+            0.019,
+            0.019,
+            4,
+            new THREE.Vector3(topSocket.x, topSocket.y, topSocket.z),
+            new THREE.Vector3(midX, midY, midZ),
+            0.018
+          ),
+          createAlignedCylinderBetween(
+            0.019,
+            0.019,
+            4,
+            new THREE.Vector3(midX, midY, midZ),
+            new THREE.Vector3(splayX, 0.008, splayZ),
+            0.018
+          ),
+          createBoxPart(0.066, 0.012, 0.066, { x: splayX, y: 0.006, z: splayZ })
+        )
+      } else {
+        parts.push(
+          createBoxPart(0.038, legH, 0.038, { x: topSocket.x, y: legH * 0.5, z: topSocket.z }),
+          createBoxPart(0.066, 0.012, 0.066, { x: topSocket.x, y: 0.006, z: topSocket.z })
+        )
+      }
+    }
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledDeskSnappedStubsGeometry(stubCorners) {
+  const key = stubCorners.join('_')
+  return getPooledPropGeometry(`desk_broken:stubs:${key}`, () => {
+    const parts = []
+    for (let i = 0; i < stubCorners.length; i += 1) {
+      const k = stubCorners[i]
+      const c = DESK_CORNER_LEG_COORDS[k]
+      if (!c) continue
+      const sx = Math.sign(c.lx)
+      const sz = Math.sign(c.lz)
+      const stubLen = i % 2 === 0 ? 0.13 : 0.1
+      parts.push(
+        createBoxPart(0.036, stubLen, 0.036, {
+          x: c.lx - sx * 0.015,
+          y: -0.025 - stubLen * 0.48,
+          z: c.lz - sz * 0.005,
+          rx: sz * 0.09,
+          rz: -sx * 0.17,
+        }),
+        // Jagged sheared tip flange at stub bottom
+        createBoxPart(0.042, 0.018, 0.022, {
+          x: c.lx - sx * 0.022,
+          y: -0.025 - stubLen * 0.94,
+          z: c.lz - sz * 0.008,
+          ry: 0.45,
+          rz: sx * 0.25,
+        })
+      )
+    }
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledDeskBrokenLegGeometry(pose) {
+  return getPooledPropGeometry(`desk_broken:broken_leg:${pose}`, () => {
+    const buildSingleFloorLeg = (xOff, zOff, ry) => {
+      const merged = mergePartGeometries([
+        createBoxPart(0.038, 0.54, 0.038, { y: 0 }),
+        createBoxPart(0.066, 0.012, 0.066, { y: -0.264 }),
+        // Splintered/sheared top break bevel
+        createBoxPart(0.034, 0.04, 0.022, { y: 0.28, rz: 0.35 }),
+      ])
+      merged.rotateX(Math.PI / 2)
+      merged.rotateY(ry)
+      merged.computeBoundingBox()
+      merged.translate(xOff, -merged.boundingBox.min.y, zOff)
+      return merged
+    }
+
+    if (pose === 'double_right_floor' || pose === 'double_left_floor') {
+      const sideSign = pose === 'double_right_floor' ? 1 : -1
+      const legA = buildSingleFloorLeg(sideSign * 0.18, 0.09, sideSign * 0.48)
+      const legB = buildSingleFloorLeg(-sideSign * 0.06, -0.04, -sideSign * 0.62)
+      const combined = mergeIndexedGeometries([legA, legB])
+      legA.dispose()
+      legB.dispose()
+      return combined
+    }
+    if (pose === 'fl_floor') {
+      return buildSingleFloorLeg(-0.14, 0.12, -0.68)
+    }
+    if (pose === 'rear_left_floor') {
+      return buildSingleFloorLeg(-0.08, 0.06, 0.36)
+    }
+    if (pose === 'rear_right_floor') {
+      return buildSingleFloorLeg(0.14, 0.05, -0.34)
+    }
+    // 'fr_floor'
+    return buildSingleFloorLeg(0.28, 0.06, 0.55)
+  })
+}
+
+function resolveDeskTopLocalMatrix(frameCfg) {
+  const mat = new THREE.Matrix4()
+  _propHelperEuler.set(frameCfg.topTiltX, 0, frameCfg.topTiltZ, 'XYZ')
+  _propHelperQuat.setFromEuler(_propHelperEuler)
+  _propHelperVec.set(0, frameCfg.topPivotY, 0)
+  mat.compose(_propHelperVec, _propHelperQuat, new THREE.Vector3(1, 1, 1))
+  return mat
+}
+
+function resolveDeskPaperPlacementMatrix(topMatrix, spec, yLift = 0.0006) {
+  const rel = new THREE.Matrix4()
+  _propHelperEuler.set(spec.rx || 0, spec.ry || 0, spec.rz || 0, 'XYZ')
+  _propHelperQuat.setFromEuler(_propHelperEuler)
+  _propHelperVec.set(spec.x, DESK_TOP_HALF_HEIGHT + yLift, spec.z)
+  rel.compose(_propHelperVec, _propHelperQuat, new THREE.Vector3(1, 1, 1))
+  return new THREE.Matrix4().multiplyMatrices(topMatrix, rel)
+}
+
+function resolveWarpedPlankPaperPlacementMatrix(topMatrix, plankCx, plankCz, plankRx, plankRz, localX, localZ, ry) {
+  const plankFrame = new THREE.Matrix4()
+  _propHelperEuler.set(plankRx, 0, plankRz, 'XYZ')
+  _propHelperQuat.setFromEuler(_propHelperEuler)
+  _propHelperVec.set(plankCx, 0, plankCz)
+  plankFrame.compose(_propHelperVec, _propHelperQuat, new THREE.Vector3(1, 1, 1))
+
+  const onPlank = new THREE.Matrix4()
+  _propHelperEuler.set(0, ry, 0, 'XYZ')
+  _propHelperQuat.setFromEuler(_propHelperEuler)
+  _propHelperVec.set(localX - plankCx, 0.0226, localZ - plankCz)
+  onPlank.compose(_propHelperVec, _propHelperQuat, new THREE.Vector3(1, 1, 1))
+
+  return new THREE.Matrix4().multiplyMatrices(topMatrix, plankFrame).multiply(onPlank)
+}
+
+function getBrokenDeskDescriptorParts(desc = null) {
+  const variant = desc?.variant || 'front_right_broken'
+  const damagedCorner = desc?.damagedCorner || (variant === 'front_left_broken' ? 'FL' : 'FR')
+  const drawerState = desc?.drawerState || 'closed'
+  const damageStyle = desc?.damageStyle || 'pre_cracked'
+  const paperLayoutIdx = Number.isInteger(desc?.paperLayout) ? Math.abs(desc.paperLayout) % DESK_PAPER_LAYOUTS.length : 0
+
+  const frameCfg = resolveDeskFrameConfig(variant, damagedCorner)
+  const topMatrix = resolveDeskTopLocalMatrix(frameCfg)
+  const topStyleKey = resolveDeskTopStyleKey(variant, damagedCorner, damageStyle)
+
+  const topGeo = getPooledDeskTopGeometry(topStyleKey)
+  const nailsGeo = getPooledDeskNailsGeometry(variant, damagedCorner)
+  const apronGeo = getPooledDeskApronGeometry(variant)
+  const drawerGeo = getPooledDeskDrawerGeometry(drawerState)
+  const drawerRel = getDeskDrawerRelativeMatrix(drawerState)
+  const drawerLocalMatrix = new THREE.Matrix4().multiplyMatrices(topMatrix, drawerRel)
+  const standingLegsGeo = getPooledDeskStandingLegsGeometry(frameCfg)
+
   const paperGeoA = getPooledPropGeometry('desk_broken:paper_a', () =>
     createCreasedPaperGeometry(0.26, 0.19, 0.005, 0.007)
   )
-  const paper1 = makePropMesh(paperGeoA, materials.paperWhite, 'desk-paper')
-  paper1.position.set(-0.22, topHalfHeight, 0.09)
-  paper1.rotation.y = 0.34
-  topMesh.add(paper1)
-
   const paperGeoB = getPooledPropGeometry('desk_broken:paper_b', () =>
     createCreasedPaperGeometry(0.23, 0.17, 0.005, 0.006)
   )
-  const paper2 = makePropMesh(paperGeoB, materials.paperWhite, 'desk-paper')
-  paper2.position.set(0.24, topHalfHeight, -0.08)
-  paper2.rotation.y = -0.56
-  topMesh.add(paper2)
-
   const folderGeo = getPooledPropGeometry('desk_broken:folder', () =>
     mergePartGeometries([
       createBoxPart(0.27, 0.008, 0.2, { y: 0.004 }),
       createBoxPart(0.25, 0.005, 0.18, { x: 0.015, y: 0.01, rz: 0.02, ry: 0.08 }),
     ])
   )
-  const folder = makePropMesh(folderGeo, materials.cabinetGreen, 'desk-folder')
-  folder.position.set(0.02, topHalfHeight, 0.01)
-  folder.rotation.y = 0.14
-  topMesh.add(folder)
 
+  const basePaperCfg = DESK_PAPER_LAYOUTS[paperLayoutIdx]
+  let p1Matrix
+  let p2Matrix
+  let folderMatrix
+
+  // Keep papers & central green folder cleanly flush on solid plank geometry on split or steeply collapsed tops
+  if (variant === 'warped_split_top') {
+    p1Matrix = resolveWarpedPlankPaperPlacementMatrix(topMatrix, 0, -0.175, -0.022, 0.014, -0.24, -0.17, 0.28)
+    p2Matrix = resolveWarpedPlankPaperPlacementMatrix(topMatrix, -0.06, 0.175, 0.026, -0.022, 0.16, 0.17, -0.44)
+    folderMatrix = resolveWarpedPlankPaperPlacementMatrix(topMatrix, 0, -0.175, -0.022, 0.014, 0.05, -0.16, 0.12)
+  } else if (variant === 'two_leg_collapsed') {
+    const lowSide = damagedCorner === 'left_side' ? -1 : 1
+    p1Matrix = resolveDeskPaperPlacementMatrix(topMatrix, { x: lowSide * 0.22, z: 0.13, ry: 0.62, rx: 0, rz: 0 })
+    p2Matrix = resolveDeskPaperPlacementMatrix(topMatrix, { x: lowSide * 0.36, z: -0.12, ry: -0.45, rx: 0, rz: 0 })
+    folderMatrix = resolveDeskPaperPlacementMatrix(topMatrix, { x: lowSide * 0.11, z: -0.01, ry: 0.22, rx: 0, rz: 0 })
+  } else {
+    p1Matrix = resolveDeskPaperPlacementMatrix(topMatrix, basePaperCfg.p1)
+    p2Matrix = resolveDeskPaperPlacementMatrix(topMatrix, basePaperCfg.p2)
+    folderMatrix = resolveDeskPaperPlacementMatrix(topMatrix, basePaperCfg.folder)
+  }
+
+  const parts = [
+    {
+      name: 'desk-top',
+      geometry: topGeo,
+      materialKey: 'deskWood',
+      castShadow: true,
+      localMatrix: topMatrix,
+    },
+    {
+      name: 'desk-nails',
+      geometry: nailsGeo,
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: topMatrix,
+    },
+    {
+      name: 'desk-apron',
+      geometry: apronGeo,
+      materialKey: 'darkSteel',
+      castShadow: true,
+      localMatrix: topMatrix,
+    },
+    {
+      name: 'desk-drawer',
+      geometry: drawerGeo,
+      materialKey: 'darkSteel',
+      castShadow: true,
+      localMatrix: drawerLocalMatrix,
+    },
+    {
+      name: 'desk-legs-standing',
+      geometry: standingLegsGeo,
+      materialKey: 'rustyMetal',
+      castShadow: true,
+      localMatrix: new THREE.Matrix4(),
+    },
+  ]
+
+  if (frameCfg.stubCorners.length > 0) {
+    parts.push({
+      name: 'desk-snapped-stub',
+      geometry: getPooledDeskSnappedStubsGeometry(frameCfg.stubCorners),
+      materialKey: 'rustyMetal',
+      castShadow: true,
+      localMatrix: topMatrix,
+    })
+  }
+
+  if (frameCfg.brokenLegPose && frameCfg.brokenLegPose !== 'none') {
+    parts.push({
+      name: 'desk-broken-leg',
+      geometry: getPooledDeskBrokenLegGeometry(frameCfg.brokenLegPose),
+      materialKey: 'rustyMetal',
+      castShadow: true,
+      localMatrix: new THREE.Matrix4(),
+    })
+  }
+
+  parts.push(
+    {
+      name: 'desk-paper',
+      geometry: paperGeoA,
+      materialKey: 'paperWhite',
+      castShadow: false,
+      localMatrix: p1Matrix,
+    },
+    {
+      name: 'desk-paper',
+      geometry: paperGeoB,
+      materialKey: 'paperWhite',
+      castShadow: false,
+      localMatrix: p2Matrix,
+    },
+    {
+      name: 'desk-folder',
+      geometry: folderGeo,
+      materialKey: 'cabinetGreen',
+      castShadow: false,
+      localMatrix: folderMatrix,
+    }
+  )
+
+  return parts
+}
+
+function buildBrokenDesk(materials = getEnvironmentalPropMaterials(), desc = null) {
+  const group = new THREE.Group()
+  group.name = 'prop-desk-broken'
+  const parts = getBrokenDeskDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.darkSteel
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -1641,7 +2323,14 @@ const PROP_BUILDERS = {
 /**
  * Builds an unscaled local-space environmental prop prototype for the given PROP_TYPES value.
  */
-export function createEnvironmentalPropMesh(propType, materials = getEnvironmentalPropMaterials()) {
+export function createEnvironmentalPropMesh(
+  propType,
+  materials = getEnvironmentalPropMaterials(),
+  desc = null
+) {
+  if (propType === PROP_TYPES.DESK_BROKEN) {
+    return buildBrokenDesk(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -1651,13 +2340,18 @@ const _instQuat = new THREE.Quaternion()
 const _instScale = new THREE.Vector3()
 const _instYAxis = new THREE.Vector3(0, 1, 0)
 const _instPropMatrix = new THREE.Matrix4()
+const _instColorTmp = new THREE.Color()
 
 /**
  * Extracts and caches local-space leaf part descriptors for `propType` so
  * `buildEnvironmentalProps` can batch all placed instances via `THREE.InstancedMesh`
  * without allocating per-prop `Group`/`Mesh` scene-graph wrappers.
  */
-function getPropPrototypeParts(propType, materials) {
+function getPropPrototypeParts(propType, materials, desc = null) {
+  if (propType === PROP_TYPES.DESK_BROKEN) {
+    return getBrokenDeskDescriptorParts(desc)
+  }
+
   let cached = propPrototypeCache.get(propType)
   if (cached) {
     return cached
@@ -1727,7 +2421,14 @@ export function buildEnvironmentalProps(maze, options = {}) {
     _instScale.set(scale, scale, scale)
     _instPropMatrix.compose(_instPos, _instQuat, _instScale)
 
-    const parts = getPropPrototypeParts(desc.type, materials)
+    const deskTint =
+      desc.type === PROP_TYPES.DESK_BROKEN &&
+      Number.isFinite(desc.woodTint) &&
+      desc.woodTint > 0
+        ? desc.woodTint
+        : 1.0
+
+    const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
       const part = parts[p]
       const matKey = materials[part.materialKey] ? part.materialKey : 'darkSteel'
@@ -1748,6 +2449,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
           primaryPartName: part.name,
           castShadow: Boolean(part.castShadow),
           chunkMatrices: Array.from({ length: propChunkLayout.totalChunks }, () => []),
+          chunkTints: Array.from({ length: propChunkLayout.totalChunks }, () => []),
+          hasTint: Array.from({ length: propChunkLayout.totalChunks }, () => false),
         }
         byMaterial.set(mat, bucket)
       }
@@ -1755,6 +2458,11 @@ export function buildEnvironmentalProps(maze, options = {}) {
       const partWorldMatrix = new THREE.Matrix4()
       partWorldMatrix.multiplyMatrices(_instPropMatrix, part.localMatrix)
       bucket.chunkMatrices[chunkIdx].push(partWorldMatrix)
+      const applyWoodTint = matKey === 'deskWood' && Math.abs(deskTint - 1.0) > 1e-3
+      bucket.chunkTints[chunkIdx].push(applyWoodTint ? deskTint : 1.0)
+      if (applyWoodTint) {
+        bucket.hasTint[chunkIdx] = true
+      }
       totalSubInstances += 1
     }
 
@@ -1768,6 +2476,14 @@ export function buildEnvironmentalProps(maze, options = {}) {
       position: [px, 0, pz],
       rotationYaw: yaw,
       scale,
+      ...(desc.variant ? { variant: desc.variant } : null),
+      ...(desc.damagedCorner ? { damagedCorner: desc.damagedCorner } : null),
+      ...(desc.layoutMode ? { layoutMode: desc.layoutMode } : null),
+      ...(desc.drawerState ? { drawerState: desc.drawerState } : null),
+      ...(desc.damageStyle ? { damageStyle: desc.damageStyle } : null),
+      ...(Number.isInteger(desc.paperLayout) ? { paperLayout: desc.paperLayout } : null),
+      ...(Number.isFinite(desc.woodTint) ? { woodTint: desc.woodTint } : null),
+      ...(Array.isArray(desc.shapes) ? { shapes: desc.shapes } : null),
     })
     builtCount += 1
   }
@@ -1785,6 +2501,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
           nonEmptyChunks.push({
             chunkIndex: cIdx,
             matrices: bucket.chunkMatrices[cIdx],
+            tints: bucket.chunkTints[cIdx],
+            hasTint: bucket.hasTint[cIdx],
           })
         }
       }
@@ -1807,8 +2525,16 @@ export function buildEnvironmentalProps(maze, options = {}) {
         instanced.frustumCulled = true
         for (let k = 0; k < count; k += 1) {
           instanced.setMatrixAt(k, matrices[k])
+          if (entry.hasTint) {
+            const t = entry.tints[k]
+            _instColorTmp.setRGB(t, t * 0.99, t * 0.97, THREE.SRGBColorSpace)
+            instanced.setColorAt(k, _instColorTmp)
+          }
         }
         instanced.instanceMatrix.needsUpdate = true
+        if (entry.hasTint && instanced.instanceColor) {
+          instanced.instanceColor.needsUpdate = true
+        }
         instanced.computeBoundingBox()
         instanced.computeBoundingSphere()
         instanced.userData = {
