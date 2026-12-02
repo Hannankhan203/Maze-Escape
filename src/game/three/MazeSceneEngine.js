@@ -1555,7 +1555,7 @@ export class MazeSceneEngine {
     return out
   }
 
-  _syncCeilingLights(lightScaleOverride = null) {
+  _syncCeilingLights(lightScaleOverride = null, options = {}) {
     const lightsTarget = this._ceilingLightsGroup || this._mazeGroup
     if (!lightsTarget) return false
     let lightScale = lightScaleOverride
@@ -1574,6 +1574,15 @@ export class MazeSceneEngine {
     })
     const dynamicShadowCasters =
       overheadShadowBudget > 0 ? this._collectDynamicShadowCasters() : null
+    const suppressOutages = Boolean(
+      this._devBrightnessOverride ||
+        this.isGameOver ||
+        this.hasWon ||
+        this.isSpawnSequenceActive() ||
+        this.isExtractionSequenceActive() ||
+        this.isLevelTransitionActive() ||
+        this._arrivalActive
+    )
     return stepCeilingLights(lightsTarget, this._elapsedSec, {
       playerWorldPos: this._playerWorldPos,
       lightScale,
@@ -1582,6 +1591,9 @@ export class MazeSceneEngine {
       qualityPreset: this.graphicsConfig?.qualityPreset,
       isSoftwareGl: this.isSoftwareGl,
       dynamicShadowCasters,
+      paused: Boolean(this.isPaused),
+      suppressOutages,
+      advanceOutage: options?.advanceOutage !== false,
     })
   }
 
@@ -2100,6 +2112,9 @@ export class MazeSceneEngine {
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
       this.horrorDirector?.setPaused(true)
+      this._syncCeilingLights(this._devBrightnessOverride ? 1 : null, {
+        advanceOutage: false,
+      })
     } else {
       this.horrorDirector?.setPaused(Boolean(this.isPaused))
     }
@@ -4709,6 +4724,9 @@ export class MazeSceneEngine {
     this.health = clamped
     if (this.health <= 0 && !this.isGameOver) {
       this.isGameOver = true
+      this._syncCeilingLights(this._devBrightnessOverride ? 1 : null, {
+        advanceOutage: false,
+      })
       this.rubbleController?.reset?.()
       this.furnitureController?.reset?.()
       this.pipesController?.reset?.()
@@ -5329,6 +5347,9 @@ export class MazeSceneEngine {
     }
     if (isGameOver) {
       this.isGameOver = true
+      this._syncCeilingLights(this._devBrightnessOverride ? 1 : null, {
+        advanceOutage: false,
+      })
       this.furnitureController?.reset?.()
       this.pipesController?.reset?.()
       this.steamRepairController?.reset?.()
@@ -6985,7 +7006,7 @@ export class MazeSceneEngine {
     if (this.renderer) {
       syncMazeSurfaceTextureAnisotropy(this.renderer)
     }
-    this._syncCeilingLights(1)
+    this._syncCeilingLights(1, { advanceOutage: false })
     this._syncExtractionShaftDarkness(0, { forceRestore: true })
 
     if (this._levelTransitionActive) {

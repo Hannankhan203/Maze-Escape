@@ -42,6 +42,24 @@ export const CEILING_LIGHT_STATES = {
   BURNED_OUT: 'burned_out',
 }
 
+export const CEILING_POWER_OUTAGE_PHASES = Object.freeze({
+  NORMAL: 'normal',
+  TRIP: 'trip',
+  OUTAGE: 'outage',
+  RESTORE: 'restore',
+})
+
+export const CEILING_POWER_OUTAGE_CONFIG = Object.freeze({
+  initialGraceMinSec: 22.0,
+  initialGraceMaxSec: 32.0,
+  cooldownMinSec: 42.0,
+  cooldownMaxSec: 65.0,
+  tripDurationSec: 0.18,
+  outageMinSec: 5.0,
+  outageMaxSec: 6.0,
+  restoreDurationSec: 0.45,
+})
+
 export const CEILING_LIGHT_PALETTE = {
   housingMetal: 0x303945, // Aged oxidized industrial housing steel
   workingEmissive: 0xcbe2f5, // Default cool-white fluorescent glow
@@ -66,6 +84,168 @@ function clamp(v, min, max) {
 function smoothstep(edge0, edge1, x) {
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1)
   return t * t * (3 - 2 * t)
+}
+
+function sampleRange(rng, min, max) {
+  return min + rng() * (max - min)
+}
+
+function evaluateTripMultiplier(u, reducedMotion = false) {
+  const p = clamp(u, 0, 1)
+  if (reducedMotion) {
+    return 1 - smoothstep(0, 1, p)
+  }
+  // Controlled industrial voltage failure envelope: 1.0 -> 0.35 -> 0.72 -> 0.0
+  if (p < 0.34) {
+    return 1.0 + (0.35 - 1.0) * smoothstep(0, 0.34, p)
+  }
+  if (p < 0.66) {
+    return 0.35 + (0.72 - 0.35) * smoothstep(0.34, 0.66, p)
+  }
+  return 0.72 * (1 - smoothstep(0.66, 1.0, p))
+}
+
+function evaluateRestoreMultiplier(u, reducedMotion = false) {
+  const p = clamp(u, 0, 1)
+  if (reducedMotion) {
+    return smoothstep(0, 1, p)
+  }
+  // Restrained industrial ballast re-strike envelope: 0.0 -> 0.85 -> 0.45 -> 1.0
+  if (p < 0.36) {
+    return 0.85 * smoothstep(0, 0.36, p)
+  }
+  if (p < 0.64) {
+    return 0.85 + (0.45 - 0.85) * smoothstep(0.36, 0.64, p)
+  }
+  return 0.45 + (1.0 - 0.45) * smoothstep(0.64, 1.0, p)
+}
+
+function createCeilingPowerOutageState(worldSeed = 0) {
+  const rng = createRng(`${worldSeed ?? 'default'}-ceiling-power-outage`)
+  return {
+    phase: CEILING_POWER_OUTAGE_PHASES.NORMAL,
+    powerMultiplier: 1,
+    cooldownRemaining: sampleRange(
+      rng,
+      CEILING_POWER_OUTAGE_CONFIG.initialGraceMinSec,
+      CEILING_POWER_OUTAGE_CONFIG.initialGraceMaxSec
+    ),
+    phaseElapsed: 0,
+    phaseDuration: 0,
+    lastOutageDuration: 0,
+    outageCount: 0,
+    suppressed: false,
+    _rng: rng,
+  }
+}
+
+function cancelActiveOutageToNormal(state) {
+  if (!state) return 1
+  if (state.phase !== CEILING_POWER_OUTAGE_PHASES.NORMAL) {
+    state.phase = CEILING_POWER_OUTAGE_PHASES.NORMAL
+    state.phaseElapsed = 0
+    state.phaseDuration = 0
+    state.powerMultiplier = 1
+    state.cooldownRemaining = sampleRange(
+      state._rng,
+      CEILING_POWER_OUTAGE_CONFIG.cooldownMinSec,
+      CEILING_POWER_OUTAGE_CONFIG.cooldownMaxSec
+    )
+  } else {
+    state.powerMultiplier = 1
+  }
+  return state.powerMultiplier
+}
+
+function stepPowerOutageState(
+  state,
+  dt,
+  { suppressOutages = false, reducedMotion = false } = {}
+) {
+  if (!state) return 1
+  state.suppressed = Boolean(suppressOutages)
+  if (suppressOutages) {
+    return cancelActiveOutageToNormal(state)
+  }
+  if (!Number.isFinite(dt) || dt <= 0) {
+    return state.powerMultiplier
+  }
+
+  let remainingDt = dt
+  for (let guard = 0; guard < 5 && remainingDt > 0; guard += 1) {
+    if (state.phase === CEILING_POWER_OUTAGE_PHASES.NORMAL) {
+      state.powerMultiplier = 1
+      if (remainingDt < state.cooldownRemaining) {
+        state.cooldownRemaining -= remainingDt
+        remainingDt = 0
+      } else {
+        remainingDt -= state.cooldownRemaining
+        state.cooldownRemaining = 0
+        state.phase = CEILING_POWER_OUTAGE_PHASES.TRIP
+        state.phaseElapsed = 0
+        state.phaseDuration = CEILING_POWER_OUTAGE_CONFIG.tripDurationSec
+        state.outageCount += 1
+        state.powerMultiplier = evaluateTripMultiplier(0, reducedMotion)
+      }
+    } else if (state.phase === CEILING_POWER_OUTAGE_PHASES.TRIP) {
+      const left = state.phaseDuration - state.phaseElapsed
+      if (remainingDt < left) {
+        state.phaseElapsed += remainingDt
+        remainingDt = 0
+        state.powerMultiplier = evaluateTripMultiplier(
+          state.phaseElapsed / Math.max(1e-4, state.phaseDuration),
+          reducedMotion
+        )
+      } else {
+        remainingDt -= Math.max(0, left)
+        state.phase = CEILING_POWER_OUTAGE_PHASES.OUTAGE
+        state.phaseElapsed = 0
+        state.phaseDuration = sampleRange(
+          state._rng,
+          CEILING_POWER_OUTAGE_CONFIG.outageMinSec,
+          CEILING_POWER_OUTAGE_CONFIG.outageMaxSec
+        )
+        state.lastOutageDuration = state.phaseDuration
+        state.powerMultiplier = 0
+      }
+    } else if (state.phase === CEILING_POWER_OUTAGE_PHASES.OUTAGE) {
+      state.powerMultiplier = 0
+      const left = state.phaseDuration - state.phaseElapsed
+      if (remainingDt < left) {
+        state.phaseElapsed += remainingDt
+        remainingDt = 0
+      } else {
+        remainingDt -= Math.max(0, left)
+        state.phase = CEILING_POWER_OUTAGE_PHASES.RESTORE
+        state.phaseElapsed = 0
+        state.phaseDuration = CEILING_POWER_OUTAGE_CONFIG.restoreDurationSec
+        state.powerMultiplier = evaluateRestoreMultiplier(0, reducedMotion)
+      }
+    } else if (state.phase === CEILING_POWER_OUTAGE_PHASES.RESTORE) {
+      const left = state.phaseDuration - state.phaseElapsed
+      if (remainingDt < left) {
+        state.phaseElapsed += remainingDt
+        remainingDt = 0
+        state.powerMultiplier = evaluateRestoreMultiplier(
+          state.phaseElapsed / Math.max(1e-4, state.phaseDuration),
+          reducedMotion
+        )
+      } else {
+        remainingDt -= Math.max(0, left)
+        state.phase = CEILING_POWER_OUTAGE_PHASES.NORMAL
+        state.phaseElapsed = 0
+        state.phaseDuration = 0
+        state.powerMultiplier = 1
+        state.cooldownRemaining = sampleRange(
+          state._rng,
+          CEILING_POWER_OUTAGE_CONFIG.cooldownMinSec,
+          CEILING_POWER_OUTAGE_CONFIG.cooldownMaxSec
+        )
+      }
+    }
+  }
+
+  return state.powerMultiplier
 }
 
 function getPooledLightTexture(key, factory) {
@@ -433,7 +613,7 @@ export function resolveOverheadPointLightBudget({
   return 4
 }
 
-export const OVERHEAD_SPOT_DISTANCE = 7.4
+export const OVERHEAD_SPOT_DISTANCE = 8.2
 export const OVERHEAD_SPOT_SHADOW_FOCUS = 0.56
 export const OVERHEAD_SPOT_LOCK_HOLD_RADIUS = 4.2
 export const OVERHEAD_SPOT_ACQUIRE_RADIUS = 7.2
@@ -659,10 +839,10 @@ export function buildCeilingLights(
         emissiveHex,
         baseIntensity:
           designType === 'fluorescent_batten'
-            ? 1.04
+            ? 1.14
             : designType === 'recessed_panel'
-              ? 0.94
-              : 0.88,
+              ? 1.04
+              : 0.96,
         _liveIntensity: 0,
         _warmShift: 0,
         minY: soffitY,
@@ -879,7 +1059,7 @@ export function buildCeilingLights(
     color: 0xffffff,
     map: haloTex,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.24,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
@@ -926,8 +1106,8 @@ export function buildCeilingLights(
     const pt = new THREE.PointLight(
       CEILING_LIGHT_PALETTE.pointLightColor,
       0,
-      9.2,
-      1.95
+      10.2,
+      1.88
     )
     pt.name = `maze-ceiling-overhead-point-${i}`
     pt.castShadow = false
@@ -947,7 +1127,7 @@ export function buildCeilingLights(
       OVERHEAD_SPOT_DISTANCE,
       Math.PI * 0.44,
       0.74,
-      1.65
+      1.58
     )
     spot.name = `maze-ceiling-overhead-spot-${i}`
     spot.castShadow = true
@@ -997,6 +1177,8 @@ export function buildCeilingLights(
     originZ: -(rows * cellSize) * 0.5,
   }
 
+  const powerOutageState = createCeilingPowerOutageState(worldSeed)
+
   lightsGroup.userData = {
     isMazeCeilingLights: true,
     housingMesh,
@@ -1019,6 +1201,7 @@ export function buildCeilingLights(
     flickeringCount,
     burnedOutCount: burnedCount,
     currentLightScale: 1,
+    powerOutageState,
     qualityPreset,
     isSoftwareGl,
     highContrast: false,
@@ -1039,6 +1222,7 @@ export function buildCeilingLights(
     _diffuserColorsInitialized: false,
     _haloColorsInitialized: false,
     _lastColorElapsedSec: null,
+    _lastOutageElapsedSec: null,
     _lastColorLightScale: null,
     _lastColorHcActive: null,
     _lastColorRmActive: null,
@@ -1052,6 +1236,7 @@ export function buildCeilingLights(
     highContrast: false,
     qualityPreset,
     isSoftwareGl,
+    advanceOutage: false,
   })
 
   return lightsGroup
@@ -1163,6 +1348,9 @@ export function stepCeilingLights(
     qualityPreset = null,
     isSoftwareGl = null,
     dynamicShadowCasters = null,
+    paused = false,
+    suppressOutages = false,
+    advanceOutage = true,
   } = {}
 ) {
   const lightsGroup = findCeilingLightsGroup(rootOrLightsGroup)
@@ -1194,9 +1382,36 @@ export function stepCeilingLights(
   ud.highContrast = hcActive
   ud.reducedMotion = rmActive
 
-  const scaleFactor = Math.max(0.03, Math.min(1.25, Number(lightScale) || 1))
-  ud.currentLightScale = scaleFactor
   const t = Number.isFinite(elapsedSec) ? elapsedSec : 0
+
+  // Advance facility-wide power-outage state machine on this ceiling-light group
+  let powerMultiplier = 1
+  const outageState = ud.powerOutageState
+  if (outageState) {
+    if (!advanceOutage || paused) {
+      ud._lastOutageElapsedSec = t
+      outageState.suppressed = Boolean(suppressOutages)
+      if (suppressOutages) {
+        cancelActiveOutageToNormal(outageState)
+      }
+      powerMultiplier = outageState.powerMultiplier
+    } else {
+      const prevOutageT = ud._lastOutageElapsedSec
+      const rawDt = prevOutageT === null ? t : Math.max(0, t - prevOutageT)
+      ud._lastOutageElapsedSec = t
+      const dt = Math.min(0.25, rawDt)
+      powerMultiplier = stepPowerOutageState(outageState, dt, {
+        suppressOutages: Boolean(suppressOutages),
+        reducedMotion: rmActive,
+      })
+    }
+  }
+
+  const rawLightScale = Number.isFinite(lightScale)
+    ? Math.max(0, Math.min(1.25, lightScale))
+    : 1
+  const scaleFactor = Math.max(0, Math.min(1.25, rawLightScale * powerMultiplier))
+  ud.currentLightScale = scaleFactor
   const contrastMult = hcActive ? 0.72 : 1.0
 
   // 1. Compute each fixture's live intensity & color shift once per frame without allocation
@@ -1247,7 +1462,10 @@ export function stepCeilingLights(
     scaleFactor !== ud._lastColorLightScale ||
     hcActive !== ud._lastColorHcActive
   const flickerTimeChanged =
-    !rmActive && ud.flickeringCount > 0 && t !== ud._lastColorElapsedSec
+    !rmActive &&
+    ud.flickeringCount > 0 &&
+    t !== ud._lastColorElapsedSec &&
+    (scaleFactor > 0 || (ud._lastColorLightScale ?? 0) > 0)
   const rmModeChanged = rmActive !== ud._lastColorRmActive
 
   if (
@@ -1268,12 +1486,16 @@ export function stepCeilingLights(
         _tmpColor
           .setHex(CEILING_LIGHT_PALETTE.burnedOutGlass)
           .multiplyScalar(Math.max(0.25, scaleFactor))
+      } else if (f._liveIntensity <= 0) {
+        _tmpColor
+          .setHex(CEILING_LIGHT_PALETTE.burnedOutGlass)
+          .multiplyScalar(0.25)
       } else {
         _tmpColor.setHex(f.emissiveHex || CEILING_LIGHT_PALETTE.workingEmissive)
         if (f._warmShift > 0.01) {
           _tmpColor.lerp(_tmpColorFlicker, f._warmShift * 0.75)
         }
-        _tmpColor.multiplyScalar(Math.max(0.05, f._liveIntensity))
+        _tmpColor.multiplyScalar(f._liveIntensity)
       }
 
       const target = diffuserTargets ? diffuserTargets[i] : null
@@ -1283,9 +1505,14 @@ export function stepCeilingLights(
       const hasAttr = Boolean(targetMesh?.instanceColor)
       const off = i * 3
 
+      const zeroDiffuser = f.condition !== CEILING_LIGHT_STATES.BURNED_OUT && f._liveIntensity <= 0
       if (
         needsFullDiffuserSync ||
         !hasAttr ||
+        (zeroDiffuser &&
+          (diffCache[off] !== _tmpColor.r ||
+            diffCache[off + 1] !== _tmpColor.g ||
+            diffCache[off + 2] !== _tmpColor.b)) ||
         Math.abs(_tmpColor.r - diffCache[off]) > INSTANCE_COLOR_EPSILON ||
         Math.abs(_tmpColor.g - diffCache[off + 1]) > INSTANCE_COLOR_EPSILON ||
         Math.abs(_tmpColor.b - diffCache[off + 2]) > INSTANCE_COLOR_EPSILON
@@ -1353,14 +1580,14 @@ export function stepCeilingLights(
           if (onlyFlickeringHaloMayChange && f.condition !== CEILING_LIGHT_STATES.FLICKERING) {
             continue
           }
-          if (f.condition === CEILING_LIGHT_STATES.BURNED_OUT) {
+          if (f.condition === CEILING_LIGHT_STATES.BURNED_OUT || f._liveIntensity <= 0) {
             _tmpColorDim.setRGB(0, 0, 0)
           } else {
             _tmpColorDim.setHex(f.emissiveHex || CEILING_LIGHT_PALETTE.workingEmissive)
             if (f._warmShift > 0.01) {
               _tmpColorDim.lerp(_tmpColorFlicker, f._warmShift * 0.75)
             }
-            _tmpColorDim.multiplyScalar(f._liveIntensity * 0.38)
+            _tmpColorDim.multiplyScalar(f._liveIntensity * 0.62)
           }
 
           const target = haloTargets ? haloTargets[i] : null
@@ -1370,9 +1597,13 @@ export function stepCeilingLights(
           const hasAttr = Boolean(targetMesh?.instanceColor)
           const off = i * 3
 
+          const zeroHalo =
+            f.condition === CEILING_LIGHT_STATES.BURNED_OUT || f._liveIntensity <= 0
           if (
             needsFullHaloSync ||
             !hasAttr ||
+            (zeroHalo &&
+              (haloCache[off] !== 0 || haloCache[off + 1] !== 0 || haloCache[off + 2] !== 0)) ||
             Math.abs(_tmpColorDim.r - haloCache[off]) > INSTANCE_COLOR_EPSILON ||
             Math.abs(_tmpColorDim.g - haloCache[off + 1]) > INSTANCE_COLOR_EPSILON ||
             Math.abs(_tmpColorDim.b - haloCache[off + 2]) > INSTANCE_COLOR_EPSILON
@@ -1499,7 +1730,7 @@ export function stepCeilingLights(
   // Update non-shadow corridor bounce PointLights (ambient soffit/wall fill around working fixtures).
   // Balanced omits overhead SpotLight shadow passes, so gently reinforce PointLight fill to preserve corridor brightness.
   const basePointIntensity =
-    resolvedQuality === 'high' ? 2.15 : spotBudget === 0 ? 2.05 : 1.78
+    resolvedQuality === 'high' ? 2.68 : spotBudget === 0 ? 2.58 : 2.22
   for (let k = 0; k < pointLightPool.length; k += 1) {
     const pt = pointLightPool[k]
     const fIdx = k < pointBudget ? bestIndices[k] : -1
@@ -1625,7 +1856,7 @@ export function stepCeilingLights(
   }
 
   // Update budgeted downward shadow-casting SpotLights with static shadow map caching
-  const baseSpotIntensity = resolvedQuality === 'high' ? 3.45 : 2.85
+  const baseSpotIntensity = resolvedQuality === 'high' ? 4.20 : 3.45
   const cacheVersion = ud._shadowCacheVersion || 1
   const casterRadiusSq =
     OVERHEAD_SPOT_SHADOW_CASTER_RADIUS * OVERHEAD_SPOT_SHADOW_CASTER_RADIUS
