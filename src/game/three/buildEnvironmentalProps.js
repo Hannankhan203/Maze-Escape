@@ -427,6 +427,11 @@ export function getEnvironmentalPropMaterials(options = {}) {
       texSet.weatheredWood
     ),
     cabinetGreen: getPooledPropMaterial(`${preset}:mat:cabinetGreen`, PROP_MATERIAL_PALETTE.cabinetGreen, texSet.agedPaint),
+    cabinetPaint: getPooledPropMaterial(
+      `${preset}:mat:cabinetPaint`,
+      { ...PROP_MATERIAL_PALETTE.cabinetGreen, vertexColors: true },
+      texSet.agedPaint
+    ),
     lockerBlue: getPooledPropMaterial(`${preset}:mat:lockerBlue`, PROP_MATERIAL_PALETTE.lockerBlue, texSet.agedPaint),
     warningYellow: getPooledPropMaterial(`${preset}:mat:warningYellow`, PROP_MATERIAL_PALETTE.warningYellow, texSet.agedPaint),
     paperWhite: getPooledPropMaterial(`${preset}:mat:paperWhite`, PROP_MATERIAL_PALETTE.paperWhite, texSet.stainedPaper),
@@ -438,6 +443,7 @@ export function getEnvironmentalPropMaterials(options = {}) {
 export function disposeEnvironmentalPropPools() {
   propPrototypeCache.clear()
   chairPoseTransformCache.clear()
+  cabinetPoseTransformCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -674,6 +680,7 @@ export const NON_SHADOW_CASTING_PROP_PARTS = new Set([
   'chair-scattered-paper',
   'cabinet-handles',
   'cabinet-papers',
+  'cabinet-folders',
   'cabinet-spilled-paper',
   'locker-hardware',
   'locker-contents',
@@ -2935,157 +2942,1107 @@ function buildOverturnedChair(materials = getEnvironmentalPropMaterials(), desc 
   return group
 }
 
-function buildFilingCabinet(materials = getEnvironmentalPropMaterials()) {
-  const group = new THREE.Group()
-  group.name = 'prop-filing-cabinet'
+// ---------------------------------------------------------------------------
+// Procedural Filing Cabinet (Upright & Overturned) — Modular Pooled Builders
+// ---------------------------------------------------------------------------
 
-  // Framed cabinet outer shell (`cabinet-body`), centered slightly toward wall (-Z)
-  // x in [-0.26, 0.26] <= 0.28, z in [-0.29, 0.25] (total with open drawer <= 0.44)
-  const bodyGeo = getPooledPropGeometry('filing_cabinet:body', () =>
-    mergePartGeometries([
-      // Rear & side shell surrounding recessed front drawer bay
-      createBoxPart(0.52, 1.28, 0.48, { y: 0.67, z: -0.05 }),
-      // Top, bottom, and side front bezel rails
-      createBoxPart(0.52, 0.04, 0.06, { y: 1.29, z: 0.22 }),
-      createBoxPart(0.52, 0.04, 0.06, { y: 0.05, z: 0.22 }),
-      createBoxPart(0.025, 1.28, 0.06, { x: -0.2475, y: 0.67, z: 0.22 }),
-      createBoxPart(0.025, 1.28, 0.06, { x: 0.2475, y: 0.67, z: 0.22 }),
-      // Top beveled steel cap
-      createBoxPart(0.53, 0.022, 0.55, { y: 1.321, z: -0.015 }),
-    ])
-  )
-  group.add(makePropMesh(bodyGeo, materials.cabinetGreen, 'cabinet-body'))
+const cabinetPoseTransformCache = new Map()
 
-  // Dark steel plinth base + recessed shadow dividers between drawers + open top drawer tray
-  const cavityGeo = getPooledPropGeometry('filing_cabinet:cavity_tray', () =>
-    mergePartGeometries([
-      // Plinth base grounded at y = 0
-      createBoxPart(0.5, 0.032, 0.52, { y: 0.016, z: -0.02 }),
-      // Dark divider shadows at front drawer seams
-      createBoxPart(0.47, 0.014, 0.04, { y: 0.34, z: 0.215 }),
-      createBoxPart(0.47, 0.014, 0.04, { y: 0.64, z: 0.215 }),
-      createBoxPart(0.47, 0.014, 0.04, { y: 0.94, z: 0.215 }),
-      // Open top drawer tray sidewalls & bottom (pulled out to z = 0.415)
-      createBoxPart(0.43, 0.016, 0.22, { y: 1.0, z: 0.3 }),
-      createBoxPart(0.016, 0.16, 0.22, { x: -0.21, y: 1.08, z: 0.3 }),
-      createBoxPart(0.016, 0.16, 0.22, { x: 0.21, y: 1.08, z: 0.3 }),
-    ])
-  )
-  group.add(makePropMesh(cavityGeo, materials.darkSteel, 'cabinet-drawer-open'))
+function shadeCabinetSteel(vx, vy, vz, damagePreset = 'aged_scratched', dentStrength = 0) {
+  const n1 = Math.sin(vx * 18.5 + vy * 7.2 + vz * 13.1) * 0.5 + 0.5
+  const n2 = Math.cos(vx * 9.4 - vy * 16.3 + vz * 11.7) * 0.5 + 0.5
+  let r = 0.94 + (n1 - 0.5) * 0.08
+  let g = 0.96 + (n2 - 0.5) * 0.08
+  let b = 0.95 + (n1 - 0.5) * 0.07
 
-  // 4 distinct drawer front plates (`cabinet-drawers`) — top drawer pulled open (`z = 0.415 < 0.45`)
-  const drawersGeo = getPooledPropGeometry('filing_cabinet:drawers', () =>
-    mergePartGeometries([
-      createBoxPart(0.455, 0.26, 0.024, { y: 0.19, z: 0.245 }),
-      createBoxPart(0.455, 0.26, 0.024, { y: 0.49, z: 0.248, rz: 0.022 }),
-      createBoxPart(0.455, 0.26, 0.024, { y: 0.79, z: 0.245 }),
-      // Top drawer face pulled out cleanly
-      createBoxPart(0.455, 0.26, 0.026, { y: 1.1, z: 0.415 }),
-    ])
-  )
-  group.add(makePropMesh(drawersGeo, materials.cabinetGreen, 'cabinet-drawers'))
+  // Lower-edge damp industrial grime
+  if (vy < 0.24) {
+    const lowFade = 1 - Math.max(0, vy) / 0.24
+    r -= lowFade * 0.14
+    g -= lowFade * 0.17
+    b -= lowFade * 0.18
+  }
 
-  // Drawer handles & label frames (`cabinet-handles`)
-  const handlesGeo = getPooledPropGeometry('filing_cabinet:handles', () => {
-    const drawerCenters = [
-      { y: 0.19, z: 0.258 },
-      { y: 0.49, z: 0.261 },
-      { y: 0.79, z: 0.258 },
-      { y: 1.1, z: 0.429 },
-    ]
-    const parts = []
-    for (const d of drawerCenters) {
-      // Bar handle
-      parts.push(createBoxPart(0.11, 0.018, 0.018, { y: d.y + 0.01, z: d.z + 0.008 }))
-      // Label holder bezel above handle
-      parts.push(createBoxPart(0.085, 0.042, 0.008, { y: d.y + 0.065, z: d.z + 0.004 }))
+  // Rust streaks and edge oxidation
+  if (
+    damagePreset === 'rust_scratches' ||
+    damagePreset === 'damaged_missing_base' ||
+    damagePreset === 'heavy_impact_detached'
+  ) {
+    const rustMask = Math.max(0, n1 * n2 - 0.48) * 2.1
+    const baseRust = vy < 0.2 ? (1 - vy / 0.2) * 0.55 : 0
+    const rust = Math.min(1, rustMask + baseRust)
+    r = r * (1 - rust * 0.22) + 0.48 * rust * 0.55
+    g = g * (1 - rust * 0.42) + 0.24 * rust * 0.32
+    b = b * (1 - rust * 0.52) + 0.14 * rust * 0.2
+  }
+
+  // Scratches and paint scuffs
+  if (damagePreset === 'aged_scratched' || damagePreset === 'rust_scratches') {
+    const scratch = Math.abs(Math.sin(vy * 38.0 + vx * 21.0 + vz * 15.0))
+    if (scratch > 0.94) {
+      r *= 0.78
+      g *= 0.8
+      b *= 0.79
     }
+  }
+
+  // Crease darkening inside dents / crushed edges
+  if (dentStrength > 0.001) {
+    const dFactor = Math.min(0.32, dentStrength * 12)
+    r *= 1 - dFactor * 0.85
+    g *= 1 - dFactor
+    b *= 1 - dFactor
+  }
+
+  return [
+    Math.max(0.28, Math.min(1.08, r)),
+    Math.max(0.26, Math.min(1.08, g)),
+    Math.max(0.25, Math.min(1.08, b)),
+  ]
+}
+
+function createCabinetSteelBoxPart(
+  w,
+  h,
+  d,
+  opts = {},
+  damagePreset = 'aged_scratched',
+  deformFn = null
+) {
+  const segX = opts.segX || 1
+  const segY = opts.segY || 1
+  const segZ = opts.segZ || 1
+  const geo = new THREE.BoxGeometry(w, h, d, segX, segY, segZ)
+  const pos = geo.attributes.position
+  const colors = new Float32Array(pos.count * 3)
+
+  const px = opts.x || 0
+  const py = opts.y || 0
+  const pz = opts.z || 0
+
+  for (let i = 0; i < pos.count; i += 1) {
+    let lx = pos.getX(i)
+    let ly = pos.getY(i)
+    let lz = pos.getZ(i)
+    let dentMag = 0
+    if (deformFn) {
+      const res = deformFn(lx, ly, lz, px + lx, py + ly, pz + lz)
+      if (res) {
+        lx = res[0]
+        ly = res[1]
+        lz = res[2]
+        dentMag = res[3] || 0
+        pos.setXYZ(i, lx, ly, lz)
+      }
+    }
+    const [cr, cg, cb] = shadeCabinetSteel(
+      px + lx,
+      py + ly,
+      pz + lz,
+      damagePreset,
+      dentMag
+    )
+    colors[i * 3] = cr
+    colors[i * 3 + 1] = cg
+    colors[i * 3 + 2] = cb
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  if (deformFn) {
+    geo.computeVertexNormals()
+  }
+  return [geo, opts]
+}
+
+function resolveCabinetDrawerLayoutSpecs(drawerState = 'top_slightly_open', damagePreset = 'aged_scratched') {
+  const ys = [0.19, 0.49, 0.79, 1.095]
+  const misaligned = damagePreset === 'broken_rails_misaligned' || damagePreset === 'warped_frame'
+  const dented =
+    drawerState === 'bent_dented_fronts' ||
+    damagePreset === 'dented_panels' ||
+    damagePreset === 'heavy_impact_detached'
+
+  const drawers = ys.map((y, idx) => ({
+    idx,
+    y,
+    pull: 0,
+    rx: misaligned ? (idx % 2 === 0 ? 0.025 : -0.02) : 0,
+    ry: dented ? (idx === 1 ? 0.035 : idx === 2 ? -0.028 : 0) : 0,
+    rz: misaligned ? (idx % 2 === 0 ? 0.026 : -0.024) : 0,
+    present: true,
+    hasHandle: true,
+    handleSkew: 0,
+    hasRails: false,
+    hasPapers: false,
+    protrudingPapers: false,
+  }))
+
+  switch (drawerState) {
+    case 'all_closed':
+      break
+    case 'top_slightly_open':
+      drawers[3].pull = 0.088
+      drawers[3].hasPapers = true
+      break
+    case 'middle_partially_open':
+      drawers[2].pull = 0.165
+      drawers[2].hasPapers = true
+      drawers[2].protrudingPapers = true
+      drawers[2].hasRails = true
+      break
+    case 'bottom_crooked_sagging':
+      drawers[0].pull = 0.115
+      drawers[0].rx = 0.095
+      drawers[0].rz = 0.068
+      drawers[0].hasPapers = true
+      drawers[0].hasRails = true
+      break
+    case 'two_drawers_staggered':
+      drawers[3].pull = 0.185
+      drawers[3].rx = 0.035
+      drawers[3].hasPapers = true
+      drawers[3].protrudingPapers = true
+      drawers[3].hasRails = true
+      drawers[1].pull = 0.095
+      drawers[1].rz = -0.025
+      drawers[1].hasPapers = true
+      break
+    case 'one_hanging_out':
+      drawers[2].pull = 0.225
+      drawers[2].rx = 0.18
+      drawers[2].rz = -0.055
+      drawers[2].hasPapers = true
+      drawers[2].protrudingPapers = true
+      drawers[2].hasRails = true
+      break
+    case 'detached_drawer':
+      drawers[2].present = false
+      drawers[2].hasRails = true
+      drawers[3].pull = 0.028
+      drawers[3].rz = 0.024
+      break
+    case 'bent_dented_fronts':
+      drawers[3].pull = 0.018
+      drawers[3].ry = -0.045
+      drawers[3].rz = 0.032
+      drawers[2].ry = 0.05
+      drawers[2].rx = -0.035
+      drawers[1].rz = -0.042
+      drawers[0].pull = 0.014
+      drawers[0].ry = 0.032
+      break
+    case 'missing_damaged_handles':
+      drawers[3].hasHandle = false
+      drawers[2].handleSkew = 0.36
+      drawers[2].pull = 0.022
+      drawers[1].hasHandle = false
+      drawers[0].handleSkew = -0.28
+      break
+    case 'exposed_damaged_rails':
+      drawers[2].pull = 0.155
+      drawers[2].rx = 0.065
+      drawers[2].rz = 0.045
+      drawers[2].hasRails = true
+      drawers[2].hasPapers = true
+      drawers[1].pull = 0.06
+      drawers[1].hasRails = true
+      break
+    case 'upward_open_drawers':
+      drawers[3].pull = 0.175
+      drawers[3].rx = 0.04
+      drawers[3].hasPapers = true
+      drawers[3].protrudingPapers = true
+      drawers[3].hasRails = true
+      drawers[1].pull = 0.105
+      drawers[1].rz = 0.03
+      drawers[1].hasPapers = true
+      break
+    default:
+      drawers[3].pull = 0.09
+      drawers[3].hasPapers = true
+      break
+  }
+
+  return drawers
+}
+
+function getPooledCabinetBodyGeometry(damagePreset = 'aged_scratched') {
+  return getPooledPropGeometry(`filing_cabinet:body:v2:${damagePreset}`, () => {
+    const isWarped = damagePreset === 'warped_frame'
+    const isDented = damagePreset === 'dented_panels' || damagePreset === 'heavy_impact_detached'
+    const isCrushed = damagePreset === 'crushed_edges' || damagePreset === 'heavy_impact_detached'
+    const isBentCorner = damagePreset === 'bent_corners' || damagePreset === 'heavy_impact_detached'
+    const isMissingBase = damagePreset === 'damaged_missing_base'
+
+    const shellDeform = (lx, ly, lz, wx, wy, wz) => {
+      let nx = lx
+      let ny = ly
+      let nz = lz
+      let dent = 0
+
+      if (isWarped) {
+        const yFrac = Math.max(0, wy) / 1.32
+        nx += yFrac * 0.018
+        nz += (wx > 0 ? 1 : -1) * yFrac * 0.011
+      }
+      if (isDented) {
+        // Side panel inward buckle around upper-middle right wall and left lower wall
+        const distR = Math.hypot(wy - 0.86, wz + 0.04)
+        if (wx > 0.21 && distR < 0.26) {
+          const push = (1 - distR / 0.26) * 0.028
+          nx -= push
+          dent = Math.max(dent, push)
+        }
+        const distL = Math.hypot(wy - 0.42, wz + 0.06)
+        if (wx < -0.21 && distL < 0.22) {
+          const push = (1 - distL / 0.22) * 0.022
+          nx += push
+          dent = Math.max(dent, push)
+        }
+      }
+      if (isCrushed) {
+        // Crushed top-left rear/side edge
+        if (wy > 1.12 && wx < -0.1) {
+          const f = ((wy - 1.12) / 0.2) * ((-wx - 0.1) / 0.16)
+          ny -= f * 0.042
+          nx += f * 0.026
+          dent = Math.max(dent, f * 0.042)
+        }
+      }
+      if (isBentCorner) {
+        // Bent front-right top corner
+        if (wy > 1.14 && wx > 0.1 && wz > 0.06) {
+          const f = ((wy - 1.14) / 0.18) * ((wx - 0.1) / 0.16)
+          ny -= f * 0.032
+          nz -= f * 0.022
+          dent = Math.max(dent, f * 0.034)
+        }
+      }
+      if (isMissingBase && wy < 0.14 && wx > 0.06) {
+        const f = ((0.14 - wy) / 0.14) * ((wx - 0.06) / 0.2)
+        ny += f * 0.016
+        nx -= f * 0.012
+        dent = Math.max(dent, f * 0.018)
+      }
+
+      return [nx, ny, nz, dent]
+    }
+
+    const capTiltZ = isCrushed ? 0.035 : isBentCorner ? -0.028 : 0
+    const capTiltX = isBentCorner ? 0.022 : 0
+    const parts = [
+      // Rear panel & thick side walls framing the recessed drawer bay
+      createCabinetSteelBoxPart(
+        0.52,
+        1.28,
+        0.04,
+        { y: 0.67, z: -0.27, segX: 3, segY: 5, segZ: 1 },
+        damagePreset,
+        shellDeform
+      ),
+      createCabinetSteelBoxPart(
+        0.032,
+        1.28,
+        0.5,
+        { x: -0.244, y: 0.67, z: -0.04, segX: 1, segY: 5, segZ: 4 },
+        damagePreset,
+        shellDeform
+      ),
+      createCabinetSteelBoxPart(
+        0.032,
+        1.28,
+        0.5,
+        { x: 0.244, y: 0.67, z: -0.04, segX: 1, segY: 5, segZ: 4 },
+        damagePreset,
+        shellDeform
+      ),
+      // Top, bottom, and vertical front bezel rails
+      createCabinetSteelBoxPart(
+        0.52,
+        0.042,
+        0.06,
+        { y: 1.29, z: 0.22, segX: 3 },
+        damagePreset,
+        shellDeform
+      ),
+      createCabinetSteelBoxPart(
+        0.52,
+        0.042,
+        0.06,
+        { y: 0.052, z: 0.22, segX: 3 },
+        damagePreset,
+        shellDeform
+      ),
+      createCabinetSteelBoxPart(
+        0.026,
+        1.28,
+        0.055,
+        { x: -0.247, y: 0.67, z: 0.222, segY: 4 },
+        damagePreset,
+        shellDeform
+      ),
+      createCabinetSteelBoxPart(
+        0.026,
+        1.28,
+        0.055,
+        { x: 0.247, y: 0.67, z: 0.222, segY: 4 },
+        damagePreset,
+        shellDeform
+      ),
+      // Top steel cap (slightly skewed when crushed/bent)
+      createCabinetSteelBoxPart(
+        0.53,
+        0.024,
+        0.55,
+        { y: 1.318, z: -0.015, rx: capTiltX, rz: capTiltZ, segX: 3, segZ: 3 },
+        damagePreset,
+        shellDeform
+      ),
+    ]
+
+    if (damagePreset === 'heavy_impact_detached') {
+      // Torn/bent vertical side reinforcement strip hanging off side edge
+      parts.push(
+        createCabinetSteelBoxPart(
+          0.014,
+          0.34,
+          0.032,
+          { x: 0.264, y: 0.42, z: 0.12, rx: 0.08, rz: -0.14 },
+          damagePreset
+        )
+      )
+    }
+
     return mergePartGeometries(parts)
   })
-  group.add(makePropMesh(handlesGeo, materials.rustyMetal, 'cabinet-handles'))
+}
 
-  // Stacked folders & loose files visible inside open top drawer (`cabinet-papers`)
-  const papersGeo = getPooledPropGeometry('filing_cabinet:papers', () =>
-    mergePartGeometries([
-      createBoxPart(0.34, 0.18, 0.012, { x: -0.02, y: 1.11, z: 0.36, rx: 0.16, rz: 0.04 }),
-      createBoxPart(0.32, 0.19, 0.012, { x: 0.02, y: 1.12, z: 0.32, rx: 0.22, rz: -0.06 }),
-      createBoxPart(0.3, 0.17, 0.012, { x: -0.01, y: 1.1, z: 0.28, rx: 0.12 }),
+function getPooledCabinetCavityAndRailsGeometry(
+  damagePreset = 'aged_scratched',
+  drawerState = 'top_slightly_open'
+) {
+  return getPooledPropGeometry(`filing_cabinet:cavity:v2:${damagePreset}:${drawerState}`, () => {
+    const parts = []
+    const isMissingBase = damagePreset === 'damaged_missing_base'
+    const isBrokenRails = damagePreset === 'broken_rails_misaligned' || damagePreset === 'heavy_impact_detached'
+
+    // Grounded steel plinth base (y in [0, 0.034]); damaged_missing_base removes right plinth section
+    if (isMissingBase) {
+      parts.push(
+        createBoxPart(0.31, 0.032, 0.51, { x: -0.095, y: 0.016, z: -0.02 }),
+        createBoxPart(0.14, 0.018, 0.44, { x: 0.14, y: 0.009, z: -0.03, rz: -0.05 })
+      )
+    } else {
+      parts.push(createBoxPart(0.5, 0.034, 0.52, { y: 0.017, z: -0.02 }))
+    }
+
+    // Dark recessed interior backing behind drawer bays (visible when drawers open or detach)
+    parts.push(createBoxPart(0.452, 1.21, 0.02, { y: 0.66, z: -0.22 }))
+
+    // Recessed dark seam dividers between the 4 drawer bays
+    const dividerYs = [0.34, 0.64, 0.94]
+    for (let i = 0; i < dividerYs.length; i += 1) {
+      const skewZ = isBrokenRails ? (i % 2 === 0 ? 0.028 : -0.022) : 0
+      parts.push(createBoxPart(0.468, 0.015, 0.045, { y: dividerYs[i], z: 0.212, rz: skewZ }))
+    }
+
+    // Open drawer steel trays + exposed telescoping slide rails
+    const drawers = resolveCabinetDrawerLayoutSpecs(drawerState, damagePreset)
+    for (let i = 0; i < drawers.length; i += 1) {
+      const d = drawers[i]
+      if (d.present && d.pull > 0.035) {
+        const trayLen = Math.min(0.42, d.pull + 0.16)
+        const trayCenterZ = 0.24 + d.pull - trayLen * 0.5 - 0.01
+        const trayBottomY = d.y - 0.1 - Math.sin(d.rx) * (d.pull * 0.35)
+        const trayWallY = trayBottomY + 0.075
+        // Drawer tray floor & left/right metal sidewalls
+        parts.push(
+          createBoxPart(0.42, 0.014, trayLen, {
+            y: trayBottomY,
+            z: trayCenterZ,
+            rx: d.rx * 0.65,
+            rz: d.rz * 0.7,
+          }),
+          createBoxPart(0.014, 0.145, trayLen, {
+            x: -0.205,
+            y: trayWallY,
+            z: trayCenterZ,
+            rx: d.rx * 0.65,
+            rz: d.rz * 0.7,
+          }),
+          createBoxPart(0.014, 0.145, trayLen, {
+            x: 0.205,
+            y: trayWallY,
+            z: trayCenterZ,
+            rx: d.rx * 0.65,
+            rz: d.rz * 0.7,
+          })
+        )
+      }
+
+      if (d.hasRails) {
+        const railLen = d.present ? Math.max(0.14, d.pull + 0.06) : 0.18
+        const railZ = 0.22 + railLen * 0.35 - (d.present ? 0.02 : 0.04)
+        const railY = d.y - 0.06
+        const bentRight = isBrokenRails || !d.present ? 0.14 : 0.04
+        parts.push(
+          createBoxPart(0.012, 0.018, railLen, { x: -0.222, y: railY, z: railZ, rx: d.rx * 0.5 }),
+          createBoxPart(0.012, 0.018, railLen, {
+            x: 0.222,
+            y: railY - (isBrokenRails ? 0.012 : 0),
+            z: railZ,
+            rx: bentRight,
+            ry: isBrokenRails ? 0.08 : 0,
+          })
+        )
+      }
+    }
+
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledCabinetDrawersGeometry(
+  damagePreset = 'aged_scratched',
+  drawerState = 'top_slightly_open'
+) {
+  return getPooledPropGeometry(`filing_cabinet:drawers:v2:${damagePreset}:${drawerState}`, () => {
+    const drawers = resolveCabinetDrawerLayoutSpecs(drawerState, damagePreset)
+    const isDentedFront =
+      drawerState === 'bent_dented_fronts' ||
+      damagePreset === 'dented_panels' ||
+      damagePreset === 'heavy_impact_detached'
+    const parts = []
+
+    for (let i = 0; i < drawers.length; i += 1) {
+      const d = drawers[i]
+      if (!d.present) continue
+      const frontZ = 0.246 + d.pull
+      const frontY = d.y - Math.sin(d.rx) * (d.pull * 0.4)
+      const dentFn = isDentedFront
+        ? (lx, ly, lz) => {
+            const cx = i % 2 === 0 ? 0.08 : -0.07
+            const dist = Math.hypot(lx - cx, ly)
+            if (lz > 0 && dist < 0.12) {
+              const push = (1 - dist / 0.12) * 0.015
+              return [lx, ly, lz - push, push]
+            }
+            return [lx, ly, lz, 0]
+          }
+        : null
+      parts.push(
+        createCabinetSteelBoxPart(
+          0.456,
+          0.26,
+          0.024,
+          {
+            y: frontY,
+            z: frontZ,
+            rx: d.rx,
+            ry: d.ry,
+            rz: d.rz,
+            segX: isDentedFront ? 4 : 1,
+            segY: isDentedFront ? 3 : 1,
+          },
+          damagePreset,
+          dentFn
+        )
+      )
+    }
+
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledCabinetHandlesGeometry(
+  damagePreset = 'aged_scratched',
+  drawerState = 'top_slightly_open'
+) {
+  return getPooledPropGeometry(`filing_cabinet:handles:v2:${damagePreset}:${drawerState}`, () => {
+    const drawers = resolveCabinetDrawerLayoutSpecs(drawerState, damagePreset)
+    const parts = []
+
+    for (let i = 0; i < drawers.length; i += 1) {
+      const d = drawers[i]
+      if (!d.present) continue
+      const frontZ = 0.258 + d.pull
+      const frontY = d.y - Math.sin(d.rx) * (d.pull * 0.4)
+
+      if (d.hasHandle) {
+        parts.push(
+          createBoxPart(0.112, 0.017, 0.019, {
+            y: frontY + 0.008,
+            z: frontZ + 0.01,
+            rx: d.rx,
+            ry: d.ry,
+            rz: d.rz + d.handleSkew,
+          })
+        )
+      }
+      // Label holder bezel above handle (always attached, slightly askew if damaged)
+      parts.push(
+        createBoxPart(0.086, 0.042, 0.008, {
+          y: frontY + 0.066,
+          z: frontZ + 0.004,
+          rx: d.rx,
+          ry: d.ry,
+          rz: d.rz + d.handleSkew * 0.45,
+        })
+      )
+    }
+
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledCabinetInteriorPapersGeometry(
+  drawerState = 'top_slightly_open',
+  storyVariant = 0
+) {
+  const drawers = resolveCabinetDrawerLayoutSpecs(drawerState, 'aged_scratched')
+  let hasAnyPapers = false
+  for (let i = 0; i < drawers.length; i += 1) {
+    if (drawers[i].present && drawers[i].hasPapers) {
+      hasAnyPapers = true
+      break
+    }
+  }
+  if (!hasAnyPapers) return null
+
+  const safeStory = storyVariant % 3
+  return getPooledPropGeometry(`filing_cabinet:papers:v2:${drawerState}:${safeStory}`, () => {
+    const parts = []
+
+    for (let i = 0; i < drawers.length; i += 1) {
+      const d = drawers[i]
+      if (!d.present || !d.hasPapers) continue
+      const baseZ = 0.21 + d.pull * 0.72
+      const baseY = d.y + 0.01 - Math.sin(d.rx) * (d.pull * 0.35)
+      const xShift = safeStory === 1 ? 0.025 : safeStory === 2 ? -0.025 : 0
+
+      // Stacked hanging folders inside open drawer
+      parts.push(
+        createBoxPart(0.35, 0.175, 0.011, {
+          x: xShift - 0.015,
+          y: baseY,
+          z: baseZ,
+          rx: 0.16 + d.rx * 0.5,
+          rz: 0.04 + d.rz * 0.5,
+        }),
+        createBoxPart(0.33, 0.185, 0.011, {
+          x: xShift + 0.02,
+          y: baseY + 0.008,
+          z: baseZ - 0.045,
+          rx: 0.22 + d.rx * 0.5,
+          rz: -0.06 + d.rz * 0.5,
+        })
+      )
+
+      if (safeStory !== 1) {
+        parts.push(
+          createBoxPart(0.31, 0.165, 0.011, {
+            x: -xShift,
+            y: baseY - 0.005,
+            z: baseZ - 0.085,
+            rx: 0.12 + d.rx * 0.5,
+          })
+        )
+      }
+
+      // Protruding loose sheets curling over drawer lip
+      if (d.protrudingPapers) {
+        parts.push(
+          createBoxPart(0.22, 0.19, 0.006, {
+            x: safeStory === 2 ? -0.05 : 0.045,
+            y: baseY + 0.042,
+            z: baseZ + 0.032,
+            rx: 0.38 + d.rx * 0.6,
+            ry: safeStory === 2 ? -0.14 : 0.12,
+            rz: safeStory === 2 ? 0.11 : -0.09,
+          })
+        )
+      }
+    }
+
+    return mergePartGeometries(parts)
+  })
+}
+
+function getPooledCabinetDetachedDrawerParts(damagePreset = 'aged_scratched', storyVariant = 0) {
+  const safeStory = storyVariant % 3
+  const paintGeo = getPooledPropGeometry(`filing_cabinet:det_drawer_paint:${damagePreset}`, () => {
+    const geo = mergePartGeometries([
+      createCabinetSteelBoxPart(
+        0.445,
+        0.23,
+        0.024,
+        { y: 0.115, z: 0.188, rz: damagePreset === 'heavy_impact_detached' ? 0.03 : 0, segX: 3 },
+        damagePreset
+      ),
     ])
-  )
-  group.add(makePropMesh(papersGeo, materials.paperWhite, 'cabinet-papers'))
+    geo.computeBoundingBox()
+    geo.translate(0, -geo.boundingBox.min.y, 0)
+    return geo
+  })
 
+  const trayGeo = getPooledPropGeometry(`filing_cabinet:det_drawer_tray:${damagePreset}`, () => {
+    const geo = mergePartGeometries([
+      // Drawer bottom, sides, and rear panel grounded cleanly at y = 0
+      createBoxPart(0.42, 0.014, 0.36, { y: 0.007, z: 0 }),
+      createBoxPart(0.014, 0.155, 0.36, { x: -0.203, y: 0.084, z: 0 }),
+      createBoxPart(0.014, 0.155, 0.36, { x: 0.203, y: 0.084, z: 0 }),
+      createBoxPart(0.42, 0.15, 0.014, { y: 0.082, z: -0.173 }),
+      // Handle & label frame on front plate
+      createBoxPart(0.105, 0.016, 0.018, { y: 0.125, z: 0.208, rz: 0.09 }),
+      createBoxPart(0.082, 0.038, 0.008, { y: 0.175, z: 0.203 }),
+    ])
+    geo.computeBoundingBox()
+    geo.translate(0, -geo.boundingBox.min.y, 0)
+    return geo
+  })
+
+  const papersGeo = getPooledPropGeometry(`filing_cabinet:det_drawer_papers:${safeStory}`, () => {
+    const geo = mergePartGeometries([
+      createBoxPart(0.33, 0.145, 0.012, { x: -0.02, y: 0.095, z: 0.06, rx: 0.28, rz: 0.05 }),
+      createBoxPart(0.31, 0.14, 0.012, { x: 0.025, y: 0.09, z: -0.02, rx: 0.34, rz: -0.07 }),
+      createBoxPart(0.28, 0.13, 0.01, {
+        x: safeStory === 1 ? 0.04 : -0.03,
+        y: 0.085,
+        z: -0.09,
+        rx: 0.24,
+      }),
+    ])
+    geo.computeBoundingBox()
+    return geo
+  })
+
+  return { paintGeo, trayGeo, papersGeo }
+}
+
+function getPooledCabinetSpilledPapersGeometry(variant = 0) {
+  const safeVar = variant % 3
+  return getPooledPropGeometry(`filing_cabinet:spilled_papers:v2:${safeVar}`, () => {
+    const p1 = createCreasedPaperGeometry(0.19, 0.145, 0.004, 0.007)
+    p1.rotateY(0.22 + safeVar * 0.18)
+    p1.computeBoundingBox()
+    p1.translate(-0.07, -p1.boundingBox.min.y, -0.02)
+
+    const p2 = createCreasedPaperGeometry(0.17, 0.13, 0.004, 0.008)
+    p2.rotateY(-0.48 + safeVar * 0.14)
+    p2.computeBoundingBox()
+    p2.translate(0.08, -p2.boundingBox.min.y + 0.003, 0.035)
+
+    const parts = [p1, p2]
+    if (safeVar !== 1) {
+      const p3 = createCreasedPaperGeometry(0.21, 0.155, 0.005, 0.005)
+      p3.rotateY(0.65 - safeVar * 0.2)
+      p3.computeBoundingBox()
+      p3.translate(0.01, -p3.boundingBox.min.y, -0.055)
+      parts.push(p3)
+    }
+
+    const merged = mergeIndexedGeometries(parts)
+    for (let i = 0; i < parts.length; i += 1) {
+      parts[i].dispose()
+    }
+    merged.computeBoundingBox()
+    return merged
+  })
+}
+
+function resolveCabinetPoseTransformSpec(desc = null, isOverturned = false) {
+  const subVar = Number.isInteger(desc?.poseSubVariant) ? desc.poseSubVariant % 3 : 0
+  const subOff = (subVar - 1) * 0.04
+  const turnSign = desc?.turnSign !== undefined && desc.turnSign < 0 ? -1 : 1
+  const leanSide = desc?.leanSide || 'none'
+  const leanSign = leanSide === 'right' ? -1 : leanSide === 'left' ? 1 : turnSign
+
+  if (!isOverturned) {
+    const layoutMode = desc?.layoutMode || desc?.variant || 'wall_backed'
+    if (layoutMode === 'corner_supported_lean') {
+      return {
+        quat: new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(-0.025, 0, leanSign * 0.105, 'XYZ')
+        ),
+        centerMode: 'core_xz',
+      }
+    }
+    if (layoutMode === 'leaning_left' || layoutMode === 'leaning_right') {
+      const sideSign = layoutMode === 'leaning_right' ? -1 : 1
+      const isCornerBraced = desc?.supportType === 'wall_corner'
+      return {
+        quat: new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(isCornerBraced ? -0.02 : -0.045, 0, sideSign * (isCornerBraced ? 0.098 : 0.062), 'XYZ')
+        ),
+        centerMode: 'core_xz',
+      }
+    }
+    return {
+      quat: new THREE.Quaternion(),
+      centerMode: 'upright',
+    }
+  }
+
+  const pose = desc?.fallenPose || desc?.variant || 'left_side_fall'
+  if (pose === 'forward_fall') {
+    // Drawers (+Z) rotate down to -Y (face floor)
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(Math.PI * 0.5, 0, subOff * 0.35, 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'backward_fall') {
+    // Cabinet rests flat on back (-Z down), drawer fronts (+Z) face upward (+Y)
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(-Math.PI * 0.5, 0, subOff * 0.35, 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'left_side_fall') {
+    // Rests on left side (-X down), drawer fronts (+Z) face forward into corridor
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(subOff * 0.25, 0, Math.PI * 0.5, 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'right_side_fall') {
+    // Rests on right side (+X down), drawer fronts (+Z) face forward into corridor
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(subOff * 0.25, 0, -Math.PI * 0.5, 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'diagonal_fall') {
+    // Side-fallen rotated cleanly by descriptor skewYaw so geometry aligns 1:1 with rotated collider OBB
+    const skewYaw = Number.isFinite(desc?.skewYaw) ? desc.skewYaw : turnSign * 0.44
+    const qSide = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0.02, 0, turnSign * Math.PI * 0.5, 'XYZ')
+    )
+    const qYaw = new THREE.Quaternion().setFromAxisAngle(_propUpAxis, skewYaw)
+    return {
+      quat: new THREE.Quaternion().multiplyQuaternions(qYaw, qSide),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'horizontal_along_corridor' || pose === 'horizontal_across_corridor') {
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0, 0, turnSign * Math.PI * 0.5, 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'wall_supported_fall') {
+    // Heavy backward lean resting bottom front edge on floor & upper back against wall
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(-0.66 + subOff, 0, 0, 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'corner_supported_fall') {
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(-0.78 + subOff, 0, turnSign * 0.28, 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  if (pose === 'partially_overturned_wall') {
+    // Tipped sideways ~53 deg so top leans directly against perpendicular side wall
+    return {
+      quat: new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0, 0, leanSign * (0.92 + subOff * 0.8), 'XYZ')
+      ),
+      centerMode: 'core_xz',
+    }
+  }
+  // 'upper_corner_tilted'
+  return {
+    quat: new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(-0.46 + subOff * 0.7, 0, leanSign * 0.5, 'XYZ')
+    ),
+    centerMode: 'core_xz',
+  }
+}
+
+function getCabinetPoseFitData(poseSpec, bodyGeo, allGeos, poseKey) {
+  const cached = cabinetPoseTransformCache.get(poseKey)
+  if (cached) return cached
+
+  const baseMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(0, 0, 0),
+    poseSpec.quat,
+    new THREE.Vector3(1, 1, 1)
+  )
+
+  const vTmp = new THREE.Vector3()
+  let coreMinX = Infinity
+  let coreMaxX = -Infinity
+  let coreMinZ = Infinity
+  let coreMaxZ = -Infinity
+  const corePos = bodyGeo.attributes.position
+  for (let k = 0; k < corePos.count; k += 1) {
+    vTmp.fromBufferAttribute(corePos, k).applyMatrix4(baseMat)
+    if (vTmp.x < coreMinX) coreMinX = vTmp.x
+    if (vTmp.x > coreMaxX) coreMaxX = vTmp.x
+    if (vTmp.z < coreMinZ) coreMinZ = vTmp.z
+    if (vTmp.z > coreMaxZ) coreMaxZ = vTmp.z
+  }
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (let g = 0; g < allGeos.length; g += 1) {
+    const geo = allGeos[g]
+    if (!geo) continue
+    const pos = geo.attributes.position
+    for (let k = 0; k < pos.count; k += 1) {
+      vTmp.fromBufferAttribute(pos, k).applyMatrix4(baseMat)
+      if (vTmp.x < minX) minX = vTmp.x
+      if (vTmp.x > maxX) maxX = vTmp.x
+      if (vTmp.y < minY) minY = vTmp.y
+      if (vTmp.y > maxY) maxY = vTmp.y
+      if (vTmp.z < minZ) minZ = vTmp.z
+      if (vTmp.z > maxZ) maxZ = vTmp.z
+    }
+  }
+
+  const shiftX = poseSpec.centerMode === 'upright' ? 0 : -(coreMinX + coreMaxX) * 0.5
+  const shiftZ = poseSpec.centerMode === 'upright' ? 0 : -(coreMinZ + coreMaxZ) * 0.5
+  const shiftY = -minY
+
+  const poseMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(shiftX, shiftY, shiftZ),
+    poseSpec.quat,
+    new THREE.Vector3(1, 1, 1)
+  )
+
+  const fitData = {
+    poseMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  cabinetPoseTransformCache.set(poseKey, fitData)
+  return fitData
+}
+
+function getFilingCabinetDescriptorParts(desc = null, isOverturned = false) {
+  const damagePreset = desc?.damagePreset || (isOverturned ? 'dented_panels' : 'aged_scratched')
+  const drawerState = desc?.drawerState || 'top_slightly_open'
+  const storyVariant = Number.isInteger(desc?.drawerStoryVariant) ? desc.drawerStoryVariant % 3 : 0
+  const spilledVariant = Number.isInteger(desc?.spilledPaperVariant) ? desc.spilledPaperVariant % 3 : 0
+  const sideSign = desc?.detachedSideSign !== undefined && desc.detachedSideSign < 0 ? -1 : 1
+  const fallenPose = isOverturned ? desc?.fallenPose || desc?.variant || 'left_side_fall' : null
+  const layoutMode = !isOverturned ? desc?.layoutMode || desc?.variant || 'wall_backed' : null
+
+  const bodyGeo = getPooledCabinetBodyGeometry(damagePreset)
+  const cavityGeo = getPooledCabinetCavityAndRailsGeometry(damagePreset, drawerState)
+  const drawersGeo = getPooledCabinetDrawersGeometry(damagePreset, drawerState)
+  const handlesGeo = getPooledCabinetHandlesGeometry(damagePreset, drawerState)
+  const papersGeo = getPooledCabinetInteriorPapersGeometry(drawerState, storyVariant)
+
+  const poseSpec = resolveCabinetPoseTransformSpec(desc, isOverturned)
+  const poseKey = [
+    isOverturned ? 'ovt' : 'upr',
+    isOverturned ? fallenPose : layoutMode,
+    desc?.supportType || 'std',
+    desc?.leanSide || 'none',
+    desc?.poseSubVariant ?? 0,
+    desc?.turnSign ?? 1,
+    isOverturned && fallenPose === 'diagonal_fall' ? Math.round((desc?.skewYaw || 0) * 100) : 0,
+    damagePreset,
+    drawerState,
+    storyVariant,
+  ].join(':')
+
+  const { poseMat, bounds } = getCabinetPoseFitData(
+    poseSpec,
+    bodyGeo,
+    [bodyGeo, cavityGeo, drawersGeo, handlesGeo, papersGeo],
+    poseKey
+  )
+
+  const parts = [
+    {
+      name: 'cabinet-body',
+      geometry: bodyGeo,
+      materialKey: 'cabinetPaint',
+      castShadow: true,
+      localMatrix: poseMat,
+    },
+    {
+      name: 'cabinet-drawer-open',
+      geometry: cavityGeo,
+      materialKey: 'darkSteel',
+      castShadow: true,
+      localMatrix: poseMat,
+    },
+    {
+      name: 'cabinet-drawers',
+      geometry: drawersGeo,
+      materialKey: 'cabinetPaint',
+      castShadow: true,
+      localMatrix: poseMat,
+    },
+    {
+      name: 'cabinet-handles',
+      geometry: handlesGeo,
+      materialKey: 'rustyMetal',
+      castShadow: false,
+      localMatrix: poseMat,
+    },
+  ]
+
+  if (papersGeo) {
+    parts.push({
+      name: 'cabinet-papers',
+      geometry: papersGeo,
+      materialKey: 'paperWhite',
+      castShadow: false,
+      localMatrix: poseMat,
+    })
+  }
+
+  let detachedDrawerCenterX = null
+  if (drawerState === 'detached_drawer' && fallenPose !== 'forward_fall') {
+    const detParts = getPooledCabinetDetachedDrawerParts(damagePreset, storyVariant)
+    let detX
+    let detZ
+    let detRy
+
+    if (isOverturned) {
+      if (fallenPose === 'backward_fall') {
+        detX = sideSign * (Math.max(0.28, Math.max(Math.abs(bounds.minX), Math.abs(bounds.maxX))) + 0.27)
+        detZ = 0.12
+        detRy = sideSign * 0.24
+      } else {
+        const yawRef = fallenPose === 'diagonal_fall' && Number.isFinite(desc?.skewYaw) ? desc.skewYaw : 0
+        const cosY = Math.cos(yawRef)
+        const sinY = Math.sin(yawRef)
+        const baseForward = Math.max(0.32, bounds.maxZ) + 0.25
+        if (fallenPose === 'diagonal_fall') {
+          detX = sinY * 0.58 + sideSign * 0.08 * cosY
+          detZ = cosY * 0.58 - sideSign * 0.08 * sinY
+        } else {
+          detX = sideSign * 0.08
+          detZ = baseForward
+        }
+        detRy = yawRef + sideSign * 0.2
+      }
+    } else {
+      detX = sideSign * (Math.max(0.28, Math.max(Math.abs(bounds.minX), Math.abs(bounds.maxX))) + 0.255)
+      detZ = 0.18
+      detRy = sideSign * 0.22
+    }
+
+    detachedDrawerCenterX = detX
+    const detMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(detX, 0, detZ),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, detRy),
+      new THREE.Vector3(1, 1, 1)
+    )
+    parts.push(
+      {
+        name: 'cabinet-drawers',
+        geometry: detParts.paintGeo,
+        materialKey: 'cabinetPaint',
+        castShadow: true,
+        localMatrix: detMat,
+      },
+      {
+        name: 'cabinet-drawer-open',
+        geometry: detParts.trayGeo,
+        materialKey: 'darkSteel',
+        castShadow: true,
+        localMatrix: detMat,
+      },
+      {
+        name: 'cabinet-papers',
+        geometry: detParts.papersGeo,
+        materialKey: 'paperWhite',
+        castShadow: false,
+        localMatrix: detMat,
+      }
+    )
+  }
+
+  const hasSpilledPapers =
+    desc?.hasSpilledPapers !== undefined ? Boolean(desc.hasSpilledPapers) : isOverturned
+  if (hasSpilledPapers && layoutMode !== 'facing_wall') {
+    const spilledGeo = getPooledCabinetSpilledPapersGeometry(spilledVariant)
+    spilledGeo.computeBoundingBox()
+    const paperRy = -sideSign * (0.28 + spilledVariant * 0.18)
+    const pHalfX = (spilledGeo.boundingBox.max.x - spilledGeo.boundingBox.min.x) * 0.5
+    const pHalfZ = (spilledGeo.boundingBox.max.z - spilledGeo.boundingBox.min.z) * 0.5
+    const pRotHalfZ = Math.abs(Math.sin(paperRy)) * pHalfX + Math.abs(Math.cos(paperRy)) * pHalfZ
+    const px =
+      detachedDrawerCenterX !== null
+        ? -Math.sign(detachedDrawerCenterX) * 0.22
+        : -sideSign * 0.16
+    const pz = bounds.maxZ + pRotHalfZ + 0.045
+    parts.push({
+      name: 'cabinet-spilled-paper',
+      geometry: spilledGeo,
+      materialKey: 'paperWhite',
+      castShadow: false,
+      localMatrix: new THREE.Matrix4().compose(
+        new THREE.Vector3(px, 0, pz),
+        new THREE.Quaternion().setFromAxisAngle(_propUpAxis, paperRy),
+        new THREE.Vector3(1, 1, 1)
+      ),
+    })
+  }
+
+  return parts
+}
+
+function buildFilingCabinet(materials = getEnvironmentalPropMaterials(), desc = null) {
+  const group = new THREE.Group()
+  group.name = 'prop-filing-cabinet'
+  const parts = getFilingCabinetDescriptorParts(desc, false)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.cabinetPaint || materials.cabinetGreen
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
-function buildFilingCabinetOverturned(materials = getEnvironmentalPropMaterials()) {
+function buildFilingCabinetOverturned(materials = getEnvironmentalPropMaterials(), desc = null) {
   const group = new THREE.Group()
   group.name = 'prop-filing-cabinet-overturned'
-
-  const bodyGroup = new THREE.Group()
-
-  const shellGeo = getPooledPropGeometry('filing_cabinet_overturned:shell', () =>
-    mergePartGeometries([
-      createBoxPart(0.5, 1.2, 0.46, { y: 0.62, z: -0.04 }),
-      createBoxPart(0.5, 0.04, 0.06, { y: 1.2, z: 0.22 }),
-      createBoxPart(0.5, 0.04, 0.06, { y: 0.04, z: 0.22 }),
-      createBoxPart(0.025, 1.2, 0.06, { x: -0.2375, y: 0.62, z: 0.22 }),
-      createBoxPart(0.025, 1.2, 0.06, { x: 0.2375, y: 0.62, z: 0.22 }),
-    ])
-  )
-
-  const drawerFacesGeo = getPooledPropGeometry('filing_cabinet_overturned:drawers', () =>
-    mergePartGeometries([
-      createBoxPart(0.435, 0.24, 0.022, { y: 0.18, z: 0.24 }),
-      createBoxPart(0.435, 0.24, 0.022, { y: 0.46, z: 0.24 }),
-      createBoxPart(0.435, 0.24, 0.022, { y: 0.74, z: 0.255, rx: 0.05 }),
-      // Ajar top drawer
-      createBoxPart(0.435, 0.24, 0.024, { y: 1.03, z: 0.34, rx: 0.08 }),
-    ])
-  )
-
-  const hardwareGeo = getPooledPropGeometry('filing_cabinet_overturned:handles', () =>
-    mergePartGeometries([
-      // Drawer handles
-      createBoxPart(0.1, 0.016, 0.016, { y: 0.19, z: 0.258 }),
-      createBoxPart(0.1, 0.016, 0.016, { y: 0.47, z: 0.258 }),
-      createBoxPart(0.1, 0.016, 0.016, { y: 0.75, z: 0.273 }),
-      createBoxPart(0.1, 0.016, 0.016, { y: 1.04, z: 0.358 }),
-      // Open drawer side walls
-      createBoxPart(0.41, 0.016, 0.14, { y: 0.94, z: 0.26 }),
-      createBoxPart(0.016, 0.14, 0.14, { x: -0.2, y: 1.01, z: 0.26 }),
-      createBoxPart(0.016, 0.14, 0.14, { x: 0.2, y: 1.01, z: 0.26 }),
-    ])
-  )
-
-  const drawerPapersGeo = getPooledPropGeometry('filing_cabinet_overturned:papers', () =>
-    mergePartGeometries([
-      createBoxPart(0.32, 0.16, 0.012, { y: 1.03, z: 0.29, rx: 0.2 }),
-      createBoxPart(0.28, 0.15, 0.012, { x: 0.04, y: 1.04, z: 0.25, rx: 0.28 }),
-    ])
-  )
-
-  bodyGroup.add(makePropMesh(shellGeo, materials.cabinetGreen, 'cabinet-body'))
-  bodyGroup.add(makePropMesh(drawerFacesGeo, materials.cabinetGreen, 'cabinet-drawers'))
-  bodyGroup.add(makePropMesh(hardwareGeo, materials.rustyMetal, 'cabinet-handles'))
-  bodyGroup.add(makePropMesh(drawerPapersGeo, materials.paperWhite, 'cabinet-papers'))
-
-  bodyGroup.rotation.set(0, 0.22, Math.PI / 2, 'XYZ')
-  bodyGroup.updateMatrixWorld(true)
-
-  const bounds = new THREE.Box3().setFromObject(bodyGroup)
-  const center = bounds.getCenter(new THREE.Vector3())
-  bodyGroup.position.set(-center.x, -bounds.min.y, -center.z - 0.035)
-  group.add(bodyGroup)
-
-  // Loose paper spilled on floor cleanly beside the ajar drawer without clipping cabinet shell
-  const floorPaperGeo = getPooledPropGeometry('filing_cabinet_overturned:floor_paper', () =>
-    createCreasedPaperGeometry(0.18, 0.14, 0.005, 0.007)
-  )
-  const spilledPaper = makePropMesh(floorPaperGeo, materials.paperWhite, 'cabinet-spilled-paper')
-  spilledPaper.position.set(-0.18, 0, 0.37)
-  spilledPaper.rotation.y = 0.38
-  group.add(spilledPaper)
-
+  const parts = getFilingCabinetDescriptorParts(desc, true)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.cabinetPaint || materials.cabinetGreen
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -3555,6 +4512,12 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.CHAIR_OVERTURNED) {
     return buildOverturnedChair(materials, desc)
   }
+  if (propType === PROP_TYPES.FILING_CABINET) {
+    return buildFilingCabinet(materials, desc)
+  }
+  if (propType === PROP_TYPES.FILING_CABINET_OVERTURNED) {
+    return buildFilingCabinetOverturned(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -3580,6 +4543,12 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.CHAIR_OVERTURNED) {
     return getOverturnedChairDescriptorParts(desc)
+  }
+  if (propType === PROP_TYPES.FILING_CABINET) {
+    return getFilingCabinetDescriptorParts(desc, false)
+  }
+  if (propType === PROP_TYPES.FILING_CABINET_OVERTURNED) {
+    return getFilingCabinetDescriptorParts(desc, true)
   }
 
   let cached = propPrototypeCache.get(propType)
@@ -3680,6 +4649,15 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.woodTint > 0
         ? desc.woodTint
         : 1.0
+    const isCabinetTintedProp =
+      desc.type === PROP_TYPES.FILING_CABINET ||
+      desc.type === PROP_TYPES.FILING_CABINET_OVERTURNED
+    const cabinetTint =
+      isCabinetTintedProp &&
+      Number.isFinite(desc.cabinetTint) &&
+      desc.cabinetTint > 0
+        ? desc.cabinetTint
+        : 1.0
 
     const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
@@ -3718,8 +4696,11 @@ export function buildEnvironmentalProps(maze, options = {}) {
       }
       const applyWoodTint =
         (matKey === 'deskWood' || matKey === 'chairWood') && Math.abs(woodTint - 1.0) > 1e-3
-      bucket.chunkTints[chunkIdx].push(applyWoodTint ? woodTint : 1.0)
-      if (applyWoodTint) {
+      const applyCabinetTint =
+        matKey === 'cabinetPaint' && Math.abs(cabinetTint - 1.0) > 1e-3
+      const activeTint = applyWoodTint ? woodTint : applyCabinetTint ? cabinetTint : 1.0
+      bucket.chunkTints[chunkIdx].push(activeTint)
+      if (applyWoodTint || applyCabinetTint) {
         bucket.hasTint[chunkIdx] = true
       }
 
@@ -3762,8 +4743,12 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.damagedCorner ? { damagedCorner: desc.damagedCorner } : null),
       ...(desc.layoutMode ? { layoutMode: desc.layoutMode } : null),
       ...(desc.supportType ? { supportType: desc.supportType } : null),
+      ...(desc.leanSide ? { leanSide: desc.leanSide } : null),
+      ...(desc.drawerFacing ? { drawerFacing: desc.drawerFacing } : null),
       ...(desc.hostPropId ? { hostPropId: desc.hostPropId } : null),
       ...(desc.drawerState ? { drawerState: desc.drawerState } : null),
+      ...(Number.isInteger(desc.drawerStoryVariant) ? { drawerStoryVariant: desc.drawerStoryVariant } : null),
+      ...(Number.isInteger(desc.spilledPaperVariant) ? { spilledPaperVariant: desc.spilledPaperVariant } : null),
       ...(desc.damageStyle ? { damageStyle: desc.damageStyle } : null),
       ...(desc.seatStyle ? { seatStyle: desc.seatStyle } : null),
       ...(desc.backrestStyle ? { backrestStyle: desc.backrestStyle } : null),
@@ -3772,10 +4757,12 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.wobbleConfig ? { wobbleConfig: desc.wobbleConfig } : null),
       ...(desc.slipConfig ? { slipConfig: desc.slipConfig } : null),
       ...(typeof desc.hasScatteredPaper === 'boolean' ? { hasScatteredPaper: desc.hasScatteredPaper } : null),
+      ...(typeof desc.hasSpilledPapers === 'boolean' ? { hasSpilledPapers: desc.hasSpilledPapers } : null),
       ...(Array.isArray(desc.detachedParts) ? { detachedParts: desc.detachedParts } : null),
       ...(desc.tipOver ? { tipOver: desc.tipOver } : null),
       ...(Number.isInteger(desc.paperLayout) ? { paperLayout: desc.paperLayout } : null),
       ...(Number.isFinite(desc.woodTint) ? { woodTint: desc.woodTint } : null),
+      ...(Number.isFinite(desc.cabinetTint) ? { cabinetTint: desc.cabinetTint } : null),
       ...(Array.isArray(desc.shapes) ? { shapes: desc.shapes } : null),
     }
     placedMeta.push(metaRecord)
