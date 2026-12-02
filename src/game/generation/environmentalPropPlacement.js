@@ -538,18 +538,34 @@ const CHAIR_BROKEN_STRUCTURAL_VARIANTS = Object.freeze([
 ])
 
 const CHAIR_OVERTURNED_POSES = Object.freeze([
-  { id: 'side_left', weight: 30 },
-  { id: 'side_right', weight: 30 },
-  { id: 'backward', weight: 24 },
-  { id: 'forward_tipped', weight: 16 },
+  { id: 'side_left', weight: 14 },
+  { id: 'side_right', weight: 14 },
+  { id: 'backward', weight: 12 },
+  { id: 'forward_tipped', weight: 10 },
+  { id: 'diagonal_left', weight: 6 },
+  { id: 'diagonal_right', weight: 6 },
+  { id: 'upside_down', weight: 10 },
+  { id: 'wall_supported', weight: 8 },
+  { id: 'corner_supported', weight: 6 },
+  { id: 'collapsed_splayed', weight: 8 },
+  { id: 'prop_supported', weight: 3 },
+  { id: 'under_desk', weight: 3 },
 ])
 
 const CHAIR_OVERTURNED_DAMAGE_PRESETS = Object.freeze([
-  { id: 'intact_fallen', weight: 22 },
-  { id: 'snapped_leg_floor', weight: 26 },
-  { id: 'cracked_slat', weight: 20 },
-  { id: 'bent_frame', weight: 18 },
-  { id: 'missing_slat_split_seat', weight: 14 },
+  { id: 'intact_fallen', weight: 18 },
+  { id: 'snapped_leg_floor', weight: 22 },
+  { id: 'multi_broken_legs', weight: 12 },
+  { id: 'cracked_slat', weight: 14 },
+  { id: 'bent_frame', weight: 12 },
+  { id: 'missing_slat_split_seat', weight: 10 },
+  { id: 'detached_backrest_collapsed', weight: 12 },
+])
+
+const CHAIR_OVERTURNED_COLLAPSE_LEVELS = Object.freeze([
+  { id: 'folded_low', weight: 36 },
+  { id: 'splayed_flat', weight: 36 },
+  { id: 'crushed_detached_back', weight: 28 },
 ])
 
 const CHAIR_SEAT_STYLES = Object.freeze([
@@ -587,6 +603,24 @@ const CHAIR_OVERTURNED_LAYOUT_MODES = Object.freeze([
   { id: 'wall_parallel', weight: 26 },
   { id: 'sideways_out', weight: 20 },
   { id: 'wall_facing', weight: 16 },
+])
+
+const CHAIR_OVERTURNED_STANDALONE_FALLBACKS = Object.freeze([
+  'diagonal_left',
+  'diagonal_right',
+  'side_right',
+  'side_left',
+  'backward',
+  'forward_tipped',
+])
+
+const PROP_SUPPORTED_HOST_TYPES = new Set([
+  PROP_TYPES.DESK_BROKEN,
+  PROP_TYPES.WOODEN_CRATE,
+  PROP_TYPES.INDUSTRIAL_BARREL,
+  PROP_TYPES.FILING_CABINET,
+  PROP_TYPES.STORAGE_SHELF,
+  PROP_TYPES.STORAGE_LOCKER,
 ])
 
 function resolveChairBrokenMetadata(rng) {
@@ -699,16 +733,31 @@ function resolveChairBrokenMetadata(rng) {
 
 function resolveChairOverturnedMetadata(rng) {
   const pose = pickWeightedEntry(rng, CHAIR_OVERTURNED_POSES).id
-  const damagePreset = pickWeightedEntry(rng, CHAIR_OVERTURNED_DAMAGE_PRESETS).id
+  let damagePreset = pickWeightedEntry(rng, CHAIR_OVERTURNED_DAMAGE_PRESETS).id
+  const collapseLevel =
+    pose === 'collapsed_splayed'
+      ? pickWeightedEntry(rng, CHAIR_OVERTURNED_COLLAPSE_LEVELS).id
+      : null
+
+  if (pose === 'collapsed_splayed' && damagePreset === 'intact_fallen') {
+    damagePreset = collapseLevel === 'crushed_detached_back' ? 'detached_backrest_collapsed' : 'multi_broken_legs'
+  } else if (pose === 'under_desk' && damagePreset === 'detached_backrest_collapsed') {
+    damagePreset = rng() < 0.5 ? 'snapped_leg_floor' : 'cracked_slat'
+  }
+
   const cornerChoices =
-    pose === 'side_left'
+    pose === 'side_left' || pose === 'diagonal_left'
       ? ['FR', 'BR']
-      : pose === 'side_right'
+      : pose === 'side_right' || pose === 'diagonal_right'
         ? ['FL', 'BL']
-        : pose === 'backward'
+        : pose === 'backward' || pose === 'wall_supported'
           ? ['FL', 'FR']
           : ['BL', 'BR']
   const damagedCorner = cornerChoices[Math.floor(rng() * cornerChoices.length) % cornerChoices.length]
+  const multiBrokenPair =
+    damagedCorner === 'FL' || damagedCorner === 'FR'
+      ? (rng() < 0.5 ? 'front_pair' : 'diag_fl_br')
+      : (rng() < 0.5 ? 'rear_pair' : 'diag_fr_bl')
 
   let seatStyle = pickWeightedEntry(rng, CHAIR_SEAT_STYLES).id
   let backrestStyle = pickWeightedEntry(rng, CHAIR_BACKREST_STYLES).id
@@ -722,29 +771,88 @@ function resolveChairOverturnedMetadata(rng) {
   } else if (damagePreset === 'bent_frame') {
     stretcherStyle = 'bent_sagging'
   } else if (damagePreset === 'intact_fallen') {
-    if (backrestStyle === 'missing_upper_slat') backrestStyle = 'two_slat_intact'
+    seatStyle = rng() < 0.7 ? 'worn_aged' : 'corner_chipped'
+    backrestStyle = rng() < 0.68 ? 'two_slat_intact' : 'two_slat_cracked'
+    stretcherStyle = 'intact'
+  } else if (damagePreset === 'multi_broken_legs') {
+    stretcherStyle = rng() < 0.65 ? 'snapped_dangling' : 'bent_sagging'
+  } else if (damagePreset === 'detached_backrest_collapsed') {
+    backrestStyle = 'leaning_detached'
+    stretcherStyle = rng() < 0.6 ? 'snapped_dangling' : 'bent_sagging'
+    if (seatStyle === 'worn_aged' && rng() < 0.6) seatStyle = 'split_plank'
   }
 
+  // Deterministic sub-variant for upright/inverted/propped pose angles (0..2 quantized for geometry cache efficiency)
+  const poseSubVariant = Math.floor(rng() * 3) % 3
+  // Small quantized resting-angle variation (0..4 -> -0.04, -0.02, 0, +0.02, +0.04)
+  const restJitterIdx = Math.floor(rng() * 5) % 5
   const woodTint = Math.round((0.88 + rng() * 0.16) * 1000) / 1000
   const preferredLayout = pickWeightedEntry(rng, CHAIR_OVERTURNED_LAYOUT_MODES).id
   const layoutTurnSign = rng() < 0.5 ? -1 : 1
   const jitterNorm = (rng() - 0.5) * 2
   const lateralRoll = rng()
+  const animRoll = rng()
+  const paperRoll = rng()
+  const detachedSideSign = rng() < 0.5 ? -1 : 1
 
   const detachedParts = []
-  if (damagePreset === 'snapped_leg_floor') {
+  if (damagePreset === 'snapped_leg_floor' || damagePreset === 'multi_broken_legs') {
     detachedParts.push('chair-broken-leg')
   }
-  if (damagePreset === 'missing_slat_split_seat') {
+  if (
+    damagePreset === 'missing_slat_split_seat' ||
+    (backrestStyle === 'missing_upper_slat' && damagePreset !== 'intact_fallen')
+  ) {
     detachedParts.push('chair-broken-slat')
+  }
+  if (
+    damagePreset === 'detached_backrest_collapsed' ||
+    (pose === 'collapsed_splayed' && collapseLevel === 'crushed_detached_back')
+  ) {
+    detachedParts.push('chair-detached-backrest')
+  }
+  const hasScatteredPaper =
+    damagePreset !== 'intact_fallen' &&
+    pose !== 'under_desk' &&
+    paperRoll < 0.24
+  if (hasScatteredPaper) {
+    detachedParts.push('chair-scattered-paper')
+  }
+
+  // Future animation metadata split: 85% static, 10% subtle wobble/rock, 5% one-time floor slip/settle
+  let stabilityProfile = 'fallen_resting'
+  let wobbleConfig = {
+    eligible: false,
+    axis: 'none',
+    amplitudeRad: 0,
+    frequencyHz: 0,
+  }
+  let slipEligible = false
+
+  if (animRoll < 0.1) {
+    stabilityProfile = 'fallen_rocking'
+    wobbleConfig = {
+      eligible: true,
+      axis: pose === 'upside_down' || pose === 'backward' || pose === 'forward_tipped' ? 'pitch' : 'roll',
+      amplitudeRad: Math.round((0.011 + (animRoll / 0.1) * 0.008) * 10000) / 10000,
+      frequencyHz: Math.round((1.15 + (animRoll / 0.1) * 0.65) * 100) / 100,
+    }
+  } else if (animRoll < 0.15 && pose !== 'under_desk') {
+    stabilityProfile = 'fallen_unstable_settle'
+    slipEligible = true
   }
 
   return {
     isOverturned: true,
     variant: pose,
     fallenPose: pose,
+    poseSubVariant,
+    collapseLevel,
+    restJitterIdx,
     damagePreset,
     damagedCorner,
+    multiBrokenPair,
+    detachedSideSign,
     seatStyle,
     backrestStyle,
     stretcherStyle,
@@ -753,19 +861,23 @@ function resolveChairOverturnedMetadata(rng) {
     layoutTurnSign,
     jitterNorm,
     lateralRoll,
-    stabilityProfile: 'fallen_resting',
-    wobbleConfig: {
-      eligible: false,
-      axis: 'none',
-      amplitudeRad: 0,
-      frequencyHz: 0,
-    },
+    hasScatteredPaper,
+    stabilityProfile,
+    wobbleConfig,
+    slipEligible,
     detachedParts,
   }
 }
 
-function buildChairLayoutSequence(chairMeta) {
+function buildChairLayoutSequence(chairMeta, fallenPose = null) {
   if (chairMeta.isOverturned) {
+    const pose = fallenPose || chairMeta.fallenPose
+    if (pose === 'wall_supported' || pose === 'corner_supported' || pose === 'prop_supported') {
+      return [pose]
+    }
+    if (pose === 'under_desk') {
+      return ['under_desk']
+    }
     return chairMeta.preferredLayout === 'angled_corridor'
       ? ['angled_corridor', 'wall_parallel']
       : [chairMeta.preferredLayout, 'angled_corridor', 'wall_parallel']
@@ -786,11 +898,28 @@ function buildChairLayoutSequence(chairMeta) {
   return [pref, 'wall_backed']
 }
 
-function resolveChairYawDelta(chairMeta, layoutMode) {
+function resolveChairYawDelta(chairMeta, layoutMode, fallenPose = null) {
   const sign = chairMeta.layoutTurnSign
   const j = chairMeta.jitterNorm
 
   if (chairMeta.isOverturned) {
+    const pose = fallenPose || chairMeta.fallenPose
+    if (pose === 'wall_supported' || layoutMode === 'wall_supported') {
+      return j * 0.06
+    }
+    if (pose === 'diagonal_left' || pose === 'diagonal_right') {
+      const baseDiag = pose === 'diagonal_left' ? 0.36 : -0.36
+      if (layoutMode === 'wall_parallel') {
+        return baseDiag + j * 0.14
+      }
+      if (layoutMode === 'sideways_out') {
+        return sign * (Math.PI * 0.5) + baseDiag * 0.6 + j * 0.12
+      }
+      if (layoutMode === 'wall_facing') {
+        return Math.PI + baseDiag * 0.5 + j * 0.16
+      }
+      return sign * (0.34 + Math.abs(j) * 0.32)
+    }
     if (layoutMode === 'wall_parallel') {
       return j * 0.14
     }
@@ -826,14 +955,135 @@ function resolveChairYawDelta(chairMeta, layoutMode) {
   return sign * (0.34 + Math.abs(j) * 0.36)
 }
 
-function getChairFootprintHalfExtents(chairMeta, layoutMode) {
-  if (chairMeta.isOverturned) {
-    const isLengthZ =
-      chairMeta.fallenPose === 'backward' || chairMeta.fallenPose === 'forward_tipped'
-    if (isLengthZ) {
-      return { hw: 0.23, hb: 0.42, hf: 0.42 }
+function getChairOverturnedPoseSpec(chairMeta, fallenPose = null) {
+  const pose = fallenPose || chairMeta.fallenPose || 'side_right'
+  const detachedBack = Array.isArray(chairMeta.detachedParts) &&
+    chairMeta.detachedParts.includes('chair-detached-backrest')
+
+  if (pose === 'backward' || pose === 'forward_tipped') {
+    return {
+      halfW: 0.21,
+      halfD: 0.4,
+      footW: 0.23,
+      footBack: 0.42,
+      footFront: 0.42,
+      shapeYaw: 0,
+      height: 0.46,
     }
-    return { hw: 0.42, hb: 0.23, hf: 0.23 }
+  }
+  if (pose === 'upside_down') {
+    if (detachedBack) {
+      return {
+        halfW: 0.22,
+        halfD: 0.24,
+        footW: 0.25,
+        footBack: 0.26,
+        footFront: 0.26,
+        shapeYaw: 0,
+        height: 0.48,
+      }
+    }
+    return {
+      halfW: 0.225,
+      halfD: 0.33,
+      footW: 0.25,
+      footBack: 0.35,
+      footFront: 0.35,
+      shapeYaw: 0,
+      height: 0.64,
+    }
+  }
+  if (pose === 'diagonal_left' || pose === 'diagonal_right') {
+    const yaw = pose === 'diagonal_left' ? 0.24 : -0.24
+    return {
+      halfW: 0.36,
+      halfD: 0.28,
+      footW: 0.41,
+      footBack: 0.34,
+      footFront: 0.34,
+      shapeYaw: yaw,
+      height: 0.56,
+    }
+  }
+  if (pose === 'wall_supported' || pose === 'prop_supported') {
+    const isSideLean = chairMeta.poseSubVariant === 1
+    return isSideLean
+      ? {
+          halfW: 0.31,
+          halfD: 0.24,
+          footW: 0.34,
+          footBack: 0.26,
+          footFront: 0.26,
+          shapeYaw: 0,
+          height: 0.68,
+        }
+      : {
+          halfW: 0.225,
+          halfD: 0.35,
+          footW: 0.25,
+          footBack: 0.37,
+          footFront: 0.37,
+          shapeYaw: 0,
+          height: 0.68,
+        }
+  }
+  if (pose === 'corner_supported') {
+    return {
+      halfW: 0.32,
+      halfD: 0.28,
+      footW: 0.36,
+      footBack: 0.32,
+      footFront: 0.32,
+      shapeYaw: 0,
+      height: 0.64,
+    }
+  }
+  if (pose === 'collapsed_splayed') {
+    return {
+      halfW: 0.31,
+      halfD: 0.3,
+      footW: 0.35,
+      footBack: 0.34,
+      footFront: 0.34,
+      shapeYaw: 0,
+      height: 0.44,
+    }
+  }
+  if (pose === 'under_desk') {
+    return {
+      halfW: 0.22,
+      halfD: 0.35,
+      footW: 0.24,
+      footBack: 0.37,
+      footFront: 0.37,
+      shapeYaw: 0,
+      height: 0.44,
+    }
+  }
+  // canonical 'side_left' | 'side_right'
+  return {
+    halfW: 0.4,
+    halfD: 0.21,
+    footW: 0.42,
+    footBack: 0.23,
+    footFront: 0.23,
+    shapeYaw: 0,
+    height: 0.45,
+  }
+}
+
+function getChairFootprintHalfExtents(chairMeta, layoutMode, fallenPose = null) {
+  if (chairMeta.isOverturned) {
+    const spec = getChairOverturnedPoseSpec(chairMeta, fallenPose)
+    const hasDetachedBack =
+      Array.isArray(chairMeta.detachedParts) &&
+      chairMeta.detachedParts.includes('chair-detached-backrest')
+    const extraBackPad = hasDetachedBack ? 0.24 : 0
+    return {
+      hw: spec.footW + extraBackPad,
+      hb: spec.footBack,
+      hf: spec.footFront + extraBackPad * 0.35,
+    }
   }
   if (layoutMode === 'leaning_wall') {
     return { hw: 0.23, hb: 0.28, hf: 0.24 }
@@ -844,13 +1094,40 @@ function getChairFootprintHalfExtents(chairMeta, layoutMode) {
   return { hw: 0.23, hb: 0.22, hf: 0.25 }
 }
 
-function buildChairColliderShapes(chairMeta, layoutMode) {
+function buildChairColliderShapes(chairMeta, layoutMode, fallenPose = null) {
   if (chairMeta.isOverturned) {
-    const isLengthZ =
-      chairMeta.fallenPose === 'backward' || chairMeta.fallenPose === 'forward_tipped'
-    return isLengthZ
-      ? [{ kind: 'obb', x: 0, z: 0, halfW: 0.21, halfD: 0.4, yaw: 0 }]
-      : [{ kind: 'obb', x: 0, z: 0, halfW: 0.4, halfD: 0.21, yaw: 0 }]
+    const pose = fallenPose || chairMeta.fallenPose
+    const spec = getChairOverturnedPoseSpec(chairMeta, pose)
+    const shapes = [
+      {
+        kind: 'obb',
+        x: 0,
+        z: 0,
+        halfW: spec.halfW,
+        halfD: spec.halfD,
+        yaw: spec.shapeYaw,
+        height: spec.height,
+        blocksVision: false,
+      },
+    ]
+    const hasDetachedBack =
+      Array.isArray(chairMeta.detachedParts) &&
+      chairMeta.detachedParts.includes('chair-detached-backrest')
+    if (hasDetachedBack) {
+      const sideSign = chairMeta.detachedSideSign >= 0 ? 1 : -1
+      const backCenterX = sideSign * (spec.halfW + 0.19)
+      shapes.push({
+        kind: 'obb',
+        x: Math.round(backCenterX * 1000) / 1000,
+        z: 0.08,
+        halfW: 0.145,
+        halfD: 0.205,
+        yaw: sideSign * 0.18,
+        height: 0.26,
+        blocksVision: false,
+      })
+    }
+    return shapes
   }
   if (layoutMode === 'leaning_wall') {
     return [{ kind: 'obb', x: 0, z: -0.02, halfW: 0.215, halfD: 0.24, yaw: 0 }]
@@ -982,6 +1259,812 @@ function resolveChairTipOverData(
   }
 }
 
+function clampPlacement(value, min, max) {
+  return value < min ? min : value > max ? max : value
+}
+
+function getWorldTransformForDescriptorShapes(shapes, worldX, worldZ, yaw, scale) {
+  if (!Array.isArray(shapes) || shapes.length === 0) return []
+  const s = Number.isFinite(scale) && scale > 0 ? scale : 1
+  const cosY = Math.cos(yaw)
+  const sinY = Math.sin(yaw)
+  const out = []
+  for (let i = 0; i < shapes.length; i += 1) {
+    const sh = shapes[i]
+    const lx = Number(sh.x) || 0
+    const lz = Number(sh.z) || 0
+    const cx = worldX + (lx * cosY + lz * sinY) * s
+    const cz = worldZ + (-lx * sinY + lz * cosY) * s
+    if (sh.kind === 'circle') {
+      const r = Math.max(0.02, (Number(sh.radius) || 0.2) * s)
+      out.push({
+        kind: 'circle',
+        cx,
+        cz,
+        radius: r,
+        minX: cx - r,
+        maxX: cx + r,
+        minZ: cz - r,
+        maxZ: cz + r,
+      })
+    } else {
+      const totalYaw = yaw + (Number(sh.yaw) || 0)
+      const ux = Math.cos(totalYaw)
+      const uz = -Math.sin(totalYaw)
+      const vx = Math.sin(totalYaw)
+      const vz = Math.cos(totalYaw)
+      const halfW = Math.max(0.02, (Number(sh.halfW) || 0.2) * s)
+      const halfD = Math.max(0.02, (Number(sh.halfD) || 0.2) * s)
+      const envX = Math.abs(ux) * halfW + Math.abs(vx) * halfD
+      const envZ = Math.abs(uz) * halfW + Math.abs(vz) * halfD
+      out.push({
+        kind: 'obb',
+        cx,
+        cz,
+        ux,
+        uz,
+        vx,
+        vz,
+        halfW,
+        halfD,
+        minX: cx - envX,
+        maxX: cx + envX,
+        minZ: cz - envZ,
+        maxZ: cz + envZ,
+      })
+    }
+  }
+  return out
+}
+
+function getWorldShapesForPlacedEntry(entry) {
+  if (!entry) return []
+  if (Array.isArray(entry.worldShapes)) {
+    return entry.worldShapes
+  }
+  const desc = entry.descriptor
+  if (!desc) return []
+  const rawShapes =
+    Array.isArray(desc.shapes) && desc.shapes.length > 0
+      ? desc.shapes
+      : PROP_COLLIDER_SPECS[desc.type]
+  if (Array.isArray(rawShapes) && rawShapes.length > 0) {
+    entry.worldShapes = getWorldTransformForDescriptorShapes(
+      rawShapes,
+      entry.worldX,
+      entry.worldZ,
+      desc.rotationYaw || 0,
+      desc.scale || 1
+    )
+    return entry.worldShapes
+  }
+  // Fallback box from placement spec (e.g., debris_pile)
+  const spec = PROP_PLACEMENT_SPECS[desc.type]
+  if (!spec || spec.wallMounted) {
+    entry.worldShapes = []
+    return entry.worldShapes
+  }
+  const fallback = [
+    {
+      kind: 'obb',
+      x: 0,
+      z: (spec.halfDepthFront - spec.halfDepthBack) * 0.5,
+      halfW: spec.halfWidth * 0.9,
+      halfD: (spec.halfDepthFront + spec.halfDepthBack) * 0.45,
+      yaw: 0,
+    },
+  ]
+  entry.worldShapes = getWorldTransformForDescriptorShapes(
+    fallback,
+    entry.worldX,
+    entry.worldZ,
+    desc.rotationYaw || 0,
+    desc.scale || 1
+  )
+  return entry.worldShapes
+}
+
+function shapeOverlapsAABB2D(shape, minX, maxX, minZ, maxZ, margin = 0) {
+  if (shape.kind === 'circle') {
+    const r = shape.radius + margin
+    const nx = clampPlacement(shape.cx, minX, maxX)
+    const nz = clampPlacement(shape.cz, minZ, maxZ)
+    const dx = shape.cx - nx
+    const dz = shape.cz - nz
+    return dx * dx + dz * dz < r * r - 1e-5
+  }
+  const hw = shape.halfW + margin
+  const hd = shape.halfD + margin
+  const boxCx = (minX + maxX) * 0.5
+  const boxCz = (minZ + maxZ) * 0.5
+  const boxHw = (maxX - minX) * 0.5
+  const boxHd = (maxZ - minZ) * 0.5
+  const tx = boxCx - shape.cx
+  const tz = boxCz - shape.cz
+  const envX = Math.abs(shape.ux) * hw + Math.abs(shape.vx) * hd
+  if (Math.abs(tx) >= envX + boxHw - 1e-4) return false
+  const envZ = Math.abs(shape.uz) * hw + Math.abs(shape.vz) * hd
+  if (Math.abs(tz) >= envZ + boxHd - 1e-4) return false
+  const projU = Math.abs(tx * shape.ux + tz * shape.uz)
+  const boxProjU = boxHw * Math.abs(shape.ux) + boxHd * Math.abs(shape.uz)
+  if (projU >= hw + boxProjU - 1e-4) return false
+  const projV = Math.abs(tx * shape.vx + tz * shape.vz)
+  const boxProjV = boxHw * Math.abs(shape.vx) + boxHd * Math.abs(shape.vz)
+  if (projV >= hd + boxProjV - 1e-4) return false
+  return true
+}
+
+function shapeOverlapsShape2D(a, b, margin = 0) {
+  if (
+    a.maxX + margin < b.minX ||
+    a.minX - margin > b.maxX ||
+    a.maxZ + margin < b.minZ ||
+    a.minZ - margin > b.maxZ
+  ) {
+    return false
+  }
+  if (a.kind === 'circle' && b.kind === 'circle') {
+    const dx = a.cx - b.cx
+    const dz = a.cz - b.cz
+    const r = a.radius + b.radius + margin
+    return dx * dx + dz * dz < r * r - 1e-5
+  }
+  if (a.kind === 'circle' && b.kind === 'obb') {
+    const dx = a.cx - b.cx
+    const dz = a.cz - b.cz
+    const lx = dx * b.ux + dz * b.uz
+    const lz = dx * b.vx + dz * b.vz
+    const nx = clampPlacement(lx, -b.halfW, b.halfW)
+    const nz = clampPlacement(lz, -b.halfD, b.halfD)
+    const ex = lx - nx
+    const ez = lz - nz
+    const r = a.radius + margin
+    return ex * ex + ez * ez < r * r - 1e-5
+  }
+  if (a.kind === 'obb' && b.kind === 'circle') {
+    return shapeOverlapsShape2D(b, a, margin)
+  }
+  const tx = b.cx - a.cx
+  const tz = b.cz - a.cz
+  const hwA = a.halfW + margin
+  const hdA = a.halfD + margin
+  for (let k = 0; k < 4; k += 1) {
+    const ax = k === 0 ? a.ux : k === 1 ? a.vx : k === 2 ? b.ux : b.vx
+    const az = k === 0 ? a.uz : k === 1 ? a.vz : k === 2 ? b.uz : b.vz
+    const dist = Math.abs(tx * ax + tz * az)
+    const projA =
+      hwA * Math.abs(a.ux * ax + a.uz * az) +
+      hdA * Math.abs(a.vx * ax + a.vz * az)
+    const projB =
+      b.halfW * Math.abs(b.ux * ax + b.uz * az) +
+      b.halfD * Math.abs(b.vx * ax + b.vz * az)
+    if (dist >= projA + projB - 1e-4) {
+      return false
+    }
+  }
+  return true
+}
+
+function checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, wallPad = 0.01) {
+  if (!Array.isArray(worldShapes) || worldShapes.length === 0) return false
+  if (grid[row]?.[col] !== CELL_TYPES.PATH) return false
+
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  let aggMinX = Infinity
+  let aggMaxX = -Infinity
+  let aggMinZ = Infinity
+  let aggMaxZ = -Infinity
+
+  for (let i = 0; i < worldShapes.length; i += 1) {
+    const sh = worldShapes[i]
+    if (sh.minX < aggMinX) aggMinX = sh.minX
+    if (sh.maxX > aggMaxX) aggMaxX = sh.maxX
+    if (sh.minZ < aggMinZ) aggMinZ = sh.minZ
+    if (sh.maxZ > aggMaxZ) aggMaxZ = sh.maxZ
+
+    // Keep primary anchor and footprint cleanly within cell corridor boundary and clear of walls & pilasters
+    for (let dr = -1; dr <= 1; dr += 1) {
+      for (let dc = -1; dc <= 1; dc += 1) {
+        if (dr === 0 && dc === 0) continue
+        const nr = row + dr
+        const nc = col + dc
+        if (!isWallAt(grid, nr, nc)) continue
+        const wMinX = nc * CELL_SIZE - CELL_HALF
+        const wMaxX = nc * CELL_SIZE + CELL_HALF
+        const wMinZ = nr * CELL_SIZE - CELL_HALF
+        const wMaxZ = nr * CELL_SIZE + CELL_HALF
+        if (shapeOverlapsAABB2D(sh, wMinX, wMaxX, wMinZ, wMaxZ, wallPad)) {
+          return false
+        }
+        if (isEvenWallNode(grid, nr, nc)) {
+          // Corner pilaster plinths sit at (+/-1.81, +/-1.81) with halfSize = 0.27 around even-even wall centers
+          const nodeCx = nc * CELL_SIZE
+          const nodeCz = nr * CELL_SIZE
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              const px = nodeCx + sx * 1.81
+              const pz = nodeCz + sz * 1.81
+              const pHalf = 0.27 + wallPad + 0.015
+              if (shapeOverlapsAABB2D(sh, px - pHalf, px + pHalf, pz - pHalf, pz + pHalf, 0)) {
+                return false
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Keep prop anchor center strictly inside walkable cell
+  const primary = worldShapes[0]
+  if (
+    Math.abs(primary.cx - cellCx) > CELL_HALF - 0.02 ||
+    Math.abs(primary.cz - cellCz) > CELL_HALF - 0.02
+  ) {
+    return false
+  }
+
+  // Enforce >= 1.90m navigable corridor passage across cell (row, col)
+  const cellMinX = cellCx - CELL_HALF
+  const cellMaxX = cellCx + CELL_HALF
+  const cellMinZ = cellCz - CELL_HALF
+  const cellMaxZ = cellCz + CELL_HALF
+
+  const wallN = isWallAt(grid, row - 1, col)
+  const wallS = isWallAt(grid, row + 1, col)
+  const wallW = isWallAt(grid, row, col - 1)
+  const wallE = isWallAt(grid, row, col + 1)
+  const openN = !wallN
+  const openS = !wallS
+  const openW = !wallW
+  const openE = !wallE
+  const openCount = (openN ? 1 : 0) + (openS ? 1 : 0) + (openW ? 1 : 0) + (openE ? 1 : 0)
+
+  const pilN = wallN && isEvenWallNode(grid, row - 1, col) ? PILASTER_PLINTH_OUTER_REACH : 0
+  const pilS = wallS && isEvenWallNode(grid, row + 1, col) ? PILASTER_PLINTH_OUTER_REACH : 0
+  const pilW = wallW && isEvenWallNode(grid, row, col - 1) ? PILASTER_PLINTH_OUTER_REACH : 0
+  const pilE = wallE && isEvenWallNode(grid, row, col + 1) ? PILASTER_PLINTH_OUTER_REACH : 0
+
+  const gapWest = Math.max(0, aggMinX - (cellMinX + pilW))
+  const gapEast = Math.max(0, cellMaxX - pilE - aggMaxX)
+  const gapNorth = Math.max(0, aggMinZ - (cellMinZ + pilN))
+  const gapSouth = Math.max(0, cellMaxZ - pilS - aggMaxZ)
+  const clearX = Math.max(gapWest, gapEast)
+  const clearZ = Math.max(gapNorth, gapSouth)
+
+  let effectiveClearance = Math.max(clearX, clearZ)
+  if (openCount === 1) {
+    const openExitGap = openN ? gapNorth : openS ? gapSouth : openW ? gapWest : gapEast
+    const sideClear = openN || openS ? clearX : clearZ
+    effectiveClearance = Math.max(openExitGap, sideClear)
+  } else if ((openN || openS) && !openE && !openW) {
+    effectiveClearance = clearX
+  } else if ((openE || openW) && !openN && !openS) {
+    effectiveClearance = clearZ
+  } else if (openCount === 2) {
+    const openZGap = openN ? gapNorth : gapSouth
+    const openXGap = openW ? gapWest : gapEast
+    effectiveClearance = Math.max(openZGap, openXGap, Math.min(clearX, clearZ))
+  } else if (openCount === 3) {
+    const oppGap = wallN ? gapSouth : wallS ? gapNorth : wallW ? gapEast : gapWest
+    effectiveClearance = Math.max(oppGap, Math.min(clearX, clearZ))
+  } else if (openCount === 4) {
+    effectiveClearance = Math.min(clearX, clearZ)
+  }
+
+  return effectiveClearance + 1e-4 >= MIN_CORRIDOR_PASSAGE_WIDTH
+}
+
+function overlapsPlacedProps2D(candidateShapes, row, col, placedProps, ignorePropId = null, margin = 0.03) {
+  for (let pIdx = 0; pIdx < placedProps.length; pIdx += 1) {
+    const other = placedProps[pIdx]
+    const otherId = other.descriptor?.id || null
+    if (ignorePropId && otherId === ignorePropId) continue
+    if (Math.abs(other.descriptor.row - row) > 1 || Math.abs(other.descriptor.col - col) > 1) {
+      continue
+    }
+    const otherShapes = getWorldShapesForPlacedEntry(other)
+    for (let i = 0; i < candidateShapes.length; i += 1) {
+      for (let j = 0; j < otherShapes.length; j += 1) {
+        if (shapeOverlapsShape2D(candidateShapes[i], otherShapes[j], margin)) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+function buildOverturnedChairDescriptorFromMeta({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  worldYaw,
+  scale,
+  chairMeta,
+  activePose,
+  layoutMode,
+  supportType,
+  hostPropId,
+  shapes,
+  grid,
+  placedProps,
+}) {
+  const spec = getChairOverturnedPoseSpec(chairMeta, activePose)
+  const initialTransform = {
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+  }
+  const safeBounds = {
+    maxDistance: 0.14,
+    maxRotDelta: 0.14,
+    minPassageClearance: MIN_CORRIDOR_PASSAGE_WIDTH,
+  }
+  let slipConfig = {
+    eligible: false,
+    direction: [0, 0],
+    distance: 0,
+    rotDelta: 0,
+    initialTransform,
+    finalTransform: initialTransform,
+    finalShapes: null,
+    safeBounds,
+  }
+
+  if (
+    chairMeta.slipEligible &&
+    activePose !== 'under_desk' &&
+    activePose !== 'wall_supported' &&
+    activePose !== 'corner_supported' &&
+    activePose !== 'prop_supported'
+  ) {
+    const worldX = col * CELL_SIZE + offsetX
+    const worldZ = row * CELL_SIZE + offsetZ
+    const dist = 0.1 + Math.abs(chairMeta.jitterNorm) * 0.04
+    const dirLocalX = chairMeta.detachedSideSign * 0.35
+    const dirLocalZ = 0.94
+    const cosY = Math.cos(worldYaw)
+    const sinY = Math.sin(worldYaw)
+    const dxWorld = (dirLocalX * cosY + dirLocalZ * sinY) * dist
+    const dzWorld = (-dirLocalX * sinY + dirLocalZ * cosY) * dist
+    const rotDelta = chairMeta.layoutTurnSign * (0.08 + Math.abs(chairMeta.jitterNorm) * 0.06)
+    const postShapes = getWorldTransformForDescriptorShapes(
+      shapes,
+      worldX + dxWorld,
+      worldZ + dzWorld,
+      worldYaw + rotDelta,
+      scale
+    )
+    if (
+      checkChairCellWallAndPilasterClearance(grid, row, col, postShapes, 0.015) &&
+      !overlapsPlacedProps2D(postShapes, row, col, placedProps, null, 0.025)
+    ) {
+      const invScale = scale > 0 ? 1 / scale : 1
+      const localDx = dirLocalX * dist * invScale
+      const localDz = dirLocalZ * dist * invScale
+      const cosR = Math.cos(rotDelta)
+      const sinR = Math.sin(rotDelta)
+      const finalShapes = shapes.map((sh) => {
+        const sx = Number(sh.x) || 0
+        const sz = Number(sh.z) || 0
+        const rx = sx * cosR + sz * sinR
+        const rz = -sx * sinR + sz * cosR
+        return {
+          ...sh,
+          x: Math.round((localDx + rx) * 10000) / 10000,
+          z: Math.round((localDz + rz) * 10000) / 10000,
+          yaw: Math.round(((Number(sh.yaw) || 0) + rotDelta) * 10000) / 10000,
+        }
+      })
+      slipConfig = {
+        eligible: true,
+        direction: [
+          Math.round(dirLocalX * 1000) / 1000,
+          Math.round(dirLocalZ * 1000) / 1000,
+        ],
+        distance: Math.round(dist * 1000) / 1000,
+        rotDelta: Math.round(rotDelta * 1000) / 1000,
+        initialTransform,
+        finalTransform: {
+          offsetX: Math.round((offsetX + dxWorld) * 10000) / 10000,
+          offsetZ: Math.round((offsetZ + dzWorld) * 10000) / 10000,
+          rotationYaw: Math.round((worldYaw + rotDelta) * 10000) / 10000,
+        },
+        finalShapes,
+        safeBounds,
+      }
+    }
+  }
+
+  return {
+    id,
+    type: PROP_TYPES.CHAIR_OVERTURNED,
+    row,
+    col,
+    wallSide,
+    wallMounted: false,
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+    scale: Math.round(scale * 10000) / 10000,
+    variant: activePose,
+    fallenPose: activePose,
+    poseSubVariant: chairMeta.poseSubVariant,
+    collapseLevel:
+      activePose === 'collapsed_splayed' ? chairMeta.collapseLevel || 'folded_low' : null,
+    restJitterIdx: chairMeta.restJitterIdx,
+    damagePreset: chairMeta.damagePreset,
+    damagedCorner: chairMeta.damagedCorner,
+    multiBrokenPair: chairMeta.multiBrokenPair,
+    detachedSideSign: chairMeta.detachedSideSign,
+    seatStyle: chairMeta.seatStyle,
+    backrestStyle: chairMeta.backrestStyle,
+    stretcherStyle: chairMeta.stretcherStyle,
+    layoutMode,
+    supportType,
+    hostPropId: hostPropId || null,
+    height: spec.height,
+    woodTint: chairMeta.woodTint,
+    hasScatteredPaper: Boolean(chairMeta.hasScatteredPaper && activePose !== 'under_desk'),
+    stabilityProfile:
+      slipConfig.eligible || chairMeta.stabilityProfile !== 'fallen_unstable_settle'
+        ? chairMeta.stabilityProfile
+        : 'fallen_resting',
+    wobbleConfig: chairMeta.wobbleConfig,
+    slipConfig,
+    detachedParts:
+      activePose === 'under_desk'
+        ? chairMeta.detachedParts.filter((p) => p !== 'chair-scattered-paper')
+        : [...chairMeta.detachedParts],
+    tipOver: resolveChairTipOverData(chairMeta, layoutMode),
+    shapes,
+  }
+}
+
+function tryBuildCornerSupportedChairPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  chairMeta,
+  rng,
+  placedProps,
+  id
+) {
+  if (!Array.isArray(wallNeighbors) || wallNeighbors.length < 2) return null
+  const pairs = []
+  for (let i = 0; i < wallNeighbors.length; i += 1) {
+    for (let j = i + 1; j < wallNeighbors.length; j += 1) {
+      const a = wallNeighbors[i]
+      const b = wallNeighbors[j]
+      if (a.nx * b.nx + a.nz * b.nz === 0) {
+        pairs.push([a, b])
+      }
+    }
+  }
+  if (pairs.length === 0) return null
+
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.CHAIR_OVERTURNED]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const poseSpec = getChairOverturnedPoseSpec(chairMeta, 'corner_supported')
+  const shapes = buildChairColliderShapes(chairMeta, 'corner_supported', 'corner_supported')
+  const shuffledPairs = shuffleWithRng(pairs, rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+
+  for (let p = 0; p < shuffledPairs.length; p += 1) {
+    const [wallA, wallB] = shuffledPairs[p]
+    const cnx = wallA.nx + wallB.nx
+    const cnz = wallA.nz + wallB.nz
+    const invDiag = Math.SQRT1_2
+    const inX = -cnx * invDiag
+    const inZ = -cnz * invDiag
+    const worldYaw = Math.atan2(-cnx, -cnz) + chairMeta.jitterNorm * 0.08
+    const cornerX = cellCx + cnx * CELL_HALF
+    const cornerZ = cellCz + cnz * CELL_HALF
+    const baseDist = (poseSpec.halfD + 0.18) * scale
+
+    for (let step = 0; step < 7; step += 1) {
+      const dist = baseDist + step * 0.055
+      const worldX = cornerX + inX * dist
+      const worldZ = cornerZ + inZ * dist
+      const worldShapes = getWorldTransformForDescriptorShapes(
+        shapes,
+        worldX,
+        worldZ,
+        worldYaw,
+        scale
+      )
+      if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+        continue
+      }
+      if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.03)) {
+        continue
+      }
+      const offsetX = worldX - cellCx
+      const offsetZ = worldZ - cellCz
+      const descriptor = buildOverturnedChairDescriptorFromMeta({
+        id,
+        row,
+        col,
+        wallSide: `${wallA.name}_${wallB.name}`,
+        offsetX,
+        offsetZ,
+        worldYaw,
+        scale,
+        chairMeta,
+        activePose: 'corner_supported',
+        layoutMode: 'corner_supported',
+        supportType: 'corner',
+        hostPropId: null,
+        shapes,
+        grid,
+        placedProps,
+      })
+      const absCos = Math.abs(Math.cos(worldYaw))
+      const absSin = Math.abs(Math.sin(worldYaw))
+      return {
+        descriptor,
+        worldX,
+        worldZ,
+        boundHalfX: (poseSpec.footW * absCos + poseSpec.footFront * absSin) * scale + 0.08,
+        boundHalfZ: (poseSpec.footFront * absCos + poseSpec.footW * absSin) * scale + 0.08,
+        worldShapes,
+      }
+    }
+  }
+  return null
+}
+
+function isDeskBrokenEligibleForUnderDeskChair(desc) {
+  if (!desc || desc.type !== PROP_TYPES.DESK_BROKEN) return false
+  if (desc.layoutMode !== 'wall_backed' && desc.layoutMode !== 'angled_wall') {
+    return false
+  }
+  return (
+    desc.variant === 'intact_4leg' ||
+    desc.variant === 'front_left_broken' ||
+    (desc.variant === 'rear_corner_damaged' && desc.damagedCorner === 'BL')
+  )
+}
+
+function tryBuildUnderDeskChairPlacement(
+  grid,
+  targetRow,
+  targetCol,
+  chairMeta,
+  rng,
+  placedProps,
+  options = null
+) {
+  const usedHostIds = options?.usedHostIds || null
+  const allowPairedReanchor = options?.allowPairedReanchor !== false
+  const requireSameOrAdjacentCell = Boolean(options?.requireSameOrAdjacentCell)
+
+  const candidates = []
+  for (let i = 0; i < placedProps.length; i += 1) {
+    const host = placedProps[i]
+    const d = host.descriptor
+    if (!isDeskBrokenEligibleForUnderDeskChair(d)) continue
+    if (usedHostIds && usedHostIds.has(d.id)) continue
+    if (!allowPairedReanchor && (d.row !== targetRow || d.col !== targetCol)) continue
+    if (
+      requireSameOrAdjacentCell &&
+      Math.abs(d.row - targetRow) + Math.abs(d.col - targetCol) > 1
+    ) {
+      continue
+    }
+    candidates.push(host)
+  }
+  if (candidates.length === 0) return null
+
+  const ordered = shuffleWithRng(candidates, rng)
+  const poseSpec = getChairOverturnedPoseSpec(chairMeta, 'under_desk')
+  const shapes = buildChairColliderShapes(chairMeta, 'under_desk', 'under_desk')
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const host = ordered[i]
+    const hd = host.descriptor
+    const deskYaw = hd.rotationYaw || 0
+    const deskScale = Number.isFinite(hd.scale) && hd.scale > 0 ? hd.scale : 1
+    const chairScale = Math.min(deskScale * 0.98, 0.94 + chairMeta.lateralRoll * 0.08)
+    const cosD = Math.cos(deskYaw)
+    const sinD = Math.sin(deskYaw)
+
+    // Right knee-well bay is x in [-0.14, +0.47], height <= 0.65m, rear modesty at z = -0.245
+    const lx = (0.165 + chairMeta.jitterNorm * 0.025) * deskScale
+    const lz = (0.35 + chairMeta.lateralRoll * 0.05) * deskScale
+    const worldX = host.worldX + (lx * cosD + lz * sinD)
+    const worldZ = host.worldZ + (-lx * sinD + lz * cosD)
+    const worldYaw =
+      deskYaw + chairMeta.layoutTurnSign * (0.06 + Math.abs(chairMeta.jitterNorm) * 0.14)
+
+    const worldShapes = getWorldTransformForDescriptorShapes(
+      shapes,
+      worldX,
+      worldZ,
+      worldYaw,
+      chairScale
+    )
+    if (!checkChairCellWallAndPilasterClearance(grid, hd.row, hd.col, worldShapes, 0.014)) {
+      continue
+    }
+    if (overlapsPlacedProps2D(worldShapes, hd.row, hd.col, placedProps, hd.id, 0.025)) {
+      continue
+    }
+
+    const cellCx = hd.col * CELL_SIZE
+    const cellCz = hd.row * CELL_SIZE
+    const descriptor = buildOverturnedChairDescriptorFromMeta({
+      id: `prop-${PROP_TYPES.CHAIR_OVERTURNED}-${hd.row}-${hd.col}-${placedProps.length}`,
+      row: hd.row,
+      col: hd.col,
+      wallSide: hd.wallSide,
+      offsetX: worldX - cellCx,
+      offsetZ: worldZ - cellCz,
+      worldYaw,
+      scale: chairScale,
+      chairMeta,
+      activePose: 'under_desk',
+      layoutMode: 'under_desk',
+      supportType: 'under_desk',
+      hostPropId: hd.id,
+      shapes,
+      grid,
+      placedProps,
+    })
+    const absCos = Math.abs(Math.cos(worldYaw))
+    const absSin = Math.abs(Math.sin(worldYaw))
+    return {
+      descriptor,
+      worldX,
+      worldZ,
+      boundHalfX: (poseSpec.footW * absCos + poseSpec.footFront * absSin) * chairScale + 0.06,
+      boundHalfZ: (poseSpec.footFront * absCos + poseSpec.footW * absSin) * chairScale + 0.06,
+      worldShapes,
+    }
+  }
+
+  return null
+}
+
+function tryBuildPropSupportedChairPlacement(
+  grid,
+  targetRow,
+  targetCol,
+  chairMeta,
+  rng,
+  placedProps,
+  options = null
+) {
+  const usedHostIds = options?.usedHostIds || null
+  const allowPairedReanchor = options?.allowPairedReanchor !== false
+  const requireSameOrAdjacentCell = Boolean(options?.requireSameOrAdjacentCell)
+
+  const candidates = []
+  for (let i = 0; i < placedProps.length; i += 1) {
+    const host = placedProps[i]
+    const d = host.descriptor
+    if (!PROP_SUPPORTED_HOST_TYPES.has(d.type)) continue
+    if (usedHostIds && usedHostIds.has(d.id)) continue
+    if (!allowPairedReanchor && (d.row !== targetRow || d.col !== targetCol)) continue
+    if (
+      requireSameOrAdjacentCell &&
+      Math.abs(d.row - targetRow) + Math.abs(d.col - targetCol) > 1
+    ) {
+      continue
+    }
+    candidates.push(host)
+  }
+  if (candidates.length === 0) return null
+
+  const orderedHosts = shuffleWithRng(candidates, rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.CHAIR_OVERTURNED]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const poseSpec = getChairOverturnedPoseSpec(chairMeta, 'prop_supported')
+  const shapes = buildChairColliderShapes(chairMeta, 'prop_supported', 'prop_supported')
+
+  // Host contact sides in host-local space: +Z (front), +X (right), -X (left)
+  const sideOptions = shuffleWithRng(
+    [
+      { nx: 0, nz: 1, yawOff: 0 },
+      { nx: 1, nz: 0, yawOff: -Math.PI * 0.5 },
+      { nx: -1, nz: 0, yawOff: Math.PI * 0.5 },
+    ],
+    rng
+  )
+
+  for (let h = 0; h < orderedHosts.length; h += 1) {
+    const host = orderedHosts[h]
+    const hd = host.descriptor
+    const hostYaw = hd.rotationYaw || 0
+    const hostScale = Number.isFinite(hd.scale) && hd.scale > 0 ? hd.scale : 1
+    const hostSpec = PROP_PLACEMENT_SPECS[hd.type]
+    if (!hostSpec) continue
+    const cosH = Math.cos(hostYaw)
+    const sinH = Math.sin(hostYaw)
+
+    for (let s = 0; s < sideOptions.length; s += 1) {
+      const side = sideOptions[s]
+      const hostEdgeDist =
+        side.nz > 0
+          ? (hostSpec.halfDepthFront || 0.3) * hostScale
+          : hostSpec.halfWidth * hostScale
+      const chairDist = poseSpec.halfD * scale + 0.008
+      const totalDist = hostEdgeDist + chairDist
+      const lx = side.nx * totalDist
+      const lz = side.nz * totalDist
+      const worldX = host.worldX + (lx * cosH + lz * sinH)
+      const worldZ = host.worldZ + (-lx * sinH + lz * cosH)
+      const worldYaw = hostYaw + side.yawOff + chairMeta.jitterNorm * 0.06
+
+      const worldShapes = getWorldTransformForDescriptorShapes(
+        shapes,
+        worldX,
+        worldZ,
+        worldYaw,
+        scale
+      )
+      if (!checkChairCellWallAndPilasterClearance(grid, hd.row, hd.col, worldShapes, 0.015)) {
+        continue
+      }
+      // Check no intersection with ALL OTHER props, plus allow flush lean against host without clipping deep into host core
+      if (overlapsPlacedProps2D(worldShapes, hd.row, hd.col, placedProps, hd.id, 0.025)) {
+        continue
+      }
+      const hostShapes = getWorldShapesForPlacedEntry(host)
+      let clipsDeepIntoHost = false
+      for (let cs = 0; cs < worldShapes.length; cs += 1) {
+        for (let hs = 0; hs < hostShapes.length; hs += 1) {
+          if (shapeOverlapsShape2D(worldShapes[cs], hostShapes[hs], -0.025)) {
+            clipsDeepIntoHost = true
+            break
+          }
+        }
+        if (clipsDeepIntoHost) break
+      }
+      if (clipsDeepIntoHost) continue
+
+      const cellCx = hd.col * CELL_SIZE
+      const cellCz = hd.row * CELL_SIZE
+      const descriptor = buildOverturnedChairDescriptorFromMeta({
+        id: `prop-${PROP_TYPES.CHAIR_OVERTURNED}-${hd.row}-${hd.col}-${placedProps.length}`,
+        row: hd.row,
+        col: hd.col,
+        wallSide: hd.wallSide,
+        offsetX: worldX - cellCx,
+        offsetZ: worldZ - cellCz,
+        worldYaw,
+        scale,
+        chairMeta,
+        activePose: 'prop_supported',
+        layoutMode: 'prop_supported',
+        supportType: 'prop',
+        hostPropId: hd.id,
+        shapes,
+        grid,
+        placedProps,
+      })
+      const absCos = Math.abs(Math.cos(worldYaw))
+      const absSin = Math.abs(Math.sin(worldYaw))
+      return {
+        descriptor,
+        worldX,
+        worldZ,
+        boundHalfX: (poseSpec.footW * absCos + poseSpec.footFront * absSin) * scale + 0.08,
+        boundHalfZ: (poseSpec.footFront * absCos + poseSpec.footW * absSin) * scale + 0.08,
+        worldShapes,
+      }
+    }
+  }
+  return null
+}
+
 /**
  * Evaluates a candidate prop placement inside `(row, col)` against wall geometry,
  * pilaster zones, navigable corridor width, and nearby placed props.
@@ -994,7 +2077,8 @@ function tryBuildPropPlacement(
   wallNeighbors,
   rng,
   placedProps,
-  id
+  id,
+  options = null
 ) {
   const spec = PROP_PLACEMENT_SPECS[propType] || PROP_PLACEMENT_SPECS[PROP_TYPES.DEBRIS_PILE]
   const orderedWalls = shuffleWithRng(wallNeighbors, rng)
@@ -1010,267 +2094,362 @@ function tryBuildPropPlacement(
       ? resolveChairOverturnedMetadata(rng)
       : null
 
-  const layoutSequence = isBrokenDesk
-    ? deskMeta.preferredLayout === 'breadthwise'
-      ? ['breadthwise', 'angled_wall', 'wall_backed']
-      : deskMeta.preferredLayout === 'wall_backed'
-        ? ['wall_backed']
-        : [deskMeta.preferredLayout, 'wall_backed']
-    : isAnyChair
-      ? buildChairLayoutSequence(chairMeta)
-      : [null]
-
-  for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
-    const wallDir = orderedWalls[wIdx]
-    const { minT, maxT } = computeWallLateralBounds(grid, row, col, wallDir)
-    const spanT = maxT - minT
-    if (spanT <= 0.2) continue
-
-    const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
-
-    for (let lIdx = 0; lIdx < layoutSequence.length; lIdx += 1) {
-      const layoutMode = layoutSequence[lIdx]
-      let activeDrawerState = deskMeta ? deskMeta.drawerState : null
-      let drawerExtraFront = deskMeta ? deskMeta.drawerExtraFront : 0
-      if (
-        isBrokenDesk &&
-        layoutMode === 'facing_wall' &&
-        (activeDrawerState === 'half_open' ||
-          activeDrawerState === 'crooked' ||
-          activeDrawerState === 'detached_face')
-      ) {
-        activeDrawerState =
-          deskMeta.lateralRoll < 0.45
-            ? 'closed'
-            : deskMeta.lateralRoll < 0.8
-              ? 'slightly_open'
-              : 'exposed_rails'
-        drawerExtraFront = activeDrawerState === 'slightly_open' ? 0.04 : 0
-      }
-
-      const yawDelta = isBrokenDesk
-        ? resolveDeskYawDelta(deskMeta, layoutMode)
-        : isAnyChair
-          ? resolveChairYawDelta(chairMeta, layoutMode)
-          : spec.maxYawJitter > 0
-            ? (rng() - 0.5) * 2 * spec.maxYawJitter
-            : 0
-
-      let effHalfWidth
-      let effHalfBack
-      let effHalfFront
-      let maxDepth
-      let effectiveWallGap = spec.wallGap
-
-      if (isBrokenDesk) {
-        const hw = spec.halfWidth
-        const hb = spec.halfDepthBack
-        const hf = spec.halfDepthFront + drawerExtraFront
-        const cosD = Math.cos(yawDelta)
-        const sinD = Math.sin(yawDelta)
-        let minTLocal = Infinity
-        let maxTLocal = -Infinity
-        let minZCorr = Infinity
-        let maxZCorr = -Infinity
-        const cornerX = [-hw, hw]
-        const cornerZ = [-hb, hf]
-        for (let ix = 0; ix < 2; ix += 1) {
-          for (let iz = 0; iz < 2; iz += 1) {
-            const lx = cornerX[ix]
-            const lz = cornerZ[iz]
-            const tRot = lx * cosD + lz * sinD
-            const zRot = -lx * sinD + lz * cosD
-            if (tRot < minTLocal) minTLocal = tRot
-            if (tRot > maxTLocal) maxTLocal = tRot
-            if (zRot < minZCorr) minZCorr = zRot
-            if (zRot > maxZCorr) maxZCorr = zRot
-          }
-        }
-        effHalfWidth = (maxTLocal - minTLocal) * 0.5 * scale
-        effHalfBack = -minZCorr * scale
-        effHalfFront = maxZCorr * scale
-        maxDepth = Math.max(hb, hf)
-        if (
-          deskMeta.structuralVariant === 'two_leg_collapsed' ||
-          layoutMode === 'angled_wall' ||
-          layoutMode === 'facing_wall'
-        ) {
-          effectiveWallGap = 0.022
-        }
-      } else if (isAnyChair) {
-        const { hw, hb, hf } = getChairFootprintHalfExtents(chairMeta, layoutMode)
-        const cosD = Math.cos(yawDelta)
-        const sinD = Math.sin(yawDelta)
-        let minTLocal = Infinity
-        let maxTLocal = -Infinity
-        let minZCorr = Infinity
-        let maxZCorr = -Infinity
-        const cornerX = [-hw, hw]
-        const cornerZ = [-hb, hf]
-        for (let ix = 0; ix < 2; ix += 1) {
-          for (let iz = 0; iz < 2; iz += 1) {
-            const lx = cornerX[ix]
-            const lz = cornerZ[iz]
-            const tRot = lx * cosD + lz * sinD
-            const zRot = -lx * sinD + lz * cosD
-            if (tRot < minTLocal) minTLocal = tRot
-            if (tRot > maxTLocal) maxTLocal = tRot
-            if (zRot < minZCorr) minZCorr = zRot
-            if (zRot > maxZCorr) maxZCorr = zRot
-          }
-        }
-        effHalfWidth = (maxTLocal - minTLocal) * 0.5 * scale
-        effHalfBack = -minZCorr * scale
-        effHalfFront = maxZCorr * scale
-        maxDepth = Math.max(hb, hf)
-        effectiveWallGap =
-          layoutMode === 'leaning_wall'
-            ? 0.014
-            : layoutMode === 'angled_outward' || layoutMode === 'angled_corridor'
-              ? 0.045
-              : spec.wallGap
-      } else {
-        const absYaw = Math.abs(yawDelta)
-        const cosY = Math.abs(Math.cos(absYaw))
-        const sinY = Math.abs(Math.sin(absYaw))
-        maxDepth = Math.max(spec.halfDepthBack, spec.halfDepthFront)
-        effHalfWidth = (spec.halfWidth * cosY + maxDepth * sinY) * scale
-        effHalfBack = (spec.halfDepthBack * cosY + spec.halfWidth * sinY) * scale
-        effHalfFront = (spec.halfDepthFront * cosY + spec.halfWidth * sinY) * scale
-      }
-
-      const minAllowedT = minT + effHalfWidth
-      const maxAllowedT = maxT - effHalfWidth
-      if (minAllowedT > maxAllowedT) {
-        continue
-      }
-
-      // Anchor wall-normal distance from cell center so back/damaged edge stays cleanly inside/against +/-2.0 wall face
-      const normalDist = CELL_HALF - effectiveWallGap - effHalfBack
-
-      // Ensure navigable passage remains generous across this cell (including opposite pilaster margin)
-      const frontEdgeInCell = normalDist - effHalfFront // relative to cell center toward +normal
-      const hasOppositeWall = isWallAt(grid, row - wallDir.dRow, col - wallDir.dCol)
-      const oppPilasterReach =
-        hasOppositeWall && isEvenWallNode(grid, row - wallDir.dRow, col - wallDir.dCol)
-          ? PILASTER_PLINTH_OUTER_REACH
-          : 0
-      if (hasOppositeWall) {
-        const clearPassage = frontEdgeInCell - (-CELL_HALF + oppPilasterReach)
-        if (clearPassage < MIN_CORRIDOR_PASSAGE_WIDTH) {
-          continue
-        }
-      } else if (layoutMode === 'breadthwise') {
-        // Also ensure breadthwise desks preserve at least MIN_CORRIDOR_PASSAGE_WIDTH inside their own cell span
-        const cellClearSpan = frontEdgeInCell - (-CELL_HALF)
-        if (cellClearSpan < MIN_CORRIDOR_PASSAGE_WIDTH) {
-          continue
-        }
-      }
-
-      // Pick lateral offset inside safe wall segment (avoid overly centered symmetrical stiffness)
-      const slackT = maxAllowedT - minAllowedT
-      const maxJitterShift = Math.min(slackT * 0.5, 0.55)
-      const centerT = (minAllowedT + maxAllowedT) * 0.5
-      const latFactor = isBrokenDesk
-        ? deskMeta.lateralRoll
-        : isAnyChair
-          ? chairMeta.lateralRoll
-          : rng()
-      const lateralT =
-        slackT > 0.02 ? centerT + (latFactor - 0.5) * 2 * maxJitterShift : centerT
-
-      const offsetX = wallDir.nx * normalDist + wallDir.tx * lateralT
-      const offsetZ = wallDir.nz * normalDist + wallDir.tz * lateralT
-      const worldX = col * CELL_SIZE + offsetX
-      const worldZ = row * CELL_SIZE + offsetZ
-
-      // Compute world-space axis-aligned 2D bounding box for fast exact overlap checking against nearby props
-      const worldYaw = wallDir.yaw + yawDelta
-      const absWorldCos = Math.abs(Math.cos(worldYaw))
-      const absWorldSin = Math.abs(Math.sin(worldYaw))
-      const boundHalfW = isAnyChair
-        ? getChairFootprintHalfExtents(chairMeta, layoutMode).hw
-        : spec.halfWidth
-      const boundHalfX = (boundHalfW * absWorldCos + maxDepth * absWorldSin) * scale + 0.08
-      const boundHalfZ = (maxDepth * absWorldCos + boundHalfW * absWorldSin) * scale + 0.08
-
-      let overlapsNearby = false
-      for (let pIdx = 0; pIdx < placedProps.length; pIdx += 1) {
-        const other = placedProps[pIdx]
-        if (Math.abs(other.descriptor.row - row) > 1 || Math.abs(other.descriptor.col - col) > 1) {
-          continue
-        }
-        if (
-          Math.abs(worldX - other.worldX) < boundHalfX + other.boundHalfX &&
-          Math.abs(worldZ - other.worldZ) < boundHalfZ + other.boundHalfZ
-        ) {
-          overlapsNearby = true
-          break
-        }
-      }
-      if (overlapsNearby) continue
-
-      const descriptor = {
-        id,
-        type: propType,
+  if (isOverturnedChair) {
+    if (chairMeta.fallenPose === 'under_desk') {
+      const pairedDesk = tryBuildUnderDeskChairPlacement(
+        grid,
         row,
         col,
-        wallSide: wallDir.name,
-        wallMounted: spec.wallMounted,
-        offsetX: Math.round(offsetX * 10000) / 10000,
-        offsetZ: Math.round(offsetZ * 10000) / 10000,
-        rotationYaw: Math.round(worldYaw * 10000) / 10000,
-        scale: Math.round(scale * 10000) / 10000,
-      }
+        chairMeta,
+        rng,
+        placedProps,
+        options
+      )
+      if (pairedDesk) return pairedDesk
+    } else if (chairMeta.fallenPose === 'prop_supported') {
+      const pairedProp = tryBuildPropSupportedChairPlacement(
+        grid,
+        row,
+        col,
+        chairMeta,
+        rng,
+        placedProps,
+        options
+      )
+      if (pairedProp) return pairedProp
+    } else if (chairMeta.fallenPose === 'corner_supported') {
+      const cornerPlaced = tryBuildCornerSupportedChairPlacement(
+        grid,
+        row,
+        col,
+        wallNeighbors,
+        chairMeta,
+        rng,
+        placedProps,
+        id
+      )
+      if (cornerPlaced) return cornerPlaced
+    }
+  }
 
-      if (isBrokenDesk) {
-        descriptor.variant = deskMeta.structuralVariant
-        descriptor.damagedCorner = deskMeta.damagedCorner
-        descriptor.layoutMode = layoutMode
-        descriptor.drawerState = activeDrawerState
-        descriptor.damageStyle = deskMeta.damageStyle
-        descriptor.paperLayout = deskMeta.paperLayout
-        descriptor.woodTint = deskMeta.woodTint
-        descriptor.shapes = buildDeskColliderShapes(deskMeta, activeDrawerState)
-      } else if (isAnyChair) {
-        descriptor.variant = chairMeta.variant
-        if (chairMeta.fallenPose) {
-          descriptor.fallenPose = chairMeta.fallenPose
-        }
-        if (chairMeta.damagePreset) {
-          descriptor.damagePreset = chairMeta.damagePreset
-        }
-        descriptor.damagedCorner = chairMeta.damagedCorner
-        descriptor.seatStyle = chairMeta.seatStyle
-        descriptor.backrestStyle = chairMeta.backrestStyle
-        descriptor.stretcherStyle = chairMeta.stretcherStyle
-        descriptor.layoutMode = layoutMode
-        descriptor.woodTint = chairMeta.woodTint
-        descriptor.stabilityProfile = chairMeta.stabilityProfile
-        descriptor.wobbleConfig = chairMeta.wobbleConfig
-        descriptor.detachedParts = [...chairMeta.detachedParts]
-        descriptor.tipOver = resolveChairTipOverData(
-          chairMeta,
-          layoutMode,
-          yawDelta,
-          scale,
-          lateralT,
-          minT,
-          maxT,
-          normalDist,
-          hasOppositeWall,
-          oppPilasterReach
-        )
-        descriptor.shapes = buildChairColliderShapes(chairMeta, layoutMode)
-      }
+  const poseSequence = isOverturnedChair
+    ? [
+        ...(chairMeta.fallenPose !== 'under_desk' &&
+        chairMeta.fallenPose !== 'prop_supported' &&
+        chairMeta.fallenPose !== 'corner_supported'
+          ? [chairMeta.fallenPose]
+          : []),
+        ...CHAIR_OVERTURNED_STANDALONE_FALLBACKS.filter(
+          (p) => p !== chairMeta.fallenPose
+        ),
+      ]
+    : [null]
 
-      return {
-        descriptor,
-        worldX,
-        worldZ,
-        boundHalfX,
-        boundHalfZ,
+  for (let poseIdx = 0; poseIdx < poseSequence.length; poseIdx += 1) {
+    const activePose = poseSequence[poseIdx]
+    const layoutSequence = isBrokenDesk
+      ? deskMeta.preferredLayout === 'breadthwise'
+        ? ['breadthwise', 'angled_wall', 'wall_backed']
+        : deskMeta.preferredLayout === 'wall_backed'
+          ? ['wall_backed']
+          : [deskMeta.preferredLayout, 'wall_backed']
+      : isAnyChair
+        ? buildChairLayoutSequence(chairMeta, activePose)
+        : [null]
+
+    for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+      const wallDir = orderedWalls[wIdx]
+      const { minT, maxT } = computeWallLateralBounds(grid, row, col, wallDir)
+      const spanT = maxT - minT
+      if (spanT <= 0.2) continue
+
+      const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+
+      for (let lIdx = 0; lIdx < layoutSequence.length; lIdx += 1) {
+        const layoutMode = layoutSequence[lIdx]
+        let activeDrawerState = deskMeta ? deskMeta.drawerState : null
+        let drawerExtraFront = deskMeta ? deskMeta.drawerExtraFront : 0
+        if (
+          isBrokenDesk &&
+          layoutMode === 'facing_wall' &&
+          (activeDrawerState === 'half_open' ||
+            activeDrawerState === 'crooked' ||
+            activeDrawerState === 'detached_face')
+        ) {
+          activeDrawerState =
+            deskMeta.lateralRoll < 0.45
+              ? 'closed'
+              : deskMeta.lateralRoll < 0.8
+                ? 'slightly_open'
+                : 'exposed_rails'
+          drawerExtraFront = activeDrawerState === 'slightly_open' ? 0.04 : 0
+        }
+
+        const yawDelta = isBrokenDesk
+          ? resolveDeskYawDelta(deskMeta, layoutMode)
+          : isAnyChair
+            ? resolveChairYawDelta(chairMeta, layoutMode, activePose)
+            : spec.maxYawJitter > 0
+              ? (rng() - 0.5) * 2 * spec.maxYawJitter
+              : 0
+
+        let effHalfWidth
+        let effHalfBack
+        let effHalfFront
+        let maxDepth
+        let effectiveWallGap = spec.wallGap
+
+        if (isBrokenDesk) {
+          const hw = spec.halfWidth
+          const hb = spec.halfDepthBack
+          const hf = spec.halfDepthFront + drawerExtraFront
+          const cosD = Math.cos(yawDelta)
+          const sinD = Math.sin(yawDelta)
+          let minTLocal = Infinity
+          let maxTLocal = -Infinity
+          let minZCorr = Infinity
+          let maxZCorr = -Infinity
+          const cornerX = [-hw, hw]
+          const cornerZ = [-hb, hf]
+          for (let ix = 0; ix < 2; ix += 1) {
+            for (let iz = 0; iz < 2; iz += 1) {
+              const lx = cornerX[ix]
+              const lz = cornerZ[iz]
+              const tRot = lx * cosD + lz * sinD
+              const zRot = -lx * sinD + lz * cosD
+              if (tRot < minTLocal) minTLocal = tRot
+              if (tRot > maxTLocal) maxTLocal = tRot
+              if (zRot < minZCorr) minZCorr = zRot
+              if (zRot > maxZCorr) maxZCorr = zRot
+            }
+          }
+          effHalfWidth = (maxTLocal - minTLocal) * 0.5 * scale
+          effHalfBack = -minZCorr * scale
+          effHalfFront = maxZCorr * scale
+          maxDepth = Math.max(hb, hf)
+          if (
+            deskMeta.structuralVariant === 'two_leg_collapsed' ||
+            layoutMode === 'angled_wall' ||
+            layoutMode === 'facing_wall'
+          ) {
+            effectiveWallGap = 0.022
+          }
+        } else if (isAnyChair) {
+          const { hw, hb, hf } = getChairFootprintHalfExtents(chairMeta, layoutMode, activePose)
+          const cosD = Math.cos(yawDelta)
+          const sinD = Math.sin(yawDelta)
+          let minTLocal = Infinity
+          let maxTLocal = -Infinity
+          let minZCorr = Infinity
+          let maxZCorr = -Infinity
+          const cornerX = [-hw, hw]
+          const cornerZ = [-hb, hf]
+          for (let ix = 0; ix < 2; ix += 1) {
+            for (let iz = 0; iz < 2; iz += 1) {
+              const lx = cornerX[ix]
+              const lz = cornerZ[iz]
+              const tRot = lx * cosD + lz * sinD
+              const zRot = -lx * sinD + lz * cosD
+              if (tRot < minTLocal) minTLocal = tRot
+              if (tRot > maxTLocal) maxTLocal = tRot
+              if (zRot < minZCorr) minZCorr = zRot
+              if (zRot > maxZCorr) maxZCorr = zRot
+            }
+          }
+          effHalfWidth = (maxTLocal - minTLocal) * 0.5 * scale
+          effHalfBack = -minZCorr * scale
+          effHalfFront = maxZCorr * scale
+          maxDepth = Math.max(hb, hf)
+          effectiveWallGap =
+            activePose === 'wall_supported'
+              ? 0.014
+              : layoutMode === 'leaning_wall'
+                ? 0.014
+                : layoutMode === 'angled_outward' || layoutMode === 'angled_corridor'
+                  ? 0.045
+                  : spec.wallGap
+        } else {
+          const absYaw = Math.abs(yawDelta)
+          const cosY = Math.abs(Math.cos(absYaw))
+          const sinY = Math.abs(Math.sin(absYaw))
+          maxDepth = Math.max(spec.halfDepthBack, spec.halfDepthFront)
+          effHalfWidth = (spec.halfWidth * cosY + maxDepth * sinY) * scale
+          effHalfBack = (spec.halfDepthBack * cosY + spec.halfWidth * sinY) * scale
+          effHalfFront = (spec.halfDepthFront * cosY + spec.halfWidth * sinY) * scale
+        }
+
+        const minAllowedT = minT + effHalfWidth
+        const maxAllowedT = maxT - effHalfWidth
+        if (minAllowedT > maxAllowedT) {
+          continue
+        }
+
+        // Anchor wall-normal distance from cell center so back/damaged edge stays cleanly inside/against +/-2.0 wall face
+        const normalDist = CELL_HALF - effectiveWallGap - effHalfBack
+
+        // Ensure navigable passage remains generous across this cell (including opposite pilaster margin)
+        const frontEdgeInCell = normalDist - effHalfFront // relative to cell center toward +normal
+        const hasOppositeWall = isWallAt(grid, row - wallDir.dRow, col - wallDir.dCol)
+        const oppPilasterReach =
+          hasOppositeWall && isEvenWallNode(grid, row - wallDir.dRow, col - wallDir.dCol)
+            ? PILASTER_PLINTH_OUTER_REACH
+            : 0
+        if (hasOppositeWall) {
+          const clearPassage = frontEdgeInCell - (-CELL_HALF + oppPilasterReach)
+          if (clearPassage < MIN_CORRIDOR_PASSAGE_WIDTH) {
+            continue
+          }
+        } else if (layoutMode === 'breadthwise') {
+          // Also ensure breadthwise desks preserve at least MIN_CORRIDOR_PASSAGE_WIDTH inside their own cell span
+          const cellClearSpan = frontEdgeInCell - (-CELL_HALF)
+          if (cellClearSpan < MIN_CORRIDOR_PASSAGE_WIDTH) {
+            continue
+          }
+        }
+
+        // Pick lateral offset inside safe wall segment (avoid overly centered symmetrical stiffness)
+        const slackT = maxAllowedT - minAllowedT
+        const maxJitterShift = Math.min(slackT * 0.5, 0.55)
+        const centerT = (minAllowedT + maxAllowedT) * 0.5
+        const latFactor = isBrokenDesk
+          ? deskMeta.lateralRoll
+          : isAnyChair
+            ? chairMeta.lateralRoll
+            : rng()
+        const lateralT =
+          slackT > 0.02 ? centerT + (latFactor - 0.5) * 2 * maxJitterShift : centerT
+
+        const offsetX = wallDir.nx * normalDist + wallDir.tx * lateralT
+        const offsetZ = wallDir.nz * normalDist + wallDir.tz * lateralT
+        const worldX = col * CELL_SIZE + offsetX
+        const worldZ = row * CELL_SIZE + offsetZ
+
+        // Compute world-space axis-aligned 2D bounding box for fast exact overlap checking against nearby props
+        const worldYaw = wallDir.yaw + yawDelta
+        const absWorldCos = Math.abs(Math.cos(worldYaw))
+        const absWorldSin = Math.abs(Math.sin(worldYaw))
+        const boundHalfW = isAnyChair
+          ? getChairFootprintHalfExtents(chairMeta, layoutMode, activePose).hw
+          : spec.halfWidth
+        const boundHalfX = (boundHalfW * absWorldCos + maxDepth * absWorldSin) * scale + 0.08
+        const boundHalfZ = (maxDepth * absWorldCos + boundHalfW * absWorldSin) * scale + 0.08
+
+        if (isOverturnedChair) {
+          const chairShapes = buildChairColliderShapes(chairMeta, layoutMode, activePose)
+          const candidateWorldShapes = getWorldTransformForDescriptorShapes(
+            chairShapes,
+            worldX,
+            worldZ,
+            worldYaw,
+            scale
+          )
+          if (!checkChairCellWallAndPilasterClearance(grid, row, col, candidateWorldShapes, 0.012)) {
+            continue
+          }
+          if (overlapsPlacedProps2D(candidateWorldShapes, row, col, placedProps, null, 0.03)) {
+            continue
+          }
+
+          const descriptor = buildOverturnedChairDescriptorFromMeta({
+            id,
+            row,
+            col,
+            wallSide: wallDir.name,
+            offsetX,
+            offsetZ,
+            worldYaw,
+            scale,
+            chairMeta,
+            activePose,
+            layoutMode,
+            supportType: activePose === 'wall_supported' ? 'wall' : 'floor',
+            hostPropId: null,
+            shapes: chairShapes,
+            grid,
+            placedProps,
+          })
+
+          return {
+            descriptor,
+            worldX,
+            worldZ,
+            boundHalfX,
+            boundHalfZ,
+            worldShapes: candidateWorldShapes,
+          }
+        }
+
+        let overlapsNearby = false
+        for (let pIdx = 0; pIdx < placedProps.length; pIdx += 1) {
+          const other = placedProps[pIdx]
+          if (Math.abs(other.descriptor.row - row) > 1 || Math.abs(other.descriptor.col - col) > 1) {
+            continue
+          }
+          if (
+            Math.abs(worldX - other.worldX) < boundHalfX + other.boundHalfX &&
+            Math.abs(worldZ - other.worldZ) < boundHalfZ + other.boundHalfZ
+          ) {
+            overlapsNearby = true
+            break
+          }
+        }
+        if (overlapsNearby) continue
+
+        const descriptor = {
+          id,
+          type: propType,
+          row,
+          col,
+          wallSide: wallDir.name,
+          wallMounted: spec.wallMounted,
+          offsetX: Math.round(offsetX * 10000) / 10000,
+          offsetZ: Math.round(offsetZ * 10000) / 10000,
+          rotationYaw: Math.round(worldYaw * 10000) / 10000,
+          scale: Math.round(scale * 10000) / 10000,
+        }
+
+        if (isBrokenDesk) {
+          descriptor.variant = deskMeta.structuralVariant
+          descriptor.damagedCorner = deskMeta.damagedCorner
+          descriptor.layoutMode = layoutMode
+          descriptor.drawerState = activeDrawerState
+          descriptor.damageStyle = deskMeta.damageStyle
+          descriptor.paperLayout = deskMeta.paperLayout
+          descriptor.woodTint = deskMeta.woodTint
+          descriptor.shapes = buildDeskColliderShapes(deskMeta, activeDrawerState)
+        } else if (isBrokenChair) {
+          descriptor.variant = chairMeta.variant
+          descriptor.damagedCorner = chairMeta.damagedCorner
+          descriptor.seatStyle = chairMeta.seatStyle
+          descriptor.backrestStyle = chairMeta.backrestStyle
+          descriptor.stretcherStyle = chairMeta.stretcherStyle
+          descriptor.layoutMode = layoutMode
+          descriptor.woodTint = chairMeta.woodTint
+          descriptor.stabilityProfile = chairMeta.stabilityProfile
+          descriptor.wobbleConfig = chairMeta.wobbleConfig
+          descriptor.detachedParts = [...chairMeta.detachedParts]
+          descriptor.tipOver = resolveChairTipOverData(
+            chairMeta,
+            layoutMode,
+            yawDelta,
+            scale,
+            lateralT,
+            minT,
+            maxT,
+            normalDist,
+            hasOppositeWall,
+            oppPilasterReach
+          )
+          descriptor.shapes = buildChairColliderShapes(chairMeta, layoutMode)
+        }
+
+        return {
+          descriptor,
+          worldX,
+          worldZ,
+          boundHalfX,
+          boundHalfZ,
+        }
       }
     }
   }
@@ -1401,6 +2580,7 @@ export function placeEnvironmentalProps(maze, options = {}) {
 
   const placedProps = []
   const usedKeys = new Set()
+  const usedHostIds = new Set()
   const maxSafetyPass = orderedCandidates.length * 2
 
   // Two-pass spacing: pass 0 avoids overcrowding (>2 neighbors in 3x3 pocket),
@@ -1425,18 +2605,24 @@ export function placeEnvironmentalProps(maze, options = {}) {
         candidate.wallNeighbors,
         rng,
         placedProps,
-        `prop-${propType}-${candidate.row}-${candidate.col}-${placedProps.length}`
+        `prop-${propType}-${candidate.row}-${candidate.col}-${placedProps.length}`,
+        { usedHostIds, allowPairedReanchor: true }
       )
 
       if (!built) continue
 
-      usedKeys.add(candidate.key)
+      if (built.descriptor.hostPropId) {
+        usedHostIds.add(built.descriptor.hostPropId)
+      } else {
+        usedKeys.add(candidate.key)
+      }
       placedProps.push(built)
 
       // Occasional contextual companion prop in an adjacent valid walled cell
       if (
         pass === 0 &&
         placedProps.length < targetCount &&
+        !built.descriptor.hostPropId &&
         countLocalClusterNeighbors(usedKeys, candidate.row, candidate.col) === 0 &&
         rng() < 0.35
       ) {
@@ -1466,11 +2652,16 @@ export function placeEnvironmentalProps(maze, options = {}) {
             nCandidate.wallNeighbors,
             rng,
             placedProps,
-            `prop-cluster-${secondaryType}-${nr}-${nc}-${placedProps.length}`
+            `prop-cluster-${secondaryType}-${nr}-${nc}-${placedProps.length}`,
+            { usedHostIds, allowPairedReanchor: true }
           )
 
           if (companion) {
-            usedKeys.add(nKey)
+            if (companion.descriptor.hostPropId) {
+              usedHostIds.add(companion.descriptor.hostPropId)
+            } else {
+              usedKeys.add(nKey)
+            }
             placedProps.push(companion)
             break
           }
@@ -1668,6 +2859,7 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
 
   const placedProps = []
   const usedKeys = new Set()
+  const usedHostIds = new Set()
   const placedByType = Object.fromEntries(enabledTypes.map((t) => [t, 0]))
   const prefStats = {}
   const placementPreferences = safeOptions.placementPreferences || {}
@@ -1813,7 +3005,8 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
       wallNeighbors,
       rng,
       placedProps,
-      `prop-${req.type}-${req.row}-${req.col}-${placedProps.length}`
+      `prop-${req.type}-${req.row}-${req.col}-${placedProps.length}`,
+      { usedHostIds, allowPairedReanchor: false }
     )
     if (!built) {
       failures.push({
@@ -1827,6 +3020,9 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
         reason: 'no_valid_wall_clearance',
       })
       continue
+    }
+    if (built.descriptor.hostPropId) {
+      usedHostIds.add(built.descriptor.hostPropId)
     }
 
     built.descriptor.isManual = true
@@ -1918,7 +3114,12 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
         candidate.wallNeighbors,
         rng,
         placedProps,
-        `prop-${propType}-${candidate.row}-${candidate.col}-${placedProps.length}`
+        `prop-${propType}-${candidate.row}-${candidate.col}-${placedProps.length}`,
+        {
+          usedHostIds,
+          allowPairedReanchor: true,
+          requireSameOrAdjacentCell: pref !== 'auto',
+        }
       )
       if (built) {
         builtEntry = { built, key: candidate.key }
@@ -1944,7 +3145,11 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
     builtEntry.built.descriptor.manualId = null
     builtEntry.built.descriptor.placementPreference = pref
 
-    usedKeys.add(builtEntry.key)
+    if (builtEntry.built.descriptor.hostPropId) {
+      usedHostIds.add(builtEntry.built.descriptor.hostPropId)
+    } else {
+      usedKeys.add(builtEntry.key)
+    }
     placedProps.push(builtEntry.built)
     placedByType[propType] = (placedByType[propType] || 0) + 1
     if (pref !== 'auto' && (fallbackUsedFromSort || builtIndex >= preferredCount)) {

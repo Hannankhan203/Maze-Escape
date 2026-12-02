@@ -671,6 +671,7 @@ export const NON_SHADOW_CASTING_PROP_PARTS = new Set([
   'desk-folder',
   'desk-nails',
   'chair-nails',
+  'chair-scattered-paper',
   'cabinet-handles',
   'cabinet-papers',
   'cabinet-spilled-paper',
@@ -1663,6 +1664,14 @@ function getPooledChairBackrestGeometry(backrestStyle = 'two_slat_cracked') {
 
 function getPooledChairNailsGeometry(nailKey = 'standard') {
   return getPooledPropGeometry(`chair:nails:${nailKey}`, () => {
+    if (nailKey === 'ovt_detached') {
+      return mergePartGeometries([
+        // Lower backrest stub fasteners & under-seat bracket pin only (stays within frame height)
+        createCylPart(0.0045, 0.003, 0.028, 4, { x: -0.16, y: 0.055, z: -0.178, rx: 1.05, rz: 0.28 }),
+        createCylPart(0.0045, 0.003, 0.028, 4, { x: 0.16, y: 0.045, z: -0.175, rx: 1.15, rz: -0.35 }),
+        createCylPart(0.004, 0.003, 0.028, 4, { x: 0.165, y: -0.015, z: 0.155, rx: 0.45, rz: -0.3 }),
+      ])
+    }
     const parts = [
       // Slat corner rivets / fasteners on backrest uprights
       createCylPart(0.004, 0.003, 0.032, 4, { x: -0.155, y: 0.185, z: -0.19, rx: Math.PI / 2 - 0.15 }),
@@ -1769,6 +1778,13 @@ function getPooledChairBrokenSlatGeometry(slatKey = 'upright') {
       createWoodVertexColorBoxPart(0.24, 0.024, 0.082, { segX: 3 }, colorAt),
       createWoodVertexColorBoxPart(0.05, 0.016, 0.052, { x: 0.12, y: 0.002, ry: 0.3 }, splinterTint),
     ])
+    if (slatKey === 'unit_floor') {
+      geo.computeBoundingBox()
+      const cx = (geo.boundingBox.min.x + geo.boundingBox.max.x) * 0.5
+      const cz = (geo.boundingBox.min.z + geo.boundingBox.max.z) * 0.5
+      geo.translate(-cx, -geo.boundingBox.min.y, -cz)
+      return geo
+    }
     const yRot = slatKey === 'ovt_z' ? 1.38 : slatKey === 'ovt_x' ? -0.22 : 0.32
     const xOff = slatKey === 'ovt_z' ? 0.08 : slatKey === 'ovt_x' ? -0.14 : 0.04
     const zOff = slatKey === 'ovt_z' ? 0.12 : slatKey === 'ovt_x' ? 0.1 : 0.12
@@ -1779,41 +1795,158 @@ function getPooledChairBrokenSlatGeometry(slatKey = 'upright') {
   })
 }
 
+function getPooledOverturnedDetachedLegGeometry(count = 1) {
+  const safeCount = count === 2 ? 2 : 1
+  return getPooledPropGeometry(`chair_ovt:detached_leg:${safeCount}`, () => {
+    const buildTube = (xOff, zOff, ry, len) => {
+      const merged = mergePartGeometries([
+        createCylPart(0.013, 0.012, len, 6, { y: 0 }),
+        createBoxPart(0.024, 0.018, 0.015, { y: len * 0.5 + 0.002, rz: 0.35 }),
+      ])
+      merged.rotateZ(Math.PI / 2)
+      merged.rotateY(ry)
+      merged.computeBoundingBox()
+      const cx = (merged.boundingBox.min.x + merged.boundingBox.max.x) * 0.5
+      const cz = (merged.boundingBox.min.z + merged.boundingBox.max.z) * 0.5
+      merged.translate(xOff - cx, -merged.boundingBox.min.y, zOff - cz)
+      return merged
+    }
+    if (safeCount === 1) {
+      return buildTube(0, 0, 0.16, 0.23)
+    }
+    const a = buildTube(-0.04, -0.022, 0.18, 0.22)
+    const b = buildTube(0.05, 0.024, -0.22, 0.21)
+    const combined = mergeIndexedGeometries([a, b])
+    a.dispose()
+    b.dispose()
+    combined.computeBoundingBox()
+    return combined
+  })
+}
+
+function getPooledOverturnedDetachedBackrestGeometry(backrestStyle = 'leaning_detached') {
+  const safeStyle =
+    backrestStyle === 'two_slat_cracked' ? 'two_slat_cracked' : 'leaning_detached'
+  return getPooledPropGeometry(`chair_ovt:detached_backrest:${safeStyle}`, () => {
+    const colorAt = (vx, vy, vz) => shadeChairWood(vx, vy, vz, 0.18, 0.08, safeStyle)
+    const splinterTint = () => [0.9, 0.85, 0.77]
+    const geo = mergePartGeometries([
+      // Two detached slats + snapped end stubs lying together flat on floor
+      createWoodVertexColorBoxPart(0.36, 0.095, 0.026, { x: 0.01, y: -0.075, rz: -0.08, segX: 3 }, colorAt),
+      createWoodVertexColorBoxPart(0.34, 0.092, 0.026, { x: 0.03, y: 0.072, z: -0.018, rx: -0.14, ry: 0.1, rz: -0.14, segX: 3 }, colorAt),
+      createWoodVertexColorBoxPart(0.065, 0.024, 0.02, { x: -0.13, y: 0.082, z: -0.01, ry: 0.35, rz: 0.25 }, splinterTint),
+      createCylPart(0.012, 0.011, 0.26, 5, { x: -0.16, y: 0, z: -0.012, rz: -0.04 }),
+      createCylPart(0.012, 0.011, 0.24, 5, { x: 0.165, y: 0.01, z: -0.018, rz: -0.11 }),
+    ])
+    geo.rotateX(Math.PI / 2 - 0.08)
+    geo.rotateY(Math.PI / 2 + 0.1)
+    geo.computeBoundingBox()
+    const cx = (geo.boundingBox.min.x + geo.boundingBox.max.x) * 0.5
+    const cz = (geo.boundingBox.min.z + geo.boundingBox.max.z) * 0.5
+    geo.translate(-cx, -geo.boundingBox.min.y, -cz)
+    return geo
+  })
+}
+
+function getPooledOverturnedPaperGeometry(variant = 0) {
+  const safeVar = variant % 2 === 0 ? 0 : 1
+  return getPooledPropGeometry(`chair_ovt:paper:${safeVar}`, () => {
+    if (safeVar === 0) {
+      return createCreasedPaperGeometry(0.21, 0.155, 0.004, 0.007)
+    }
+    const p1 = createCreasedPaperGeometry(0.2, 0.15, 0.004, 0.006)
+    p1.rotateY(0.28)
+    p1.computeBoundingBox()
+    p1.translate(-0.04, -p1.boundingBox.min.y, -0.02)
+
+    const p2 = createCreasedPaperGeometry(0.18, 0.135, 0.004, 0.008)
+    p2.rotateY(-0.46)
+    p2.computeBoundingBox()
+    p2.translate(0.07, -p2.boundingBox.min.y + 0.0045, 0.04)
+
+    const merged = mergeIndexedGeometries([p1, p2])
+    p1.dispose()
+    p2.dispose()
+    return merged
+  })
+}
+
+function resolveMultiBrokenStubCorners(pairKey, primaryCorner) {
+  if (pairKey === 'front_pair') return ['FL', 'FR']
+  if (pairKey === 'rear_pair') return ['BL', 'BR']
+  if (pairKey === 'diag_fl_br') return ['FL', 'BR']
+  if (pairKey === 'diag_fr_bl') return ['FR', 'BL']
+  return primaryCorner === 'FL' || primaryCorner === 'FR' ? ['FL', 'FR'] : ['BL', 'BR']
+}
+
 function resolveChairFrameConfig(desc = null, isOverturned = false) {
   if (isOverturned) {
+    const fallenPose = desc?.fallenPose || desc?.variant || 'side_right'
     const damagePreset = desc?.damagePreset || 'intact_fallen'
     const corner = desc?.damagedCorner || 'FR'
     const stretcherStyle = desc?.stretcherStyle || 'intact'
+    const collapseLevel =
+      fallenPose === 'collapsed_splayed' ? desc?.collapseLevel || 'folded_low' : null
+    const detachedBackrest =
+      damagePreset === 'detached_backrest_collapsed' ||
+      collapseLevel === 'crushed_detached_back' ||
+      (Array.isArray(desc?.detachedParts) &&
+        desc.detachedParts.includes('chair-detached-backrest'))
+
     let stubCorners = []
     let bentLegKey = null
+    let multiBrokenCount = 0
     if (damagePreset === 'snapped_leg_floor') {
       stubCorners = [corner]
+      multiBrokenCount = 1
+    } else if (damagePreset === 'multi_broken_legs') {
+      stubCorners = resolveMultiBrokenStubCorners(desc?.multiBrokenPair, corner)
+      multiBrokenCount = stubCorners.length
     } else if (damagePreset === 'bent_frame') {
       bentLegKey = corner
+    } else if (damagePreset === 'missing_slat_split_seat') {
+      bentLegKey = corner
+    } else if (fallenPose === 'collapsed_splayed' && stubCorners.length === 0) {
+      stubCorners = [corner]
     }
+
     const standingKeys = ['BL', 'BR', 'FL', 'FR'].filter((k) => !stubCorners.includes(k))
-    const fallenPose = desc?.fallenPose || desc?.variant || 'side_right'
-    const isLengthZ = fallenPose === 'backward' || fallenPose === 'forward_tipped'
-    let brokenLegPose = 'none'
-    if (damagePreset === 'snapped_leg_floor') {
-      if (isLengthZ) {
-        brokenLegPose = corner === 'FL' || corner === 'BL' ? 'ovt_z_neg' : 'ovt_z_pos'
-      } else {
-        brokenLegPose = corner === 'FL' || corner === 'BL' ? 'ovt_x_neg' : 'ovt_x_pos'
-      }
+    const brokenLegPose =
+      multiBrokenCount >= 2 ? 'ovt_double' : multiBrokenCount === 1 ? 'ovt_single' : 'none'
+
+    let seatTiltX = 0
+    let seatTiltZ = 0
+    let seatPivotY = 0.415
+    let splayLegs = false
+
+    if (fallenPose === 'collapsed_splayed') {
+      splayLegs = true
+      const sideSign = desc?.detachedSideSign >= 0 ? -1 : 1
+      seatTiltX = collapseLevel === 'splayed_flat' ? 0.14 : -0.1
+      seatTiltZ = sideSign * (collapseLevel === 'splayed_flat' ? 0.17 : 0.12)
+      seatPivotY =
+        collapseLevel === 'splayed_flat'
+          ? 0.088
+          : collapseLevel === 'crushed_detached_back'
+            ? 0.108
+            : 0.132
     }
+
     return {
       isOverturned: true,
       variant: damagePreset,
+      fallenPose,
+      collapseLevel,
       damagedCorner: corner,
-      seatTiltX: 0,
-      seatTiltZ: 0,
-      seatPivotY: 0.415,
+      seatTiltX,
+      seatTiltZ,
+      seatPivotY,
+      splayLegs,
       standingKeys,
       stubCorners,
       bentLegKey,
       stretcherStyle,
-      detachedBackrest: false,
+      detachedBackrest,
       brokenLegPose,
     }
   }
@@ -1963,12 +2096,22 @@ function resolveChairBackrestMatrix(seatMatrix, detachedBackrest = false) {
 }
 
 function getPooledChairFrameGeometry(frameCfg) {
-  const poolKey = [
-    frameCfg.isOverturned ? 'ovt' : 'up',
-    frameCfg.variant,
-    frameCfg.damagedCorner || 'none',
-    frameCfg.stretcherStyle,
-  ].join(':')
+  const poolKey = frameCfg.isOverturned
+    ? [
+        'ovt',
+        frameCfg.variant,
+        frameCfg.collapseLevel || 'std',
+        frameCfg.stubCorners.join('_') || 'all4',
+        frameCfg.damagedCorner || 'none',
+        frameCfg.stretcherStyle,
+        frameCfg.detachedBackrest ? 'noBack' : 'withBack',
+      ].join(':')
+    : [
+        'up',
+        frameCfg.variant,
+        frameCfg.damagedCorner || 'none',
+        frameCfg.stretcherStyle,
+      ].join(':')
 
   return getPooledPropGeometry(`chair:frame:${poolKey}`, () => {
     const seatMatrix = resolveChairSeatMatrix(frameCfg)
@@ -1992,7 +2135,15 @@ function getPooledChairFrameGeometry(frameCfg) {
       const k = frameCfg.standingKeys[i]
       const c = CHAIR_CORNER_LEG_COORDS[k]
       const topPt = evalChairSeatPoint(frameCfg, c.lx, -0.02, c.lz)
-      if (frameCfg.bentLegKey === k) {
+      if (frameCfg.splayLegs) {
+        const sx = Math.sign(c.lx)
+        const sz = Math.sign(c.lz)
+        const spread = frameCfg.collapseLevel === 'splayed_flat' ? 0.15 : 0.1
+        const botPt = new THREE.Vector3(c.lx + sx * spread, 0, c.lz + sz * spread)
+        parts.push(
+          createAlignedCylinderBetween(0.014, 0.012, 6, topPt, botPt, 0.013)
+        )
+      } else if (frameCfg.bentLegKey === k) {
         const splayX = c.lx + Math.sign(c.lx) * 0.032
         const splayZ = c.lz + Math.sign(c.lz) * 0.055
         const midPt = new THREE.Vector3(
@@ -2012,25 +2163,34 @@ function getPooledChairFrameGeometry(frameCfg) {
       }
     }
 
-    // Backrest uprights anchored into rear seat corners
+    // Backrest uprights anchored into rear seat corners (snapped short stubs if backrest detached on overturned chair)
     const blBackBot = evalChairSeatPoint(frameCfg, -0.16, -0.012, -0.165)
     const brBackBot = evalChairSeatPoint(frameCfg, 0.16, -0.012, -0.165)
-    const blBackTop = evalChairSeatPoint(
-      frameCfg,
-      -0.16,
-      0.43,
-      frameCfg.detachedBackrest ? -0.215 : -0.205
-    )
-    const brBackTop = evalChairSeatPoint(
-      frameCfg,
-      0.16,
-      frameCfg.detachedBackrest ? 0.39 : 0.425,
-      frameCfg.detachedBackrest ? -0.24 : -0.205
-    )
-    parts.push(
-      createAlignedCylinderBetween(0.013, 0.013, 6, blBackTop, blBackBot, 0.013),
-      createAlignedCylinderBetween(0.013, 0.013, 6, brBackTop, brBackBot, 0.013)
-    )
+    if (frameCfg.isOverturned && frameCfg.detachedBackrest) {
+      const blStubTop = evalChairSeatPoint(frameCfg, -0.16, 0.095, -0.185)
+      const brStubTop = evalChairSeatPoint(frameCfg, 0.16, 0.075, -0.18)
+      parts.push(
+        createAlignedCylinderBetween(0.012, 0.013, 6, blStubTop, blBackBot, 0.012),
+        createAlignedCylinderBetween(0.012, 0.013, 6, brStubTop, brBackBot, 0.012)
+      )
+    } else {
+      const blBackTop = evalChairSeatPoint(
+        frameCfg,
+        -0.16,
+        0.43,
+        frameCfg.detachedBackrest ? -0.215 : -0.205
+      )
+      const brBackTop = evalChairSeatPoint(
+        frameCfg,
+        0.16,
+        frameCfg.detachedBackrest ? 0.39 : 0.425,
+        frameCfg.detachedBackrest ? -0.24 : -0.205
+      )
+      parts.push(
+        createAlignedCylinderBetween(0.013, 0.013, 6, blBackTop, blBackBot, 0.013),
+        createAlignedCylinderBetween(0.013, 0.013, 6, brBackTop, brBackBot, 0.013)
+      )
+    }
 
     // Cross-stretchers with intact, bent, or snapped-dangling variations
     const stretcherY = Math.min(0.155, frameCfg.seatPivotY * 0.36)
@@ -2193,27 +2353,170 @@ function resolveOverturnedBasePoseEuler(fallenPose) {
   return [0.03, -0.2, -1.555]
 }
 
-function getOverturnedPoseFitMatrix(fallenPose, seatGeo, backGeo, frameGeo, seatMatrix, backMatrix, frameMatrix, poseKey) {
+function resolveOverturnedPoseTransformSpec(fallenPose, desc, frameCfg) {
+  const pose = fallenPose || 'side_right'
+  const subVar = Number.isInteger(desc?.poseSubVariant) ? desc.poseSubVariant : 0
+  const jitterIdx = Number.isInteger(desc?.restJitterIdx) ? desc.restJitterIdx : 2
+  const rj = (jitterIdx - 2) * 0.014
+
+  if (pose === 'side_left' || pose === 'side_right') {
+    const [rx, ry, rz] = resolveOverturnedBasePoseEuler(pose)
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(rx + rj * 0.4, ry + rj, rz + rj * 0.3, 'XYZ')
+    )
+    return { quat, limitHalfX: 0.415, limitHalfZ: 0.245, limitHeight: null }
+  }
+  if (pose === 'backward' || pose === 'forward_tipped') {
+    const [rx, ry, rz] = resolveOverturnedBasePoseEuler(pose)
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(rx + rj * 0.3, ry + rj, rz + rj * 0.4, 'XYZ')
+    )
+    return { quat, limitHalfX: 0.225, limitHalfZ: 0.415, limitHeight: null }
+  }
+  if (pose === 'diagonal_left') {
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        0.66 + (subVar - 1) * 0.07 + rj * 0.3,
+        0.3 + rj * 0.5,
+        1.04 + (subVar === 2 ? 0.07 : 0),
+        'XYZ'
+      )
+    )
+    return { quat, limitHalfX: 0.39, limitHalfZ: 0.31, limitHeight: null }
+  }
+  if (pose === 'diagonal_right') {
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        0.66 + (subVar - 1) * 0.07 + rj * 0.3,
+        -0.3 + rj * 0.5,
+        -1.04 - (subVar === 2 ? 0.07 : 0),
+        'XYZ'
+      )
+    )
+    return { quat, limitHalfX: 0.39, limitHalfZ: 0.31, limitHeight: null }
+  }
+  if (pose === 'upside_down') {
+    if (frameCfg?.detachedBackrest) {
+      // Completely inverted onto seat face with all 4 legs pointing vertically upward
+      const quat = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(3.06 + rj * 0.3, (subVar - 1) * 0.14, 0.04 + rj * 0.4, 'XYZ')
+      )
+      return { quat, limitHalfX: 0.225, limitHalfZ: 0.25, limitHeight: null }
+    }
+    // Resting upside-down across front seat edge and backrest top rail, legs elevated at ~45 deg
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        2.36 + (subVar - 1) * 0.08 + rj * 0.3,
+        (subVar - 1) * 0.12 + rj * 0.5,
+        0.04 + rj * 0.3,
+        'XYZ'
+      )
+    )
+    return { quat, limitHalfX: 0.23, limitHalfZ: 0.34, limitHeight: null }
+  }
+  if (pose === 'wall_supported' || pose === 'prop_supported') {
+    const quat =
+      subVar === 1
+        ? new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(-0.48 + rj * 0.3, 0.42 + rj * 0.4, 0.24, 'XYZ')
+          )
+        : new THREE.Quaternion().setFromEuler(
+            new THREE.Euler(-0.56 - subVar * 0.04 + rj * 0.3, rj * 0.5, 0.04, 'XYZ')
+          )
+    return {
+      quat,
+      limitHalfX: subVar === 1 ? 0.31 : 0.235,
+      limitHalfZ: subVar === 1 ? 0.24 : 0.35,
+      limitHeight: null,
+    }
+  }
+  if (pose === 'corner_supported') {
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        -0.62 + rj * 0.3,
+        (subVar - 1) * 0.22,
+        subVar === 2 ? -0.18 : 0.18,
+        'XYZ'
+      )
+    )
+    return { quat, limitHalfX: 0.32, limitHalfZ: 0.28, limitHeight: null }
+  }
+  if (pose === 'collapsed_splayed') {
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(
+        0.1 + rj * 0.4,
+        (subVar - 1) * 0.26 + rj * 0.5,
+        -0.1 + rj * 0.4,
+        'XYZ'
+      )
+    )
+    return { quat, limitHalfX: 0.32, limitHalfZ: 0.31, limitHeight: null }
+  }
+  if (pose === 'under_desk') {
+    if (subVar === 1) {
+      // Side-fallen chair rotated 90 deg around vertical Y so legs point +X/-X and width fits strictly inside knee-well
+      const sideSign = desc?.detachedSideSign >= 0 ? 1 : -1
+      const qSide = new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(0.03, 0, sideSign * 1.555, 'XYZ')
+      )
+      const qTurn = new THREE.Quaternion().setFromAxisAngle(
+        _propUpAxis,
+        sideSign * 1.48 + rj * 0.4
+      )
+      const quat = new THREE.Quaternion().multiplyQuaternions(qTurn, qSide)
+      return { quat, limitHalfX: 0.215, limitHalfZ: 0.35, limitHeight: 0.435 }
+    }
+    const quat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(-1.38 + rj * 0.2, (subVar === 2 ? -0.1 : 0.08) + rj * 0.4, 0.04, 'XYZ')
+    )
+    return { quat, limitHalfX: 0.215, limitHalfZ: 0.35, limitHeight: 0.435 }
+  }
+
+  const [rx, ry, rz] = resolveOverturnedBasePoseEuler('side_right')
+  return {
+    quat: new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'XYZ')),
+    limitHalfX: 0.415,
+    limitHalfZ: 0.245,
+    limitHeight: null,
+  }
+}
+
+function getOverturnedPoseFitData(
+  poseSpec,
+  seatGeo,
+  backGeo,
+  frameGeo,
+  includeAttachedBack,
+  seatMatrix,
+  backMatrix,
+  frameMatrix,
+  poseKey,
+  extraTriList = null
+) {
   const cached = chairPoseTransformCache.get(poseKey)
   if (cached) {
     return cached
   }
 
-  const [rx, ry, rz] = resolveOverturnedBasePoseEuler(fallenPose)
-  _propHelperEuler.set(rx, ry, rz, 'XYZ')
-  _propHelperQuat.setFromEuler(_propHelperEuler)
   const basePoseMat = new THREE.Matrix4().compose(
     new THREE.Vector3(0, 0, 0),
-    _propHelperQuat,
+    poseSpec.quat,
     new THREE.Vector3(1, 1, 1)
   )
 
   const vTmp = new THREE.Vector3()
   const triList = [
     [seatGeo, seatMatrix],
-    [backGeo, backMatrix],
     [frameGeo, frameMatrix],
   ]
+  if (includeAttachedBack && backGeo) {
+    triList.push([backGeo, backMatrix])
+  }
+  if (Array.isArray(extraTriList) && extraTriList.length > 0) {
+    for (let e = 0; e < extraTriList.length; e += 1) {
+      triList.push(extraTriList[e])
+    }
+  }
 
   let minX = Infinity
   let maxX = -Infinity
@@ -2237,12 +2540,13 @@ function getOverturnedPoseFitMatrix(fallenPose, seatGeo, backGeo, frameGeo, seat
     }
   }
 
-  const isLengthZ = fallenPose === 'backward' || fallenPose === 'forward_tipped'
-  const limitHalfX = isLengthZ ? 0.225 : 0.415
-  const limitHalfZ = isLengthZ ? 0.415 : 0.245
   const halfX = (maxX - minX) * 0.5
   const halfZ = (maxZ - minZ) * 0.5
-  const fitRatio = Math.max(halfX / limitHalfX, halfZ / limitHalfZ)
+  const rawHeight = maxY - minY
+  let fitRatio = Math.max(halfX / poseSpec.limitHalfX, halfZ / poseSpec.limitHalfZ)
+  if (Number.isFinite(poseSpec.limitHeight) && poseSpec.limitHeight > 0) {
+    fitRatio = Math.max(fitRatio, rawHeight / poseSpec.limitHeight)
+  }
   const scaleFactor = fitRatio > 1 ? 1 / fitRatio : 1
 
   const centerX = (minX + maxX) * 0.5 * scaleFactor
@@ -2254,9 +2558,21 @@ function getOverturnedPoseFitMatrix(fallenPose, seatGeo, backGeo, frameGeo, seat
     new THREE.Quaternion(),
     new THREE.Vector3(scaleFactor, scaleFactor, scaleFactor)
   )
-  const finalPoseMat = new THREE.Matrix4().multiplyMatrices(groundMat, basePoseMat)
-  chairPoseTransformCache.set(poseKey, finalPoseMat)
-  return finalPoseMat
+  const poseMat = new THREE.Matrix4().multiplyMatrices(groundMat, basePoseMat)
+
+  const fittedBounds = {
+    minX: -halfX * scaleFactor,
+    maxX: halfX * scaleFactor,
+    minY: 0,
+    maxY: rawHeight * scaleFactor,
+    minZ: -halfZ * scaleFactor,
+    maxZ: halfZ * scaleFactor,
+    scaleFactor,
+  }
+
+  const fitData = { poseMat, bounds: fittedBounds }
+  chairPoseTransformCache.set(poseKey, fitData)
+  return fitData
 }
 
 function getOverturnedChairDescriptorParts(desc = null) {
@@ -2268,29 +2584,42 @@ function getOverturnedChairDescriptorParts(desc = null) {
   const seatGeo = getPooledChairSeatGeometry(seatStyle)
   const backGeo = getPooledChairBackrestGeometry(backrestStyle)
   const frameGeo = getPooledChairFrameGeometry(frameCfg)
-  const nailsGeo = getPooledChairNailsGeometry('standard')
+  const nailsGeo = getPooledChairNailsGeometry(frameCfg.detachedBackrest ? 'ovt_detached' : 'standard')
+  const stubGeo = frameCfg.stubCorners.length > 0 ? getPooledChairStubGeometry(frameCfg.stubCorners) : null
 
   const seatMatrix = resolveChairSeatMatrix(frameCfg)
   const backMatrix = resolveChairBackrestMatrix(seatMatrix, false)
   const frameMatrix = new THREE.Matrix4()
 
+  const poseSpec = resolveOverturnedPoseTransformSpec(fallenPose, desc, frameCfg)
   const poseKey = [
     fallenPose,
+    desc?.poseSubVariant ?? 0,
+    desc?.collapseLevel || 'std',
+    desc?.restJitterIdx ?? 2,
     frameCfg.variant,
+    frameCfg.stubCorners.join('_') || 'all4',
     frameCfg.damagedCorner,
     frameCfg.stretcherStyle,
+    frameCfg.detachedBackrest ? 'noBack' : 'withBack',
     seatStyle,
     backrestStyle,
   ].join(':')
-  const poseMat = getOverturnedPoseFitMatrix(
-    fallenPose,
+  const fitExtras = [[nailsGeo, seatMatrix]]
+  if (stubGeo) {
+    fitExtras.push([stubGeo, seatMatrix])
+  }
+  const { poseMat, bounds } = getOverturnedPoseFitData(
+    poseSpec,
     seatGeo,
     backGeo,
     frameGeo,
+    !frameCfg.detachedBackrest,
     seatMatrix,
     backMatrix,
     frameMatrix,
-    poseKey
+    poseKey,
+    fitExtras
   )
 
   const parts = [
@@ -2300,13 +2629,6 @@ function getOverturnedChairDescriptorParts(desc = null) {
       materialKey: 'chairWood',
       castShadow: true,
       localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, seatMatrix),
-    },
-    {
-      name: 'chair-backrest',
-      geometry: backGeo,
-      materialKey: 'chairWood',
-      castShadow: true,
-      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, backMatrix),
     },
     {
       name: 'chair-legs',
@@ -2324,10 +2646,43 @@ function getOverturnedChairDescriptorParts(desc = null) {
     },
   ]
 
-  if (frameCfg.stubCorners.length > 0) {
+  const sideSign = desc?.detachedSideSign !== undefined && desc.detachedSideSign < 0 ? -1 : 1
+  if (frameCfg.detachedBackrest) {
+    const detBackGeo = getPooledOverturnedDetachedBackrestGeometry(backrestStyle)
+    detBackGeo.computeBoundingBox()
+    const detBackRy = sideSign * 0.18
+    const detHalfX = (detBackGeo.boundingBox.max.x - detBackGeo.boundingBox.min.x) * 0.5
+    const detHalfZ = (detBackGeo.boundingBox.max.z - detBackGeo.boundingBox.min.z) * 0.5
+    const detRotHalfX = Math.abs(Math.cos(detBackRy)) * detHalfX + Math.abs(Math.sin(detBackRy)) * detHalfZ
+    const bx = sideSign * (Math.max(poseSpec.limitHalfX, bounds.maxX) + detRotHalfX + 0.022)
+    const bz = 0.08
+    const qBack = new THREE.Quaternion().setFromAxisAngle(_propUpAxis, detBackRy)
+    const backFloorMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(bx, 0, bz),
+      qBack,
+      new THREE.Vector3(1, 1, 1)
+    )
+    parts.push({
+      name: 'chair-backrest',
+      geometry: detBackGeo,
+      materialKey: 'chairWood',
+      castShadow: true,
+      localMatrix: backFloorMat,
+    })
+  } else {
+    parts.push({
+      name: 'chair-backrest',
+      geometry: backGeo,
+      materialKey: 'chairWood',
+      castShadow: true,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, backMatrix),
+    })
+  }
+
+  if (stubGeo) {
     parts.push({
       name: 'chair-snapped-stub',
-      geometry: getPooledChairStubGeometry(frameCfg.stubCorners),
+      geometry: stubGeo,
       materialKey: 'rustyMetal',
       castShadow: true,
       localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, seatMatrix),
@@ -2335,27 +2690,79 @@ function getOverturnedChairDescriptorParts(desc = null) {
   }
 
   if (frameCfg.brokenLegPose && frameCfg.brokenLegPose !== 'none') {
+    const legCount = frameCfg.brokenLegPose === 'ovt_double' ? 2 : 1
+    const legGeo = getPooledOverturnedDetachedLegGeometry(legCount)
+    legGeo.computeBoundingBox()
+    const legRy = sideSign * 0.18
+    const legHalfX = (legGeo.boundingBox.max.x - legGeo.boundingBox.min.x) * 0.5
+    const legHalfZ = (legGeo.boundingBox.max.z - legGeo.boundingBox.min.z) * 0.5
+    const legRotHalfZ = Math.abs(Math.sin(legRy)) * legHalfX + Math.abs(Math.cos(legRy)) * legHalfZ
+    const qLeg = new THREE.Quaternion().setFromAxisAngle(_propUpAxis, legRy)
+    const legX = sideSign * 0.09
+    const legZ = bounds.maxZ + legRotHalfZ + 0.028
     parts.push({
       name: 'chair-broken-leg',
-      geometry: getPooledChairBrokenLegGeometry(frameCfg.brokenLegPose),
+      geometry: legGeo,
       materialKey: 'rustyMetal',
       castShadow: true,
-      localMatrix: new THREE.Matrix4(),
+      localMatrix: new THREE.Matrix4().compose(
+        new THREE.Vector3(legX, 0, legZ),
+        qLeg,
+        new THREE.Vector3(1, 1, 1)
+      ),
     })
   }
 
-  if (
+  const hasBrokenSlat =
     desc?.damagePreset === 'missing_slat_split_seat' ||
     (Array.isArray(desc?.detachedParts) && desc.detachedParts.includes('chair-broken-slat'))
-  ) {
-    const slatKey =
-      fallenPose === 'backward' || fallenPose === 'forward_tipped' ? 'ovt_z' : 'ovt_x'
+  if (hasBrokenSlat) {
+    const slatGeo = getPooledChairBrokenSlatGeometry('unit_floor')
+    slatGeo.computeBoundingBox()
+    const slatRy = -sideSign * 0.28
+    const slatHalfX = (slatGeo.boundingBox.max.x - slatGeo.boundingBox.min.x) * 0.5
+    const slatHalfZ = (slatGeo.boundingBox.max.z - slatGeo.boundingBox.min.z) * 0.5
+    const slatRotHalfZ = Math.abs(Math.sin(slatRy)) * slatHalfX + Math.abs(Math.cos(slatRy)) * slatHalfZ
+    const qSlat = new THREE.Quaternion().setFromAxisAngle(_propUpAxis, slatRy)
+    const slatX = -sideSign * 0.12
+    const slatZ = bounds.maxZ + slatRotHalfZ + 0.032
     parts.push({
       name: 'chair-broken-slat',
-      geometry: getPooledChairBrokenSlatGeometry(slatKey),
+      geometry: slatGeo,
       materialKey: 'chairWood',
       castShadow: true,
-      localMatrix: new THREE.Matrix4(),
+      localMatrix: new THREE.Matrix4().compose(
+        new THREE.Vector3(slatX, 0, slatZ),
+        qSlat,
+        new THREE.Vector3(1, 1, 1)
+      ),
+    })
+  }
+
+  const hasScatteredPaper =
+    Boolean(desc?.hasScatteredPaper) ||
+    (Array.isArray(desc?.detachedParts) && desc.detachedParts.includes('chair-scattered-paper'))
+  if (hasScatteredPaper && fallenPose !== 'under_desk') {
+    const paperVar = (desc?.poseSubVariant ?? 0) % 2
+    const paperGeo = getPooledOverturnedPaperGeometry(paperVar)
+    paperGeo.computeBoundingBox()
+    const paperRy = sideSign * 0.36
+    const paperHalfX = (paperGeo.boundingBox.max.x - paperGeo.boundingBox.min.x) * 0.5
+    const paperHalfZ = (paperGeo.boundingBox.max.z - paperGeo.boundingBox.min.z) * 0.5
+    const paperRotHalfZ = Math.abs(Math.sin(paperRy)) * paperHalfX + Math.abs(Math.cos(paperRy)) * paperHalfZ
+    const qPaper = new THREE.Quaternion().setFromAxisAngle(_propUpAxis, paperRy)
+    const paperX = frameCfg.detachedBackrest ? -sideSign * 0.11 : sideSign * 0.16
+    const paperZ = bounds.maxZ + paperRotHalfZ + 0.04
+    parts.push({
+      name: 'chair-scattered-paper',
+      geometry: paperGeo,
+      materialKey: 'paperWhite',
+      castShadow: false,
+      localMatrix: new THREE.Matrix4().compose(
+        new THREE.Vector3(paperX, 0, paperZ),
+        qPaper,
+        new THREE.Vector3(1, 1, 1)
+      ),
     })
   }
 
@@ -3348,9 +3755,14 @@ export function buildEnvironmentalProps(maze, options = {}) {
       scale,
       ...(desc.variant ? { variant: desc.variant } : null),
       ...(desc.fallenPose ? { fallenPose: desc.fallenPose } : null),
+      ...(Number.isInteger(desc.poseSubVariant) ? { poseSubVariant: desc.poseSubVariant } : null),
+      ...(desc.collapseLevel ? { collapseLevel: desc.collapseLevel } : null),
+      ...(Number.isInteger(desc.restJitterIdx) ? { restJitterIdx: desc.restJitterIdx } : null),
       ...(desc.damagePreset ? { damagePreset: desc.damagePreset } : null),
       ...(desc.damagedCorner ? { damagedCorner: desc.damagedCorner } : null),
       ...(desc.layoutMode ? { layoutMode: desc.layoutMode } : null),
+      ...(desc.supportType ? { supportType: desc.supportType } : null),
+      ...(desc.hostPropId ? { hostPropId: desc.hostPropId } : null),
       ...(desc.drawerState ? { drawerState: desc.drawerState } : null),
       ...(desc.damageStyle ? { damageStyle: desc.damageStyle } : null),
       ...(desc.seatStyle ? { seatStyle: desc.seatStyle } : null),
@@ -3358,6 +3770,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.stretcherStyle ? { stretcherStyle: desc.stretcherStyle } : null),
       ...(desc.stabilityProfile ? { stabilityProfile: desc.stabilityProfile } : null),
       ...(desc.wobbleConfig ? { wobbleConfig: desc.wobbleConfig } : null),
+      ...(desc.slipConfig ? { slipConfig: desc.slipConfig } : null),
+      ...(typeof desc.hasScatteredPaper === 'boolean' ? { hasScatteredPaper: desc.hasScatteredPaper } : null),
       ...(Array.isArray(desc.detachedParts) ? { detachedParts: desc.detachedParts } : null),
       ...(desc.tipOver ? { tipOver: desc.tipOver } : null),
       ...(Number.isInteger(desc.paperLayout) ? { paperLayout: desc.paperLayout } : null),
