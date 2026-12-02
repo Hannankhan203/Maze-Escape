@@ -2082,14 +2082,15 @@ const FILING_CABINET_UPRIGHT_LAYOUTS = [
 ]
 
 const FILING_CABINET_OVERTURNED_POSES = [
-  { id: 'left_side_fall', weight: 14 },
-  { id: 'right_side_fall', weight: 14 },
-  { id: 'forward_fall', weight: 13 },
-  { id: 'backward_fall', weight: 13 },
-  { id: 'diagonal_fall', weight: 10 },
-  { id: 'horizontal_along_corridor', weight: 10 },
+  { id: 'left_side_fall', weight: 13 },
+  { id: 'right_side_fall', weight: 13 },
+  { id: 'forward_fall', weight: 12 },
+  { id: 'backward_fall', weight: 12 },
+  { id: 'diagonal_fall', weight: 9 },
+  { id: 'horizontal_along_corridor', weight: 9 },
   { id: 'corner_supported_fall', weight: 6 },
   { id: 'wall_supported_fall', weight: 6 },
+  { id: 'prop_supported_fall', weight: 6 },
   { id: 'horizontal_across_corridor', weight: 5 },
   { id: 'partially_overturned_wall', weight: 5 },
   { id: 'upper_corner_tilted', weight: 4 },
@@ -2118,16 +2119,42 @@ const CABINET_DRAWER_STATES_UPRIGHT = [
 ]
 
 const CABINET_DRAWER_STATES_OVERTURNED = [
-  { id: 'top_slightly_open', weight: 12 },
-  { id: 'middle_partially_open', weight: 13 },
-  { id: 'bottom_crooked_sagging', weight: 11 },
-  { id: 'two_drawers_staggered', weight: 14 },
-  { id: 'one_hanging_out', weight: 11 },
+  { id: 'top_slightly_open', weight: 9 },
+  { id: 'middle_partially_open', weight: 10 },
+  { id: 'bottom_crooked_sagging', weight: 9 },
+  { id: 'two_drawers_staggered', weight: 11 },
+  { id: 'one_hanging_out', weight: 10 },
   { id: 'detached_drawer', weight: 10 },
-  { id: 'exposed_damaged_rails', weight: 10 },
-  { id: 'bent_dented_fronts', weight: 8 },
-  { id: 'missing_damaged_handles', weight: 6 },
+  { id: 'cascade_spilled_drawers', weight: 9 },
+  { id: 'jammed_cascade', weight: 8 },
+  { id: 'exposed_damaged_rails', weight: 8 },
+  { id: 'bent_dented_fronts', weight: 6 },
+  { id: 'missing_damaged_handles', weight: 5 },
   { id: 'all_closed', weight: 5 },
+]
+
+const CABINET_INTERIOR_CONTENT_PRESETS = [
+  { id: 'organized_aged_files', weight: 22 },
+  { id: 'partially_emptied', weight: 20 },
+  { id: 'overflowing_folders', weight: 22 },
+  { id: 'scattered_records', weight: 20 },
+  { id: 'damaged_rails_displaced', weight: 16 },
+]
+
+const CABINET_SPILL_STYLES = [
+  { id: 'fan_open_drawer', variant: 0, weight: 20 },
+  { id: 'fallen_folders_binders', variant: 1, weight: 18 },
+  { id: 'detached_drawer_bundle', variant: 2, weight: 16 },
+  { id: 'scattered_overlapping_sheets', variant: 3, weight: 16 },
+  { id: 'emptied_archive_spread', variant: 4, weight: 15 },
+  { id: 'restrained_mixed_cluster', variant: 5, weight: 15 },
+]
+
+const CABINET_DETACHED_DRAWER_POSES = [
+  { id: 'upright_open', weight: 32 },
+  { id: 'tilted_spilled', weight: 26 },
+  { id: 'side_resting', weight: 24 },
+  { id: 'inverted_wedge', weight: 18 },
 ]
 
 const CABINET_DAMAGE_PRESETS_UPRIGHT = [
@@ -2166,12 +2193,16 @@ function getCabinetDrawerExtraFront(drawerState) {
       return 0.19
     case 'one_hanging_out':
       return 0.24
+    case 'cascade_spilled_drawers':
+      return 0.23
+    case 'jammed_cascade':
+      return 0.19
     case 'exposed_damaged_rails':
       return 0.16
     case 'upward_open_drawers':
       return 0.18
     case 'detached_drawer':
-      return 0.03
+      return 0.055
     case 'bent_dented_fronts':
       return 0.02
     case 'missing_damaged_handles':
@@ -2179,6 +2210,67 @@ function getCabinetDrawerExtraFront(drawerState) {
     case 'all_closed':
     default:
       return 0
+  }
+}
+
+function getDetachedDrawerAttitudeSpec(attitude = 'upright_open') {
+  switch (attitude) {
+    case 'tilted_spilled':
+      return {
+        attitude: 'tilted_spilled',
+        halfW: 0.238,
+        halfD: 0.222,
+        height: 0.31,
+        extraGap: 0.045,
+      }
+    case 'side_resting':
+      return {
+        attitude: 'side_resting',
+        halfW: 0.124,
+        halfD: 0.202,
+        height: 0.448,
+        extraGap: 0.04,
+      }
+    case 'inverted_wedge':
+      return {
+        attitude: 'inverted_wedge',
+        halfW: 0.232,
+        halfD: 0.208,
+        height: 0.315,
+        extraGap: 0.032,
+      }
+    case 'upright_open':
+    default:
+      return {
+        attitude: 'upright_open',
+        halfW: 0.225,
+        halfD: 0.202,
+        height: 0.235,
+        extraGap: 0.045,
+      }
+  }
+}
+
+function resolveCabinetRestingProfile(fallenPose) {
+  switch (fallenPose) {
+    case 'wall_supported_fall':
+    case 'partially_overturned_wall':
+    case 'upper_corner_tilted':
+      return 'wall_braced'
+    case 'corner_supported_fall':
+      return 'corner_wedged'
+    case 'prop_supported_fall':
+      return 'prop_braced'
+    case 'forward_fall':
+    case 'backward_fall':
+    case 'horizontal_along_corridor':
+    case 'horizontal_across_corridor':
+      return 'flat_settled'
+    case 'left_side_fall':
+    case 'right_side_fall':
+    case 'diagonal_fall':
+    default:
+      return 'side_settled'
   }
 }
 
@@ -2259,7 +2351,20 @@ function resolveFilingCabinetMetadata(rng, isOverturned = false) {
   const paperRoll = rng()
   const poseSubVariant = Math.floor(rng() * 3) % 3
   const drawerStoryVariant = Math.floor(rng() * 3) % 3
-  const spilledPaperVariant = Math.floor(rng() * 3) % 3
+  const drawerSlotVariant = isOverturned ? Math.floor(rng() * 4) % 4 : 0
+  let interiorContentPreset = isOverturned
+    ? pickWeightedEntry(rng, CABINET_INTERIOR_CONTENT_PRESETS).id
+    : 'organized_aged_files'
+  const spillPick = isOverturned
+    ? pickWeightedEntry(rng, CABINET_SPILL_STYLES)
+    : null
+  let spillStyle = spillPick ? spillPick.id : 'fan_open_drawer'
+  let spilledPaperVariant = isOverturned
+    ? spillPick.variant
+    : Math.floor(rng() * 3) % 3
+  const detachedDrawerPose = isOverturned
+    ? pickWeightedEntry(rng, CABINET_DETACHED_DRAWER_POSES).id
+    : 'upright_open'
   const cabinetTint = Math.round((0.86 + rng() * 0.2) * 1000) / 1000
 
   // Coherent storytelling pairing between pose/lean, damage history, and drawer state
@@ -2277,11 +2382,12 @@ function resolveFilingCabinetMetadata(rng, isOverturned = false) {
       drawerState = storyRoll < 0.55 ? 'detached_drawer' : 'one_hanging_out'
     }
   } else {
-    if (fallenPose === 'backward_fall' && storyRoll < 0.52) {
+    if (fallenPose === 'backward_fall' && storyRoll < 0.44) {
       drawerState = 'upward_open_drawers'
     } else if (
       (fallenPose === 'wall_supported_fall' ||
         fallenPose === 'corner_supported_fall' ||
+        fallenPose === 'prop_supported_fall' ||
         fallenPose === 'upper_corner_tilted' ||
         fallenPose === 'partially_overturned_wall') &&
       damagePreset === 'aged_scratched'
@@ -2289,15 +2395,29 @@ function resolveFilingCabinetMetadata(rng, isOverturned = false) {
       damagePreset = storyRoll < 0.5 ? 'crushed_edges' : 'bent_corners'
     }
     if (damagePreset === 'broken_rails_misaligned' && drawerState === 'all_closed') {
-      drawerState = 'exposed_damaged_rails'
+      drawerState = storyRoll < 0.5 ? 'exposed_damaged_rails' : 'jammed_cascade'
     }
     if (
       damagePreset === 'heavy_impact_detached' &&
       fallenPose !== 'forward_fall' &&
       fallenPose !== 'upper_corner_tilted' &&
-      storyRoll < 0.48
+      storyRoll < 0.42
     ) {
       drawerState = 'detached_drawer'
+    }
+    if (
+      (damagePreset === 'broken_rails_misaligned' ||
+        drawerState === 'exposed_damaged_rails' ||
+        drawerState === 'jammed_cascade') &&
+      interiorContentPreset === 'organized_aged_files' &&
+      storyRoll < 0.65
+    ) {
+      interiorContentPreset = 'damaged_rails_displaced'
+    } else if (
+      drawerState === 'cascade_spilled_drawers' &&
+      interiorContentPreset === 'organized_aged_files'
+    ) {
+      interiorContentPreset = storyRoll < 0.55 ? 'overflowing_folders' : 'scattered_records'
     }
   }
 
@@ -2308,10 +2428,22 @@ function resolveFilingCabinetMetadata(rng, isOverturned = false) {
     storyRoll
   )
 
+  if (isOverturned) {
+    if (drawerState === 'detached_drawer' && storyRoll < 0.45) {
+      spillStyle = 'detached_drawer_bundle'
+      spilledPaperVariant = 2
+    } else if (fallenPose === 'forward_fall' && spillStyle === 'detached_drawer_bundle') {
+      spillStyle = 'restrained_mixed_cluster'
+      spilledPaperVariant = 5
+    }
+  }
+
   const hasSpilledPapers = isOverturned
     ? fallenPose === 'forward_fall'
-      ? paperRoll < 0.38
-      : paperRoll < 0.72
+      ? paperRoll < 0.44
+      : drawerState === 'cascade_spilled_drawers' || drawerState === 'detached_drawer'
+        ? paperRoll < 0.84
+        : paperRoll < 0.74
     : drawerState === 'one_hanging_out' ||
         drawerState === 'detached_drawer' ||
         drawerState === 'two_drawers_staggered'
@@ -2331,7 +2463,11 @@ function resolveFilingCabinetMetadata(rng, isOverturned = false) {
     storyRoll,
     poseSubVariant,
     drawerStoryVariant,
+    drawerSlotVariant,
+    interiorContentPreset,
+    spillStyle,
     spilledPaperVariant,
+    detachedDrawerPose,
     cabinetTint,
     hasSpilledPapers,
   }
@@ -2437,6 +2573,21 @@ function getOverturnedCabinetPoseSpec(cabinetMeta, fallenPose, activeDrawerState
       drawerFacing: 'up_corridor',
     }
   }
+  if (pose === 'prop_supported_fall') {
+    const halfD = Math.round((0.56 + extraZ * 0.34) * 1000) / 1000
+    return {
+      halfW: 0.31,
+      halfD,
+      centerX: 0,
+      centerZ: Math.round(extraZ * 0.28 * 1000) / 1000,
+      shapeYaw: 0,
+      height: 1.12,
+      footW: 0.32,
+      footBack: 0.57,
+      footFront: 0.57 + extraZ * 0.62,
+      drawerFacing: 'up_corridor',
+    }
+  }
   if (pose === 'corner_supported_fall') {
     const halfD = Math.round((0.59 + extraZ * 0.32) * 1000) / 1000
     return {
@@ -2497,7 +2648,72 @@ function getUprightCabinetFootprint(layoutMode, activeDrawerState) {
   }
 }
 
-function buildFilingCabinetColliderShapes(cabinetMeta, mode, activeDrawerState, leanSide = 'none') {
+function resolveOverturnedDetachedDrawerPlacement(
+  cabinetMeta,
+  pose,
+  spec,
+  attitude = 'upright_open'
+) {
+  const sideSign = cabinetMeta.detachedSideSign >= 0 ? 1 : -1
+  const attSpec = getDetachedDrawerAttitudeSpec(attitude)
+  const yawRef = spec.shapeYaw || 0
+
+  if (pose === 'backward_fall') {
+    const detYaw = Math.round(sideSign * (attitude === 'side_resting' ? 0.14 : 0.24) * 1000) / 1000
+    const cosR = Math.abs(Math.cos(detYaw))
+    const sinR = Math.abs(Math.sin(detYaw))
+    const radialW = attSpec.halfW * cosR + attSpec.halfD * sinR
+    const lx = sideSign * (spec.halfW + radialW + attSpec.extraGap)
+    const lz = attitude === 'inverted_wedge' ? 0.04 : 0.12
+    return {
+      attitude: attSpec.attitude,
+      x: Math.round(lx * 1000) / 1000,
+      z: Math.round(lz * 1000) / 1000,
+      halfW: attSpec.halfW,
+      halfD: attSpec.halfD,
+      yaw: detYaw,
+      height: attSpec.height,
+    }
+  }
+
+  const relYaw =
+    attitude === 'side_resting'
+      ? sideSign * 0.12
+      : attitude === 'inverted_wedge'
+        ? sideSign * 0.16
+        : sideSign * 0.2
+  const detYaw = Math.round((yawRef + relYaw) * 1000) / 1000
+  const cosRel = Math.abs(Math.cos(relYaw))
+  const sinRel = Math.abs(Math.sin(relYaw))
+  const radialD = attSpec.halfD * cosRel + attSpec.halfW * sinRel
+  const detDist = spec.halfD + radialD + attSpec.extraGap
+  const latShift =
+    attitude === 'inverted_wedge'
+      ? sideSign * 0.05
+      : attitude === 'side_resting'
+        ? sideSign * 0.11
+        : sideSign * 0.08
+  const lx = spec.centerX + Math.sin(yawRef) * detDist + latShift * Math.cos(yawRef)
+  const lz = spec.centerZ + Math.cos(yawRef) * detDist - latShift * Math.sin(yawRef)
+
+  return {
+    attitude: attSpec.attitude,
+    x: Math.round(lx * 1000) / 1000,
+    z: Math.round(lz * 1000) / 1000,
+    halfW: attSpec.halfW,
+    halfD: attSpec.halfD,
+    yaw: detYaw,
+    height: attSpec.height,
+  }
+}
+
+function buildFilingCabinetColliderShapes(
+  cabinetMeta,
+  mode,
+  activeDrawerState,
+  leanSide = 'none',
+  detachedDrawerPoseOverride = null
+) {
   const isOverturned = cabinetMeta.isOverturned
   const extraZ = getCabinetDrawerExtraFront(activeDrawerState)
   const sideSign = cabinetMeta.detachedSideSign >= 0 ? 1 : -1
@@ -2557,33 +2773,18 @@ function buildFilingCabinetColliderShapes(cabinetMeta, mode, activeDrawerState, 
   ]
 
   if (activeDrawerState === 'detached_drawer' && pose !== 'forward_fall') {
-    if (pose === 'backward_fall') {
-      shapes.push({
-        kind: 'obb',
-        x: Math.round(sideSign * (spec.halfW + 0.26) * 1000) / 1000,
-        z: 0.12,
-        halfW: 0.225,
-        halfD: 0.205,
-        yaw: Math.round(sideSign * 0.24 * 1000) / 1000,
-        height: 0.24,
-        blocksVision: false,
-      })
-    } else {
-      const yawRef = spec.shapeYaw || 0
-      const detDist = spec.halfD + 0.26
-      const lx = Math.sin(yawRef) * detDist + sideSign * 0.08 * Math.cos(yawRef)
-      const lz = spec.centerZ + Math.cos(yawRef) * detDist - sideSign * 0.08 * Math.sin(yawRef)
-      shapes.push({
-        kind: 'obb',
-        x: Math.round(lx * 1000) / 1000,
-        z: Math.round(lz * 1000) / 1000,
-        halfW: 0.225,
-        halfD: 0.205,
-        yaw: Math.round((yawRef + sideSign * 0.2) * 1000) / 1000,
-        height: 0.24,
-        blocksVision: false,
-      })
-    }
+    const activeAttitude = detachedDrawerPoseOverride || cabinetMeta.detachedDrawerPose || 'upright_open'
+    const det = resolveOverturnedDetachedDrawerPlacement(cabinetMeta, pose, spec, activeAttitude)
+    shapes.push({
+      kind: 'obb',
+      x: det.x,
+      z: det.z,
+      halfW: det.halfW,
+      halfD: det.halfD,
+      yaw: det.yaw,
+      height: det.height,
+      blocksVision: false,
+    })
   }
 
   return shapes
@@ -2698,8 +2899,10 @@ function buildCabinetDescriptorObject({
   cabinetMeta,
   activeMode,
   activeDrawerState,
+  activeDetachedDrawerPose,
   supportType,
   leanSide,
+  hostPropId = null,
   shapes,
 }) {
   const isOverturned = propType === PROP_TYPES.FILING_CABINET_OVERTURNED
@@ -2739,10 +2942,273 @@ function buildCabinetDescriptorObject({
     descriptor.fallenPose = activeMode
     descriptor.drawerFacing = poseSpec.drawerFacing
     descriptor.skewYaw = poseSpec.shapeYaw || 0
+    descriptor.drawerSlotVariant = cabinetMeta.drawerSlotVariant
+    descriptor.interiorContentPreset = cabinetMeta.interiorContentPreset
+    descriptor.spillStyle = cabinetMeta.spillStyle
+    descriptor.restingProfile = resolveCabinetRestingProfile(activeMode)
+    if (hostPropId) {
+      descriptor.hostPropId = hostPropId
+    }
+    if (activeDrawerState === 'detached_drawer' && activeMode !== 'forward_fall') {
+      const detAtt = activeDetachedDrawerPose || cabinetMeta.detachedDrawerPose || 'upright_open'
+      descriptor.detachedDrawerPose = detAtt
+      const detShape = shapes[1]
+      if (detShape) {
+        descriptor.detachedDrawerPlacement = {
+          attitude: detAtt,
+          x: detShape.x,
+          z: detShape.z,
+          yaw: detShape.yaw,
+          halfW: detShape.halfW,
+          halfD: detShape.halfD,
+          height: detShape.height,
+        }
+      }
+    }
   } else {
     descriptor.layoutMode = activeMode
   }
   return descriptor
+}
+
+function buildDetachedDrawerAttemptPairs(cabinetMeta, activeDrawerState, isOverturned) {
+  if (!isOverturned || activeDrawerState !== 'detached_drawer') {
+    return activeDrawerState === 'detached_drawer'
+      ? [
+          { drawerState: 'detached_drawer', detachedPose: 'upright_open' },
+          { drawerState: 'exposed_damaged_rails', detachedPose: null },
+        ]
+      : [{ drawerState: activeDrawerState, detachedPose: null }]
+  }
+  const preferred = cabinetMeta.detachedDrawerPose || 'upright_open'
+  const attempts = [{ drawerState: 'detached_drawer', detachedPose: preferred }]
+  if (preferred !== 'upright_open') {
+    attempts.push({ drawerState: 'detached_drawer', detachedPose: 'upright_open' })
+  }
+  attempts.push({ drawerState: 'exposed_damaged_rails', detachedPose: null })
+  return attempts
+}
+
+function isHostEligibleForSupportedCabinet(desc) {
+  if (!desc || !PROP_SUPPORTED_HOST_TYPES.has(desc.type)) return false
+  if (desc.isOverturned) return false
+  if (desc.type === PROP_TYPES.DESK_BROKEN) {
+    return desc.variant !== 'two_leg_collapsed' && desc.layoutMode !== 'breadthwise'
+  }
+  if (desc.type === PROP_TYPES.FILING_CABINET) {
+    return (
+      desc.layoutMode !== 'leaning_left' &&
+      desc.layoutMode !== 'leaning_right' &&
+      desc.layoutMode !== 'corner_supported_lean' &&
+      desc.layoutMode !== 'across_corridor'
+    )
+  }
+  return true
+}
+
+function checkCellCorridorClearanceForWorldShapes(
+  grid,
+  row,
+  col,
+  worldShapes,
+  minPassage = MIN_CORRIDOR_PASSAGE_WIDTH
+) {
+  if (!Array.isArray(worldShapes) || worldShapes.length === 0) return true
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  let minX = Infinity
+  let maxX = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (let i = 0; i < worldShapes.length; i += 1) {
+    const s = worldShapes[i]
+    if (s.minX < minX) minX = s.minX
+    if (s.maxX > maxX) maxX = s.maxX
+    if (s.minZ < minZ) minZ = s.minZ
+    if (s.maxZ > maxZ) maxZ = s.maxZ
+  }
+
+  const wallW = isWallAt(grid, row, col - 1)
+  const wallE = isWallAt(grid, row, col + 1)
+  if (wallW && wallE) {
+    const westFace = cellCx - CELL_HALF + (isEvenWallNode(grid, row, col - 1) ? PILASTER_PLINTH_OUTER_REACH : 0)
+    const eastFace = cellCx + CELL_HALF - (isEvenWallNode(grid, row, col + 1) ? PILASTER_PLINTH_OUTER_REACH : 0)
+    const clearW = minX - westFace
+    const clearE = eastFace - maxX
+    if (Math.max(clearW, clearE) < minPassage) return false
+  }
+
+  const wallN = isWallAt(grid, row - 1, col)
+  const wallS = isWallAt(grid, row + 1, col)
+  if (wallN && wallS) {
+    const northFace = cellCz - CELL_HALF + (isEvenWallNode(grid, row - 1, col) ? PILASTER_PLINTH_OUTER_REACH : 0)
+    const southFace = cellCz + CELL_HALF - (isEvenWallNode(grid, row + 1, col) ? PILASTER_PLINTH_OUTER_REACH : 0)
+    const clearN = minZ - northFace
+    const clearS = southFace - maxZ
+    if (Math.max(clearN, clearS) < minPassage) return false
+  }
+
+  return true
+}
+
+function tryBuildPropSupportedCabinetPlacement(
+  grid,
+  targetRow,
+  targetCol,
+  cabinetMeta,
+  rng,
+  placedProps,
+  options = null
+) {
+  const usedHostIds = options?.usedHostIds || null
+  const allowPairedReanchor = options?.allowPairedReanchor !== false
+  const requireSameOrAdjacentCell = Boolean(options?.requireSameOrAdjacentCell)
+
+  const candidates = []
+  for (let i = 0; i < placedProps.length; i += 1) {
+    const host = placedProps[i]
+    const d = host.descriptor
+    if (!isHostEligibleForSupportedCabinet(d)) continue
+    if (usedHostIds && usedHostIds.has(d.id)) continue
+    if (!allowPairedReanchor && (d.row !== targetRow || d.col !== targetCol)) continue
+    if (
+      requireSameOrAdjacentCell &&
+      Math.abs(d.row - targetRow) + Math.abs(d.col - targetCol) > 1
+    ) {
+      continue
+    }
+    candidates.push(host)
+  }
+  if (candidates.length === 0) return null
+
+  const orderedHosts = shuffleWithRng(candidates, rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.FILING_CABINET_OVERTURNED]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const baseDrawerState = sanitizeCabinetDrawerStateForMode(
+    cabinetMeta.drawerState,
+    'prop_supported_fall',
+    true,
+    cabinetMeta.storyRoll
+  )
+  const attemptPairs = buildDetachedDrawerAttemptPairs(cabinetMeta, baseDrawerState, true)
+
+  const sideOptions = shuffleWithRng(
+    [
+      { nx: 0, nz: 1, yawOff: 0 },
+      { nx: 1, nz: 0, yawOff: -Math.PI * 0.5 },
+      { nx: -1, nz: 0, yawOff: Math.PI * 0.5 },
+    ],
+    rng
+  )
+
+  for (let h = 0; h < orderedHosts.length; h += 1) {
+    const host = orderedHosts[h]
+    const hd = host.descriptor
+    const hostYaw = hd.rotationYaw || 0
+    const hostScale = Number.isFinite(hd.scale) && hd.scale > 0 ? hd.scale : 1
+    const hostSpec = PROP_PLACEMENT_SPECS[hd.type]
+    if (!hostSpec) continue
+    const cosH = Math.cos(hostYaw)
+    const sinH = Math.sin(hostYaw)
+    const hostShapes = getWorldShapesForPlacedEntry(host)
+
+    for (let s = 0; s < sideOptions.length; s += 1) {
+      const side = sideOptions[s]
+      const hostEdgeDist =
+        side.nz > 0
+          ? (hostSpec.halfDepthFront || 0.32) * hostScale
+          : hostSpec.halfWidth * hostScale
+
+      for (let aIdx = 0; aIdx < attemptPairs.length; aIdx += 1) {
+        const { drawerState: tryDrawer, detachedPose } = attemptPairs[aIdx]
+        const poseSpec = getOverturnedCabinetPoseSpec(cabinetMeta, 'prop_supported_fall', tryDrawer)
+        const shapes = buildFilingCabinetColliderShapes(
+          cabinetMeta,
+          'prop_supported_fall',
+          tryDrawer,
+          'none',
+          detachedPose
+        )
+        const cabBackExtent = (poseSpec.halfD - poseSpec.centerZ) * scale + 0.025
+        const totalDist = hostEdgeDist + cabBackExtent
+        const lx = side.nx * totalDist
+        const lz = side.nz * totalDist
+        const worldX = host.worldX + (lx * cosH + lz * sinH)
+        const worldZ = host.worldZ + (-lx * sinH + lz * cosH)
+        const worldYaw = hostYaw + side.yawOff + cabinetMeta.jitterNorm * 0.05
+
+        const worldShapes = getWorldTransformForDescriptorShapes(
+          shapes,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale
+        )
+        if (!checkChairCellWallAndPilasterClearance(grid, hd.row, hd.col, worldShapes, 0.015)) {
+          continue
+        }
+        // Preserve >= 1.90m navigable corridor width across the host cell (including host + cabinet combined)
+        if (
+          !checkCellCorridorClearanceForWorldShapes(
+            grid,
+            hd.row,
+            hd.col,
+            [...hostShapes, ...worldShapes],
+            MIN_CORRIDOR_PASSAGE_WIDTH
+          )
+        ) {
+          continue
+        }
+        if (overlapsPlacedProps2D(worldShapes, hd.row, hd.col, placedProps, hd.id, 0.035)) {
+          continue
+        }
+        // Strictly prevent cabinet or detached drawer from penetrating its upright host prop
+        let penetratesHost = false
+        for (let cs = 0; cs < worldShapes.length; cs += 1) {
+          for (let hs = 0; hs < hostShapes.length; hs += 1) {
+            if (shapeOverlapsShape2D(worldShapes[cs], hostShapes[hs], 0.004)) {
+              penetratesHost = true
+              break
+            }
+          }
+          if (penetratesHost) break
+        }
+        if (penetratesHost) continue
+
+        const cellCx = hd.col * CELL_SIZE
+        const cellCz = hd.row * CELL_SIZE
+        const primary = worldShapes[0]
+        const descriptor = buildCabinetDescriptorObject({
+          id: `prop-${PROP_TYPES.FILING_CABINET_OVERTURNED}-${hd.row}-${hd.col}-${placedProps.length}`,
+          propType: PROP_TYPES.FILING_CABINET_OVERTURNED,
+          row: hd.row,
+          col: hd.col,
+          wallSide: hd.wallSide,
+          offsetX: worldX - cellCx,
+          offsetZ: worldZ - cellCz,
+          worldYaw,
+          scale,
+          cabinetMeta,
+          activeMode: 'prop_supported_fall',
+          activeDrawerState: tryDrawer,
+          activeDetachedDrawerPose: detachedPose,
+          supportType: 'prop',
+          leanSide: 'none',
+          hostPropId: hd.id,
+          shapes,
+        })
+        return {
+          descriptor,
+          worldX,
+          worldZ,
+          boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.08,
+          boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.08,
+          worldShapes,
+        }
+      }
+    }
+  }
+  return null
 }
 
 function tryBuildCornerCabinetPlacement(
@@ -2767,10 +3233,17 @@ function tryBuildCornerCabinetPlacement(
   const cellCx = col * CELL_SIZE
   const cellCz = row * CELL_SIZE
 
-  const drawerCandidates = [cabinetMeta.drawerState]
-  if (cabinetMeta.drawerState === 'detached_drawer') {
-    drawerCandidates.push('exposed_damaged_rails')
-  }
+  const baseModeDrawerState = sanitizeCabinetDrawerStateForMode(
+    cabinetMeta.drawerState,
+    mode,
+    isOverturned,
+    cabinetMeta.storyRoll
+  )
+  const drawerAttemptPairs = buildDetachedDrawerAttemptPairs(
+    cabinetMeta,
+    baseModeDrawerState,
+    isOverturned
+  )
 
   for (let p = 0; p < shuffledPairs.length; p += 1) {
     const [wallA, wallB] = shuffledPairs[p]
@@ -2785,20 +3258,18 @@ function tryBuildCornerCabinetPlacement(
       const worldYaw = Math.atan2(-cnx, -cnz) + cabinetMeta.jitterNorm * 0.075
       const cornerX = cellCx + cnx * CELL_HALF
       const cornerZ = cellCz + cnz * CELL_HALF
-      const distSteps = isOverturned ? [0.84, 0.94, 1.05, 1.16] : [0.56, 0.64, 0.74, 0.84]
+      const distSteps = isOverturned
+        ? [0.96, 1.08, 1.2, 1.32, 1.44]
+        : [0.56, 0.64, 0.74, 0.84]
 
-      for (let dIdx = 0; dIdx < drawerCandidates.length; dIdx += 1) {
-        const activeDrawerState = sanitizeCabinetDrawerStateForMode(
-          drawerCandidates[dIdx],
-          mode,
-          isOverturned,
-          cabinetMeta.storyRoll
-        )
+      for (let dIdx = 0; dIdx < drawerAttemptPairs.length; dIdx += 1) {
+        const { drawerState: activeDrawerState, detachedPose } = drawerAttemptPairs[dIdx]
         const shapes = buildFilingCabinetColliderShapes(
           cabinetMeta,
           mode,
           activeDrawerState,
-          'none'
+          'none',
+          detachedPose
         )
         for (let sIdx = 0; sIdx < distSteps.length; sIdx += 1) {
           const dist = distSteps[sIdx] * scale
@@ -2812,6 +3283,18 @@ function tryBuildCornerCabinetPlacement(
             scale
           )
           if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.014)) {
+            continue
+          }
+          if (
+            isOverturned &&
+            !checkCellCorridorClearanceForWorldShapes(
+              grid,
+              row,
+              col,
+              worldShapes,
+              MIN_CORRIDOR_PASSAGE_WIDTH
+            )
+          ) {
             continue
           }
           if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
@@ -2831,6 +3314,7 @@ function tryBuildCornerCabinetPlacement(
             cabinetMeta,
             activeMode: mode,
             activeDrawerState,
+            activeDetachedDrawerPose: detachedPose,
             supportType: 'corner',
             leanSide: 'none',
             shapes,
@@ -2863,18 +3347,14 @@ function tryBuildCornerCabinetPlacement(
       const yawJitter = cabinetMeta.jitterNorm * 0.025
       const worldYaw = backWall.yaw + yawJitter
       const absSinJ = Math.abs(Math.sin(yawJitter))
-      for (let dIdx = 0; dIdx < drawerCandidates.length; dIdx += 1) {
-        const activeDrawerState = sanitizeCabinetDrawerStateForMode(
-          drawerCandidates[dIdx],
-          mode,
-          isOverturned,
-          cabinetMeta.storyRoll
-        )
+      for (let dIdx = 0; dIdx < drawerAttemptPairs.length; dIdx += 1) {
+        const { drawerState: activeDrawerState, detachedPose } = drawerAttemptPairs[dIdx]
         const shapes = buildFilingCabinetColliderShapes(
           cabinetMeta,
           mode,
           activeDrawerState,
-          leanSide
+          leanSide,
+          detachedPose
         )
         const mainShape = shapes[0]
         const backExtent = mainShape.halfD - mainShape.z + mainShape.halfW * absSinJ
@@ -2937,6 +3417,7 @@ function tryBuildCornerCabinetPlacement(
             cabinetMeta,
             activeMode: mode,
             activeDrawerState,
+            activeDetachedDrawerPose: detachedPose,
             supportType: 'wall_corner',
             leanSide,
             shapes,
@@ -3031,6 +3512,19 @@ function tryBuildPropPlacement(
   }
 
   if (isAnyCabinet) {
+    if (isOverturnedCabinet && cabinetMeta.fallenPose === 'prop_supported_fall') {
+      const supportedCabinet = tryBuildPropSupportedCabinetPlacement(
+        grid,
+        row,
+        col,
+        cabinetMeta,
+        rng,
+        placedProps,
+        options
+      )
+      if (supportedCabinet) return supportedCabinet
+    }
+
     const wantsCorner = isOverturnedCabinet
       ? cabinetMeta.fallenPose === 'corner_supported_fall' ||
         cabinetMeta.fallenPose === 'partially_overturned_wall' ||
@@ -3068,7 +3562,8 @@ function tryBuildPropPlacement(
       ]
     : isOverturnedCabinet
       ? [
-          ...(cabinetMeta.fallenPose !== 'corner_supported_fall'
+          ...(cabinetMeta.fallenPose !== 'corner_supported_fall' &&
+          cabinetMeta.fallenPose !== 'prop_supported_fall'
             ? [cabinetMeta.fallenPose]
             : []),
           ...FILING_CABINET_OVERTURNED_FALLBACKS.filter(
@@ -3339,19 +3834,21 @@ function tryBuildPropPlacement(
                     ? 'right'
                     : 'left'
                   : 'none'
-          const drawerAttempts =
-            activeDrawerState === 'detached_drawer'
-              ? ['detached_drawer', 'exposed_damaged_rails']
-              : [activeDrawerState]
+          const drawerAttempts = buildDetachedDrawerAttemptPairs(
+            cabinetMeta,
+            activeDrawerState,
+            isOverturnedCabinet
+          )
 
           let matchedCab = null
           for (let da = 0; da < drawerAttempts.length; da += 1) {
-            const tryDrawer = drawerAttempts[da]
+            const { drawerState: tryDrawer, detachedPose } = drawerAttempts[da]
             const cabShapes = buildFilingCabinetColliderShapes(
               cabinetMeta,
               activeMode,
               tryDrawer,
-              leanSide
+              leanSide,
+              detachedPose
             )
             const candidateWorldShapes = getWorldTransformForDescriptorShapes(
               cabShapes,
@@ -3362,6 +3859,17 @@ function tryBuildPropPlacement(
             )
             if (
               !checkChairCellWallAndPilasterClearance(grid, row, col, candidateWorldShapes, 0.014)
+            ) {
+              continue
+            }
+            if (
+              !checkCellCorridorClearanceForWorldShapes(
+                grid,
+                row,
+                col,
+                candidateWorldShapes,
+                MIN_CORRIDOR_PASSAGE_WIDTH
+              )
             ) {
               continue
             }
@@ -3394,6 +3902,7 @@ function tryBuildPropPlacement(
               cabinetMeta,
               activeMode,
               activeDrawerState: tryDrawer,
+              activeDetachedDrawerPose: detachedPose,
               supportType,
               leanSide,
               shapes: cabShapes,

@@ -7763,10 +7763,192 @@ export function triggerEnvironmentalFurnitureCue(
     cueDur = 0.34
   } else if (cueType === 'chair_wobble') {
     cueDur = 0.4
+  } else if (cueType === 'chair_overturned_creak') {
+    cueDur = 0.36
+  } else if (cueType === 'chair_overturned_settle') {
+    cueDur = 0.54
+  } else if (cueType === 'cabinet_panel_vibrate') {
+    cueDur = 0.52
+  } else if (cueType === 'cabinet_drawer_rail') {
+    cueDur = 0.46
   }
 
   const handle = createAmbientCueHandle(ctx, dest, cueDur)
   if (!handle.cueDest) return handle.finish()
+
+  if (cueType === 'chair_overturned_creak') {
+    // Low dry timber/tubular-steel contact creak as an overturned chair rocks slightly on floor
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sawtooth',
+        freqStart: 148 * scale,
+        freqEnd: 118 * scale,
+        duration: 0.16,
+        attack: 0.015,
+        gain: 0.062 * amp,
+        filterType: 'bandpass',
+        filterFreq: 440 * scale,
+        filterQ: 4.4,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.065,
+          attack: 0.008,
+          gain: 0.055 * amp,
+          filterType: 'bandpass',
+          filterFreq: 960 * scale,
+          filterFreqEnd: 620 * scale,
+          filterQ: 2.5,
+          delay: 0.08,
+          offset: 0.32,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'chair_overturned_settle') {
+    // Brief floor-scrape friction followed by muted low-impact resting settle
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.18,
+          attack: 0.014,
+          gain: 0.085 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1180 * scale,
+          filterFreqEnd: 740 * scale,
+          filterQ: 2.2,
+          offset: 0.16,
+        })
+      )
+    }
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 118 * scale,
+        freqEnd: 58 * scale,
+        duration: 0.16,
+        attack: 0.004,
+        gain: 0.12 * amp,
+        filterType: 'lowpass',
+        filterFreq: 310,
+        delay: 0.19,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.085,
+          attack: 0.003,
+          gain: 0.095 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1020 * scale,
+          filterFreqEnd: 540 * scale,
+          filterQ: 2.4,
+          delay: 0.19,
+          offset: 0.58,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'cabinet_panel_vibrate') {
+    // Subtle sheet-metal cabinet wall shimmer + soft damped tin rattle
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 295 * scale,
+        freqEnd: 274 * scale,
+        duration: 0.28,
+        attack: 0.025,
+        gain: 0.052 * amp,
+        filterType: 'bandpass',
+        filterFreq: 680 * scale,
+        filterQ: 6.0,
+      })
+    )
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sine',
+        freqStart: 540 * scale,
+        freqEnd: 512 * scale,
+        duration: 0.22,
+        attack: 0.03,
+        gain: 0.032 * amp,
+        filterType: 'bandpass',
+        filterFreq: 1120 * scale,
+        filterQ: 7.5,
+        delay: 0.04,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.16,
+          attack: 0.02,
+          gain: 0.045 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1950 * scale,
+          filterFreqEnd: 1380 * scale,
+          filterQ: 3.4,
+          delay: 0.05,
+          offset: 0.44,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'cabinet_drawer_rail') {
+    // Short muted metal drawer rail friction creep + subtle metallic rail stop tick
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.24,
+          attack: 0.018,
+          gain: 0.068 * amp,
+          filterType: 'bandpass',
+          filterFreq: 2150 * scale,
+          filterFreqEnd: 1480 * scale,
+          filterQ: 3.2,
+          offset: 0.22,
+        })
+      )
+    }
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sawtooth',
+        freqStart: 420 * scale,
+        freqEnd: 350 * scale,
+        duration: 0.14,
+        attack: 0.016,
+        gain: 0.038 * amp,
+        filterType: 'bandpass',
+        filterFreq: 1360 * scale,
+        filterQ: 5.2,
+        delay: 0.03,
+      })
+    )
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 690 * scale,
+        freqEnd: 420 * scale,
+        duration: 0.055,
+        attack: 0.002,
+        gain: 0.052 * amp,
+        filterType: 'bandpass',
+        filterFreq: 1680 * scale,
+        filterQ: 4.5,
+        delay: 0.22,
+      })
+    )
+    return handle.finish()
+  }
 
   if (cueType === 'desk_paper_flutter') {
     if (noiseBuffer) {

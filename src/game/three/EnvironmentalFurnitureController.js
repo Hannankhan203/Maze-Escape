@@ -16,7 +16,8 @@ import { resolveBrokenChairTipSequenceData } from './buildEnvironmentalProps.js'
 const MAX_ACTIVE_DISTANCE = 18.0
 const MAX_ACTIVE_DISTANCE_SQ = MAX_ACTIVE_DISTANCE * MAX_ACTIVE_DISTANCE
 const MAX_PARTICLES = 24
-const PILASTER_PLINTH_HALF_EXTENT = 0.54 // 0.5m wall half + 0.04m plinth bevel
+const PILASTER_CORNER_OFFSET = 1.81 // Even-even wall corner plinth center offset in buildMazeCeiling.js
+const PILASTER_PLINTH_HALF_SIZE = 0.285 // 0.27m plinth half-size + 0.015m clearance
 
 // Pre-allocated scratch math objects (zero per-frame heap allocations)
 const _scratchVecA = new THREE.Vector3()
@@ -142,23 +143,29 @@ function checkNearbyPilastersOverlap(grid, cx, cz, ux, uz, vx, vz, halfW, halfD)
     for (let c = minC; c <= maxC; c += 1) {
       if (c % 2 !== 0 || rowArr[c] !== CELL_TYPES.WALL) continue
       const nodeX = originX + (c + 0.5) * CELL_SIZE
-      if (
-        obbOverlapsAABBXZ(
-          cx,
-          cz,
-          ux,
-          uz,
-          vx,
-          vz,
-          halfW,
-          halfD,
-          nodeX - PILASTER_PLINTH_HALF_EXTENT,
-          nodeX + PILASTER_PLINTH_HALF_EXTENT,
-          nodeZ - PILASTER_PLINTH_HALF_EXTENT,
-          nodeZ + PILASTER_PLINTH_HALF_EXTENT
-        )
-      ) {
-        return true
+      for (let sx = -1; sx <= 1; sx += 2) {
+        const px = nodeX + sx * PILASTER_CORNER_OFFSET
+        for (let sz = -1; sz <= 1; sz += 2) {
+          const pz = nodeZ + sz * PILASTER_CORNER_OFFSET
+          if (
+            obbOverlapsAABBXZ(
+              cx,
+              cz,
+              ux,
+              uz,
+              vx,
+              vz,
+              halfW,
+              halfD,
+              px - PILASTER_PLINTH_HALF_SIZE,
+              px + PILASTER_PLINTH_HALF_SIZE,
+              pz - PILASTER_PLINTH_HALF_SIZE,
+              pz + PILASTER_PLINTH_HALF_SIZE
+            )
+          ) {
+            return true
+          }
+        }
       }
     }
   }
@@ -166,8 +173,10 @@ function checkNearbyPilastersOverlap(grid, cx, cz, ux, uz, vx, vz, halfW, halfD)
 }
 
 /**
- * Isolated ambient & structural animation controller for `desk_broken` and
- * `chair_broken` environmental props (`chair_overturned` remains strictly static).
+ * Isolated ambient & structural animation controller for `desk_broken`,
+ * `chair_broken`, and explicitly eligible floor-resting `chair_overturned`
+ * and upright `filing_cabinet` props (`filing_cabinet_overturned` and all
+ * supported/host furniture remain strictly static).
  * Operates completely independently of `HazardManager` and `RottenFurnitureController`.
  */
 export class EnvironmentalFurnitureController {
@@ -181,6 +190,8 @@ export class EnvironmentalFurnitureController {
     this._maze = null
     this._desks = []
     this._chairs = []
+    this._overturnedChairs = []
+    this._cabinets = []
     this._elapsedSec = 0
     this._allTargets = []
     this._dynamicColliderIds = []
@@ -417,21 +428,63 @@ export class EnvironmentalFurnitureController {
       null
     const targets = propsGroup?.userData?.furnitureAnimTargets
     if (!maze || !Array.isArray(targets) || targets.length === 0) {
-      return { deskCount: 0, animatedDeskCount: 0, chairCount: 0, wobbleChairCount: 0, tipChairCount: 0 }
+      return {
+        deskCount: 0,
+        animatedDeskCount: 0,
+        chairCount: 0,
+        wobbleChairCount: 0,
+        tipChairCount: 0,
+        overturnedChairCount: 0,
+        rockingOverturnedCount: 0,
+        settleOverturnedCount: 0,
+        cabinetCount: 0,
+        animatedCabinetCount: 0,
+      }
     }
 
     this._allTargets = targets
     const seedPrefix = String(maze?.seed ?? 0)
 
+    // Collect prop IDs that physically support another placed prop (e.g. under_desk or prop_supported).
+    // Supporting host furniture must never animate.
+    const supportedHostIds = new Set()
+    const placedMetaList = Array.isArray(propsGroup?.userData?.placedMeta)
+      ? propsGroup.userData.placedMeta
+      : Array.isArray(maze?.environmentalProps)
+        ? maze.environmentalProps
+        : []
+    let totalOverturnedPlaced = 0
+    let totalCabinetPlaced = 0
+    for (let i = 0; i < placedMetaList.length; i += 1) {
+      const item = placedMetaList[i]
+      if (!item) continue
+      if (typeof item.hostPropId === 'string' && item.hostPropId.length > 0) {
+        supportedHostIds.add(item.hostPropId)
+      }
+      const pType = item.propType || item.type
+      if (pType === PROP_TYPES.CHAIR_OVERTURNED) {
+        totalOverturnedPlaced += 1
+      } else if (pType === PROP_TYPES.FILING_CABINET) {
+        totalCabinetPlaced += 1
+      }
+    }
+
     const deskTargets = []
     const chairTargets = []
+    const overturnedChairTargets = []
+    const cabinetTargets = []
     for (let i = 0; i < targets.length; i += 1) {
       const target = targets[i]
       if (!target || !Array.isArray(target.parts) || target.parts.length === 0) continue
+      if (supportedHostIds.has(target.propId)) continue
       if (target.propType === PROP_TYPES.DESK_BROKEN) {
         deskTargets.push(target)
       } else if (target.propType === PROP_TYPES.CHAIR_BROKEN) {
         chairTargets.push(target)
+      } else if (target.propType === PROP_TYPES.CHAIR_OVERTURNED) {
+        overturnedChairTargets.push(target)
+      } else if (target.propType === PROP_TYPES.FILING_CABINET) {
+        cabinetTargets.push(target)
       }
     }
 
@@ -718,12 +771,287 @@ export class EnvironmentalFurnitureController {
       registerChairEntry(wobbleCandidates[i], 'wobble')
     }
 
+    // Deterministic Overturned Chair Role Allocation (strictly bounded: >=85% static,
+    // <=10% subtle floor micro-rock, <=5% validated one-time settle; zero supported/under-desk/debris animation)
+    const effectiveOverturnedTotal = Math.max(totalOverturnedPlaced, overturnedChairTargets.length)
+    const maxTotalActiveOverturned =
+      effectiveOverturnedTotal >= 6
+        ? Math.max(1, Math.floor(effectiveOverturnedTotal * 0.15))
+        : Math.min(1, overturnedChairTargets.length)
+    const maxSettleOverturned =
+      effectiveOverturnedTotal >= 12
+        ? Math.max(1, Math.floor(effectiveOverturnedTotal * 0.05))
+        : overturnedChairTargets.length > 0
+          ? 1
+          : 0
+
+    const overturnedCandidates = []
+    for (let i = 0; i < overturnedChairTargets.length; i += 1) {
+      const target = overturnedChairTargets[i]
+      const meta = target.meta || {}
+      const fallenPose = meta.fallenPose || meta.variant || ''
+      if (
+        (meta.supportType || 'floor') !== 'floor' ||
+        fallenPose === 'under_desk' ||
+        fallenPose === 'wall_supported' ||
+        fallenPose === 'corner_supported' ||
+        fallenPose === 'prop_supported' ||
+        meta.hostPropId
+      ) {
+        continue
+      }
+      const detachedList = Array.isArray(meta.detachedParts) ? meta.detachedParts : []
+      if (detachedList.includes('chair-detached-backrest')) {
+        continue
+      }
+
+      const slipCfg = meta.slipConfig || null
+      const settleEligible = Boolean(
+        meta.stabilityProfile === 'fallen_unstable_settle' &&
+          slipCfg?.eligible === true &&
+          Array.isArray(meta.shapes) &&
+          meta.shapes.length === 1 &&
+          Array.isArray(slipCfg.finalShapes) &&
+          slipCfg.finalShapes.length === 1 &&
+          Number.isFinite(slipCfg.distance) &&
+          slipCfg.distance > 0.005 &&
+          slipCfg.distance <= 0.145 &&
+          Number.isFinite(slipCfg.rotDelta) &&
+          Math.abs(slipCfg.rotDelta) <= 0.145 &&
+          detachedList.length === 0
+      )
+      const rockEligible = Boolean(
+        meta.stabilityProfile === 'fallen_rocking' && meta.wobbleConfig?.eligible === true
+      )
+      if (!settleEligible && !rockEligible) continue
+
+      const bodyParts = []
+      for (let p = 0; p < target.parts.length; p += 1) {
+        const part = target.parts[p]
+        if (!part.instancedMesh) continue
+        // Never animate detached debris (`chair-broken-leg`, `chair-broken-slat`, `chair-scattered-paper`)
+        if (
+          part.name === 'chair-seat' ||
+          part.name === 'chair-backrest' ||
+          part.name === 'chair-legs' ||
+          part.name === 'chair-nails' ||
+          part.name === 'chair-snapped-stub'
+        ) {
+          bodyParts.push(part)
+        }
+      }
+      if (bodyParts.length === 0) continue
+
+      overturnedCandidates.push({
+        target,
+        meta,
+        settleEligible,
+        rockEligible,
+        bodyParts,
+        settleRank: hashStringToUnitFloat(`${seedPrefix}:ovtSettleRank:${target.propId}`),
+        rockRank: hashStringToUnitFloat(`${seedPrefix}:ovtRockRank:${target.propId}`),
+      })
+    }
+
+    const assignedOverturnedIds = new Set()
+    let settleOverturnedCount = 0
+    let rockingOverturnedCount = 0
+
+    const registerOverturnedEntry = (candidate, behavior) => {
+      const { target, meta, bodyParts } = candidate
+      const scale = target.scale > 0 ? target.scale : 1
+      const yaw = target.rotationYaw || 0
+      const phase = hashStringToUnitFloat(`${seedPrefix}:ovtPhase:${target.propId}`) * Math.PI * 2
+      const initialShape =
+        Array.isArray(meta.shapes) && meta.shapes.length > 0 ? meta.shapes[0] : null
+      const slipCfg = meta.slipConfig || null
+      const invScale = scale > 0 ? 1 / scale : 1
+      const dirX = Array.isArray(slipCfg?.direction) ? Number(slipCfg.direction[0]) || 0 : 0
+      const dirZ = Array.isArray(slipCfg?.direction) ? Number(slipCfg.direction[1]) || 0 : 0
+      const dist = Number(slipCfg?.distance) || 0
+
+      if (behavior === 'fallen_settle') {
+        settleOverturnedCount += 1
+      } else {
+        rockingOverturnedCount += 1
+      }
+
+      assignedOverturnedIds.add(target.propId)
+      this._overturnedChairs.push({
+        propId: target.propId,
+        target,
+        meta,
+        behavior,
+        row: target.row,
+        col: target.col,
+        worldX: target.worldPos[0],
+        worldZ: target.worldPos[2],
+        rotationYaw: yaw,
+        cosYaw: Math.cos(yaw),
+        sinYaw: Math.sin(yaw),
+        scale,
+        bodyParts,
+        phase,
+        rockAxis: meta.wobbleConfig?.axis || 'roll',
+        rockAmp: Math.min(0.016, Number(meta.wobbleConfig?.amplitudeRad) || 0.012),
+        rockFreqHz: clamp(Number(meta.wobbleConfig?.frequencyHz) || 1.35, 1.0, 2.2),
+        rockSilenceBlend: 1,
+        lastAudioAt: -100,
+        nextAudioDelay: 3.0 + (phase / (Math.PI * 2)) * 5.0,
+        lastVisualZeroed: true,
+        // One-time floor settle fields
+        initialShape,
+        finalShape: behavior === 'fallen_settle' ? slipCfg.finalShapes[0] : null,
+        localDx: dirX * dist * invScale,
+        localDz: dirZ * dist * invScale,
+        rotDelta: Number(slipCfg?.rotDelta) || 0,
+        settleState: 'idle', // 'idle' | 'settling' | 'settled'
+        settleProgress: 0,
+        settleDurationSec: 0.34,
+        settleColliderId: `furniture-ovt-settle:${target.propId}`,
+        settleParticleFired: false,
+      })
+    }
+
+    const settleCandidates = overturnedCandidates
+      .filter((c) => c.settleEligible)
+      .sort((a, b) => a.settleRank - b.settleRank)
+    for (let i = 0; i < settleCandidates.length; i += 1) {
+      if (
+        settleOverturnedCount >= maxSettleOverturned ||
+        settleOverturnedCount >= maxTotalActiveOverturned
+      ) {
+        break
+      }
+      registerOverturnedEntry(settleCandidates[i], 'fallen_settle')
+    }
+
+    const maxRockOverturned = Math.min(
+      Math.max(0, maxTotalActiveOverturned - settleOverturnedCount),
+      effectiveOverturnedTotal >= 6
+        ? Math.max(1, Math.floor(effectiveOverturnedTotal * 0.1))
+        : settleOverturnedCount === 0 && overturnedCandidates.length > 0
+          ? 1
+          : 0
+    )
+    const rockCandidates = overturnedCandidates
+      .filter((c) => c.rockEligible && !assignedOverturnedIds.has(c.target.propId))
+      .sort((a, b) => a.rockRank - b.rockRank)
+    for (let i = 0; i < rockCandidates.length; i += 1) {
+      if (rockingOverturnedCount >= maxRockOverturned) break
+      registerOverturnedEntry(rockCandidates[i], 'fallen_rock')
+    }
+
+    // Deterministic Upright Filing Cabinet Role Allocation (~90% upright + 100% overturned static)
+    const effectiveCabinetTotal = Math.max(totalCabinetPlaced, cabinetTargets.length)
+    const maxAnimatedCabinets =
+      effectiveCabinetTotal >= 6
+        ? Math.max(1, Math.floor(effectiveCabinetTotal * 0.1))
+        : cabinetTargets.length >= 3
+          ? 1
+          : 0
+
+    const rankedCabinets = cabinetTargets
+      .map((target) => {
+        const meta = target.meta || {}
+        const drawerState = meta.drawerState || 'closed'
+        const layoutMode = meta.layoutMode || 'wall_backed'
+        const supportType = meta.supportType || 'wall'
+        if (
+          supportType === 'corner' ||
+          supportType === 'wall_base_sag' ||
+          layoutMode === 'facing_wall' ||
+          layoutMode === 'leaning_left' ||
+          layoutMode === 'leaning_right' ||
+          layoutMode === 'corner_wedged' ||
+          drawerState === 'detached_drawer'
+        ) {
+          return null
+        }
+
+        const drawerParts = []
+        const bodyParts = []
+        for (let p = 0; p < target.parts.length; p += 1) {
+          const part = target.parts[p]
+          if (!part.instancedMesh) continue
+          if (part.name === 'cabinet-spilled-paper') continue
+          if (
+            part.name === 'cabinet-drawers' ||
+            part.name === 'cabinet-handles' ||
+            part.name === 'cabinet-papers'
+          ) {
+            drawerParts.push(part)
+            bodyParts.push(part)
+          } else if (part.name === 'cabinet-body' || part.name === 'cabinet-drawer-open') {
+            bodyParts.push(part)
+          }
+        }
+        if (bodyParts.length === 0) return null
+
+        const canRailCreep =
+          drawerParts.length > 0 &&
+          drawerState !== 'detached_drawer' &&
+          drawerState !== 'jammed_crooked'
+        return {
+          target,
+          meta,
+          drawerState,
+          drawerParts,
+          bodyParts,
+          canRailCreep,
+          rankScore: hashStringToUnitFloat(`${seedPrefix}:cabRank:${target.propId}`),
+          roleRoll: hashStringToUnitFloat(`${seedPrefix}:cabRole:${target.propId}`),
+        }
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.rankScore - b.rankScore)
+
+    const cabinetBudget = Math.min(maxAnimatedCabinets, rankedCabinets.length)
+    for (let i = 0; i < cabinetBudget; i += 1) {
+      const entry = rankedCabinets[i]
+      const { target, drawerState, drawerParts, bodyParts, canRailCreep, roleRoll } = entry
+      const behavior = roleRoll < 0.45 && canRailCreep ? 'drawer_rail_creep' : 'panel_vibrate'
+      const phase = hashStringToUnitFloat(`${seedPrefix}:cabPhase:${target.propId}`) * Math.PI * 2
+      // Keep drawer creep strictly within static OBB envelope (closed <= 0.012m, open inward <= 0)
+      const slideRange =
+        drawerState === 'closed'
+          ? { min: 0.0, max: 0.012 }
+          : { min: -0.018, max: 0.0 }
+
+      this._cabinets.push({
+        propId: target.propId,
+        target,
+        behavior,
+        worldX: target.worldPos[0],
+        worldZ: target.worldPos[2],
+        drawerParts,
+        bodyParts,
+        phase,
+        freqHz: 0.18 + hashStringToUnitFloat(`${seedPrefix}:cabF:${target.propId}`) * 0.1,
+        slideMin: slideRange.min,
+        slideMax: slideRange.max,
+        silenceBlend: 1,
+        burstTimer: 2.5 + (phase / (Math.PI * 2)) * 6.5,
+        burstProgress: -1,
+        burstDurationSec: 0.52,
+        lastAudioAt: -100,
+        nextAudioDelay: 4.0 + (phase / (Math.PI * 2)) * 6.0,
+        lastDirtyVal: NaN,
+        lastVisualZeroed: true,
+      })
+    }
+
     return {
       deskCount: deskTargets.length,
       animatedDeskCount: this._desks.length,
       chairCount: chairTargets.length,
       wobbleChairCount,
       tipChairCount,
+      overturnedChairCount: effectiveOverturnedTotal,
+      rockingOverturnedCount,
+      settleOverturnedCount,
+      cabinetCount: effectiveCabinetTotal,
+      animatedCabinetCount: this._cabinets.length,
     }
   }
 
@@ -762,6 +1090,12 @@ export class EnvironmentalFurnitureController {
       const chair = this._chairs[i]
       if (chair.tipState !== 'idle') {
         setStaticPropCollidersEnabledByOwner(index, chair.propId, true)
+      }
+    }
+    for (let i = 0; i < this._overturnedChairs.length; i += 1) {
+      const ovt = this._overturnedChairs[i]
+      if (ovt.settleState !== 'idle') {
+        setStaticPropCollidersEnabledByOwner(index, ovt.propId, true)
       }
     }
   }
@@ -1265,6 +1599,503 @@ export class EnvironmentalFurnitureController {
     }
   }
 
+  _canSafelySettleOverturnedChair(entry, playerX, playerZ) {
+    if (!this._maze?.grid || !entry.initialShape || !entry.finalShape) return false
+    const index = this.engine?._propCollisionIndex || this._maze.propColliders || null
+
+    const isX = entry.initialShape
+    const fs = entry.finalShape
+    const initLocalX = Number(isX.x) || 0
+    const initLocalZ = Number(isX.z) || 0
+    const initWorldCx =
+      entry.worldX + (initLocalX * entry.cosYaw + initLocalZ * entry.sinYaw) * entry.scale
+    const initWorldCz =
+      entry.worldZ + (-initLocalX * entry.sinYaw + initLocalZ * entry.cosYaw) * entry.scale
+
+    const finalLocalX = Number(fs.x) || 0
+    const finalLocalZ = Number(fs.z) || 0
+    const finalWorldCx =
+      entry.worldX + (finalLocalX * entry.cosYaw + finalLocalZ * entry.sinYaw) * entry.scale
+    const finalWorldCz =
+      entry.worldZ + (-finalLocalX * entry.sinYaw + finalLocalZ * entry.cosYaw) * entry.scale
+    const finalHalfW = Math.max(0.08, (Number(fs.halfW) || 0.32) * entry.scale)
+    const finalHalfD = Math.max(0.08, (Number(fs.halfD) || 0.24) * entry.scale)
+    const finalYaw = entry.rotationYaw + (Number(fs.yaw) || 0)
+
+    const slipVecX = finalWorldCx - initWorldCx
+    const slipVecZ = finalWorldCz - initWorldCz
+    const slipDist = Math.hypot(slipVecX, slipVecZ)
+    const playerDx = playerX - entry.worldX
+    const playerDz = playerZ - entry.worldZ
+    const playerDist = Math.hypot(playerDx, playerDz)
+
+    // Never slip toward an immediately adjacent player
+    if (slipDist > 1e-4 && playerDist > 1e-4 && playerDist < 3.6) {
+      const dot = (slipVecX * playerDx + slipVecZ * playerDz) / (slipDist * playerDist)
+      if (dot > 0.35) {
+        return false
+      }
+    }
+
+    const playerGuardRadius =
+      (Number(this.engine?.movementConfig?.radius) || PLAYER_RADIUS) + 0.22
+    const enemies = this.engine?.enemyManager?.enemies || null
+
+    for (let step = 1; step <= 3; step += 1) {
+      const u = step / 3
+      const rotU = entry.rotDelta * u
+      const cosR = Math.cos(rotU)
+      const sinR = Math.sin(rotU)
+      const lx = entry.localDx * u + initLocalX * cosR + initLocalZ * sinR
+      const lz = entry.localDz * u - initLocalX * sinR + initLocalZ * cosR
+      const cx =
+        step === 3
+          ? finalWorldCx
+          : entry.worldX + (lx * entry.cosYaw + lz * entry.sinYaw) * entry.scale
+      const cz =
+        step === 3
+          ? finalWorldCz
+          : entry.worldZ + (-lx * entry.sinYaw + lz * entry.cosYaw) * entry.scale
+      const yaw =
+        step === 3 ? finalYaw : entry.rotationYaw + (Number(isX.yaw) || 0) + rotU
+      const ux = Math.cos(yaw)
+      const uz = -Math.sin(yaw)
+      const vx = Math.sin(yaw)
+      const vz = Math.cos(yaw)
+
+      if (
+        obbOverlapsCircleXZ(
+          cx,
+          cz,
+          ux,
+          uz,
+          vx,
+          vz,
+          finalHalfW,
+          finalHalfD,
+          playerX,
+          playerZ,
+          playerGuardRadius
+        )
+      ) {
+        return false
+      }
+
+      if (enemies && enemies.size > 0) {
+        for (const enemy of enemies.values()) {
+          if (!enemy || enemy.isDisposed) continue
+          const ePos = enemy.worldPos || enemy.getPosition?.() || enemy.position
+          if (!ePos || !Number.isFinite(ePos.x) || !Number.isFinite(ePos.z)) continue
+          const eRadius = Math.max(0.55, Number(enemy.collisionRadius) || 0.64) + 0.22
+          if (
+            obbOverlapsCircleXZ(
+              cx,
+              cz,
+              ux,
+              uz,
+              vx,
+              vz,
+              finalHalfW,
+              finalHalfD,
+              ePos.x,
+              ePos.z,
+              eRadius
+            )
+          ) {
+            return false
+          }
+        }
+      }
+
+      if (
+        index &&
+        overlapsAnyOtherPropColliderOBB(cx, cz, ux, uz, vx, vz, finalHalfW, finalHalfD, index, {
+          ignoreOwnerId: entry.propId,
+          margin: 0.04,
+        })
+      ) {
+        return false
+      }
+
+      if (
+        checkNearbyPilastersOverlap(
+          this._maze.grid,
+          cx,
+          cz,
+          ux,
+          uz,
+          vx,
+          vz,
+          finalHalfW,
+          finalHalfD
+        )
+      ) {
+        return false
+      }
+    }
+
+    _scratchFinalColliderSpec.id = entry.settleColliderId
+    _scratchFinalColliderSpec.ownerId = entry.propId
+    _scratchFinalColliderSpec.propId = entry.propId
+    _scratchFinalColliderSpec.propType = 'chair_overturned'
+    _scratchFinalColliderSpec.row = entry.row
+    _scratchFinalColliderSpec.col = entry.col
+    _scratchFinalColliderSpec.cx = finalWorldCx
+    _scratchFinalColliderSpec.cz = finalWorldCz
+    _scratchFinalColliderSpec.halfW = finalHalfW
+    _scratchFinalColliderSpec.halfD = finalHalfD
+    _scratchFinalColliderSpec.yaw = finalYaw
+
+    const clearanceCheck = validateHazardColliderPlacement(
+      this._maze,
+      _scratchFinalColliderSpec,
+      {
+        index,
+        ignoreOwnerId: entry.propId,
+        minClearance: 1.9,
+      }
+    )
+    if (!clearanceCheck.valid) {
+      return false
+    }
+
+    return true
+  }
+
+  _beginOverturnedChairSettle(entry, allowAudio = true) {
+    const index = this.engine?._propCollisionIndex || this._maze?.propColliders || null
+    entry.settleState = 'settling'
+    entry.settleProgress = 0
+    entry.settleParticleFired = false
+    entry.lastVisualZeroed = false
+
+    if (index && entry.initialShape) {
+      setStaticPropCollidersEnabledByOwner(index, entry.propId, false)
+      const isX = entry.initialShape
+      const initLocalX = Number(isX.x) || 0
+      const initLocalZ = Number(isX.z) || 0
+      const cx =
+        entry.worldX + (initLocalX * entry.cosYaw + initLocalZ * entry.sinYaw) * entry.scale
+      const cz =
+        entry.worldZ + (-initLocalX * entry.sinYaw + initLocalZ * entry.cosYaw) * entry.scale
+      const reg = registerDynamicCollider(index, {
+        id: entry.settleColliderId,
+        ownerId: entry.propId,
+        propId: entry.propId,
+        propType: 'chair_overturned',
+        category: 'furniture',
+        kind: COLLIDER_KIND_OBB,
+        row: entry.row,
+        col: entry.col,
+        cx,
+        cz,
+        halfW: Math.max(0.08, (Number(isX.halfW) || 0.32) * entry.scale),
+        halfD: Math.max(0.08, (Number(isX.halfD) || 0.24) * entry.scale),
+        yaw: entry.rotationYaw + (Number(isX.yaw) || 0),
+        blocksVision: false,
+      })
+      if (reg && this._dynamicColliderIds.indexOf(entry.settleColliderId) === -1) {
+        this._dynamicColliderIds.push(entry.settleColliderId)
+      }
+    }
+
+    if (allowAudio && this.engine?.audioEngine?.playFurnitureCue) {
+      _scratchAudioPos.x = entry.worldX
+      _scratchAudioPos.y = 0.24
+      _scratchAudioPos.z = entry.worldZ
+      this.engine.audioEngine.playFurnitureCue('chair_overturned_settle', _scratchAudioPos, {
+        propId: entry.propId,
+        intensity: 0.78,
+      })
+    }
+  }
+
+  _syncOverturnedChairSettleFrame(entry, easedU) {
+    const rotU = entry.rotDelta * easedU
+    _scratchEuler.set(0, rotU, 0, 'XYZ')
+    _scratchQuatA.setFromEuler(_scratchEuler)
+    _scratchVecA.set(entry.localDx * easedU, 0, entry.localDz * easedU)
+    _scratchScale.set(1, 1, 1)
+    _scratchMatDelta.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+
+    for (let p = 0; p < entry.bodyParts.length; p += 1) {
+      this._applyPartDeltaTransform(entry.target, entry.bodyParts[p], _scratchMatDelta)
+    }
+
+    const index = this.engine?._propCollisionIndex || this._maze?.propColliders || null
+    if (index && entry.initialShape && entry.finalShape) {
+      const isX = entry.initialShape
+      const fs = entry.finalShape
+      if (easedU >= 0.999) {
+        const flx = Number(fs.x) || 0
+        const flz = Number(fs.z) || 0
+        _scratchDynPatch.cx =
+          entry.worldX + (flx * entry.cosYaw + flz * entry.sinYaw) * entry.scale
+        _scratchDynPatch.cz =
+          entry.worldZ + (-flx * entry.sinYaw + flz * entry.cosYaw) * entry.scale
+        _scratchDynPatch.halfW = Math.max(0.08, (Number(fs.halfW) || 0.32) * entry.scale)
+        _scratchDynPatch.halfD = Math.max(0.08, (Number(fs.halfD) || 0.24) * entry.scale)
+        _scratchDynPatch.yaw = entry.rotationYaw + (Number(fs.yaw) || 0)
+      } else {
+        const sx = Number(isX.x) || 0
+        const sz = Number(isX.z) || 0
+        const cosR = Math.cos(rotU)
+        const sinR = Math.sin(rotU)
+        const lx = entry.localDx * easedU + sx * cosR + sz * sinR
+        const lz = entry.localDz * easedU - sx * sinR + sz * cosR
+        _scratchDynPatch.cx =
+          entry.worldX + (lx * entry.cosYaw + lz * entry.sinYaw) * entry.scale
+        _scratchDynPatch.cz =
+          entry.worldZ + (-lx * entry.sinYaw + lz * entry.cosYaw) * entry.scale
+        _scratchDynPatch.halfW = Math.max(
+          0.08,
+          ((Number(isX.halfW) || 0.32) + ((Number(fs.halfW) || 0.32) - (Number(isX.halfW) || 0.32)) * easedU) *
+            entry.scale
+        )
+        _scratchDynPatch.halfD = Math.max(
+          0.08,
+          ((Number(isX.halfD) || 0.24) + ((Number(fs.halfD) || 0.24) - (Number(isX.halfD) || 0.24)) * easedU) *
+            entry.scale
+        )
+        _scratchDynPatch.yaw = entry.rotationYaw + (Number(isX.yaw) || 0) + rotU
+      }
+      _scratchDynPatch.propType = 'chair_overturned'
+      updateDynamicCollider(index, entry.settleColliderId, _scratchDynPatch)
+    }
+  }
+
+  _updateOverturnedChair(entry, delta, playerX, playerZ, allowTrigger, allowAudio) {
+    if (entry.behavior === 'fallen_settle') {
+      if (entry.settleState === 'settled') return
+      if (entry.settleState === 'settling') {
+        entry.settleProgress = Math.min(1, entry.settleProgress + delta / entry.settleDurationSec)
+        const u = entry.settleProgress
+        const easedU = 1 - Math.pow(1 - u, 3)
+        this._syncOverturnedChairSettleFrame(entry, easedU)
+
+        if (!entry.settleParticleFired && u >= 0.72) {
+          entry.settleParticleFired = true
+          const fs = entry.finalShape
+          const fx =
+            entry.worldX +
+            ((Number(fs.x) || 0) * entry.cosYaw + (Number(fs.z) || 0) * entry.sinYaw) * entry.scale
+          const fz =
+            entry.worldZ +
+            (-(Number(fs.x) || 0) * entry.sinYaw + (Number(fs.z) || 0) * entry.cosYaw) * entry.scale
+          this._spawnBurstParticles(fx, 0.05, fz, 3, `${entry.propId}:ovtsettle`, false)
+        }
+
+        if (u >= 1) {
+          entry.settleState = 'settled'
+          this._syncOverturnedChairSettleFrame(entry, 1)
+        }
+        return
+      }
+
+      if (this.reducedMotion || !allowTrigger) return
+      const dx = entry.worldX - playerX
+      const dz = entry.worldZ - playerZ
+      const distSq = dx * dx + dz * dz
+      if (distSq >= 5.76 && distSq <= 27.04) {
+        if (this._canSafelySettleOverturnedChair(entry, playerX, playerZ)) {
+          this._beginOverturnedChairSettle(entry, allowAudio)
+        }
+      }
+      return
+    }
+
+    if (entry.behavior === 'fallen_rock') {
+      const dx = entry.worldX - playerX
+      const dz = entry.worldZ - playerZ
+      const distSq = dx * dx + dz * dz
+      if (distSq > MAX_ACTIVE_DISTANCE_SQ) return
+
+      const tooClose = distSq < 4.0
+      const targetBlend = tooClose ? 0 : 1
+      entry.rockSilenceBlend += (targetBlend - entry.rockSilenceBlend) * Math.min(1, delta * 8.0)
+
+      if (entry.rockSilenceBlend <= 0.005) {
+        if (!entry.lastVisualZeroed) {
+          entry.lastVisualZeroed = true
+          _scratchMatDelta.identity()
+          for (let p = 0; p < entry.bodyParts.length; p += 1) {
+            this._applyPartDeltaTransform(entry.target, entry.bodyParts[p], _scratchMatDelta)
+          }
+        }
+        return
+      }
+
+      entry.lastVisualZeroed = false
+      const reducedFactor = this.reducedMotion ? 0.25 : 1.0
+      const t = this._elapsedSec
+      const wave =
+        0.7 * Math.sin(t * entry.rockFreqHz + entry.phase) +
+        0.3 * Math.sin(t * entry.rockFreqHz * 1.61 + entry.phase * 1.3)
+      const angle = entry.rockAmp * wave * entry.rockSilenceBlend * reducedFactor
+
+      const rx = entry.rockAxis === 'pitch' ? angle : angle * 0.25
+      const rz = entry.rockAxis === 'pitch' ? angle * 0.25 : angle
+      const floorLiftY = (Math.abs(rx) + Math.abs(rz)) * 0.32
+
+      _scratchEuler.set(rx, 0, rz, 'XYZ')
+      _scratchQuatA.setFromEuler(_scratchEuler)
+      _scratchVecA.set(0, floorLiftY, 0)
+      _scratchScale.set(1, 1, 1)
+      _scratchMatDelta.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+
+      for (let p = 0; p < entry.bodyParts.length; p += 1) {
+        this._applyPartDeltaTransform(entry.target, entry.bodyParts[p], _scratchMatDelta)
+      }
+
+      if (
+        allowAudio &&
+        !this.reducedMotion &&
+        !tooClose &&
+        distSq <= 144 &&
+        this._elapsedSec - entry.lastAudioAt >= 10.0 + entry.nextAudioDelay
+      ) {
+        entry.lastAudioAt = this._elapsedSec
+        _scratchAudioPos.x = entry.worldX
+        _scratchAudioPos.y = 0.22
+        _scratchAudioPos.z = entry.worldZ
+        this.engine?.audioEngine?.playFurnitureCue?.('chair_overturned_creak', _scratchAudioPos, {
+          propId: entry.propId,
+          intensity: 0.64,
+        })
+      }
+    }
+  }
+
+  _updateCabinet(cabinet, delta, playerX, playerZ, motionGain, allowAudio) {
+    const dx = cabinet.worldX - playerX
+    const dz = cabinet.worldZ - playerZ
+    const distSq = dx * dx + dz * dz
+    if (distSq > MAX_ACTIVE_DISTANCE_SQ) return
+
+    const tooClose = distSq < 4.0
+    const targetBlend = tooClose ? 0 : 1
+    cabinet.silenceBlend += (targetBlend - cabinet.silenceBlend) * Math.min(1, delta * 8.0)
+
+    if (cabinet.behavior === 'drawer_rail_creep') {
+      if (cabinet.silenceBlend <= 0.005) {
+        if (!cabinet.lastVisualZeroed) {
+          cabinet.lastVisualZeroed = true
+          cabinet.lastDirtyVal = 0
+          _scratchMatDelta.identity()
+          for (let p = 0; p < cabinet.drawerParts.length; p += 1) {
+            this._applyPartDeltaTransform(cabinet.target, cabinet.drawerParts[p], _scratchMatDelta)
+          }
+        }
+        return
+      }
+
+      const wave =
+        0.5 +
+        0.5 *
+          Math.sin(
+            this._elapsedSec * cabinet.freqHz * Math.PI * 2 +
+              cabinet.phase +
+              0.35 * Math.sin(this._elapsedSec * 0.31 + cabinet.phase)
+          )
+      const slideZ =
+        (cabinet.slideMin + (cabinet.slideMax - cabinet.slideMin) * wave) *
+        motionGain *
+        cabinet.silenceBlend
+
+      if (Math.abs(slideZ - cabinet.lastDirtyVal) > 1e-4) {
+        cabinet.lastDirtyVal = slideZ
+        cabinet.lastVisualZeroed = false
+        _scratchQuatA.identity()
+        _scratchVecA.set(0, 0, slideZ)
+        _scratchScale.set(1, 1, 1)
+        _scratchMatDelta.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+        for (let p = 0; p < cabinet.drawerParts.length; p += 1) {
+          this._applyPartDeltaTransform(cabinet.target, cabinet.drawerParts[p], _scratchMatDelta)
+        }
+      }
+
+      if (
+        allowAudio &&
+        !this.reducedMotion &&
+        !tooClose &&
+        distSq <= 144 &&
+        this._elapsedSec - cabinet.lastAudioAt >= 10.5 + cabinet.nextAudioDelay
+      ) {
+        cabinet.lastAudioAt = this._elapsedSec
+        _scratchAudioPos.x = cabinet.worldX
+        _scratchAudioPos.y = 0.82
+        _scratchAudioPos.z = cabinet.worldZ
+        this.engine?.audioEngine?.playFurnitureCue?.('cabinet_drawer_rail', _scratchAudioPos, {
+          propId: cabinet.propId,
+          intensity: 0.65,
+        })
+      }
+      return
+    }
+
+    if (cabinet.behavior === 'panel_vibrate') {
+      if (cabinet.burstProgress < 0) {
+        cabinet.burstTimer -= delta
+        if (cabinet.burstTimer <= 0 && !tooClose) {
+          cabinet.burstProgress = 0
+          cabinet.burstTimer = 9.0 + cabinet.nextAudioDelay
+          if (
+            allowAudio &&
+            !this.reducedMotion &&
+            distSq <= 144 &&
+            this._elapsedSec - cabinet.lastAudioAt >= 9.0
+          ) {
+            cabinet.lastAudioAt = this._elapsedSec
+            _scratchAudioPos.x = cabinet.worldX
+            _scratchAudioPos.y = 0.92
+            _scratchAudioPos.z = cabinet.worldZ
+            this.engine?.audioEngine?.playFurnitureCue?.(
+              'cabinet_panel_vibrate',
+              _scratchAudioPos,
+              {
+                propId: cabinet.propId,
+                intensity: 0.62,
+              }
+            )
+          }
+        }
+        return
+      }
+
+      cabinet.burstProgress += delta / cabinet.burstDurationSec
+      if (cabinet.burstProgress >= 1 || cabinet.silenceBlend <= 0.005) {
+        cabinet.burstProgress = -1
+        if (!cabinet.lastVisualZeroed) {
+          cabinet.lastVisualZeroed = true
+          _scratchMatDelta.identity()
+          for (let p = 0; p < cabinet.bodyParts.length; p += 1) {
+            this._applyPartDeltaTransform(cabinet.target, cabinet.bodyParts[p], _scratchMatDelta)
+          }
+        }
+        return
+      }
+
+      cabinet.lastVisualZeroed = false
+      const u = cabinet.burstProgress
+      const env = Math.sin(u * Math.PI) * (1 - u * 0.45) * motionGain * cabinet.silenceBlend
+      const osc = Math.sin(u * Math.PI * 10 + cabinet.phase)
+      const angle = 0.0032 * osc * env
+      const rx = angle * 0.6
+      const rz = angle
+      const floorLiftY = (Math.abs(rx) + Math.abs(rz)) * 0.28
+
+      _scratchEuler.set(rx, 0, rz, 'XYZ')
+      _scratchQuatA.setFromEuler(_scratchEuler)
+      _scratchVecA.set(0, floorLiftY, 0)
+      _scratchScale.set(1, 1, 1)
+      _scratchMatDelta.compose(_scratchVecA, _scratchQuatA, _scratchScale)
+
+      for (let p = 0; p < cabinet.bodyParts.length; p += 1) {
+        this._applyPartDeltaTransform(cabinet.target, cabinet.bodyParts[p], _scratchMatDelta)
+      }
+    }
+  }
+
   update(delta, playerWorldPos = null, options = null) {
     if (this.isDisposed || this.isPaused || !this._maze) {
       return
@@ -1292,6 +2123,28 @@ export class EnvironmentalFurnitureController {
 
     for (let i = 0; i < this._chairs.length; i += 1) {
       this._updateChair(this._chairs[i], safeDelta, playerX, playerZ, allowTrigger, allowAudio)
+    }
+
+    for (let i = 0; i < this._overturnedChairs.length; i += 1) {
+      this._updateOverturnedChair(
+        this._overturnedChairs[i],
+        safeDelta,
+        playerX,
+        playerZ,
+        allowTrigger,
+        allowAudio
+      )
+    }
+
+    for (let i = 0; i < this._cabinets.length; i += 1) {
+      this._updateCabinet(
+        this._cabinets[i],
+        safeDelta,
+        playerX,
+        playerZ,
+        deskMotionGain,
+        allowAudio
+      )
     }
 
     this._updateParticles(safeDelta)
@@ -1326,6 +2179,8 @@ export class EnvironmentalFurnitureController {
     }
     this._desks.length = 0
     this._chairs.length = 0
+    this._overturnedChairs.length = 0
+    this._cabinets.length = 0
     this._allTargets = []
     this._maze = null
     this._elapsedSec = 0
