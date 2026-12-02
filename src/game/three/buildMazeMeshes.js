@@ -690,13 +690,23 @@ export function buildMazeMeshes(
       ? buildStructuralDeterioration(maze, {
           qualityPreset,
           bodyHeight,
+          worldSeed,
           hazards: resolvedHazards,
+          hidingSpots: resolvedHidingSpots,
           collectibles,
           keycards,
           excludedCells,
           propDensity,
           propCount,
           props: resolvedProps,
+          decoys: {
+            wallCollapseDecoys: resolvedWallCollapseDecoys,
+            electricalWiringDecoys: resolvedElectricalWiringDecoys,
+            steamPipeDecoys: resolvedSteamPipeDecoys,
+            waterTankDecoys: resolvedWaterTankDecoys,
+            ventilationDuctDecoys: resolvedVentilationDuctDecoys,
+            fallingPipesDecoys: resolvedFallingPipesDecoys,
+          },
         })
       : null
   if (structuralDeteriorationGroup) {
