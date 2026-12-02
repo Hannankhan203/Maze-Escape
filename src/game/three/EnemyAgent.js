@@ -260,6 +260,7 @@ export class EnemyAgent {
       typeof options?.particlesEnabled === 'boolean' ? options.particlesEnabled : true
     this._reducedMotion = Boolean(options?.reducedMotion)
     this._spectralTime = 0
+    this._alertBoost = 0
     this._attackStartPose = {
       upperY: 0,
       upperRx: 0,
@@ -455,6 +456,7 @@ export class EnemyAgent {
     this._lastInvestigatedSoundEvent = null
     this._lastInvestigatedSoundKey = null
     this._spectralTime = 0
+    this._alertBoost = 0
     if (this.state === ENEMY_STATES.ATTACK) {
       this.state = ENEMY_STATES.PATROL
     }
@@ -1039,7 +1041,11 @@ export class EnemyAgent {
     const propColliders = this.maze.propColliders || null
     const navClearance = this._getNavigationClearanceRadius()
     const physClearance = this.config?.radius || Math.max(0.05, radius)
-    const maxReach = Math.max(1.2, (this.config.attackRange || 2.05) * 0.84)
+    const reachRange =
+      this.type === ENEMY_TYPES.REVENANT && ignoreOwnerId
+        ? (this.config.attackRange || 2.05) + 0.65
+        : this.config.attackRange || 2.05
+    const maxReach = Math.max(1.2, reachRange * 0.84)
     const strikePropClear = (px, pz) =>
       !propColliders ||
       hasUnobstructedPropLineOfSight(
@@ -2176,8 +2182,67 @@ export class EnemyAgent {
 
     const desiredStepDist = speed * delta
     const stepDist = Math.min(dist, desiredStepDist)
-    const dirX = dx / Math.max(1e-5, dist)
-    const dirZ = dz / Math.max(1e-5, dist)
+    const baseDirX = dx / Math.max(1e-5, dist)
+    const baseDirZ = dz / Math.max(1e-5, dist)
+    let dirX = baseDirX
+    let dirZ = baseDirZ
+
+    // Soft predictive peer avoidance + tangent flanking when other active enemy agents share a passage
+    const enemyPeers = Array.isArray(options?.enemyPeers) ? options.enemyPeers : null
+    if (enemyPeers && enemyPeers.length > 1 && dist > 0.25 && speed > 0.05) {
+      const selfRadius = Number.isFinite(this.config?.radius) ? this.config.radius : 0.55
+      const selfY = Number.isFinite(this.worldPos?.y) ? this.worldPos.y : 0
+      const goalScale = Math.min(1, Math.max(0.25, (dist - 0.25) / 0.85))
+      let repX = 0
+      let repZ = 0
+      for (let i = 0; i < enemyPeers.length; i += 1) {
+        const peer = enemyPeers[i]
+        if (!peer || peer === this || peer.isDisposed || !peer.worldPos) continue
+        const peerY = Number.isFinite(peer.worldPos.y) ? peer.worldPos.y : 0
+        if (Math.abs(peerY - selfY) > 1.5) continue
+        const peerRadius = Number.isFinite(peer.config?.radius) ? peer.config.radius : 0.55
+        const desiredBuffer = selfRadius + peerRadius + 0.28
+        const awayX = this.worldPos.x - peer.worldPos.x
+        const awayZ = this.worldPos.z - peer.worldPos.z
+        const pDist = Math.hypot(awayX, awayZ)
+        if (pDist >= desiredBuffer) continue
+
+        const urgency = (desiredBuffer - pDist) / Math.max(0.1, desiredBuffer)
+        let nx
+        let nz
+        if (pDist > 1e-4) {
+          nx = awayX / pDist
+          nz = awayZ / pDist
+        } else {
+          const tieAngle = String(this.id) < String(peer.id) ? 0 : Math.PI
+          nx = Math.cos(tieAngle)
+          nz = Math.sin(tieAngle)
+        }
+        // Check if peer sits roughly ahead of intended travel direction
+        const aheadDot = -(nx * baseDirX + nz * baseDirZ)
+        repX += nx * (0.45 + urgency * 0.95) * goalScale
+        repZ += nz * (0.45 + urgency * 0.95) * goalScale
+        if (aheadDot > -0.25) {
+          // Canonical 90-deg CCW tangent pushes any approaching pair to opposite world lanes cleanly
+          const perpX = -nz
+          const perpZ = nx
+          const flankStrength = (0.35 + urgency * 0.85) * goalScale
+          repX += perpX * flankStrength
+          repZ += perpZ * flankStrength
+        }
+      }
+      const repMag = Math.hypot(repX, repZ)
+      if (repMag > 1e-4) {
+        const clampedScale = Math.min(1.15, repMag) / repMag
+        const combX = baseDirX + repX * clampedScale
+        const combZ = baseDirZ + repZ * clampedScale
+        const combMag = Math.hypot(combX, combZ)
+        if (combMag > 1e-4) {
+          dirX = combX / combMag
+          dirZ = combZ / combMag
+        }
+      }
+    }
 
     // Move forward with authoritative grid collision check
     const rawNextX = this.worldPos.x + dirX * stepDist
@@ -2339,7 +2404,15 @@ export class EnemyAgent {
     if (actualMoveDist > minActiveMove && stepDist > 1e-6) {
       this.isMovingThisFrame = true
       this.stridePhase = (this.stridePhase + (actualMoveDist / 1.5) * (Math.PI * 2)) % (Math.PI * 2)
-      this._animateLimbs(this.stridePhase, speed > 4 ? 0.7 : 0.45, delta)
+      const strideAmplitude =
+        this.type === ENEMY_TYPES.REVENANT
+          ? this.state === ENEMY_STATES.CHASE
+            ? 0.7
+            : 0.45
+          : speed > 4
+            ? 0.7
+            : 0.45
+      this._animateLimbs(this.stridePhase, strideAmplitude, delta)
     } else {
       this.isMovingThisFrame = false
       this._dampLimbs(delta)
@@ -2348,15 +2421,48 @@ export class EnemyAgent {
     return { arrived: false, moved: actualMoveDist > minActiveMove && stepDist > 1e-6 }
   }
 
-  _updateRevenantSpectralEffects(isChase = false, isAlert = false, delta = 0) {
+  _updateRevenantSpectralEffects(
+    isChase = false,
+    isAlert = false,
+    delta = 0,
+    attackTimeScale = 1.0,
+    isStunned = false
+  ) {
     const rig = this.mesh?.userData?.rig
     if (!rig) return
 
     const motionScale = this._reducedMotion ? 0.3 : 1.0
+    const timeScale = Number.isFinite(attackTimeScale) ? Math.max(0, attackTimeScale) : 1.0
     if (delta > 0) {
-      this._spectralTime += delta * motionScale
+      this._spectralTime = (this._spectralTime + delta * timeScale * motionScale) % 1000
     }
-    const amp = (isChase ? 0.075 : isAlert ? 0.055 : 0.042) * motionScale
+
+    const targetAlertBoost = isStunned
+      ? isChase
+        ? 0.35
+        : isAlert
+          ? 0.2
+          : 0.0
+      : isChase
+        ? 1.0
+        : isAlert
+          ? 0.45
+          : 0.0
+    if (delta > 0) {
+      const rate = targetAlertBoost > this._alertBoost ? 8.5 : 3.2
+      const alpha = 1 - Math.exp(-rate * delta)
+      this._alertBoost += (targetAlertBoost - this._alertBoost) * alpha
+    } else if (this._alertBoost === 0 && targetAlertBoost > 0) {
+      this._alertBoost = targetAlertBoost
+    }
+    const boost = Math.max(0, Math.min(1, this._alertBoost))
+
+    const amp = (0.042 + boost * 0.033) * motionScale
+    const shroudSwingAmp = (0.045 + boost * 0.025) * motionScale
+    const innerRotSpeed = 1.35 + boost * 0.7
+    const innerBobAmp = (0.045 + boost * 0.025) * motionScale
+    const outerRotSpeed = 0.72 + boost * 0.43
+    const outerBobAmp = (0.05 + boost * 0.02) * motionScale
     const phase = this.hoverPhase
 
     if (rig.shroudPivot) {
@@ -2364,29 +2470,29 @@ export class EnemyAgent {
       const sy = 1 + Math.cos(phase * 1.55) * (amp * 0.6)
       const sz = 1 - Math.sin(phase * 2.15) * amp
       rig.shroudPivot.scale.set(sx, sy, sz)
-      rig.shroudPivot.rotation.z = Math.sin(phase * 1.35) * (isChase ? 0.07 : 0.045) * motionScale
+      rig.shroudPivot.rotation.z = Math.sin(phase * 1.35) * shroudSwingAmp
     }
 
     if (rig.particleUniforms) {
       rig.particleUniforms.uTime.value = this._spectralTime
       rig.particleUniforms.uMotionScale.value = motionScale
-      rig.particleUniforms.uAlertBoost.value = isChase ? 1.0 : isAlert ? 0.45 : 0.0
+      rig.particleUniforms.uAlertBoost.value = boost
     }
 
     if (rig.particleInner) {
       rig.particleInner.visible = Boolean(this._particlesEnabled)
       if (this._particlesEnabled) {
-        rig.particleInner.rotation.y = phase * (isChase ? 2.05 : 1.35) * motionScale
-        rig.particleInner.position.y = Math.sin(phase * 1.75) * (isChase ? 0.07 : 0.045) * motionScale
+        rig.particleInner.rotation.y = phase * innerRotSpeed * motionScale
+        rig.particleInner.position.y = Math.sin(phase * 1.75) * innerBobAmp
       }
     }
 
     if (rig.particleOuter) {
       rig.particleOuter.visible = Boolean(this._particlesEnabled)
       if (this._particlesEnabled) {
-        rig.particleOuter.rotation.y = -phase * (isChase ? 1.15 : 0.72) * motionScale
+        rig.particleOuter.rotation.y = -phase * outerRotSpeed * motionScale
         rig.particleOuter.rotation.x = Math.sin(phase * 0.8) * 0.05 * motionScale
-        rig.particleOuter.position.y = Math.cos(phase * 1.2) * (isChase ? 0.07 : 0.05) * motionScale
+        rig.particleOuter.position.y = Math.cos(phase * 1.2) * outerBobAmp
       }
     }
   }
@@ -3032,8 +3138,6 @@ export class EnemyAgent {
     if (this.type === ENEMY_TYPES.REVENANT) {
       const hipY = rig.restPose?.hipHeight ?? 1.05
       const hoverWave = Math.sin(this.hoverPhase * 1.15) * motionScale
-      const isAlert =
-        this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH
 
       if (rig.upperBodyPivot) {
         const targetY = hipY + hoverWave * 0.032
@@ -3097,7 +3201,6 @@ export class EnemyAgent {
         rig.rightWristPivot.rotation.z *= decay
       }
 
-      this._updateRevenantSpectralEffects(false, isAlert, 0)
       return
     }
 
@@ -3594,15 +3697,31 @@ export class EnemyAgent {
       this.state !== ENEMY_STATES.IDLE &&
       this.state !== ENEMY_STATES.SEARCH
 
-    // Only suppress stuck detection when actively holding melee stance inside attackRange
-    // during attack cooldown with direct LOS. When outside attackRange (trying to close
+    const perception = this._checkPerception(playerContext)
+    if (!playerContext?.soundEvent && !perception.canHear) {
+      this._lastInvestigatedSoundEvent = null
+      this._lastInvestigatedSoundKey = null
+    }
+    const isHidden = perception.isHidden
+    const ignoreCompromisedSpotId =
+      perception.spotCompromised && playerContext?.hidingSpot?.spotId
+        ? playerContext.hidingSpot.spotId
+        : null
+    const effectiveAttackRange =
+      this.type === ENEMY_TYPES.REVENANT && perception.spotCompromised
+        ? this.config.attackRange + 0.65
+        : this.config.attackRange
+
+    // Only suppress stuck detection when actively holding melee stance inside effectiveAttackRange
+    // during attack cooldown with direct LOS. When outside effectiveAttackRange (trying to close
     // distance around a prop or corner for the next strike), stuck recovery must remain active.
     const isCloseCombatEngagement = Boolean(
       (this.type === ENEMY_TYPES.WRAITH ||
         this.type === ENEMY_TYPES.PHANTOM ||
         this.type === ENEMY_TYPES.REVENANT) &&
         this.state === ENEMY_STATES.CHASE &&
-        distToPlayer <= this.config.attackRange &&
+        (this.type !== ENEMY_TYPES.REVENANT || !isHidden) &&
+        distToPlayer <= effectiveAttackRange &&
         this.attackCooldownTimer > 0 &&
         (!playerContext?.playerWorldPos ||
           ((this.type !== ENEMY_TYPES.REVENANT ||
@@ -3616,7 +3735,9 @@ export class EnemyAgent {
                 playerContext.playerWorldPos.x,
                 playerContext.playerWorldPos.z,
                 this.maze.propColliders,
-                { includeEnemyOnly: true }
+                ignoreCompromisedSpotId
+                  ? { ignoreOwnerId: ignoreCompromisedSpotId, includeEnemyOnly: true }
+                  : { includeEnemyOnly: true }
               ))))
     )
 
@@ -3686,13 +3807,7 @@ export class EnemyAgent {
           this._avoidanceSide = this._avoidanceSide !== 0 ? -this._avoidanceSide : 1
           this._avoidanceSideTimer = 0.85
 
-          const isStuckHiddenPre = Boolean(
-            playerContext?.playerHidden ||
-              playerContext?.isHidden ||
-              playerContext?.hidingSpot?.active ||
-              playerContext?.phantomVeilActive ||
-              (activeEffects?.phantomVeilRemainingMs || 0) > 0
-          )
+          const isStuckHiddenPre = isHidden
           let revenantConeLOS = false
           if (
             this.type === ENEMY_TYPES.REVENANT &&
@@ -3701,7 +3816,7 @@ export class EnemyAgent {
             distToPlayer <= 4.8 &&
             distToPlayer > 1e-5 &&
             this._isWithinVerticalAwareness(playerContext.playerWorldPos) &&
-            this._hasClearRevenantVisionLOS(playerContext.playerWorldPos)
+            this._hasClearRevenantVisionLOS(playerContext.playerWorldPos, ignoreCompromisedSpotId)
           ) {
             const lookYawPre = this._getPerceptionLookYaw()
             const fX = -Math.sin(lookYawPre)
@@ -3752,18 +3867,24 @@ export class EnemyAgent {
       this.state !== ENEMY_STATES.ATTACK &&
       this.state !== ENEMY_STATES.CHASE
 
-    if (
-      this.type === ENEMY_TYPES.REVENANT &&
-      this.state !== ENEMY_STATES.ATTACK &&
-      !this._skipFarVisualArticulation
-    ) {
-      const isChaseState = this.state === ENEMY_STATES.CHASE
+    if (this.type === ENEMY_TYPES.REVENANT) {
+      const isChaseState =
+        this.state === ENEMY_STATES.CHASE || this.state === ENEMY_STATES.ATTACK
       const isAlertState =
         this.state === ENEMY_STATES.INVESTIGATE || this.state === ENEMY_STATES.SEARCH
-      this._updateRevenantSpectralEffects(isChaseState, isAlertState, delta)
-    }
-
-    if (this.type !== ENEMY_TYPES.REVENANT || this.state === ENEMY_STATES.ATTACK || this.stunTimer > 0) {
+      if (!this._skipFarVisualArticulation) {
+        this._updateRevenantSpectralEffects(
+          isChaseState,
+          isAlertState,
+          delta,
+          attackTimeScale,
+          this.stunTimer > 0
+        )
+      } else {
+        this._spectralTime =
+          (this._spectralTime + delta * attackTimeScale * (this._reducedMotion ? 0.3 : 1.0)) % 1000
+      }
+    } else {
       this._spectralTime = (this._spectralTime + delta) % 1000
     }
 
@@ -3787,7 +3908,7 @@ export class EnemyAgent {
         this.isStunned = false
         const targetState = this._preStunState || ENEMY_STATES.PATROL
         this._preStunState = null
-        const perceptionNow = this._checkPerception(playerContext)
+        const perceptionNow = perception
         if (targetState === ENEMY_STATES.CHASE) {
           if (perceptionNow.isHidden) {
             this.state = ENEMY_STATES.INVESTIGATE
@@ -3858,12 +3979,6 @@ export class EnemyAgent {
       }
     }
 
-    const perception = this._checkPerception(playerContext)
-    if (!playerContext?.soundEvent && !perception.canHear) {
-      this._lastInvestigatedSoundEvent = null
-      this._lastInvestigatedSoundKey = null
-    }
-    const isHidden = perception.isHidden
     const verticalAttackDelta = playerContext?.playerWorldPos
       ? Math.abs((playerContext.playerWorldPos.y || 0) - (this.worldPos.y || 0))
       : 0
@@ -3875,6 +3990,14 @@ export class EnemyAgent {
       playerContext?.playerWorldPos &&
         checkLineOfSight(this.worldPos, playerContext.playerWorldPos, this.maze)
     )
+    const hasClearVisualAttackLOS =
+      this.type === ENEMY_TYPES.REVENANT
+        ? Boolean(
+            withinVerticalAttackReach &&
+              playerContext?.playerWorldPos &&
+              this._hasClearRevenantVisionLOS(playerContext.playerWorldPos, ignoreCompromisedSpotId)
+          )
+        : hasDirectPlayerLOS
     const hasClearMeleeStrikeLOS = Boolean(
       hasDirectPlayerLOS &&
         withinVerticalAttackReach &&
@@ -3887,17 +4010,12 @@ export class EnemyAgent {
             playerContext.playerWorldPos.x,
             playerContext.playerWorldPos.z,
             this.maze.propColliders,
-            perception.spotCompromised && playerContext?.hidingSpot?.spotId
-              ? { ignoreOwnerId: playerContext.hidingSpot.spotId, includeEnemyOnly: true }
+            ignoreCompromisedSpotId
+              ? { ignoreOwnerId: ignoreCompromisedSpotId, includeEnemyOnly: true }
               : { includeEnemyOnly: true }
           ))
     )
     let attackHit = null
-
-    const effectiveAttackRange =
-      this.type === ENEMY_TYPES.REVENANT && perception.spotCompromised
-        ? this.config.attackRange + 0.65
-        : this.config.attackRange
 
     // --- State Machine Transitions & Updates ---
     switch (this.state) {
@@ -3907,9 +4025,12 @@ export class EnemyAgent {
         const attackProgressPre = Math.min(1, this.attackTimer / Math.max(0.01, this.config.attackDuration))
 
         // Face player smoothly during attack (Revenant uses realistic 3-phase heavy combat tracking:
-        // wind-up tracks live target, active cleave commits with damped turn, recovery reacquires)
+        // wind-up tracks live target, active cleave commits with damped turn, recovery reacquires;
+        // hidden targets or tall opaque prop occlusion block Revenant tracking, rotation, and lunge)
         if (playerContext?.playerWorldPos) {
-          if (!isHidden && hasDirectPlayerLOS) {
+          const hasAttackSight =
+            this.type === ENEMY_TYPES.REVENANT ? hasClearVisualAttackLOS : hasDirectPlayerLOS
+          if (!isHidden && hasAttackSight) {
             this.awareness = 1.0
             this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
             this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
@@ -3921,20 +4042,22 @@ export class EnemyAgent {
           if (this.type === ENEMY_TYPES.REVENANT) {
             const isWindup = this.attackTimer < this.config.attackHitDelay
             const isRecovery = attackProgressPre >= 0.72
-            const turnRate = isWindup
-              ? this.config.turnSpeed * 1.7
-              : isRecovery
-                ? this.config.turnSpeed * 1.15
-                : this.config.turnSpeed * 0.48
-            this._rotateTowardWorldPos(
-              playerContext.playerWorldPos.x,
-              playerContext.playerWorldPos.z,
-              turnRate,
-              delta * attackTimeScale
-            )
+            if (!isHidden && hasClearVisualAttackLOS) {
+              const turnRate = isWindup
+                ? this.config.turnSpeed * 1.7
+                : isRecovery
+                  ? this.config.turnSpeed * 1.15
+                  : this.config.turnSpeed * 0.48
+              this._rotateTowardWorldPos(
+                playerContext.playerWorldPos.x,
+                playerContext.playerWorldPos.z,
+                turnRate,
+                delta * attackTimeScale
+              )
+            }
 
             // Subtle heavy forward lunge during windup if player is circling/backing out of close reach
-            if (isWindup && !isHidden && hasDirectPlayerLOS && distToPlayer > 1.15 && distToPlayer <= effectiveAttackRange * 1.35) {
+            if (isWindup && !isHidden && hasClearMeleeStrikeLOS && distToPlayer > 1.15 && distToPlayer <= effectiveAttackRange * 1.35) {
               const ldx = playerContext.playerWorldPos.x - this.worldPos.x
               const ldz = playerContext.playerWorldPos.z - this.worldPos.z
               const ldist = Math.hypot(ldx, ldz) || 1
@@ -4042,7 +4165,9 @@ export class EnemyAgent {
           ) {
             this.state = ENEMY_STATES.CHASE
             this.awareness = 1.0
-            if (hasDirectPlayerLOS && playerContext?.playerWorldPos) {
+            const hasRecoverySight =
+              this.type === ENEMY_TYPES.REVENANT ? hasClearVisualAttackLOS : hasDirectPlayerLOS
+            if (hasRecoverySight && playerContext?.playerWorldPos) {
               this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
               this.lastKnownPlayerPos = { ...playerContext.playerWorldPos }
               this.lastKnownPlayerCell = playerContext.playerGridCell
@@ -4384,8 +4509,11 @@ export class EnemyAgent {
             ? {
                 faceTargetPos: playerContext.playerWorldPos,
                 combatTurnRate: this.config.turnSpeed * 1.25,
+                enemyPeers: runtimeOptions?.enemyPeers,
               }
-            : {}
+            : {
+                enemyPeers: runtimeOptions?.enemyPeers,
+              }
         )
         this._chaseStuckCount =
           chaseMove.moved || chaseMove.arrived ? 0 : this._chaseStuckCount + 1
@@ -4402,7 +4530,7 @@ export class EnemyAgent {
         if (
           !isHidden &&
           (perception.canSee || revenantCloseVisibleInv) &&
-          distToPlayer <= this.config.attackRange &&
+          distToPlayer <= effectiveAttackRange &&
           this.attackCooldownTimer <= 0 &&
           (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
         ) {
@@ -4493,7 +4621,8 @@ export class EnemyAgent {
 
         const moveRes = this._moveAlongPath(
           this.config.investigateSpeed * this.speedMultiplier,
-          delta
+          delta,
+          { enemyPeers: runtimeOptions?.enemyPeers }
         )
         if (moveRes.arrived) {
           // Arrived at investigation spot -> search area
@@ -4513,7 +4642,7 @@ export class EnemyAgent {
         if (
           !isHidden &&
           (perception.canSee || revenantCloseVisibleSearch) &&
-          distToPlayer <= this.config.attackRange &&
+          distToPlayer <= effectiveAttackRange &&
           this.attackCooldownTimer <= 0 &&
           (!playerContext?.playerWorldPos || hasClearMeleeStrikeLOS)
         ) {
@@ -4786,7 +4915,8 @@ export class EnemyAgent {
         } else {
           const moveRes = this._moveAlongPath(
             this.config.patrolSpeed * this.speedMultiplier,
-            delta
+            delta,
+            { enemyPeers: runtimeOptions?.enemyPeers }
           )
           if (moveRes.arrived) {
             this.state = ENEMY_STATES.IDLE

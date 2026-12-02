@@ -1,17 +1,19 @@
 // Multi-agent 3D enemy lifecycle manager for Wraith, Phantom, and Revenant archetypes.
 import {
+  ENEMY_ARCHETYPES,
   ENEMY_TYPES,
   getEnemyNavigationClearanceRadius,
   normalizeEnemyType,
   placeEnemies,
 } from '../generation/enemyPlacement.js'
 import { exploreReachableCells } from '../generation/pathfinder.js'
-import { isCellWalkable, isPointClearInMaze } from '../world/gridCollision.js'
+import { isCellWalkable, isPointClearInMaze, resolveGridCollision } from '../world/gridCollision.js'
 import { CELL_SIZE, gridToWorld, worldToGrid } from '../world/worldCoords.js'
 import { setEnemySensorLightEnabled } from './buildEnemy.js'
 import {
   ECHO_PULSE_RADIUS_TILES,
   ECHO_PULSE_STUN_DURATION_SEC,
+  ENEMY_STATES,
   EnemyAgent,
 } from './EnemyAgent.js'
 
@@ -43,10 +45,12 @@ export class EnemyManager {
     this._nextEnemyTypeCounters = new Map()
     this._repathBudget = { remaining: 1 }
     this._appliedEchoPulseIds = new Set()
+    this._peerList = []
     this._runtimeFrameOptions = {
       repathBudget: this._repathBudget,
       particlesEnabled: Boolean(this.config.particlesEnabled),
       reducedMotion: Boolean(this.config.reducedMotion),
+      enemyPeers: this._peerList,
     }
   }
 
@@ -300,6 +304,7 @@ export class EnemyManager {
       agent.dispose()
     }
     this.enemies.clear()
+    this._peerList.length = 0
     this._appliedEchoPulseIds.clear()
   }
 
@@ -544,6 +549,13 @@ export class EnemyManager {
       : 1
     this._repathBudget.remaining = maxRepathsPerFrame
 
+    this._peerList.length = 0
+    for (const agent of this.enemies.values()) {
+      if (agent && !agent.isDisposed && agent.worldPos) {
+        this._peerList.push(agent)
+      }
+    }
+
     let attackHits = null
     for (const agent of this.enemies.values()) {
       const res = agent.update(delta, playerContext, this._runtimeFrameOptions)
@@ -553,7 +565,173 @@ export class EnemyManager {
       }
     }
 
+    if (this._peerList.length >= 2 && this.maze) {
+      this._resolveEnemySeparation(delta)
+    }
+
     return attackHits ? { attackHits } : EMPTY_ENEMY_UPDATE_RESULT
+  }
+
+  /**
+   * Resolves pairwise physical overlap between active enemies using canonical archetype radii
+   * while strictly respecting maze wall and prop colliders (including wall-pinned reaction transfer).
+   */
+  _resolveEnemySeparation(delta = 0) {
+    const peers = this._peerList
+    const count = peers.length
+    if (count < 2 || !this.maze) return
+
+    const propColliders = this.maze.propColliders || null
+    const maxPairStepPerFrame = Math.max(0.18, 6.0 * Math.max(0, delta))
+    const margin = 0.015
+    const passes = 3
+
+    const getAgentRadius = (agent) => {
+      if (Number.isFinite(agent.config?.radius) && agent.config.radius > 0) {
+        return agent.config.radius
+      }
+      return ENEMY_ARCHETYPES[agent.type]?.radius ?? 0.55
+    }
+
+    const getInverseMass = (agent) => {
+      if (agent.isStunned || agent.stunTimer > 0 || agent.state === ENEMY_STATES.ATTACK) {
+        return 0.25
+      }
+      if (agent.state === ENEMY_STATES.IDLE || agent.state === ENEMY_STATES.SEARCH) {
+        return 0.65
+      }
+      return 1.0
+    }
+
+    const pickClearZeroDistAxis = (a, b, rA, rB, pairIdxSeed) => {
+      const dirs = [
+        [1, 0],
+        [0, 1],
+        [-1, 0],
+        [0, -1],
+        [Math.SQRT1_2, Math.SQRT1_2],
+        [-Math.SQRT1_2, Math.SQRT1_2],
+        [-Math.SQRT1_2, -Math.SQRT1_2],
+        [Math.SQRT1_2, -Math.SQRT1_2],
+      ]
+      let bestDir = dirs[pairIdxSeed % dirs.length]
+      let bestSpan = -1
+      const probe = 0.55
+      for (let d = 0; d < dirs.length; d += 1) {
+        const [ux, uz] = dirs[(pairIdxSeed + d) % dirs.length]
+        const colA = resolveGridCollision(
+          a.worldPos.x - ux * probe,
+          a.worldPos.z - uz * probe,
+          this.maze,
+          { radius: rA, propColliders, includeEnemyOnly: true }
+        )
+        const colB = resolveGridCollision(
+          b.worldPos.x + ux * probe,
+          b.worldPos.z + uz * probe,
+          this.maze,
+          { radius: rB, propColliders, includeEnemyOnly: true }
+        )
+        const span =
+          Math.hypot(colA.x - a.worldPos.x, colA.z - a.worldPos.z) +
+          Math.hypot(colB.x - b.worldPos.x, colB.z - b.worldPos.z)
+        if (span > bestSpan + 1e-4) {
+          bestSpan = span
+          bestDir = [ux, uz]
+        }
+      }
+      return bestDir
+    }
+
+    const moveClamped = (agent, dx, dz, colOpts) => {
+      if (Math.hypot(dx, dz) <= 1e-6) return { mx: 0, mz: 0 }
+      const prevX = agent.worldPos.x
+      const prevZ = agent.worldPos.z
+      const col = resolveGridCollision(prevX + dx, prevZ + dz, this.maze, colOpts)
+      agent.worldPos.x = col.x
+      agent.worldPos.z = col.z
+      return { mx: col.x - prevX, mz: col.z - prevZ }
+    }
+
+    for (let pass = 0; pass < passes; pass += 1) {
+      let anySeparated = false
+      for (let i = 0; i < count - 1; i += 1) {
+        const a = peers[i]
+        if (!a || a.isDisposed || !a.worldPos) continue
+        const rA = getAgentRadius(a)
+        const wA = getInverseMass(a)
+        const yA = Number.isFinite(a.worldPos.y) ? a.worldPos.y : 0
+
+        for (let j = i + 1; j < count; j += 1) {
+          const b = peers[j]
+          if (!b || b.isDisposed || !b.worldPos) continue
+          const yB = Number.isFinite(b.worldPos.y) ? b.worldPos.y : 0
+          if (Math.abs(yA - yB) > 1.5) continue
+
+          const rB = getAgentRadius(b)
+          const minDist = rA + rB + margin
+          const dx = b.worldPos.x - a.worldPos.x
+          const dz = b.worldPos.z - a.worldPos.z
+          const distSq = dx * dx + dz * dz
+          if (distSq >= minDist * minDist) continue
+
+          const dist = Math.sqrt(distSq)
+          const overlap = minDist - dist
+          const step = Math.min(overlap, maxPairStepPerFrame)
+          if (step <= 1e-5) continue
+
+          let nx
+          let nz
+          if (dist > 1e-4) {
+            nx = dx / dist
+            nz = dz / dist
+          } else {
+            const pairSeed = i * 5 + j * 11 + (String(a.id) < String(b.id) ? 0 : 3)
+            const [ux, uz] = pickClearZeroDistAxis(a, b, rA, rB, pairSeed)
+            nx = ux
+            nz = uz
+          }
+
+          const wB = getInverseMass(b)
+          const totalW = Math.max(1e-4, wA + wB)
+          const pushA = step * (wA / totalW)
+          const pushB = step * (wB / totalW)
+
+          const colOptsA = { radius: rA, propColliders, includeEnemyOnly: true }
+          const colOptsB = { radius: rB, propColliders, includeEnemyOnly: true }
+
+          const reqAx = -nx * pushA
+          const reqAz = -nz * pushA
+          const reqBx = nx * pushB
+          const reqBz = nz * pushB
+
+          const movedA = moveClamped(a, reqAx, reqAz, colOptsA)
+          const movedB = moveClamped(b, reqBx, reqBz, colOptsB)
+
+          // Transfer unapplied separation if one agent is pinned against a wall or prop
+          const remAx = reqAx - movedA.mx
+          const remAz = reqAz - movedA.mz
+          if (Math.hypot(remAx, remAz) > 1e-4) {
+            moveClamped(b, -remAx, -remAz, colOptsB)
+          }
+          const remBx = reqBx - movedB.mx
+          const remBz = reqBz - movedB.mz
+          if (Math.hypot(remBx, remBz) > 1e-4) {
+            moveClamped(a, -remBx, -remBz, colOptsA)
+          }
+
+          anySeparated = true
+        }
+      }
+      if (!anySeparated) break
+    }
+
+    for (let i = 0; i < count; i += 1) {
+      const agent = peers[i]
+      if (agent?.mesh && agent.worldPos) {
+        agent.mesh.position.x = agent.worldPos.x
+        agent.mesh.position.z = agent.worldPos.z
+      }
+    }
   }
 
   dispose() {
