@@ -1269,30 +1269,61 @@ export function renderMinimapCanvas(canvas, params = {}) {
       const ex = offsetX + enemy.colFrac * cellSize
       const ey = offsetY + enemy.rowFrac * cellSize
       const isEyeReveal = enemy.visibilityReason === 'watchers_eye'
+      const enemyType = enemy.type || 'wraith'
 
-      ctx.strokeStyle = isEyeReveal
-        ? 'rgba(192, 132, 252, 0.78)'
-        : 'rgba(244, 63, 94, 0.78)'
-      ctx.lineWidth = 0.9
-      ctx.beginPath()
-      ctx.arc(ex, ey, enemyR * 1.25, 0, Math.PI * 2)
-      ctx.stroke()
+      if (enemyType === 'revenant') {
+        const revR = enemyR * 1.18
+        ctx.strokeStyle = isEyeReveal
+          ? 'rgba(217, 70, 239, 0.85)'
+          : 'rgba(251, 146, 60, 0.85)'
+        ctx.lineWidth = 1.15
+        ctx.beginPath()
+        ctx.arc(ex, ey, revR * 1.24, 0, Math.PI * 2)
+        ctx.stroke()
 
-      ctx.fillStyle = isEyeReveal ? '#c084fc' : '#e11d48'
-      ctx.strokeStyle = isEyeReveal ? '#f3e8ff' : '#fecdd3'
-      ctx.lineWidth = 0.85
-      ctx.beginPath()
-      ctx.moveTo(ex, ey - enemyR)
-      ctx.lineTo(ex + enemyR * 0.38, ey - enemyR * 0.38)
-      ctx.lineTo(ex + enemyR, ey)
-      ctx.lineTo(ex + enemyR * 0.38, ey + enemyR * 0.38)
-      ctx.lineTo(ex, ey + enemyR)
-      ctx.lineTo(ex - enemyR * 0.38, ey + enemyR * 0.38)
-      ctx.lineTo(ex - enemyR, ey)
-      ctx.lineTo(ex - enemyR * 0.38, ey - enemyR * 0.38)
-      ctx.closePath()
-      ctx.fill()
-      ctx.stroke()
+        ctx.fillStyle = isEyeReveal ? '#a855f7' : '#dc2626'
+        ctx.strokeStyle = isEyeReveal ? '#fae8ff' : '#fcd34d'
+        ctx.lineWidth = 1.05
+        ctx.beginPath()
+        ctx.moveTo(ex, ey - revR * 1.05)
+        ctx.lineTo(ex + revR * 0.92, ey - revR * 0.28)
+        ctx.lineTo(ex + revR * 0.72, ey + revR * 0.82)
+        ctx.lineTo(ex, ey + revR * 1.02)
+        ctx.lineTo(ex - revR * 0.72, ey + revR * 0.82)
+        ctx.lineTo(ex - revR * 0.92, ey - revR * 0.28)
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+
+        ctx.fillStyle = isEyeReveal ? '#faf5ff' : '#fde68a'
+        ctx.beginPath()
+        ctx.arc(ex, ey + revR * 0.06, Math.max(1.1, revR * 0.28), 0, Math.PI * 2)
+        ctx.fill()
+      } else {
+        ctx.strokeStyle = isEyeReveal
+          ? 'rgba(192, 132, 252, 0.78)'
+          : 'rgba(244, 63, 94, 0.78)'
+        ctx.lineWidth = 0.9
+        ctx.beginPath()
+        ctx.arc(ex, ey, enemyR * 1.25, 0, Math.PI * 2)
+        ctx.stroke()
+
+        ctx.fillStyle = isEyeReveal ? '#c084fc' : '#e11d48'
+        ctx.strokeStyle = isEyeReveal ? '#f3e8ff' : '#fecdd3'
+        ctx.lineWidth = 0.85
+        ctx.beginPath()
+        ctx.moveTo(ex, ey - enemyR)
+        ctx.lineTo(ex + enemyR * 0.38, ey - enemyR * 0.38)
+        ctx.lineTo(ex + enemyR, ey)
+        ctx.lineTo(ex + enemyR * 0.38, ey + enemyR * 0.38)
+        ctx.lineTo(ex, ey + enemyR)
+        ctx.lineTo(ex - enemyR * 0.38, ey + enemyR * 0.38)
+        ctx.lineTo(ex - enemyR, ey)
+        ctx.lineTo(ex - enemyR * 0.38, ey - enemyR * 0.38)
+        ctx.closePath()
+        ctx.fill()
+        ctx.stroke()
+      }
     }
   }
 

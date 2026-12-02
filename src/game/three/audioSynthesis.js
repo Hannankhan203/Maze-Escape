@@ -493,6 +493,8 @@ export const ENEMY_AUDIO_CATEGORIES = Object.freeze({
   ALERT_CHASE: 'alert_chase',
   ATTACK_WINDUP: 'attack_windup',
   ATTACK_HIT: 'attack_hit',
+  STUN: 'stun',
+  STUN_RECOVERY: 'stun_recovery',
   FOOTSTEP: 'footstep',
   VOCAL: 'vocal',
   BREATH: 'breath',
@@ -504,6 +506,8 @@ export const ENEMY_AUDIO_PRIORITIES = Object.freeze({
   [ENEMY_AUDIO_CATEGORIES.ALERT_INVESTIGATE]: 2,
   [ENEMY_AUDIO_CATEGORIES.ALERT_CHASE]: 2,
   [ENEMY_AUDIO_CATEGORIES.VOCAL]: 3,
+  [ENEMY_AUDIO_CATEGORIES.STUN_RECOVERY]: 3,
+  [ENEMY_AUDIO_CATEGORIES.STUN]: 4,
   [ENEMY_AUDIO_CATEGORIES.ATTACK_WINDUP]: 4,
   [ENEMY_AUDIO_CATEGORIES.ATTACK_HIT]: 5,
 })
@@ -1448,6 +1452,269 @@ export function triggerEnemyBreathCue(
       offset: Math.random() * 3.0,
     })
   )
+
+  return handle
+}
+
+export const ENEMY_STUN_SPECS = Object.freeze({
+  wraith: Object.freeze({
+    identity: 'spectral_phase_destabilize',
+    stun: Object.freeze({
+      durationSec: 0.44,
+      layers: Object.freeze([
+        Object.freeze({
+          type: 'sine',
+          freqStart: 420,
+          freqEnd: 140,
+          duration: 0.42,
+          attack: 0.006,
+          gain: 0.26,
+          filterType: 'bandpass',
+          filterFreq: 520,
+          filterQ: 2.0,
+        }),
+        Object.freeze({
+          type: 'triangle',
+          freqStart: 640,
+          freqEnd: 230,
+          duration: 0.36,
+          attack: 0.008,
+          gain: 0.16,
+          filterType: 'bandpass',
+          filterFreq: 760,
+          filterQ: 1.8,
+        }),
+      ]),
+      noise: Object.freeze({
+        duration: 0.28,
+        gain: 0.16,
+        filterType: 'bandpass',
+        filterFreq: 720,
+        filterFreqEnd: 320,
+        filterQ: 1.5,
+      }),
+    }),
+    recovery: Object.freeze({
+      durationSec: 0.4,
+      layers: Object.freeze([
+        Object.freeze({
+          type: 'sine',
+          freqStart: 185,
+          freqEnd: 390,
+          duration: 0.38,
+          attack: 0.03,
+          gain: 0.2,
+          filterType: 'bandpass',
+          filterFreq: 560,
+          filterQ: 1.9,
+        }),
+        Object.freeze({
+          type: 'triangle',
+          freqStart: 310,
+          freqEnd: 540,
+          duration: 0.3,
+          attack: 0.025,
+          gain: 0.12,
+          delay: 0.04,
+        }),
+      ]),
+      noise: Object.freeze({
+        duration: 0.24,
+        gain: 0.13,
+        filterType: 'bandpass',
+        filterFreq: 540,
+        filterFreqEnd: 880,
+        filterQ: 1.5,
+      }),
+    }),
+  }),
+  phantom: Object.freeze({
+    identity: 'acoustic_sonar_disruption',
+    stun: Object.freeze({
+      durationSec: 0.36,
+      layers: Object.freeze([
+        Object.freeze({
+          type: 'sawtooth',
+          freqStart: 1120,
+          freqEnd: 290,
+          duration: 0.34,
+          attack: 0.004,
+          gain: 0.2,
+          filterType: 'bandpass',
+          filterFreq: 1450,
+          filterQ: 2.6,
+        }),
+        Object.freeze({
+          type: 'triangle',
+          freqStart: 680,
+          freqEnd: 220,
+          duration: 0.28,
+          attack: 0.006,
+          gain: 0.16,
+          delay: 0.03,
+        }),
+      ]),
+      noise: Object.freeze({
+        duration: 0.22,
+        gain: 0.18,
+        filterType: 'highpass',
+        filterFreq: 1600,
+        filterFreqEnd: 780,
+        filterQ: 1.6,
+      }),
+    }),
+    recovery: Object.freeze({
+      durationSec: 0.32,
+      layers: Object.freeze([
+        Object.freeze({
+          type: 'triangle',
+          freqStart: 540,
+          freqEnd: 1180,
+          duration: 0.28,
+          attack: 0.015,
+          gain: 0.18,
+          filterType: 'bandpass',
+          filterFreq: 1320,
+          filterQ: 2.0,
+        }),
+        Object.freeze({
+          type: 'sine',
+          freqStart: 920,
+          freqEnd: 1360,
+          duration: 0.2,
+          attack: 0.01,
+          gain: 0.14,
+          delay: 0.07,
+        }),
+      ]),
+      noise: Object.freeze({
+        duration: 0.18,
+        gain: 0.14,
+        filterType: 'highpass',
+        filterFreq: 1350,
+        filterFreqEnd: 2200,
+        filterQ: 1.5,
+      }),
+    }),
+  }),
+  revenant: Object.freeze({
+    identity: 'sub_bass_guttural_concussion',
+    stun: Object.freeze({
+      durationSec: 0.54,
+      layers: Object.freeze([
+        Object.freeze({
+          type: 'sine',
+          freqStart: 112,
+          freqEnd: 24,
+          duration: 0.5,
+          attack: 0.005,
+          gain: 0.44,
+        }),
+        Object.freeze({
+          type: 'sawtooth',
+          freqStart: 86,
+          freqEnd: 40,
+          duration: 0.46,
+          attack: 0.015,
+          gain: 0.24,
+          filterType: 'lowpass',
+          filterFreq: 310,
+          filterQ: 1.8,
+        }),
+      ]),
+      noise: Object.freeze({
+        duration: 0.34,
+        gain: 0.28,
+        filterType: 'lowpass',
+        filterFreq: 380,
+        filterFreqEnd: 120,
+        filterQ: 1.2,
+      }),
+    }),
+    recovery: Object.freeze({
+      durationSec: 0.56,
+      layers: Object.freeze([
+        Object.freeze({
+          type: 'sine',
+          freqStart: 34,
+          freqEnd: 76,
+          duration: 0.54,
+          attack: 0.04,
+          gain: 0.34,
+        }),
+        Object.freeze({
+          type: 'sawtooth',
+          freqStart: 62,
+          freqEnd: 98,
+          duration: 0.48,
+          attack: 0.05,
+          gain: 0.22,
+          filterType: 'lowpass',
+          filterFreq: 360,
+          filterQ: 2.0,
+          delay: 0.04,
+        }),
+      ]),
+      noise: Object.freeze({
+        duration: 0.38,
+        gain: 0.22,
+        filterType: 'lowpass',
+        filterFreq: 320,
+        filterFreqEnd: 460,
+        filterQ: 1.4,
+        delay: 0.03,
+      }),
+    }),
+  }),
+})
+
+export function triggerEnemyStunCue(
+  ctx,
+  dest,
+  noiseBuffer,
+  isRecovery = false,
+  enemyType = 'wraith',
+  options = {}
+) {
+  if (!ctx || !dest) return null
+  const normalizedType = normalizeAlertEnemyType(enemyType)
+  const archetypeSpec = ENEMY_STUN_SPECS[normalizedType] || ENEMY_STUN_SPECS.wraith
+  const spec = isRecovery ? archetypeSpec.recovery : archetypeSpec.stun
+  const category = isRecovery
+    ? ENEMY_AUDIO_CATEGORIES.STUN_RECOVERY
+    : ENEMY_AUDIO_CATEGORIES.STUN
+
+  const handle = createEnemyCueHandle(ctx, dest, {
+    cueGainValue:
+      Number.isFinite(Number(options?.cueGainValue)) && Number(options.cueGainValue) > 0
+        ? Number(options.cueGainValue)
+        : 1,
+    durationSec: spec.durationSec,
+    kind: isRecovery ? 'enemy_stun_recovery' : 'enemy_stun',
+    variant: normalizedType,
+    category,
+    enemyId: options?.enemyId ?? null,
+    enemyType: normalizedType,
+    priority: Number.isFinite(Number(options?.priority))
+      ? Number(options.priority)
+      : ENEMY_AUDIO_PRIORITIES[category],
+    onComplete: options?.onComplete,
+  })
+  handle.isRecovery = Boolean(isRecovery)
+  handle.identity = archetypeSpec.identity
+
+  for (let i = 0; i < spec.layers.length; i += 1) {
+    handle.track(playToneBurst(ctx, handle.target, spec.layers[i]))
+  }
+
+  if (spec.noise) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        ...spec.noise,
+        offset: Math.random() * 1.6,
+      })
+    )
+  }
 
   return handle
 }

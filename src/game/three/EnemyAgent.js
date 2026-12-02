@@ -2256,9 +2256,11 @@ export class EnemyAgent {
     let col = resolveGridCollision(rawNextX, rawNextZ, this.maze, collisionOpts)
     let actualMoveDist = Math.hypot(col.x - this.worldPos.x, col.z - this.worldPos.z)
     let usedAvoidanceSteer = false
+    const moveTimeScale = this.isTimeSlowed ? Math.max(0.25, this.speedMultiplier) : 1.0
+    const visualDelta = delta * moveTimeScale
 
     if (this._avoidanceSideTimer > 0) {
-      this._avoidanceSideTimer = Math.max(0, this._avoidanceSideTimer - delta)
+      this._avoidanceSideTimer = Math.max(0, this._avoidanceSideTimer - visualDelta)
       if (this._avoidanceSideTimer === 0) {
         this._avoidanceSide = 0
       }
@@ -2266,7 +2268,7 @@ export class EnemyAgent {
 
     // Frame-rate-independent multi-angle obstacle & corner avoidance steering:
     // Triggers whenever physical collision impedes forward velocity (< 55% of intended step)
-    // regardless of refresh rate (30/60/120/144/240 FPS) or Time Fragment 0.4x slow motion.
+    // regardless of refresh rate (30/60/120/144/240 FPS) or Time Fragment slow motion.
     const isImpededByObstacle =
       delta > 0 &&
       speed > 0.05 &&
@@ -2294,7 +2296,7 @@ export class EnemyAgent {
       let bestCol = col
       let bestDist = actualMoveDist
       let bestAngle = 0
-      // Time-independent spatial lookahead probe (0.55m minimum) so high-FPS and 0.4x slow-mo
+      // Time-independent spatial lookahead probe (0.55m minimum) so high-FPS and slow-mo
       // evaluate identical obstacle geometry around corners and props
       const probeLookahead = Math.max(speed * 0.28, 0.55)
 
@@ -2351,17 +2353,17 @@ export class EnemyAgent {
       // Do not erase an active avoidance manoeuvre that is making measurable progress.
       // Only request an immediate repath after sustained blockage (>= 0.26s of < 32% progress).
       if (actualMoveDist < stepDist * 0.32) {
-        this._avoidanceBlockedTimer = (this._avoidanceBlockedTimer || 0) + delta
+        this._avoidanceBlockedTimer = (this._avoidanceBlockedTimer || 0) + visualDelta
         if (this._usesCollisionAwareNavigation() && this._avoidanceBlockedTimer >= 0.26) {
           this._needsImmediateRepath = true
           this._avoidanceBlockedTimer = 0
         }
       } else {
-        this._avoidanceBlockedTimer = Math.max(0, (this._avoidanceBlockedTimer || 0) - delta * 1.5)
+        this._avoidanceBlockedTimer = Math.max(0, (this._avoidanceBlockedTimer || 0) - visualDelta * 1.5)
       }
     } else if (!col.collided && actualMoveDist >= stepDist * 0.8) {
       this._avoidanceBlockedTimer = 0
-      this._avoidanceSideTimer = Math.max(0, this._avoidanceSideTimer - delta * 2.5)
+      this._avoidanceSideTimer = Math.max(0, this._avoidanceSideTimer - visualDelta * 2.5)
       if (this._avoidanceSideTimer === 0) {
         this._avoidanceSide = 0
       }
@@ -2375,7 +2377,7 @@ export class EnemyAgent {
         options.faceTargetPos.x,
         options.faceTargetPos.z,
         options.combatTurnRate || this.config.turnSpeed,
-        delta
+        visualDelta
       )
     } else {
       const faceX =
@@ -2386,7 +2388,7 @@ export class EnemyAgent {
       let diff = targetYaw - this.yaw
       while (diff > Math.PI) diff -= Math.PI * 2
       while (diff < -Math.PI) diff += Math.PI * 2
-      const turnAlpha = 1 - Math.exp(-this.config.turnSpeed * delta)
+      const turnAlpha = 1 - Math.exp(-this.config.turnSpeed * visualDelta)
       this.yaw += diff * turnAlpha
     }
 
@@ -2412,10 +2414,10 @@ export class EnemyAgent {
           : speed > 4
             ? 0.7
             : 0.45
-      this._animateLimbs(this.stridePhase, strideAmplitude, delta)
+      this._animateLimbs(this.stridePhase, strideAmplitude, visualDelta)
     } else {
       this.isMovingThisFrame = false
-      this._dampLimbs(delta)
+      this._dampLimbs(visualDelta)
     }
 
     return { arrived: false, moved: actualMoveDist > minActiveMove && stepDist > 1e-6 }
@@ -3675,6 +3677,7 @@ export class EnemyAgent {
     this.isTimeSlowed = timeFragmentSlowed
     this.speedMultiplier = timeFragmentSlowed ? TIME_FRAGMENT_SPEED_MULTIPLIER : 1.0
     const attackTimeScale = this.isTimeSlowed ? Math.max(0.25, this.speedMultiplier) : 1.0
+    const scaledDelta = delta * attackTimeScale
 
     this._hasLiveUpdate = true
     this.isMovingThisFrame = false
@@ -3682,9 +3685,9 @@ export class EnemyAgent {
     this.hoverPhase = (this.hoverPhase + delta * 2.1 * motionScale * attackTimeScale) % (Math.PI * 2)
     this.repathCooldown -= delta
     this.attackCooldownTimer = Math.max(0, this.attackCooldownTimer - delta * attackTimeScale)
-    this._stuckRecoveryTimer = Math.max(0, this._stuckRecoveryTimer - delta)
-    this._postAttackThreatTimer = Math.max(0, this._postAttackThreatTimer - delta)
-    this._postExitThreatTimer = Math.max(0, this._postExitThreatTimer - delta)
+    this._stuckRecoveryTimer = Math.max(0, this._stuckRecoveryTimer - scaledDelta)
+    this._postAttackThreatTimer = Math.max(0, this._postAttackThreatTimer - scaledDelta)
+    this._postExitThreatTimer = Math.max(0, this._postExitThreatTimer - scaledDelta)
 
     const disp = Math.hypot(this.worldPos.x - this._lastWorldPos.x, this.worldPos.z - this._lastWorldPos.z)
     const isMovingState =
@@ -3755,7 +3758,7 @@ export class EnemyAgent {
       // Only runs while actively traversing a waypoint path (not while waiting at arrived target).
       let oscillatingInPlace = false
       if (hasActiveMovementPath) {
-        this._stuckAnchorTimer += delta
+        this._stuckAnchorTimer += scaledDelta
         if (this._stuckAnchorTimer >= 0.45) {
           const netDisp = Math.hypot(
             this.worldPos.x - this._stuckAnchorPos.x,
@@ -3781,9 +3784,9 @@ export class EnemyAgent {
         this._stuckAnchorPos.z = this.worldPos.z
       }
 
-      if (disp < 0.04 * delta || oscillatingInPlace) {
+      if (disp < 0.04 * scaledDelta || oscillatingInPlace) {
         if (!oscillatingInPlace) {
-          this._stuckTimer += delta
+          this._stuckTimer += scaledDelta
         }
         // Stage 1 (0.5s): Reassess target & request immediate repath
         if (this._stuckTimer >= 0.5 && this._stuckTimer < 1.0) {
@@ -3850,7 +3853,7 @@ export class EnemyAgent {
           }
         }
       } else {
-        this._stuckTimer = Math.max(0, this._stuckTimer - delta * 1.5)
+        this._stuckTimer = Math.max(0, this._stuckTimer - scaledDelta * 1.5)
       }
     } else {
       this._stuckTimer = 0
@@ -3885,7 +3888,7 @@ export class EnemyAgent {
           (this._spectralTime + delta * attackTimeScale * (this._reducedMotion ? 0.3 : 1.0)) % 1000
       }
     } else {
-      this._spectralTime = (this._spectralTime + delta) % 1000
+      this._spectralTime = (this._spectralTime + delta * attackTimeScale) % 1000
     }
 
     const watchersEyeRevealed =
@@ -3896,12 +3899,12 @@ export class EnemyAgent {
 
     // Echo Pulse stun freezes movement and interrupts attacks cleanly without corrupting state machine
     if (this.stunTimer > 0) {
-      this.stunTimer = Math.max(0, this.stunTimer - delta)
-      this._dampLimbs(delta * 0.45)
+      this.stunTimer = Math.max(0, this.stunTimer - scaledDelta)
+      this._dampLimbs(scaledDelta * 0.45)
       if (!this._reducedMotion && this.mesh?.userData?.rig?.headPivot) {
         const rig = this.mesh.userData.rig
         rig.headPivot.rotation.x +=
-          (0.28 - rig.headPivot.rotation.x) * (1 - Math.exp(-8 * delta))
+          (0.28 - rig.headPivot.rotation.x) * (1 - Math.exp(-8 * scaledDelta))
       }
 
       if (this.stunTimer <= 0) {
@@ -4210,7 +4213,7 @@ export class EnemyAgent {
             playerContext.playerWorldPos.x,
             playerContext.playerWorldPos.z,
             this.type === ENEMY_TYPES.REVENANT ? this.config.turnSpeed * 1.25 : this.config.turnSpeed,
-            delta
+            scaledDelta
           )
         }
 
@@ -4290,7 +4293,7 @@ export class EnemyAgent {
                 }
                 this.isMovingThisFrame = true
                 this.stridePhase = (this.stridePhase + (movedDist / 1.5) * (Math.PI * 2)) % (Math.PI * 2)
-                this._animateLimbs(this.stridePhase, 0.32, delta)
+                this._animateLimbs(this.stridePhase, 0.32, scaledDelta)
                 repositionMoved = true
               }
             }
@@ -4298,7 +4301,7 @@ export class EnemyAgent {
 
           if (!repositionMoved) {
             this.isMovingThisFrame = false
-            this._dampLimbs(delta)
+            this._dampLimbs(scaledDelta)
           }
           this.currentPathWaypoints = []
           this.currentPathIndex = 0
@@ -4466,8 +4469,9 @@ export class EnemyAgent {
             this._needsImmediateRepath = true
             this.repathCooldown = 0
           }
-          this.loseSightTimer -= delta * (perception.isHidingSpotConcealed ? 1.85 : 1.0)
+          this.loseSightTimer -= scaledDelta * (perception.isHidingSpotConcealed ? 1.85 : 1.0)
           if (this.loseSightTimer <= 0) {
+            this.loseSightTimer = 0
             // Give up chase and investigate last known position
             this.state = ENEMY_STATES.INVESTIGATE
             this.investigateTarget = this.lastKnownPlayerCell
@@ -4499,7 +4503,7 @@ export class EnemyAgent {
 
         const rig = this.mesh?.userData?.rig
         if (rig?.headPivot) {
-          rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * delta))
+          rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta))
         }
 
         const chaseMove = this._moveAlongPath(
@@ -4589,7 +4593,7 @@ export class EnemyAgent {
 
         const rig = this.mesh?.userData?.rig
         if (rig?.headPivot) {
-          rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * delta))
+          rig.headPivot.rotation.y += (0 - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta))
         }
 
         if (this.currentPathWaypoints.length === 0 && this.investigateTarget) {
@@ -4699,9 +4703,9 @@ export class EnemyAgent {
           break
         }
 
-        this._dampLimbs(delta)
+        this._dampLimbs(scaledDelta)
 
-        this.searchTimer -= delta
+        this.searchTimer = Math.max(0, this.searchTimer - scaledDelta)
 
         // Sweep head sensor back and forth smoothly while searching
         const rig = this.mesh?.userData?.rig
@@ -4710,7 +4714,7 @@ export class EnemyAgent {
           const sweepAmp = (this.type === ENEMY_TYPES.PHANTOM ? 0.92 : 0.65) * motionScale
           const targetHeadY = Math.sin(this.searchTimer * sweepSpeed) * sweepAmp
           rig.headPivot.rotation.y +=
-            (targetHeadY - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * delta))
+            (targetHeadY - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta))
         }
 
         if (this.searchTimer <= 0) {
@@ -4744,11 +4748,12 @@ export class EnemyAgent {
               playerContext.playerWorldPos.x,
               playerContext.playerWorldPos.z,
               this.config.turnSpeed * 0.9,
-              delta
+              scaledDelta
             )
           }
-          this.awareness += delta / this.config.detectionDelay
+          this.awareness += scaledDelta / Math.max(0.01, this.config.detectionDelay || 0.3)
           if (this.awareness >= 1.0) {
+            this.awareness = 1.0
             this.state = ENEMY_STATES.CHASE
             this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
             if (playerContext?.playerWorldPos) {
@@ -4782,11 +4787,11 @@ export class EnemyAgent {
             break
           }
         } else {
-          this.awareness = Math.max(0, this.awareness - delta * 1.5)
+          this.awareness = Math.max(0, this.awareness - scaledDelta * 1.5)
         }
 
-        this._dampLimbs(delta)
-        this.idleTimer -= delta
+        this._dampLimbs(scaledDelta)
+        this.idleTimer = Math.max(0, this.idleTimer - scaledDelta)
 
         if (this.idleTimer <= 0) {
           this.state = ENEMY_STATES.PATROL
@@ -4825,11 +4830,12 @@ export class EnemyAgent {
               playerContext.playerWorldPos.x,
               playerContext.playerWorldPos.z,
               this.config.turnSpeed * 0.9,
-              delta
+              scaledDelta
             )
           }
-          this.awareness += delta / this.config.detectionDelay
+          this.awareness += scaledDelta / Math.max(0.01, this.config.detectionDelay || 0.3)
           if (this.awareness >= 1.0) {
+            this.awareness = 1.0
             this.state = ENEMY_STATES.CHASE
             this.loseSightTimer = Math.max(this.loseSightTimer, this.config.loseSightDuration)
             if (playerContext?.playerWorldPos) {
@@ -4863,7 +4869,7 @@ export class EnemyAgent {
             break
           }
         } else {
-          this.awareness = Math.max(0, this.awareness - delta * 1.5)
+          this.awareness = Math.max(0, this.awareness - scaledDelta * 1.5)
         }
 
         // Phantoms scan slightly side-to-side while stalking corridors (smoothly damped)
@@ -4874,7 +4880,7 @@ export class EnemyAgent {
               ? Math.sin(this.stridePhase * 0.5) * 0.35 * motionScale
               : 0
           rig.headPivot.rotation.y +=
-            (targetHeadY - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * delta))
+            (targetHeadY - rig.headPivot.rotation.y) * (1 - Math.exp(-8 * scaledDelta))
         }
 
         let awaitingDeferredPatrolPath = false
@@ -4911,7 +4917,7 @@ export class EnemyAgent {
         }
 
         if (awaitingDeferredPatrolPath) {
-          this._dampLimbs(delta)
+          this._dampLimbs(scaledDelta)
         } else {
           const moveRes = this._moveAlongPath(
             this.config.patrolSpeed * this.speedMultiplier,

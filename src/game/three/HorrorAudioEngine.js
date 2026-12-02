@@ -26,6 +26,7 @@ import {
   triggerEnemyVocalCue,
   triggerEnemyBreathCue,
   triggerEnemyFootstep,
+  triggerEnemyStunCue,
   triggerEnvironmentalDisturbanceCue,
   triggerExitVictoryCue,
   triggerGameOverCue,
@@ -89,10 +90,12 @@ export const ENEMY_AUDIO_LIMITS = Object.freeze({
   chaseAlertCooldownSec: 2.0,
   investigateAlertCooldownSec: 2.4,
   attackWindupCooldownSec: 0.4,
+  stunCooldownSec: 0.25,
   vocalCooldownSec: 5.5,
   breathCooldownSec: 3.5,
   maxConcurrentAlerts: 2,
   maxConcurrentAttacks: 2,
+  maxConcurrentStuns: 3,
   maxConcurrentVocals: 1,
   maxConcurrentBreaths: 2,
   maxConcurrentFootsteps: 3,
@@ -3788,6 +3791,10 @@ export class HorrorAudioEngine {
         if (!tracker) {
           tracker = {
             lastState: state,
+            wasStunned: false,
+            lastStunEventId: null,
+            lastStunAt: -10,
+            lastStunRecoveryAt: -10,
             stepTimer: 0,
             lastChaseAlertAt: -10,
             lastInvestigateAlertAt: -10,
@@ -3797,6 +3804,13 @@ export class HorrorAudioEngine {
           }
           this._enemyStateMap.set(enemyId, tracker)
         }
+
+        const isCurrentlyStunned = Boolean(enemy.isStunned || (enemy.stunTimer || 0) > 0)
+        const incomingStunEventId = enemy._lastStunEventId ?? null
+        const hasNewStunEvent =
+          incomingStunEventId !== null &&
+          incomingStunEventId !== undefined &&
+          incomingStunEventId !== tracker.lastStunEventId
 
         let distToListener = Infinity
         if (worldPos) {
@@ -3813,85 +3827,158 @@ export class HorrorAudioEngine {
           anyInvestigateOrClose = true
         }
 
-        // Edge-triggered state transition cues (never restarted every frame)
-        if (state !== tracker.lastState) {
+        // Edge-triggered Echo Pulse stun entry and single-shot recovery transition cues
+        if (isCurrentlyStunned) {
           if (
-            state === 'chase' &&
-            tracker.lastState !== 'attack' &&
-            this._elapsedSec - tracker.lastChaseAlertAt >=
-              ENEMY_AUDIO_LIMITS.chaseAlertCooldownSec
+            (!tracker.wasStunned || hasNewStunEvent) &&
+            this._elapsedSec - tracker.lastStunAt >= ENEMY_AUDIO_LIMITS.stunCooldownSec
           ) {
-            tracker.lastChaseAlertAt = this._elapsedSec
+            tracker.lastStunAt = this._elapsedSec
             this._dispatchEnemyCue({
-              category: ENEMY_AUDIO_CATEGORIES.ALERT_CHASE,
-              enemyId,
-              enemyType,
-              worldPos,
-              spatialOptions: { maxDistance: 24, ttlMs: 650 },
-              cueName: 'enemy_detect_chase',
-              cueMeta: { enemyId, enemyType },
-              priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.ALERT_CHASE],
-              triggerCue: (dest, onComplete) =>
-                triggerEnemyAlertCue(this.ctx, dest, true, enemyType, {
-                  enemyId,
-                  onComplete,
-                }),
-            })
-          } else if (
-            state === 'investigate' &&
-            (tracker.lastState === 'patrol' || tracker.lastState === 'idle') &&
-            this._elapsedSec - tracker.lastInvestigateAlertAt >=
-              ENEMY_AUDIO_LIMITS.investigateAlertCooldownSec
-          ) {
-            tracker.lastInvestigateAlertAt = this._elapsedSec
-            this._dispatchEnemyCue({
-              category: ENEMY_AUDIO_CATEGORIES.ALERT_INVESTIGATE,
-              enemyId,
-              enemyType,
-              worldPos,
-              spatialOptions: { maxDistance: 18, ttlMs: 500 },
-              cueName: 'enemy_detect_investigate',
-              cueMeta: { enemyId, enemyType },
-              priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.ALERT_INVESTIGATE],
-              triggerCue: (dest, onComplete) =>
-                triggerEnemyAlertCue(this.ctx, dest, false, enemyType, {
-                  enemyId,
-                  onComplete,
-                }),
-            })
-          } else if (
-            state === 'attack' &&
-            this._elapsedSec - tracker.lastAttackAt >=
-              ENEMY_AUDIO_LIMITS.attackWindupCooldownSec
-          ) {
-            tracker.lastAttackAt = this._elapsedSec
-            this._dispatchEnemyCue({
-              category: ENEMY_AUDIO_CATEGORIES.ATTACK_WINDUP,
+              category: ENEMY_AUDIO_CATEGORIES.STUN,
               enemyId,
               enemyType,
               worldPos,
               spatialOptions: {
-                maxDistance: 16,
-                ttlMs: 700,
-                targetBus: this.enemyAttackGain || this.effectsGain,
-                sendToReverb: false,
+                refDistance: 2.0,
+                maxDistance: 20,
+                rolloff: 1.3,
+                ttlMs: 800,
+                targetBus: this.enemyVocalGain || this.effectsGain,
+                sendToReverb: true,
               },
-              cueName: 'enemy_attack_windup',
-              cueMeta: { enemyId, enemyType },
-              priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.ATTACK_WINDUP],
+              cueName: 'enemy_stun',
+              cueMeta: {
+                enemyId,
+                enemyType,
+                stunEventId: incomingStunEventId,
+              },
+              priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.STUN],
               triggerCue: (dest, onComplete) =>
-                triggerEnemyAttackCue(this.ctx, dest, this.noiseBuffer, false, enemyType, {
+                triggerEnemyStunCue(this.ctx, dest, this.noiseBuffer, false, enemyType, {
                   enemyId,
                   onComplete,
                 }),
             })
+          }
+          tracker.wasStunned = true
+          if (incomingStunEventId !== null && incomingStunEventId !== undefined) {
+            tracker.lastStunEventId = incomingStunEventId
+          }
+        } else if (tracker.wasStunned) {
+          tracker.wasStunned = false
+          tracker.lastStunEventId = null
+          if (
+            this._elapsedSec - tracker.lastStunRecoveryAt >=
+            ENEMY_AUDIO_LIMITS.stunCooldownSec
+          ) {
+            tracker.lastStunRecoveryAt = this._elapsedSec
+            this._dispatchEnemyCue({
+              category: ENEMY_AUDIO_CATEGORIES.STUN_RECOVERY,
+              enemyId,
+              enemyType,
+              worldPos,
+              spatialOptions: {
+                refDistance: 2.0,
+                maxDistance: 18,
+                rolloff: 1.35,
+                ttlMs: 800,
+                targetBus: this.enemyVocalGain || this.effectsGain,
+                sendToReverb: true,
+              },
+              cueName: 'enemy_stun_recovery',
+              cueMeta: { enemyId, enemyType },
+              priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.STUN_RECOVERY],
+              triggerCue: (dest, onComplete) =>
+                triggerEnemyStunCue(this.ctx, dest, this.noiseBuffer, true, enemyType, {
+                  enemyId,
+                  onComplete,
+                }),
+            })
+          }
+        }
+
+        // Edge-triggered state transition cues (never restarted every frame or fired while stunned)
+        if (state !== tracker.lastState) {
+          if (!isCurrentlyStunned) {
+            if (
+              state === 'chase' &&
+              tracker.lastState !== 'attack' &&
+              this._elapsedSec - tracker.lastChaseAlertAt >=
+                ENEMY_AUDIO_LIMITS.chaseAlertCooldownSec
+            ) {
+              tracker.lastChaseAlertAt = this._elapsedSec
+              this._dispatchEnemyCue({
+                category: ENEMY_AUDIO_CATEGORIES.ALERT_CHASE,
+                enemyId,
+                enemyType,
+                worldPos,
+                spatialOptions: { maxDistance: 24, ttlMs: 650 },
+                cueName: 'enemy_detect_chase',
+                cueMeta: { enemyId, enemyType },
+                priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.ALERT_CHASE],
+                triggerCue: (dest, onComplete) =>
+                  triggerEnemyAlertCue(this.ctx, dest, true, enemyType, {
+                    enemyId,
+                    onComplete,
+                  }),
+              })
+            } else if (
+              state === 'investigate' &&
+              (tracker.lastState === 'patrol' || tracker.lastState === 'idle') &&
+              this._elapsedSec - tracker.lastInvestigateAlertAt >=
+                ENEMY_AUDIO_LIMITS.investigateAlertCooldownSec
+            ) {
+              tracker.lastInvestigateAlertAt = this._elapsedSec
+              this._dispatchEnemyCue({
+                category: ENEMY_AUDIO_CATEGORIES.ALERT_INVESTIGATE,
+                enemyId,
+                enemyType,
+                worldPos,
+                spatialOptions: { maxDistance: 18, ttlMs: 500 },
+                cueName: 'enemy_detect_investigate',
+                cueMeta: { enemyId, enemyType },
+                priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.ALERT_INVESTIGATE],
+                triggerCue: (dest, onComplete) =>
+                  triggerEnemyAlertCue(this.ctx, dest, false, enemyType, {
+                    enemyId,
+                    onComplete,
+                  }),
+              })
+            } else if (
+              state === 'attack' &&
+              this._elapsedSec - tracker.lastAttackAt >=
+                ENEMY_AUDIO_LIMITS.attackWindupCooldownSec
+            ) {
+              tracker.lastAttackAt = this._elapsedSec
+              this._dispatchEnemyCue({
+                category: ENEMY_AUDIO_CATEGORIES.ATTACK_WINDUP,
+                enemyId,
+                enemyType,
+                worldPos,
+                spatialOptions: {
+                  maxDistance: 16,
+                  ttlMs: 700,
+                  targetBus: this.enemyAttackGain || this.effectsGain,
+                  sendToReverb: false,
+                },
+                cueName: 'enemy_attack_windup',
+                cueMeta: { enemyId, enemyType },
+                priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.ATTACK_WINDUP],
+                triggerCue: (dest, onComplete) =>
+                  triggerEnemyAttackCue(this.ctx, dest, this.noiseBuffer, false, enemyType, {
+                    enemyId,
+                    onComplete,
+                  }),
+              })
+            }
           }
 
           tracker.lastState = state
         }
 
         // Positional enemy footsteps while patrolling, investigating, or chasing (only when genuinely moving)
-        const isAliveAndActive = !enemy.isStunned && (enemy.stunTimer || 0) <= 0
+        const isAliveAndActive = !isCurrentlyStunned
         let actuallyMoving = isAliveAndActive
         if (enemy._hasLiveUpdate && typeof enemy.isMovingThisFrame === 'boolean') {
           actuallyMoving = isAliveAndActive && enemy.isMovingThisFrame
@@ -3917,9 +4004,15 @@ export class HorrorAudioEngine {
                   : state === 'investigate'
                     ? 0.42
                     : 0.56
-          tracker.stepTimer += delta
+          const rawSpeedMult = Number(enemy.speedMultiplier)
+          const footstepTimeScale = Number.isFinite(rawSpeedMult)
+            ? Math.max(0.1, Math.min(2.0, rawSpeedMult))
+            : enemy.isTimeSlowed
+              ? 0.5
+              : 1.0
+          tracker.stepTimer += delta * footstepTimeScale
           if (tracker.stepTimer >= stepPeriod) {
-            tracker.stepTimer -= stepPeriod
+            tracker.stepTimer = Math.max(0, (tracker.stepTimer - stepPeriod) % stepPeriod)
             this._dispatchEnemyCue({
               category: ENEMY_AUDIO_CATEGORIES.FOOTSTEP,
               enemyId,
@@ -3953,6 +4046,7 @@ export class HorrorAudioEngine {
         // Occasional enemy vocalizations during investigate, search, chase, or attack states
         // No pre-dispatch active-count gate so _acquireEnemyCueSlot can evict distant/lower-priority cues.
         if (
+          !isCurrentlyStunned &&
           (state === 'investigate' || state === 'search' || state === 'chase' || state === 'attack') &&
           worldPos &&
           distToListener <= 20.0
@@ -3999,6 +4093,7 @@ export class HorrorAudioEngine {
         // Occasional enemy breathing during patrol, investigate, search, or chase states
         // No pre-dispatch active-count gate so _acquireEnemyCueSlot can evict distant/lower-priority cues.
         if (
+          !isCurrentlyStunned &&
           worldPos &&
           distToListener <= 16.0 &&
           (state === 'patrol' || state === 'investigate' || state === 'search' || state === 'chase')
@@ -4198,6 +4293,12 @@ export class HorrorAudioEngine {
     ) {
       return 'attack'
     }
+    if (
+      category === ENEMY_AUDIO_CATEGORIES.STUN ||
+      category === ENEMY_AUDIO_CATEGORIES.STUN_RECOVERY
+    ) {
+      return 'stun'
+    }
     if (category === ENEMY_AUDIO_CATEGORIES.VOCAL) {
       return 'vocal'
     }
@@ -4210,6 +4311,7 @@ export class HorrorAudioEngine {
   _getEnemyBucketLimit(bucket) {
     if (bucket === 'alert') return ENEMY_AUDIO_LIMITS.maxConcurrentAlerts
     if (bucket === 'attack') return ENEMY_AUDIO_LIMITS.maxConcurrentAttacks
+    if (bucket === 'stun') return ENEMY_AUDIO_LIMITS.maxConcurrentStuns
     if (bucket === 'vocal') return ENEMY_AUDIO_LIMITS.maxConcurrentVocals
     if (bucket === 'breath') return ENEMY_AUDIO_LIMITS.maxConcurrentBreaths
     return ENEMY_AUDIO_LIMITS.maxConcurrentFootsteps
@@ -4446,7 +4548,9 @@ export class HorrorAudioEngine {
             : 'Wraith'
       const safeCueName = typeof cueName === 'string' ? cueName : ''
       let actionLabel = 'moving'
-      if (safeCueName.includes('chase')) actionLabel = 'detects you (chase)'
+      if (safeCueName.includes('stun_recovery')) actionLabel = 'recovering from stun'
+      else if (safeCueName.includes('stun')) actionLabel = 'stunned by Echo Pulse'
+      else if (safeCueName.includes('chase')) actionLabel = 'detects you (chase)'
       else if (safeCueName.includes('investigate')) actionLabel = 'investigating'
       else if (safeCueName.includes('windup')) actionLabel = 'preparing attack'
       else if (safeCueName.includes('hit')) actionLabel = 'attacking'
@@ -4459,11 +4563,16 @@ export class HorrorAudioEngine {
         : Number.isFinite(worldPos?.x)
           ? Math.hypot(worldPos.x - this._listenerPos.x, worldPos.z - this._listenerPos.z)
           : 0
+      const subtitlePriority = safeCueName.includes('attack')
+        ? 14
+        : safeCueName.includes('stun')
+          ? 11
+          : 5
       this._emitSubtitle(
         `${typeLabel}: ${actionLabel}`,
         'enemy',
         distToListener,
-        safeCueName.includes('attack') ? 14 : 5,
+        subtitlePriority,
         {
           attenuation: spatial.attenuation,
           maxDistance: spatialOptions?.maxDistance,
