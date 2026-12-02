@@ -258,7 +258,7 @@ export const PROP_COLLIDER_SPECS = {
     { kind: 'obb', x: 0, z: 0, halfW: 0.46, halfD: 0.22, yaw: 0, height: 1.44, blocksVision: false, partRole: 'frame' },
   ],
   [PROP_TYPES.INDUSTRIAL_BARREL]: [
-    { kind: 'circle', x: 0, z: 0, radius: 0.332 },
+    { kind: 'obb', x: 0, z: 0, halfW: 0.332, halfD: 0.332, yaw: 0, height: 0.9, blocksVision: false, partRole: 'shell' },
   ],
   [PROP_TYPES.WOODEN_CRATE]: [
     { kind: 'obb', x: 0, z: 0, halfW: 0.28, halfD: 0.28, yaw: 0 },
@@ -1963,6 +1963,9 @@ function tryBuildPropSupportedChairPlacement(
     if (d.type === PROP_TYPES.STORAGE_SHELF && !isStorageShelfEligibleAsHost(d)) {
       continue
     }
+    if (d.type === PROP_TYPES.INDUSTRIAL_BARREL && !isIndustrialBarrelEligibleAsHost(d)) {
+      continue
+    }
     if (usedHostIds && usedHostIds.has(d.id)) continue
     if (!allowPairedReanchor && (d.row !== targetRow || d.col !== targetCol)) continue
     if (
@@ -3026,6 +3029,9 @@ function isHostEligibleForSupportedCabinet(desc) {
   }
   if (desc.type === PROP_TYPES.STORAGE_SHELF) {
     return isStorageShelfEligibleAsHost(desc)
+  }
+  if (desc.type === PROP_TYPES.INDUSTRIAL_BARREL) {
+    return isIndustrialBarrelEligibleAsHost(desc)
   }
   return true
 }
@@ -6046,6 +6052,942 @@ function tryBuildStorageShelfPlacement(
   return null
 }
 
+// ---------------------------------------------------------------------------
+// Procedural Industrial Barrel Metadata, Damage Bounds, Lids, Decorative Leakage & Placement
+// ---------------------------------------------------------------------------
+
+const BARREL_VERTICAL_LAYOUTS = Object.freeze([
+  { id: 'upright_wall', weight: 34 },
+  { id: 'upside_down', weight: 16 },
+  { id: 'corner_supported', weight: 16 },
+  { id: 'leaning_wall', weight: 19 },
+  { id: 'angled_corner_lean', weight: 15 },
+])
+
+const BARREL_OVERTURNED_POSES = Object.freeze([
+  { id: 'horizontal_parallel_wall', weight: 23 },
+  { id: 'horizontal_angled', weight: 18 },
+  { id: 'horizontal_diagonal', weight: 15 },
+  { id: 'corner_wedged_fallen', weight: 14 },
+  { id: 'partially_overturned_wall', weight: 16 },
+  { id: 'distorted_resting', weight: 14 },
+])
+
+const BARREL_OVERTURNED_FALLBACKS = Object.freeze([
+  'horizontal_parallel_wall',
+  'horizontal_angled',
+  'distorted_resting',
+  'partially_overturned_wall',
+  'horizontal_diagonal',
+])
+
+const BARREL_DAMAGE_PRESETS = Object.freeze([
+  { id: 'minor_dents_worn', weight: 20 },
+  { id: 'deep_impact_dent', weight: 15 },
+  { id: 'crushed_side_panel', weight: 14 },
+  { id: 'severely_crushed', weight: 11 },
+  { id: 'bent_rim_warped', weight: 12 },
+  { id: 'corroded_base', weight: 10 },
+  { id: 'burnt_blackened', weight: 9 },
+  { id: 'soot_scorched', weight: 9 },
+])
+
+const BARREL_LID_STATES = Object.freeze([
+  { id: 'sealed_intact', weight: 24 },
+  { id: 'sealed_dented', weight: 18 },
+  { id: 'partially_open_pried', weight: 18 },
+  { id: 'missing_open_top', weight: 16 },
+  { id: 'detached_lid_nearby', weight: 14 },
+  { id: 'loose_crooked_lid', weight: 10 },
+])
+
+const BARREL_FINISH_PRESETS = Object.freeze([
+  { id: 'faded_ochre_hazard', weight: 20 },
+  { id: 'industrial_slate', weight: 20 },
+  { id: 'oxidized_olive', weight: 18 },
+  { id: 'rust_iron_raw', weight: 16 },
+  { id: 'charred_soot_black', weight: 11 },
+  { id: 'striped_warning_band', weight: 15 },
+])
+
+const BARREL_OPEN_CONTENT_STATES = Object.freeze([
+  { id: 'empty_dark_interior', weight: 38 },
+  { id: 'dark_sludge_residue', weight: 34 },
+  { id: 'industrial_scrap_parts', weight: 28 },
+])
+
+const BARREL_ACTIVE_LEAKAGE_PRESETS = Object.freeze([
+  { id: 'seep', weight: 30 },
+  { id: 'ooze', weight: 28 },
+  { id: 'pool', weight: 24 },
+  { id: 'spread', weight: 18 },
+])
+
+function isIndustrialBarrelEligibleAsHost(desc) {
+  if (!desc || desc.type !== PROP_TYPES.INDUSTRIAL_BARREL) return false
+  if (desc.isOverturned || desc.poseFamily === 'overturned') return false
+  if (
+    desc.layoutMode === 'upside_down' ||
+    desc.layoutMode === 'leaning_wall' ||
+    desc.layoutMode === 'angled_corner_lean'
+  ) {
+    return false
+  }
+  if (desc.supportType === 'partial' || desc.supportType === 'leaning') {
+    return false
+  }
+  if (
+    desc.damagePreset === 'severely_crushed' ||
+    desc.damagePreset === 'crushed_side_panel'
+  ) {
+    return false
+  }
+  return true
+}
+
+function getBarrelBaseDimensionsForDamage(damagePreset = 'minor_dents_worn') {
+  switch (damagePreset) {
+    case 'deep_impact_dent':
+      return { halfX: 0.336, halfZ: 0.336, height: 0.9 }
+    case 'crushed_side_panel':
+      return { halfX: 0.295, halfZ: 0.356, height: 0.9 }
+    case 'severely_crushed':
+      return { halfX: 0.268, halfZ: 0.372, height: 0.875 }
+    case 'bent_rim_warped':
+      return { halfX: 0.352, halfZ: 0.348, height: 0.908 }
+    case 'corroded_base':
+      return { halfX: 0.336, halfZ: 0.336, height: 0.9 }
+    case 'burnt_blackened':
+    case 'soot_scorched':
+      return { halfX: 0.338, halfZ: 0.338, height: 0.9 }
+    case 'minor_dents_worn':
+    default:
+      return { halfX: 0.334, halfZ: 0.334, height: 0.9 }
+  }
+}
+
+function resolveIndustrialBarrelMetadata(rng) {
+  const isOverturned = rng() < 0.38
+  const poseFamily = isOverturned ? 'overturned' : 'vertical'
+  const preferredLayout = pickWeightedEntry(rng, BARREL_VERTICAL_LAYOUTS).id
+  let fallenPose = pickWeightedEntry(rng, BARREL_OVERTURNED_POSES).id
+  let damagePreset = pickWeightedEntry(rng, BARREL_DAMAGE_PRESETS).id
+
+  if (isOverturned && fallenPose === 'distorted_resting' && damagePreset === 'minor_dents_worn') {
+    const roll = rng()
+    damagePreset =
+      roll < 0.35
+        ? 'crushed_side_panel'
+        : roll < 0.7
+          ? 'severely_crushed'
+          : 'bent_rim_warped'
+  }
+  if (
+    isOverturned &&
+    (damagePreset === 'severely_crushed' || damagePreset === 'crushed_side_panel') &&
+    rng() < 0.22
+  ) {
+    fallenPose = 'distorted_resting'
+  }
+
+  let lidState = pickWeightedEntry(rng, BARREL_LID_STATES).id
+  if (
+    (damagePreset === 'severely_crushed' ||
+      damagePreset === 'bent_rim_warped' ||
+      damagePreset === 'crushed_side_panel') &&
+    lidState === 'sealed_intact' &&
+    rng() < 0.72
+  ) {
+    const r = rng()
+    lidState = r < 0.48 ? 'sealed_dented' : r < 0.78 ? 'partially_open_pried' : 'detached_lid_nearby'
+  }
+
+  let finishPreset = pickWeightedEntry(rng, BARREL_FINISH_PRESETS).id
+  if (damagePreset === 'burnt_blackened' && rng() < 0.55) {
+    finishPreset = 'charred_soot_black'
+  } else if (damagePreset === 'corroded_base' && rng() < 0.35) {
+    finishPreset = 'rust_iron_raw'
+  }
+
+  const contentRoll = pickWeightedEntry(rng, BARREL_OPEN_CONTENT_STATES).id
+  const leakRoll = rng()
+  const leakPresetCandidate = pickWeightedEntry(rng, BARREL_ACTIVE_LEAKAGE_PRESETS).id
+
+  const turnSign = rng() < 0.5 ? -1 : 1
+  const jitterNorm = (rng() - 0.5) * 2
+  const detachedModeRoll = rng()
+  const detachedSideSign = rng() < 0.5 ? -1 : 1
+  const diagBuckets = [0.56, 0.74]
+  const skewYawDiag = turnSign * diagBuckets[Math.floor(rng() * diagBuckets.length)]
+  const skewYawSmall = turnSign * 0.34
+  const skewYawDistorted = turnSign * 0.24
+  const barrelTint = Math.round((0.88 + rng() * 0.2) * 1000) / 1000
+  const pryAngle = Math.round((0.42 + rng() * 0.48) * 1000) / 1000
+
+  return {
+    poseFamily,
+    isOverturned,
+    preferredLayout,
+    fallenPose,
+    damagePreset,
+    lidState,
+    finishPreset,
+    contentRoll,
+    leakRoll,
+    leakPresetCandidate,
+    turnSign,
+    jitterNorm,
+    detachedModeRoll,
+    detachedSideSign,
+    skewYawDiag,
+    skewYawSmall,
+    skewYawDistorted,
+    barrelTint,
+    pryAngle,
+  }
+}
+
+function resolveEffectiveBarrelLidAndContent(barrelMeta, poseFamily, activePose, hasDetachedSpace) {
+  let lidState = barrelMeta.lidState
+  const isOverturned = poseFamily === 'overturned'
+  // Loose crooked lid only stays plausible on upright or mildly leaning vertical drums
+  if ((isOverturned || activePose === 'upside_down') && lidState === 'loose_crooked_lid') {
+    lidState = hasDetachedSpace ? 'detached_lid_nearby' : 'partially_open_pried'
+  }
+  if (lidState === 'detached_lid_nearby' && !hasDetachedSpace) {
+    lidState = 'missing_open_top'
+  }
+  const isSealed = lidState === 'sealed_intact' || lidState === 'sealed_dented'
+  const contentState = isSealed ? 'sealed' : barrelMeta.contentRoll
+  return { lidState, contentState, isSealed }
+}
+
+function getBarrelShellSpec(barrelMeta, poseFamily, activePose) {
+  const base = getBarrelBaseDimensionsForDamage(barrelMeta.damagePreset)
+
+  if (poseFamily !== 'overturned') {
+    if (activePose === 'leaning_wall') {
+      return {
+        halfW: base.halfX + 0.008,
+        halfD: base.halfZ * 0.972 + base.height * 0.12 + 0.014,
+        height: base.height * 0.972 + base.halfZ * 0.48,
+        yaw: 0,
+      }
+    }
+    if (activePose === 'angled_corner_lean') {
+      return {
+        halfW: base.halfX + base.height * 0.044 + 0.014,
+        halfD: base.halfZ * 0.968 + base.height * 0.132 + 0.014,
+        height: base.height * 0.968 + base.halfZ * 0.52,
+        yaw: 0,
+      }
+    }
+    // upright_wall, upside_down, corner_supported
+    return {
+      halfW: base.halfX + 0.006,
+      halfD: base.halfZ + 0.006,
+      height: base.height,
+      yaw: 0,
+    }
+  }
+
+  switch (activePose) {
+    case 'horizontal_parallel_wall':
+    case 'corner_wedged_fallen':
+      return {
+        halfW: base.height * 0.5 + 0.01,
+        halfD: base.halfZ + 0.008,
+        height: base.halfX * 2,
+        yaw: 0,
+      }
+    case 'horizontal_angled':
+      return {
+        halfW: base.height * 0.5 + 0.01,
+        halfD: base.halfZ + 0.008,
+        height: base.halfX * 2,
+        yaw: barrelMeta.skewYawSmall,
+      }
+    case 'horizontal_diagonal':
+      return {
+        halfW: base.height * 0.5 + 0.01,
+        halfD: base.halfZ + 0.008,
+        height: base.halfX * 2,
+        yaw: barrelMeta.skewYawDiag,
+      }
+    case 'partially_overturned_wall':
+      return {
+        halfW: base.halfX + 0.01,
+        halfD: base.height * 0.412 + base.halfZ * 0.578 + 0.016,
+        height: base.height * 0.578 + base.halfZ * 1.64,
+        yaw: 0,
+      }
+    case 'distorted_resting':
+      return {
+        halfW: base.height * 0.5 + base.halfX * 0.14 + 0.018,
+        halfD: base.halfZ + base.halfX * 0.22 + 0.018,
+        height: base.halfX * 2 + 0.15,
+        yaw: barrelMeta.skewYawDistorted,
+      }
+    default:
+      return {
+        halfW: base.height * 0.5 + 0.01,
+        halfD: base.halfZ + 0.008,
+        height: base.halfX * 2,
+        yaw: 0,
+      }
+  }
+}
+
+function buildIndustrialBarrelColliderShapes(barrelMeta, poseFamily, activePose, includeDetached = true) {
+  const shellSpec = getBarrelShellSpec(barrelMeta, poseFamily, activePose)
+  const shapes = [
+    {
+      kind: 'obb',
+      x: 0,
+      z: 0,
+      halfW: Math.round(shellSpec.halfW * 10000) / 10000,
+      halfD: Math.round(shellSpec.halfD * 10000) / 10000,
+      yaw: Math.round((shellSpec.yaw || 0) * 10000) / 10000,
+      height: Math.round(shellSpec.height * 1000) / 1000,
+      blocksVision: false,
+      partRole: 'shell',
+    },
+  ]
+
+  let detachedLidPlacement = null
+  const wantsDetached =
+    includeDetached &&
+    (barrelMeta.lidState === 'detached_lid_nearby' ||
+      ((poseFamily === 'overturned' || activePose === 'upside_down') &&
+        barrelMeta.lidState === 'loose_crooked_lid'))
+
+  if (wantsDetached) {
+    const isOverturned = poseFamily === 'overturned'
+    const sideSign = barrelMeta.detachedSideSign >= 0 ? 1 : -1
+    const canLean =
+      !isOverturned &&
+      activePose !== 'leaning_wall' &&
+      activePose !== 'angled_corner_lean' &&
+      barrelMeta.detachedModeRoll < 0.34
+
+    if (canLean) {
+      const lx = sideSign * (shellSpec.halfW + 0.092)
+      const lz = 0.04
+      detachedLidPlacement = {
+        mode: 'leaning_shell',
+        sideSign,
+        lx: Math.round(lx * 10000) / 10000,
+        lz: Math.round(lz * 10000) / 10000,
+        yaw: 0,
+      }
+      shapes.push({
+        kind: 'obb',
+        x: detachedLidPlacement.lx,
+        z: detachedLidPlacement.lz,
+        halfW: 0.078,
+        halfD: 0.312,
+        yaw: 0,
+        height: 0.61,
+        blocksVision: false,
+        partRole: 'detached_lid',
+      })
+    } else {
+      // Grounded flat lid placed near the barrel's mouth or front flank
+      let lx
+      let lz
+      if (
+        isOverturned &&
+        (activePose === 'horizontal_parallel_wall' ||
+          activePose === 'horizontal_angled' ||
+          activePose === 'horizontal_diagonal' ||
+          activePose === 'corner_wedged_fallen' ||
+          activePose === 'distorted_resting')
+      ) {
+        const mouthDirX = barrelMeta.turnSign >= 0 ? -1 : 1
+        const yaw = shellSpec.yaw || 0
+        const cosY = Math.cos(yaw)
+        const sinY = Math.sin(yaw)
+        const dist = shellSpec.halfW + 0.34
+        lx = mouthDirX * cosY * dist
+        lz = -mouthDirX * sinY * dist + 0.06
+      } else if (activePose === 'partially_overturned_wall') {
+        lx = sideSign * (shellSpec.halfW + 0.34)
+        lz = 0.12
+      } else {
+        lx = sideSign * 0.24
+        lz = shellSpec.halfD + 0.34
+      }
+      detachedLidPlacement = {
+        mode: 'floor_flat',
+        sideSign,
+        lx: Math.round(lx * 10000) / 10000,
+        lz: Math.round(lz * 10000) / 10000,
+        yaw: Math.round(barrelMeta.jitterNorm * 0.85 * 10000) / 10000,
+      }
+      shapes.push({
+        kind: 'circle',
+        x: detachedLidPlacement.lx,
+        z: detachedLidPlacement.lz,
+        radius: 0.31,
+        height: 0.036,
+        blocksVision: false,
+        partRole: 'detached_lid',
+      })
+    }
+  }
+
+  return { shapes, detachedLidPlacement, shellSpec }
+}
+
+function resolveBarrelLeakPlacement(
+  grid,
+  row,
+  col,
+  worldX,
+  worldZ,
+  worldYaw,
+  scale,
+  barrelMeta,
+  poseFamily,
+  activePose,
+  lidState,
+  shellSpec
+) {
+  const isOverturned = poseFamily === 'overturned'
+  const isOpen =
+    lidState === 'missing_open_top' ||
+    lidState === 'detached_lid_nearby' ||
+    lidState === 'partially_open_pried' ||
+    lidState === 'loose_crooked_lid'
+  const hasBreachedShell =
+    barrelMeta.damagePreset === 'corroded_base' ||
+    barrelMeta.damagePreset === 'severely_crushed' ||
+    barrelMeta.damagePreset === 'crushed_side_panel' ||
+    barrelMeta.damagePreset === 'deep_impact_dent' ||
+    barrelMeta.damagePreset === 'bent_rim_warped'
+
+  // Never emit liquid from an intact sealed drum with no plausible leak point
+  if (!isOpen && !hasBreachedShell) {
+    return { preset: 'none', lx: 0, lz: 0, yaw: 0 }
+  }
+
+  // Natural probability of leakage depends on orientation, lid state, and damage
+  let leakProb = 0.35
+  if (isOverturned && isOpen) leakProb = 0.78
+  else if (activePose === 'upside_down' && isOpen) leakProb = 0.76
+  else if (barrelMeta.damagePreset === 'corroded_base') leakProb = 0.72
+  else if (isOverturned && hasBreachedShell) leakProb = 0.58
+  else if (hasBreachedShell) leakProb = 0.48
+  else if (isOpen && (activePose === 'leaning_wall' || activePose === 'angled_corner_lean')) leakProb = 0.52
+
+  if (barrelMeta.leakRoll > leakProb) {
+    return { preset: 'none', lx: 0, lz: 0, yaw: 0 }
+  }
+
+  let preset = barrelMeta.leakPresetCandidate
+  // Upright base leaks stay restrained (seep/ooze/pool) unless severely crushed/open-overturned
+  if (!isOverturned && activePose !== 'upside_down' && preset === 'spread') {
+    preset = barrelMeta.damagePreset === 'corroded_base' ? 'pool' : 'ooze'
+  }
+
+  const radiusByPreset = {
+    seep: 0.2,
+    ooze: 0.26,
+    pool: 0.34,
+    spread: 0.42,
+  }
+  const leakRadius = radiusByPreset[preset] || 0.24
+  const sideSign = barrelMeta.turnSign >= 0 ? 1 : -1
+
+  // Build physically plausible floor anchor candidates relative to opening / corroded seam
+  const candidates = []
+  if (
+    isOverturned &&
+    (activePose === 'horizontal_parallel_wall' ||
+      activePose === 'horizontal_angled' ||
+      activePose === 'horizontal_diagonal' ||
+      activePose === 'corner_wedged_fallen' ||
+      activePose === 'distorted_resting')
+  ) {
+    const mouthDirX = barrelMeta.turnSign >= 0 ? -1 : 1
+    const yaw = shellSpec.yaw || 0
+    const cosY = Math.cos(yaw)
+    const sinY = Math.sin(yaw)
+    const mouthDist = shellSpec.halfW + 0.08
+    const mx = mouthDirX * cosY * mouthDist
+    const mz = -mouthDirX * sinY * mouthDist
+    const mouthYaw = Math.atan2(mx, mz)
+    if (isOpen) {
+      candidates.push({ lx: mx, lz: mz, yaw: mouthYaw })
+      candidates.push({ lx: mx * 0.72, lz: mz * 0.72 + 0.14, yaw: mouthYaw + 0.35 })
+    }
+    candidates.push({ lx: 0, lz: shellSpec.halfD * 0.65, yaw: barrelMeta.jitterNorm * 0.5 })
+  } else if (activePose === 'partially_overturned_wall') {
+    candidates.push({ lx: sideSign * (shellSpec.halfW * 0.7), lz: 0.05, yaw: sideSign * 0.8 })
+    candidates.push({ lx: 0, lz: shellSpec.halfD * 0.55, yaw: 0.2 })
+  } else if (activePose === 'upside_down') {
+    candidates.push({ lx: sideSign * 0.08, lz: 0.14, yaw: barrelMeta.jitterNorm * 0.8 })
+    candidates.push({ lx: 0, lz: 0.1, yaw: 0 })
+  } else {
+    // Vertical / leaning seam or base seep emerging on the open room side (+Z)
+    candidates.push({ lx: sideSign * 0.1, lz: shellSpec.halfD * 0.72, yaw: barrelMeta.jitterNorm * 0.6 })
+    candidates.push({ lx: -sideSign * 0.12, lz: shellSpec.halfD * 0.68, yaw: -barrelMeta.jitterNorm * 0.6 })
+    candidates.push({ lx: sideSign * (shellSpec.halfW * 0.78), lz: 0.08, yaw: sideSign * 1.1 })
+  }
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i]
+    const probeLocal = [{ kind: 'circle', x: cand.lx, z: cand.lz, radius: leakRadius }]
+    const probeWorld = getWorldTransformForDescriptorShapes(
+      probeLocal,
+      worldX,
+      worldZ,
+      worldYaw,
+      scale
+    )
+    if (!checkChairCellWallAndPilasterClearance(grid, row, col, probeWorld, 0.02)) {
+      continue
+    }
+    return {
+      preset,
+      lx: Math.round(cand.lx * 10000) / 10000,
+      lz: Math.round(cand.lz * 10000) / 10000,
+      yaw: Math.round(cand.yaw * 10000) / 10000,
+    }
+  }
+
+  // Try downsizing to a tight 'seep' if a wide 'spread'/'pool' clipped a wall
+  if (preset !== 'seep' && candidates.length > 0) {
+    const c0 = candidates[0]
+    const probeWorld = getWorldTransformForDescriptorShapes(
+      [{ kind: 'circle', x: c0.lx * 0.65, z: c0.lz * 0.65, radius: 0.18 }],
+      worldX,
+      worldZ,
+      worldYaw,
+      scale
+    )
+    if (checkChairCellWallAndPilasterClearance(grid, row, col, probeWorld, 0.02)) {
+      return {
+        preset: 'seep',
+        lx: Math.round(c0.lx * 0.65 * 10000) / 10000,
+        lz: Math.round(c0.lz * 0.65 * 10000) / 10000,
+        yaw: Math.round(c0.yaw * 10000) / 10000,
+      }
+    }
+  }
+
+  return { preset: 'none', lx: 0, lz: 0, yaw: 0 }
+}
+
+function buildIndustrialBarrelDescriptorObject({
+  id,
+  row,
+  col,
+  wallSide,
+  offsetX,
+  offsetZ,
+  worldYaw,
+  scale,
+  barrelMeta,
+  poseFamily,
+  activePose,
+  lidState,
+  contentState,
+  detachedLidPlacement,
+  leakPlacement,
+  supportType,
+  shapes,
+}) {
+  const isOverturned = poseFamily === 'overturned'
+  return {
+    id,
+    type: PROP_TYPES.INDUSTRIAL_BARREL,
+    row,
+    col,
+    wallSide,
+    wallMounted: false,
+    offsetX: Math.round(offsetX * 10000) / 10000,
+    offsetZ: Math.round(offsetZ * 10000) / 10000,
+    rotationYaw: Math.round(worldYaw * 10000) / 10000,
+    scale: Math.round(scale * 10000) / 10000,
+    poseFamily,
+    isOverturned,
+    layoutMode: activePose,
+    ...(isOverturned ? { fallenPose: activePose } : null),
+    damagePreset: barrelMeta.damagePreset,
+    lidState,
+    finishPreset: barrelMeta.finishPreset,
+    contentState,
+    leakagePreset: leakPlacement?.preset || 'none',
+    leakPlacement,
+    detachedLidPlacement,
+    barrelTint: barrelMeta.barrelTint,
+    turnSign: barrelMeta.turnSign,
+    skewYawSmall: barrelMeta.skewYawSmall,
+    skewYawDiag: barrelMeta.skewYawDiag,
+    skewYawDistorted: barrelMeta.skewYawDistorted,
+    pryAngle: barrelMeta.pryAngle,
+    supportType,
+    height: shapes[0]?.height ?? (isOverturned ? 0.67 : 0.9),
+    blocksVision: false,
+    shapes,
+  }
+}
+
+function tryBuildCornerIndustrialBarrelPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  barrelMeta,
+  poseFamily,
+  activePose,
+  rng,
+  placedProps,
+  id
+) {
+  const cornerPairs = findPerpendicularWallPairs(wallNeighbors)
+  if (cornerPairs.length === 0) return null
+
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.INDUSTRIAL_BARREL]
+  const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+  const orderedPairs = shuffleWithRng(cornerPairs, rng)
+  const detachAttempts =
+    barrelMeta.lidState === 'detached_lid_nearby' ||
+    ((poseFamily === 'overturned' || activePose === 'upside_down') &&
+      barrelMeta.lidState === 'loose_crooked_lid')
+      ? [true, false]
+      : [false]
+
+  for (let cp = 0; cp < orderedPairs.length; cp += 1) {
+    const [wallA, wallB] = orderedPairs[cp]
+    const cnx = wallA.nx + wallB.nx
+    const cnz = wallA.nz + wallB.nz
+    const invDiag = Math.SQRT1_2
+    const inX = -cnx * invDiag
+    const inZ = -cnz * invDiag
+    const cornerX = cellCx + cnx * CELL_HALF
+    const cornerZ = cellCz + cnz * CELL_HALF
+    const worldYaw = Math.atan2(-cnx, -cnz) + barrelMeta.jitterNorm * 0.08
+
+    const distSteps =
+      activePose === 'corner_wedged_fallen'
+        ? [0.68, 0.78, 0.88, 0.98]
+        : activePose === 'angled_corner_lean'
+          ? [0.58, 0.66, 0.76, 0.86]
+          : [0.52, 0.62, 0.72, 0.82]
+
+    for (let da = 0; da < detachAttempts.length; da += 1) {
+      const { shapes, detachedLidPlacement, shellSpec } = buildIndustrialBarrelColliderShapes(
+        barrelMeta,
+        poseFamily,
+        activePose,
+        detachAttempts[da]
+      )
+      for (let dIdx = 0; dIdx < distSteps.length; dIdx += 1) {
+        const dist = distSteps[dIdx] * scale
+        const worldX = cornerX + inX * dist
+        const worldZ = cornerZ + inZ * dist
+        const worldShapes = getWorldTransformForDescriptorShapes(
+          shapes,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale
+        )
+        if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+          continue
+        }
+        if (
+          !checkCellCorridorClearanceForWorldShapes(
+            grid,
+            row,
+            col,
+            worldShapes,
+            MIN_CORRIDOR_PASSAGE_WIDTH
+          )
+        ) {
+          continue
+        }
+        if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+          continue
+        }
+
+        const { lidState, contentState } = resolveEffectiveBarrelLidAndContent(
+          barrelMeta,
+          poseFamily,
+          activePose,
+          Boolean(detachedLidPlacement)
+        )
+        const leakPlacement = resolveBarrelLeakPlacement(
+          grid,
+          row,
+          col,
+          worldX,
+          worldZ,
+          worldYaw,
+          scale,
+          barrelMeta,
+          poseFamily,
+          activePose,
+          lidState,
+          shellSpec
+        )
+        const primary = worldShapes[0]
+        const supportType =
+          activePose === 'angled_corner_lean'
+            ? 'leaning'
+            : activePose === 'corner_wedged_fallen'
+              ? 'wall_corner'
+              : 'corner'
+
+        const descriptor = buildIndustrialBarrelDescriptorObject({
+          id,
+          row,
+          col,
+          wallSide: wallA.name,
+          offsetX: worldX - cellCx,
+          offsetZ: worldZ - cellCz,
+          worldYaw,
+          scale,
+          barrelMeta,
+          poseFamily,
+          activePose,
+          lidState,
+          contentState,
+          detachedLidPlacement,
+          leakPlacement,
+          supportType,
+          shapes,
+        })
+        return {
+          descriptor,
+          worldX,
+          worldZ,
+          boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.06,
+          boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.06,
+          worldShapes,
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+function tryBuildIndustrialBarrelPlacement(
+  grid,
+  row,
+  col,
+  wallNeighbors,
+  rng,
+  placedProps,
+  id
+) {
+  const barrelMeta = resolveIndustrialBarrelMetadata(rng)
+  const spec = PROP_PLACEMENT_SPECS[PROP_TYPES.INDUSTRIAL_BARREL]
+  const orderedWalls = shuffleWithRng(wallNeighbors, rng)
+  const cellCx = col * CELL_SIZE
+  const cellCz = row * CELL_SIZE
+
+  const attemptOrder = []
+  if (barrelMeta.isOverturned) {
+    attemptOrder.push({ family: 'overturned', pose: barrelMeta.fallenPose })
+    for (let i = 0; i < BARREL_OVERTURNED_FALLBACKS.length; i += 1) {
+      const fb = BARREL_OVERTURNED_FALLBACKS[i]
+      if (fb !== barrelMeta.fallenPose) {
+        attemptOrder.push({ family: 'overturned', pose: fb })
+      }
+    }
+    attemptOrder.push({ family: 'vertical', pose: 'upright_wall' })
+  } else {
+    attemptOrder.push({ family: 'vertical', pose: barrelMeta.preferredLayout })
+    if (barrelMeta.preferredLayout !== 'upright_wall') {
+      attemptOrder.push({ family: 'vertical', pose: 'upright_wall' })
+    }
+  }
+
+  const detachOrder =
+    barrelMeta.lidState === 'detached_lid_nearby' ||
+    barrelMeta.lidState === 'loose_crooked_lid'
+      ? [true, false]
+      : [false]
+
+  for (let aIdx = 0; aIdx < attemptOrder.length; aIdx += 1) {
+    const { family: poseFamily, pose: activePose } = attemptOrder[aIdx]
+
+    // Corner-specific layouts try dedicated corner placement first
+    if (
+      activePose === 'corner_supported' ||
+      activePose === 'angled_corner_lean' ||
+      activePose === 'corner_wedged_fallen'
+    ) {
+      const cornerRes = tryBuildCornerIndustrialBarrelPlacement(
+        grid,
+        row,
+        col,
+        wallNeighbors,
+        barrelMeta,
+        poseFamily,
+        activePose,
+        rng,
+        placedProps,
+        id
+      )
+      if (cornerRes) return cornerRes
+      // Corner-only poses require a real corner; fall through to next pose in attemptOrder
+      continue
+    }
+
+    const scale = spec.scaleMin + rng() * (spec.scaleMax - spec.scaleMin)
+    const isOverturned = poseFamily === 'overturned'
+
+    for (let wIdx = 0; wIdx < orderedWalls.length; wIdx += 1) {
+      const wall = orderedWalls[wIdx]
+      const tangX = -wall.nz
+      const tangZ = wall.nx
+
+      let worldYaw
+      if (!isOverturned && (activePose === 'upright_wall' || activePose === 'upside_down')) {
+        // Spin upright/upside-down barrels freely so dents/finishes face varied camera angles
+        worldYaw = wall.yaw + barrelMeta.jitterNorm * Math.PI
+      } else if (activePose === 'leaning_wall' || activePose === 'partially_overturned_wall') {
+        worldYaw = wall.yaw + barrelMeta.jitterNorm * 0.06
+      } else {
+        worldYaw = wall.yaw + barrelMeta.jitterNorm * 0.08
+      }
+
+      const maxSlide = Math.max(0.24, CELL_HALF - PILASTER_SEGMENT_INSET - 0.36 * scale)
+      const slideSteps = [
+        (rng() - 0.5) * 2 * maxSlide * 0.6,
+        0,
+        maxSlide * 0.5,
+        -maxSlide * 0.5,
+        maxSlide * 0.85,
+        -maxSlide * 0.85,
+      ]
+
+      for (let da = 0; da < detachOrder.length; da += 1) {
+        const { shapes, detachedLidPlacement, shellSpec } = buildIndustrialBarrelColliderShapes(
+          barrelMeta,
+          poseFamily,
+          activePose,
+          detachOrder[da]
+        )
+
+        const baseGap =
+          activePose === 'leaning_wall' || activePose === 'partially_overturned_wall'
+            ? 0.02
+            : 0.035
+        const extraWallOffsets =
+          activePose === 'leaning_wall' || activePose === 'partially_overturned_wall'
+            ? [0, 0.03]
+            : [0, 0.06, 0.14]
+
+        for (let so = 0; so < slideSteps.length; so += 1) {
+          const slide = slideSteps[so]
+          for (let eo = 0; eo < extraWallOffsets.length; eo += 1) {
+            // Project OBB rotated by local shellSpec.yaw onto wall normal to hug wall without intersecting
+            const absCos = Math.abs(Math.cos(shellSpec.yaw || 0))
+            const absSin = Math.abs(Math.sin(shellSpec.yaw || 0))
+            const projDepth = shellSpec.halfD * absCos + shellSpec.halfW * absSin
+            const wallInset = (projDepth + baseGap + extraWallOffsets[eo]) * scale
+            const distFromCenter = CELL_HALF - wallInset
+
+            const worldX = cellCx + wall.nx * distFromCenter + tangX * slide
+            const worldZ = cellCz + wall.nz * distFromCenter + tangZ * slide
+            const worldShapes = getWorldTransformForDescriptorShapes(
+              shapes,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale
+            )
+
+            if (!checkChairCellWallAndPilasterClearance(grid, row, col, worldShapes, 0.015)) {
+              continue
+            }
+            if (
+              !checkCellCorridorClearanceForWorldShapes(
+                grid,
+                row,
+                col,
+                worldShapes,
+                MIN_CORRIDOR_PASSAGE_WIDTH
+              )
+            ) {
+              continue
+            }
+            if (overlapsPlacedProps2D(worldShapes, row, col, placedProps, null, 0.035)) {
+              continue
+            }
+
+            const { lidState, contentState } = resolveEffectiveBarrelLidAndContent(
+              barrelMeta,
+              poseFamily,
+              activePose,
+              Boolean(detachedLidPlacement)
+            )
+            const leakPlacement = resolveBarrelLeakPlacement(
+              grid,
+              row,
+              col,
+              worldX,
+              worldZ,
+              worldYaw,
+              scale,
+              barrelMeta,
+              poseFamily,
+              activePose,
+              lidState,
+              shellSpec
+            )
+            const primary = worldShapes[0]
+            const supportType =
+              activePose === 'leaning_wall'
+                ? 'leaning'
+                : activePose === 'partially_overturned_wall'
+                  ? 'partial'
+                  : 'wall'
+
+            const descriptor = buildIndustrialBarrelDescriptorObject({
+              id,
+              row,
+              col,
+              wallSide: wall.name,
+              offsetX: worldX - cellCx,
+              offsetZ: worldZ - cellCz,
+              worldYaw,
+              scale,
+              barrelMeta,
+              poseFamily,
+              activePose,
+              lidState,
+              contentState,
+              detachedLidPlacement,
+              leakPlacement,
+              supportType,
+              shapes,
+            })
+            return {
+              descriptor,
+              worldX,
+              worldZ,
+              boundHalfX: (primary.maxX - primary.minX) * 0.5 + 0.06,
+              boundHalfZ: (primary.maxZ - primary.minZ) * 0.5 + 0.06,
+              worldShapes,
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null
+}
+
 /**
  * Evaluates a candidate prop placement inside `(row, col)` against wall geometry,
  * pilaster zones, navigable corridor width, and nearby placed props.
@@ -6171,6 +7113,18 @@ function tryBuildPropPlacement(
 
   if (propType === PROP_TYPES.STORAGE_SHELF) {
     return tryBuildStorageShelfPlacement(
+      grid,
+      row,
+      col,
+      wallNeighbors,
+      rng,
+      placedProps,
+      id
+    )
+  }
+
+  if (propType === PROP_TYPES.INDUSTRIAL_BARREL) {
+    return tryBuildIndustrialBarrelPlacement(
       grid,
       row,
       col,

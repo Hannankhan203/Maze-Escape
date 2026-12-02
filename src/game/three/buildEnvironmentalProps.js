@@ -443,6 +443,32 @@ export function getEnvironmentalPropMaterials(options = {}) {
       { ...PROP_MATERIAL_PALETTE.darkSteel, vertexColors: true },
       texSet.steelGrime
     ),
+    barrelPaint: getPooledPropMaterial(
+      `${preset}:mat:barrelPaint`,
+      {
+        color: 0xffffff,
+        roughness: 0.89,
+        metalness: 0.22,
+        envMapIntensity: 0.28,
+        bumpScale: 0.026,
+        vertexColors: true,
+      },
+      texSet.agedPaint
+    ),
+    barrelSludge: getPooledPropMaterial(
+      `${preset}:mat:barrelSludge`,
+      {
+        color: 0x171513,
+        roughness: 0.44,
+        metalness: 0.05,
+        envMapIntensity: 0.3,
+        bumpScale: 0.012,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      },
+      texSet.steelGrime
+    ),
     warningYellow: getPooledPropMaterial(`${preset}:mat:warningYellow`, PROP_MATERIAL_PALETTE.warningYellow, texSet.agedPaint),
     paperWhite: getPooledPropMaterial(`${preset}:mat:paperWhite`, PROP_MATERIAL_PALETTE.paperWhite, texSet.stainedPaper),
     debrisConcrete: debrisMat,
@@ -460,6 +486,8 @@ export function disposeEnvironmentalPropPools() {
   lockerDetachedDoorPoseCache.clear()
   shelfPoseTransformCache.clear()
   shelfDetachedPlatformPoseCache.clear()
+  barrelPoseTransformCache.clear()
+  barrelDetachedLidPoseCache.clear()
 
   for (const geo of propGeometryPool.values()) {
     geo?.dispose?.()
@@ -494,6 +522,8 @@ export function getEnvironmentalPropPoolStats() {
     lockerDetachedDoorCache: lockerDetachedDoorPoseCache.size,
     shelfPoseCache: shelfPoseTransformCache.size,
     shelfDetachedPlatformCache: shelfDetachedPlatformPoseCache.size,
+    barrelPoseCache: barrelPoseTransformCache.size,
+    barrelDetachedLidCache: barrelDetachedLidPoseCache.size,
   }
 }
 
@@ -714,6 +744,9 @@ export const NON_SHADOW_CASTING_PROP_PARTS = new Set([
   'shelf-spill-papers',
   'shelf-spill-debris',
   'barrel-hoops',
+  'barrel-interior',
+  'barrel-contents',
+  'barrel-leakage',
   'crate-brackets',
   'toolbox-latches',
   'toolbox-handle',
@@ -7486,37 +7519,867 @@ function buildStorageShelf(materials = getEnvironmentalPropMaterials(), desc = n
   return group
 }
 
-function buildIndustrialBarrel(materials = getEnvironmentalPropMaterials()) {
-  const group = new THREE.Group()
-  group.name = 'prop-industrial-barrel'
+// ---------------------------------------------------------------------------
+// Procedural Industrial Barrel (Vertical, Leaning & Overturned) — Modular Pooled Builders
+// ---------------------------------------------------------------------------
 
-  // 55-gallon ribbed steel drum body (`barrel-body`), radius 0.315 <= 0.35
-  const bodyGeo = getPooledPropGeometry('industrial_barrel:body', () =>
-    mergePartGeometries([
-      createCylPart(0.312, 0.308, 0.86, 12, { y: 0.45 }),
-      // Slightly recessed top lid panel
-      createCylPart(0.292, 0.292, 0.02, 12, { y: 0.875 }),
+const barrelPoseTransformCache = new Map()
+const barrelDetachedLidPoseCache = new Map()
+
+const BARREL_FINISH_HEX = Object.freeze({
+  faded_ochre_hazard: 0x5c4a2d,
+  industrial_slate: 0x293442,
+  oxidized_olive: 0x2d3a30,
+  rust_iron_raw: 0x3e2a21,
+  charred_soot_black: 0x1e1f22,
+  striped_warning_band: 0x2a333f,
+})
+
+const _barrelBaseColor = new THREE.Color()
+const _barrelStripeColor = new THREE.Color(0x5d4b2c)
+const _barrelRustColor = new THREE.Color(0x3f271b)
+const _barrelSootColor = new THREE.Color(0x141517)
+const _barrelScratchColor = new THREE.Color(0x4c545e)
+
+/**
+ * Unified analytical deformation field shared identically by the barrel shell,
+ * rolled hoops/chime rims, inner cavity liner, and sealed/dented lid so hoops
+ * and lids always follow the deformed shell surface without gaps or clipping.
+ */
+function deformBarrelPoint(vx, vy, vz, damagePreset = 'minor_dents_worn') {
+  const r = Math.hypot(vx, vz)
+  const h = clamp(vy / 0.896, 0, 1)
+  if (r < 1e-5) {
+    let dyCenter = 0
+    if (damagePreset === 'severely_crushed') dyCenter = -0.022 * h
+    return { x: vx, y: vy + dyCenter, z: vz, strain: 0 }
+  }
+
+  const theta = Math.atan2(vz, vx)
+  const cosT = vx / r
+  const sinT = vz / r
+  const rWeight = clamp(r / 0.308, 0, 1.06)
+
+  let dr = 0
+  let dy = 0
+  let dxShift = 0
+  let dzShift = 0
+
+  switch (damagePreset) {
+    case 'minor_dents_worn': {
+      const d1 = Math.exp(-Math.pow(Math.sin((theta - 0.65) * 0.5) * 3.4, 2) - Math.pow((h - 0.46) * 4.2, 2))
+      const d2 = Math.exp(-Math.pow(Math.sin((theta + 1.85) * 0.5) * 3.8, 2) - Math.pow((h - 0.72) * 4.6, 2))
+      dr = (-0.024 * d1 - 0.017 * d2) * rWeight
+      break
+    }
+    case 'deep_impact_dent': {
+      const mainDent = Math.exp(-Math.pow(Math.sin((theta - 0.42) * 0.5) * 2.5, 2) - Math.pow((h - 0.52) * 3.3, 2))
+      const secondary = Math.exp(-Math.pow(Math.sin((theta - 1.38) * 0.5) * 3.6, 2) - Math.pow((h - 0.36) * 4.2, 2))
+      const oppositeBulge = Math.exp(-Math.pow(Math.sin((theta + 2.7) * 0.5) * 2.6, 2) - Math.pow((h - 0.52) * 3.0, 2))
+      dr = (-0.082 * mainDent - 0.024 * secondary + 0.008 * oppositeBulge) * rWeight
+      dy = -0.008 * mainDent
+      break
+    }
+    case 'crushed_side_panel': {
+      const waist = Math.sin(h * Math.PI)
+      const sideFace = Math.pow(Math.max(0, cosT), 1.7)
+      const splayZ = sinT * sinT * waist
+      const crease = Math.sin(h * 14.0 + theta * 2.0) * 0.005 * sideFace * waist
+      dr = (-0.108 * sideFace * (0.25 + 0.75 * waist) + 0.02 * splayZ + crease) * rWeight
+      dxShift = -0.016 * waist
+      break
+    }
+    case 'severely_crushed': {
+      const waist = Math.sin(h * Math.PI)
+      const posXCrush = Math.pow(Math.max(0, cosT), 1.6) * (0.38 + 0.62 * waist)
+      const negXCrush = Math.pow(Math.max(0, -cosT), 1.8) * (0.3 + 0.7 * waist)
+      const splayZ = sinT * sinT * (0.35 + 0.65 * waist)
+      const buckle = Math.sin(h * 11.5 - theta * 2.2) * 0.009 * waist
+      dr = (-0.106 * posXCrush - 0.068 * negXCrush + 0.034 * splayZ + buckle) * rWeight
+      dy = -0.022 * h - 0.012 * posXCrush * waist
+      dxShift = -0.014 * Math.sin(h * Math.PI * 0.85)
+      dzShift = 0.01 * Math.sin(h * Math.PI)
+      break
+    }
+    case 'bent_rim_warped': {
+      const topMask = smoothstep(0.66, 1.0, h)
+      const arcFront = Math.pow(Math.max(0, Math.cos(theta - 0.45)), 1.8)
+      const arcBack = Math.pow(Math.max(0, Math.cos(theta - 0.45 - Math.PI)), 2.0)
+      dr = (-0.038 * arcFront * topMask + 0.018 * arcBack * topMask) * rWeight
+      dy = -0.044 * arcFront * topMask + 0.008 * arcBack * topMask
+      dxShift = Math.sin(h * Math.PI) * 0.012
+      dzShift = Math.sin(h * Math.PI * 0.8) * 0.008
+      break
+    }
+    case 'corroded_base': {
+      const baseMask = 1 - smoothstep(0.0, 0.28, h)
+      const pit = (Math.sin(theta * 5.0 + 0.4) * 0.5 + Math.cos(theta * 9.0 - 1.1) * 0.5) * 0.5 + 0.5
+      const notch = smoothstep(0.35, 0.92, pit)
+      dr = (-0.028 * notch * baseMask) * rWeight
+      break
+    }
+    case 'burnt_blackened': {
+      const ripple = Math.sin(theta * 4.0 + h * 7.5) * Math.cos(theta * 3.0 - h * 5.2) * Math.sin(h * Math.PI)
+      dr = ripple * 0.011 * rWeight
+      break
+    }
+    case 'soot_scorched': {
+      const heatDent = Math.exp(-Math.pow(Math.sin((theta + 0.9) * 0.5) * 2.8, 2) - Math.pow((h - 0.64) * 3.4, 2))
+      const wave = Math.sin(theta * 3.0 + h * 8.0) * Math.sin(h * Math.PI)
+      dr = (-0.024 * heatDent + 0.008 * wave) * rWeight
+      break
+    }
+    default:
+      break
+  }
+
+  // Clamp radial deformation so inner barrel never collapses below 0.13m or spikes outward
+  const minR = r > 0.14 ? 0.13 : r * 0.65
+  const nextR = clamp(r + dr, minR, r + 0.038)
+  const scaleR = nextR / r
+  const nx = vx * scaleR + dxShift
+  const nz = vz * scaleR + dzShift
+  const ny = vy + dy
+  const strain = Math.hypot(nx - vx, ny - vy, nz - vz)
+  return { x: nx, y: ny, z: nz, strain }
+}
+
+function applyBarrelDeformationOnly(geo, damagePreset = 'minor_dents_worn', centerScale = 1.0) {
+  const pos = geo.attributes.position
+  for (let i = 0; i < pos.count; i += 1) {
+    const vx = pos.getX(i)
+    const vy = pos.getY(i)
+    const vz = pos.getZ(i)
+    const d = deformBarrelPoint(vx / centerScale, vy, vz / centerScale, damagePreset)
+    pos.setXYZ(i, d.x * centerScale, d.y, d.z * centerScale)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+function applyBarrelFinishAndDeformation(geo, damagePreset = 'minor_dents_worn', finishPreset = 'faded_ochre_hazard') {
+  const pos = geo.attributes.position
+  const count = pos.count
+  const colors = new Float32Array(count * 3)
+
+  _barrelBaseColor.setHex(BARREL_FINISH_HEX[finishPreset] ?? BARREL_FINISH_HEX.faded_ochre_hazard)
+  const baseR = _barrelBaseColor.r
+  const baseG = _barrelBaseColor.g
+  const baseB = _barrelBaseColor.b
+
+  for (let i = 0; i < count; i += 1) {
+    const ox = pos.getX(i)
+    const oy = pos.getY(i)
+    const oz = pos.getZ(i)
+    const d = deformBarrelPoint(ox, oy, oz, damagePreset)
+    pos.setXYZ(i, d.x, d.y, d.z)
+
+    const h = clamp(d.y / 0.896, 0, 1)
+    const theta = Math.atan2(d.z, d.x)
+
+    const n1 = Math.sin(theta * 5.3 + h * 11.7) * 0.5 + 0.5
+    const n2 = Math.cos(theta * 9.1 - h * 16.3 + d.x * 8.4) * 0.5 + 0.5
+    const streak = Math.sin(theta * 14.0 + Math.sin(h * 4.5) * 0.6) * 0.5 + 0.5
+
+    let r = baseR
+    let g = baseG
+    let b = baseB
+
+    // Striped faded ochre warning waist band on dark slate drum
+    if (finishPreset === 'striped_warning_band' && h > 0.34 && h < 0.57) {
+      const chevron = Math.sin((theta * 6.0 + h * 18.0)) > 0.05 ? 1 : 0
+      const bandFade = 0.72 + n1 * 0.22
+      if (chevron) {
+        r = lerp(r, _barrelStripeColor.r, 0.88 * bandFade)
+        g = lerp(g, _barrelStripeColor.g, 0.88 * bandFade)
+        b = lerp(b, _barrelStripeColor.b, 0.88 * bandFade)
+      } else {
+        r *= 0.68
+        g *= 0.68
+        b *= 0.7
+      }
+    }
+
+    // Subtle paint modulation & mottled oxidation
+    const toneVar = 0.88 + n1 * 0.24
+    r *= toneVar
+    g *= toneVar * (0.96 + n2 * 0.08)
+    b *= toneVar * (0.94 + n2 * 0.1)
+
+    // Seam grime near base (h < 0.24), top rim (h > 0.86), and waist hoop ribs (h ≈ 0.34, 0.66)
+    const baseGrime = 1 - smoothstep(0.0, 0.24, h)
+    const rimGrime = smoothstep(0.84, 0.99, h)
+    const ribGrime =
+      Math.exp(-Math.pow((h - 0.34) * 16, 2)) + Math.exp(-Math.pow((h - 0.66) * 16, 2))
+    const seamDark = clamp(baseGrime * 0.38 + rimGrime * 0.26 + ribGrime * 0.22, 0, 0.55)
+    r *= 1 - seamDark
+    g *= 1 - seamDark * 1.05
+    b *= 1 - seamDark * 1.1
+
+    // Rust patches & vertical drip streaks
+    const rustBias =
+      damagePreset === 'corroded_base'
+        ? baseGrime * 0.88 + 0.18
+        : finishPreset === 'rust_iron_raw'
+          ? 0.58
+          : 0.22
+    const rustMask = clamp(
+      smoothstep(0.56, 0.92, n1 * 0.55 + n2 * 0.45) * 0.55 +
+        smoothstep(0.68, 0.96, streak) * (1 - h * 0.5) * 0.25 +
+        rustBias * (0.4 + n2 * 0.6),
+      0,
+      0.88
+    )
+    r = lerp(r, _barrelRustColor.r, rustMask)
+    g = lerp(g, _barrelRustColor.g, rustMask)
+    b = lerp(b, _barrelRustColor.b, rustMask)
+
+    // Exposed bare steel scratches along dented/strained folds
+    if (d.strain > 0.016) {
+      const scratch = clamp((d.strain - 0.016) * 9.5, 0, 0.52) * (0.55 + n2 * 0.45)
+      r = lerp(r, _barrelScratchColor.r, scratch)
+      g = lerp(g, _barrelScratchColor.g, scratch)
+      b = lerp(b, _barrelScratchColor.b, scratch)
+    }
+
+    // Fire blackening / directional soot scorching
+    if (damagePreset === 'burnt_blackened') {
+      const charMask = clamp(0.52 + n1 * 0.35 + (1 - h) * 0.15, 0, 0.92)
+      r = lerp(r, _barrelSootColor.r, charMask)
+      g = lerp(g, _barrelSootColor.g, charMask)
+      b = lerp(b, _barrelSootColor.b, charMask)
+    } else if (damagePreset === 'soot_scorched') {
+      const plume = smoothstep(-0.2, 0.9, Math.cos(theta + 0.85)) * smoothstep(0.18, 0.95, h)
+      const sootMask = clamp(plume * (0.55 + n2 * 0.4), 0, 0.86)
+      r = lerp(r, _barrelSootColor.r, sootMask)
+      g = lerp(g, _barrelSootColor.g, sootMask)
+      b = lerp(b, _barrelSootColor.b, sootMask)
+    } else if (finishPreset === 'charred_soot_black') {
+      const ash = smoothstep(0.55, 0.92, n2) * 0.25
+      r = lerp(r, _barrelSootColor.r * 1.6, ash)
+      g = lerp(g, _barrelSootColor.g * 1.6, ash)
+      b = lerp(b, _barrelSootColor.b * 1.6, ash)
+    }
+
+    colors[i * 3] = clamp(r, 0.008, 0.92)
+    colors[i * 3 + 1] = clamp(g, 0.008, 0.92)
+    colors[i * 3 + 2] = clamp(b, 0.008, 0.92)
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+  geo.computeVertexNormals()
+  return geo
+}
+
+// Open-top subdivided 55-gallon drum shell with bottom plate (`industrial_barrel:shell:<damage>:<finish>`)
+function getPooledBarrelShellGeometry(damagePreset = 'minor_dents_worn', finishPreset = 'faded_ochre_hazard') {
+  return getPooledPropGeometry(`industrial_barrel:shell:${damagePreset}:${finishPreset}`, () => {
+    const outerCyl = new THREE.CylinderGeometry(0.308, 0.306, 0.868, 24, 14, true)
+    outerCyl.translate(0, 0.448, 0)
+    // Recessed solid bottom head (faces -Y)
+    const botCap = new THREE.CylinderGeometry(0.302, 0.302, 0.016, 24, 1, false)
+    botCap.translate(0, 0.022, 0)
+    const merged = mergePartGeometries([
+      [outerCyl, {}],
+      [botCap, {}],
     ])
-  )
-  group.add(makePropMesh(bodyGeo, materials.warningYellow, 'barrel-body'))
+    applyBarrelFinishAndDeformation(merged, damagePreset, finishPreset)
+    return merged
+  })
+}
 
-  // Chime rims, dual rolled stiffening hoops & top bung plugs (`barrel-hoops`)
-  const hoopsGeo = getPooledPropGeometry('industrial_barrel:hoops', () =>
-    mergePartGeometries([
-      // Bottom chime ring grounded flush at y = 0 (tube * sin(60deg) = 0.01386)
-      createTorusPart(0.308, 0.016, 6, 12, { y: 0.0139, rx: Math.PI / 2 }),
+// Deformed chime rims & dual waist stiffening hoops locked to the exact shell deformation (`industrial_barrel:hoops:<damage>`)
+function getPooledBarrelHoopsGeometry(damagePreset = 'minor_dents_worn') {
+  return getPooledPropGeometry(`industrial_barrel:hoops:${damagePreset}`, () => {
+    const merged = mergePartGeometries([
+      // Bottom chime rim grounded flush at y = 0
+      createTorusPart(0.307, 0.015, 6, 24, { y: 0.014, rx: Math.PI * 0.5 }),
       // Top chime rim
-      createTorusPart(0.312, 0.016, 6, 12, { y: 0.884, rx: Math.PI / 2 }),
-      // Two rolled waist stiffening ribs (outer radius 0.333 <= 0.35)
-      createTorusPart(0.316, 0.016, 6, 12, { y: 0.31, rx: Math.PI / 2 }),
-      createTorusPart(0.316, 0.016, 6, 12, { y: 0.6, rx: Math.PI / 2 }),
-      // Bung plugs on recessed top lid
-      createCylPart(0.026, 0.026, 0.022, 6, { x: 0.14, y: 0.892, z: 0.06 }),
-      createCylPart(0.017, 0.017, 0.02, 6, { x: -0.15, y: 0.891, z: -0.05 }),
+      createTorusPart(0.31, 0.015, 6, 24, { y: 0.882, rx: Math.PI * 0.5 }),
+      // Dual rolled waist stiffening hoops
+      createTorusPart(0.313, 0.015, 6, 24, { y: 0.305, rx: Math.PI * 0.5 }),
+      createTorusPart(0.313, 0.015, 6, 24, { y: 0.595, rx: Math.PI * 0.5 }),
     ])
-  )
-  group.add(makePropMesh(hoopsGeo, materials.rustyMetal, 'barrel-hoops'))
+    applyBarrelDeformationOnly(merged, damagePreset, 1.0)
+    return merged
+  })
+}
 
+// Dark inward-facing hollow barrel cavity liner (`industrial_barrel:interior:<damage>`)
+function getPooledBarrelInteriorGeometry(damagePreset = 'minor_dents_worn') {
+  return getPooledPropGeometry(`industrial_barrel:interior:${damagePreset}`, () => {
+    const innerWall = new THREE.CylinderGeometry(0.288, 0.286, 0.835, 20, 10, true)
+    innerWall.translate(0, 0.455, 0)
+    // Flip winding so normals face inward into the open drum cavity
+    const idx = innerWall.index
+    if (idx) {
+      const arr = idx.array
+      for (let i = 0; i < arr.length; i += 3) {
+        const tmp = arr[i + 1]
+        arr[i + 1] = arr[i + 2]
+        arr[i + 2] = tmp
+      }
+      idx.needsUpdate = true
+    }
+    const innerFloor = new THREE.CylinderGeometry(0.282, 0.282, 0.012, 20, 1, false)
+    innerFloor.translate(0, 0.042, 0)
+    const merged = mergePartGeometries([
+      [innerWall, {}],
+      [innerFloor, {}],
+    ])
+    applyBarrelDeformationOnly(merged, damagePreset, 0.94)
+    return merged
+  })
+}
+
+// Drum top lid panel + bung plugs matching rim deformation (`industrial_barrel:lid:<mode>:<damage>:<finish>`)
+function getPooledBarrelLidGeometry(lidVariant = 'intact', damagePreset = 'minor_dents_worn', finishPreset = 'faded_ochre_hazard') {
+  const key =
+    lidVariant === 'detached'
+      ? `industrial_barrel:lid:detached:${finishPreset}`
+      : `industrial_barrel:lid:${lidVariant}:${damagePreset}:${finishPreset}`
+  return getPooledPropGeometry(key, () => {
+    const disc = new THREE.CylinderGeometry(0.296, 0.296, 0.018, 24, 1, false)
+    const rimLip = new THREE.TorusGeometry(0.298, 0.011, 6, 24)
+    rimLip.rotateX(Math.PI * 0.5)
+    rimLip.translate(0, 0.008, 0)
+    const bungLarge = new THREE.CylinderGeometry(0.025, 0.025, 0.022, 8)
+    bungLarge.translate(0.135, 0.014, 0.055)
+    const bungSmall = new THREE.CylinderGeometry(0.016, 0.016, 0.02, 8)
+    bungSmall.translate(-0.145, 0.013, -0.05)
+
+    const merged = mergePartGeometries([
+      [disc, {}],
+      [rimLip, {}],
+      [bungLarge, {}],
+      [bungSmall, {}],
+    ])
+
+    if (lidVariant === 'detached') {
+      // Standalone detached lid resting with origin at bottom-center (y = 0)
+      merged.computeBoundingBox()
+      if (merged.boundingBox) merged.translate(0, -merged.boundingBox.min.y, 0)
+      applyBarrelFinishAndDeformation(merged, 'minor_dents_worn', finishPreset)
+      merged.computeBoundingBox()
+      if (merged.boundingBox && Math.abs(merged.boundingBox.min.y) > 1e-5) {
+        merged.translate(0, -merged.boundingBox.min.y, 0)
+      }
+      return merged
+    }
+
+    // Mounted top lid sits in drum-local space at y = 0.870
+    merged.translate(0, 0.87, 0)
+    if (lidVariant === 'dented') {
+      const pos = merged.attributes.position
+      for (let i = 0; i < pos.count; i += 1) {
+        const vx = pos.getX(i)
+        const vy = pos.getY(i)
+        const vz = pos.getZ(i)
+        const r = Math.hypot(vx, vz)
+        const dish = Math.exp(-Math.pow(r / 0.16, 2)) * -0.028
+        const crease = Math.sin(vx * 14 + vz * 9) * 0.006 * clamp(1 - r / 0.28, 0, 1)
+        pos.setY(i, vy + dish + crease)
+      }
+    }
+    applyBarrelFinishAndDeformation(merged, damagePreset, finishPreset)
+    return merged
+  })
+}
+
+// Reusable interior decorative content geometries (sludge / scrap for upright vs horizontal orientations)
+function getPooledBarrelContentParts(contentState, isOverturned, turnSign = 1, activePose = 'upright_wall') {
+  if (contentState === 'sealed' || contentState === 'empty_dark_interior') {
+    return []
+  }
+
+  if (contentState === 'dark_sludge_residue') {
+    if (!isOverturned) {
+      return [
+        {
+          name: 'barrel-contents',
+          materialKey: 'barrelSludge',
+          castShadow: false,
+          geometry: getPooledPropGeometry('industrial_barrel:content:sludge_upright', () => {
+            const g = new THREE.CylinderGeometry(0.258, 0.258, 0.024, 18, 1, false)
+            g.translate(0, 0.22, 0)
+            return g
+          }),
+          localMatrix: new THREE.Matrix4(),
+        },
+      ]
+    }
+    // Horizontal/overturned: sludge clings to the gravity-lowest inner wall near the open mouth (never suspended!)
+    const floorWallSign = turnSign >= 0 ? -1 : 1
+    const isWallProp = activePose === 'partially_overturned_wall'
+    const mat = new THREE.Matrix4()
+    if (isWallProp) {
+      mat.makeTranslation(0, 0.68, -0.19)
+    } else {
+      mat.makeTranslation(floorWallSign * 0.195, 0.69, 0)
+    }
+    return [
+      {
+        name: 'barrel-contents',
+        materialKey: 'barrelSludge',
+        castShadow: false,
+        geometry: getPooledPropGeometry('industrial_barrel:content:sludge_horiz', () =>
+          mergePartGeometries([
+            createBoxPart(0.045, 0.34, 0.22, { y: 0 }),
+          ])
+        ),
+        localMatrix: mat,
+      },
+    ]
+  }
+
+  if (contentState === 'industrial_scrap_parts') {
+    if (!isOverturned) {
+      return [
+        {
+          name: 'barrel-contents',
+          materialKey: 'rustyMetal',
+          castShadow: false,
+          geometry: getPooledPropGeometry('industrial_barrel:content:scrap_upright', () =>
+            mergePartGeometries([
+              // Rusted pipe stub & bent steel strut resting on drum floor (strictly inside r <= 0.23)
+              createCylPart(0.036, 0.036, 0.44, 8, { x: -0.055, y: 0.27, z: 0.03, rx: 0.22, rz: -0.18 }),
+              createBoxPart(0.032, 0.52, 0.024, { x: 0.075, y: 0.31, z: -0.04, rx: -0.18, rz: 0.22 }),
+              createTorusPart(0.078, 0.016, 6, 10, { x: 0.01, y: 0.09, z: 0.06, rx: 1.25 }),
+            ])
+          ),
+          localMatrix: new THREE.Matrix4(),
+        },
+      ]
+    }
+    // Horizontal/overturned: scrap pipe & bracket wedged on the gravity-bottom inner wall near the mouth
+    const floorWallSign = turnSign >= 0 ? -1 : 1
+    const isWallProp = activePose === 'partially_overturned_wall'
+    const mat = new THREE.Matrix4()
+    if (isWallProp) {
+      mat.makeTranslation(0, 0.68, -0.16)
+    } else {
+      mat.makeTranslation(floorWallSign * 0.165, 0.68, 0)
+    }
+    return [
+      {
+        name: 'barrel-contents',
+        materialKey: 'rustyMetal',
+        castShadow: false,
+        geometry: getPooledPropGeometry('industrial_barrel:content:scrap_horiz', () =>
+          mergePartGeometries([
+            createCylPart(0.032, 0.032, 0.34, 8, { x: 0, y: 0, z: 0.03, rx: 0.12 }),
+            createBoxPart(0.045, 0.22, 0.09, { x: 0, y: -0.03, z: -0.05, ry: 0.25 }),
+          ])
+        ),
+        localMatrix: mat,
+      },
+    ]
+  }
+
+  return []
+}
+
+// Reusable floor-grounded irregular organic dark puddle geometry (`industrial_barrel:leak:<preset>`)
+function createOrganicLeakPuddleGeometry(seed, rx, rz, lobeCount = 18, thickness = 0.004) {
+  const shape = new THREE.Shape()
+  const pts = []
+  for (let i = 0; i < lobeCount; i += 1) {
+    const a = (i / lobeCount) * Math.PI * 2
+    const wave =
+      1.0 +
+      0.22 * Math.sin(a * 2 + seed * 1.7) +
+      0.14 * Math.cos(a * 3 - seed * 2.3) +
+      0.08 * Math.sin(a * 5 + seed * 0.9)
+    pts.push(new THREE.Vector2(Math.cos(a) * rx * wave, Math.sin(a) * rz * wave))
+  }
+  shape.moveTo(pts[0].x, pts[0].y)
+  for (let i = 1; i < pts.length; i += 1) {
+    shape.lineTo(pts[i].x, pts[i].y)
+  }
+  shape.closePath()
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness,
+    bevelEnabled: false,
+    curveSegments: 1,
+  })
+  // Rotate from XY extrusion plane to XZ floor plane with minY === 0.001
+  geo.rotateX(-Math.PI * 0.5)
+  geo.computeBoundingBox()
+  if (geo.boundingBox) {
+    geo.translate(0, 0.001 - geo.boundingBox.min.y, 0)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+function getPooledBarrelLeakageGeometry(leakagePreset = 'seep') {
+  return getPooledPropGeometry(`industrial_barrel:leak:${leakagePreset}`, () => {
+    switch (leakagePreset) {
+      case 'ooze':
+        return mergePartGeometries([
+          [createOrganicLeakPuddleGeometry(211, 0.19, 0.27, 18, 0.0045), { x: 0, y: 0, z: 0.05 }],
+          [createOrganicLeakPuddleGeometry(223, 0.11, 0.14, 14, 0.0035), { x: 0.07, y: 0, z: 0.16 }],
+        ])
+      case 'pool':
+        return mergePartGeometries([
+          [createOrganicLeakPuddleGeometry(317, 0.3, 0.27, 20, 0.0045), { x: 0, y: 0, z: 0.04 }],
+          [createOrganicLeakPuddleGeometry(331, 0.14, 0.16, 14, 0.0035), { x: -0.14, y: 0, z: 0.13 }],
+        ])
+      case 'spread':
+        return mergePartGeometries([
+          [createOrganicLeakPuddleGeometry(419, 0.37, 0.31, 22, 0.0045), { x: 0, y: 0, z: 0.06 }],
+          [createOrganicLeakPuddleGeometry(433, 0.21, 0.24, 16, 0.0035), { x: 0.17, y: 0, z: 0.18 }],
+          [createOrganicLeakPuddleGeometry(449, 0.15, 0.13, 14, 0.003), { x: -0.2, y: 0, z: -0.05 }],
+        ])
+      case 'seep':
+      default:
+        return createOrganicLeakPuddleGeometry(107, 0.17, 0.14, 16, 0.0035)
+    }
+  })
+}
+
+function resolveBarrelPoseRotationSpec(desc = null) {
+  const isOverturned = Boolean(desc?.isOverturned) || desc?.poseFamily === 'overturned'
+  const activePose = isOverturned
+    ? desc?.fallenPose || desc?.layoutMode || 'horizontal_parallel_wall'
+    : desc?.layoutMode || 'upright_wall'
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+
+  if (!isOverturned) {
+    switch (activePose) {
+      case 'upside_down':
+        return { rx: Math.PI, ry: 0, rz: 0, centerXZ: true }
+      case 'leaning_wall':
+        return { rx: -0.24, ry: 0, rz: 0, centerXZ: true }
+      case 'angled_corner_lean':
+        return { rx: -0.26, ry: 0, rz: turnSign * 0.08, centerXZ: true }
+      case 'corner_supported':
+      case 'upright_wall':
+      default:
+        return { rx: 0, ry: 0, rz: 0, centerXZ: true }
+    }
+  }
+
+  switch (activePose) {
+    case 'horizontal_parallel_wall':
+    case 'corner_wedged_fallen':
+      return { rx: 0, ry: 0, rz: turnSign * Math.PI * 0.5, centerXZ: true }
+    case 'horizontal_angled':
+      return {
+        rx: 0,
+        ry: Number.isFinite(desc?.skewYawSmall) ? desc.skewYawSmall : turnSign * 0.34,
+        rz: turnSign * Math.PI * 0.5,
+        centerXZ: true,
+      }
+    case 'horizontal_diagonal':
+      return {
+        rx: 0,
+        ry: Number.isFinite(desc?.skewYawDiag) ? desc.skewYawDiag : turnSign * 0.62,
+        rz: turnSign * Math.PI * 0.5,
+        centerXZ: true,
+      }
+    case 'partially_overturned_wall':
+      return { rx: -0.96, ry: 0, rz: 0, centerXZ: true }
+    case 'distorted_resting':
+      return {
+        rx: turnSign * 0.18,
+        ry: Number.isFinite(desc?.skewYawDistorted) ? desc.skewYawDistorted : turnSign * 0.24,
+        rz: turnSign * 1.46,
+        centerXZ: true,
+      }
+    default:
+      return { rx: 0, ry: 0, rz: turnSign * Math.PI * 0.5, centerXZ: true }
+  }
+}
+
+function getBarrelPoseTransformData(desc, hullParts, cacheKey) {
+  const cached = barrelPoseTransformCache.get(cacheKey)
+  if (cached) return cached
+
+  const rotSpec = resolveBarrelPoseRotationSpec(desc)
+  const euler = new THREE.Euler(rotSpec.rx, rotSpec.ry, rotSpec.rz, 'YXZ')
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(euler)
+  const tmpMat = new THREE.Matrix4()
+  const v = new THREE.Vector3()
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let i = 0; i < hullParts.length; i += 1) {
+    const part = hullParts[i]
+    tmpMat.multiplyMatrices(rotMat, part.localMatrix)
+    const posAttr = part.geometry.attributes.position
+    for (let k = 0; k < posAttr.count; k += 1) {
+      v.fromBufferAttribute(posAttr, k).applyMatrix4(tmpMat)
+      if (v.x < minX) minX = v.x
+      if (v.x > maxX) maxX = v.x
+      if (v.y < minY) minY = v.y
+      if (v.y > maxY) maxY = v.y
+      if (v.z < minZ) minZ = v.z
+      if (v.z > maxZ) maxZ = v.z
+    }
+  }
+
+  const shiftX = rotSpec.centerXZ && Number.isFinite(minX) ? -(minX + maxX) * 0.5 : 0
+  const shiftY = Number.isFinite(minY) ? -minY : 0
+  const shiftZ = rotSpec.centerXZ && Number.isFinite(minZ) ? -(minZ + maxZ) * 0.5 : 0
+
+  const poseMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    poseMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  barrelPoseTransformCache.set(cacheKey, result)
+  return result
+}
+
+function getBarrelDetachedLidFitData(mode = 'floor_flat', sideSign = 1, finishPreset = 'faded_ochre_hazard') {
+  const s = sideSign >= 0 ? 1 : -1
+  const key = `${mode}:${s}`
+  const cached = barrelDetachedLidPoseCache.get(key)
+  if (cached) return cached
+
+  const lidGeo = getPooledBarrelLidGeometry('detached', 'minor_dents_worn', finishPreset)
+  const rotEuler =
+    mode === 'leaning_shell'
+      ? new THREE.Euler(0, 0, s * (Math.PI * 0.5 + 0.14), 'YXZ')
+      : new THREE.Euler(0, 0, 0, 'YXZ')
+
+  const rotMat = new THREE.Matrix4().makeRotationFromEuler(rotEuler)
+  const posAttr = lidGeo.attributes.position
+  const v = new THREE.Vector3()
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let k = 0; k < posAttr.count; k += 1) {
+    v.fromBufferAttribute(posAttr, k).applyMatrix4(rotMat)
+    if (v.x < minX) minX = v.x
+    if (v.x > maxX) maxX = v.x
+    if (v.y < minY) minY = v.y
+    if (v.y > maxY) maxY = v.y
+    if (v.z < minZ) minZ = v.z
+    if (v.z > maxZ) maxZ = v.z
+  }
+
+  const shiftX = -(minX + maxX) * 0.5
+  const shiftY = -minY
+  const shiftZ = -(minZ + maxZ) * 0.5
+  const localFitMat = new THREE.Matrix4().makeTranslation(shiftX, shiftY, shiftZ).multiply(rotMat)
+  const result = {
+    localFitMat,
+    bounds: {
+      minX: minX + shiftX,
+      maxX: maxX + shiftX,
+      minY: 0,
+      maxY: maxY + shiftY,
+      minZ: minZ + shiftZ,
+      maxZ: maxZ + shiftZ,
+    },
+  }
+  barrelDetachedLidPoseCache.set(key, result)
+  return result
+}
+
+function getIndustrialBarrelDescriptorParts(desc = null) {
+  const isOverturned = Boolean(desc?.isOverturned) || desc?.poseFamily === 'overturned'
+  const activePose = isOverturned
+    ? desc?.fallenPose || desc?.layoutMode || 'horizontal_parallel_wall'
+    : desc?.layoutMode || 'upright_wall'
+  const damagePreset = desc?.damagePreset || 'minor_dents_worn'
+  const finishPreset = desc?.finishPreset || 'faded_ochre_hazard'
+  const lidState = desc?.lidState || 'sealed_intact'
+  const contentState = desc?.contentState || (lidState === 'sealed_intact' || lidState === 'sealed_dented' ? 'sealed' : 'empty_dark_interior')
+  const turnSign = desc?.turnSign >= 0 ? 1 : -1
+
+  const identityMat = new THREE.Matrix4()
+  const localDrumParts = []
+  const hullParts = []
+
+  // 1. Deformed painted drum shell
+  const shellEntry = {
+    name: 'barrel-body',
+    geometry: getPooledBarrelShellGeometry(damagePreset, finishPreset),
+    materialKey: 'barrelPaint',
+    castShadow: true,
+    localMatrix: identityMat,
+  }
+  localDrumParts.push(shellEntry)
+  hullParts.push(shellEntry)
+
+  // 2. Deformed rolled hoops & chime rims locked identically to the shell
+  const hoopsEntry = {
+    name: 'barrel-hoops',
+    geometry: getPooledBarrelHoopsGeometry(damagePreset),
+    materialKey: finishPreset === 'charred_soot_black' || damagePreset === 'burnt_blackened' ? 'darkSteel' : 'rustyMetal',
+    castShadow: false,
+    localMatrix: identityMat,
+  }
+  localDrumParts.push(hoopsEntry)
+  hullParts.push(hoopsEntry)
+
+  // 3. Lid & dark hollow interior / contents
+  const isSealed = lidState === 'sealed_intact' || lidState === 'sealed_dented'
+  if (!isSealed) {
+    localDrumParts.push({
+      name: 'barrel-interior',
+      geometry: getPooledBarrelInteriorGeometry(damagePreset),
+      materialKey: 'cableBlack',
+      castShadow: false,
+      localMatrix: identityMat,
+    })
+    const contentParts = getPooledBarrelContentParts(contentState, isOverturned, turnSign, activePose)
+    for (let i = 0; i < contentParts.length; i += 1) {
+      localDrumParts.push(contentParts[i])
+    }
+  }
+
+  let lidHingeKey = 'none'
+  if (lidState === 'sealed_intact' || lidState === 'sealed_dented') {
+    const lidGeo = getPooledBarrelLidGeometry(
+      lidState === 'sealed_dented' ? 'dented' : 'intact',
+      damagePreset,
+      finishPreset
+    )
+    const lidEntry = {
+      name: 'barrel-lid',
+      geometry: lidGeo,
+      materialKey: 'barrelPaint',
+      castShadow: true,
+      localMatrix: identityMat,
+    }
+    localDrumParts.push(lidEntry)
+    hullParts.push(lidEntry)
+  } else if (lidState === 'partially_open_pried') {
+    // Hinge lid up around rim edge (-0.28, 0.88, 0); when upside-down, the drum's own weight presses a pried lid nearly shut
+    const rawPry = Number.isFinite(desc?.pryAngle) ? desc.pryAngle : 0.62
+    const pryAngle = activePose === 'upside_down' ? Math.min(rawPry, 0.025) : rawPry
+    const hingeX = -0.285
+    const hingeY = 0.875
+    const lidMat = new THREE.Matrix4()
+      .makeTranslation(hingeX, hingeY, 0)
+      .multiply(new THREE.Matrix4().makeRotationZ(pryAngle))
+      .multiply(new THREE.Matrix4().makeTranslation(-hingeX, -hingeY, 0))
+    const lidEntry = {
+      name: 'barrel-lid',
+      geometry: getPooledBarrelLidGeometry('dented', damagePreset, finishPreset),
+      materialKey: 'barrelPaint',
+      castShadow: true,
+      localMatrix: lidMat,
+    }
+    localDrumParts.push(lidEntry)
+    if (activePose === 'upside_down') {
+      hullParts.push(lidEntry)
+      lidHingeKey = `pry:${Math.round(pryAngle * 20)}`
+    }
+  } else if (lidState === 'loose_crooked_lid') {
+    // Unseated lid resting askew atop the rim, exposing a crescent of the dark interior
+    const lidMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(0.052 * turnSign, 0.015, 0.042),
+      new THREE.Quaternion().setFromEuler(new THREE.Euler(0.055, 0.25 * turnSign, -0.065 * turnSign)),
+      new THREE.Vector3(1, 1, 1)
+    )
+    const lidEntry = {
+      name: 'barrel-lid',
+      geometry: getPooledBarrelLidGeometry('intact', damagePreset, finishPreset),
+      materialKey: 'barrelPaint',
+      castShadow: true,
+      localMatrix: lidMat,
+    }
+    localDrumParts.push(lidEntry)
+  }
+
+  // 4. Unified pose & floor-grounding matrix M_pose
+  const poseCacheKey = [
+    isOverturned ? 'ovt' : 'ver',
+    activePose,
+    damagePreset,
+    turnSign,
+    activePose === 'horizontal_angled' && Number.isFinite(desc?.skewYawSmall) ? Math.round(desc.skewYawSmall * 100) : 0,
+    activePose === 'horizontal_diagonal' && Number.isFinite(desc?.skewYawDiag) ? Math.round(desc.skewYawDiag * 100) : 0,
+    activePose === 'distorted_resting' && Number.isFinite(desc?.skewYawDistorted) ? Math.round(desc.skewYawDistorted * 100) : 0,
+    lidHingeKey,
+  ].join(':')
+  const { poseMat } = getBarrelPoseTransformData(desc, hullParts, poseCacheKey)
+
+  const parts = []
+  for (let i = 0; i < localDrumParts.length; i += 1) {
+    const lp = localDrumParts[i]
+    parts.push({
+      name: lp.name,
+      geometry: lp.geometry,
+      materialKey: lp.materialKey,
+      castShadow: lp.castShadow,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(poseMat, lp.localMatrix),
+    })
+  }
+
+  // 5. Detached lid grounded independently near the barrel
+  const det = desc?.detachedLidPlacement
+  if (lidState === 'detached_lid_nearby' && det && Number.isFinite(det.lx) && Number.isFinite(det.lz)) {
+    const fitData = getBarrelDetachedLidFitData(det.mode || 'floor_flat', det.sideSign ?? 1, finishPreset)
+    const detPlaceMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(det.lx, 0, det.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, det.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    parts.push({
+      name: 'barrel-detached-lid',
+      geometry: getPooledBarrelLidGeometry('detached', 'minor_dents_worn', finishPreset),
+      materialKey: 'barrelPaint',
+      castShadow: true,
+      localMatrix: new THREE.Matrix4().multiplyMatrices(detPlaceMat, fitData.localFitMat),
+    })
+  }
+
+  // 6. Purely decorative floor-grounded leakage residue (never tilted by M_pose, zero collision)
+  const leak = desc?.leakPlacement
+  const leakPreset = desc?.leakagePreset || leak?.preset || 'none'
+  if (leakPreset !== 'none' && leak && Number.isFinite(leak.lx) && Number.isFinite(leak.lz)) {
+    const leakMat = new THREE.Matrix4().compose(
+      new THREE.Vector3(leak.lx, 0, leak.lz),
+      new THREE.Quaternion().setFromAxisAngle(_propUpAxis, leak.yaw || 0),
+      new THREE.Vector3(1, 1, 1)
+    )
+    parts.push({
+      name: 'barrel-leakage',
+      geometry: getPooledBarrelLeakageGeometry(leakPreset),
+      materialKey: 'barrelSludge',
+      castShadow: false,
+      localMatrix: leakMat,
+    })
+  }
+
+  return parts
+}
+
+function buildIndustrialBarrel(materials = getEnvironmentalPropMaterials(), desc = null) {
+  const group = new THREE.Group()
+  group.name = desc?.isOverturned ? 'prop-industrial-barrel-overturned' : 'prop-industrial-barrel'
+  const parts = getIndustrialBarrelDescriptorParts(desc)
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]
+    const mat = materials[part.materialKey] || materials.barrelPaint || materials.warningYellow
+    const mesh = makePropMesh(part.geometry, mat, part.name)
+    mesh.castShadow = Boolean(part.castShadow)
+    mesh.applyMatrix4(part.localMatrix)
+    group.add(mesh)
+  }
   return group
 }
 
@@ -7800,6 +8663,9 @@ export function createEnvironmentalPropMesh(
   if (propType === PROP_TYPES.STORAGE_SHELF) {
     return buildStorageShelf(materials, desc)
   }
+  if (propType === PROP_TYPES.INDUSTRIAL_BARREL) {
+    return buildIndustrialBarrel(materials, desc)
+  }
   const builder = PROP_BUILDERS[propType] || buildDebrisPile
   return builder(materials)
 }
@@ -7837,6 +8703,9 @@ function getPropPrototypeParts(propType, materials, desc = null) {
   }
   if (propType === PROP_TYPES.STORAGE_SHELF) {
     return getStorageShelfDescriptorParts(desc)
+  }
+  if (propType === PROP_TYPES.INDUSTRIAL_BARREL) {
+    return getIndustrialBarrelDescriptorParts(desc)
   }
 
   let cached = propPrototypeCache.get(propType)
@@ -7992,6 +8861,13 @@ export function buildEnvironmentalProps(maze, options = {}) {
       desc.shelfTint > 0
         ? desc.shelfTint
         : 1.0
+    const isBarrelTintedProp = desc.type === PROP_TYPES.INDUSTRIAL_BARREL
+    const barrelTint =
+      isBarrelTintedProp &&
+      Number.isFinite(desc.barrelTint) &&
+      desc.barrelTint > 0
+        ? desc.barrelTint
+        : 1.0
 
     const parts = getPropPrototypeParts(desc.type, materials, desc)
     for (let p = 0; p < parts.length; p += 1) {
@@ -8034,15 +8910,19 @@ export function buildEnvironmentalProps(maze, options = {}) {
         matKey === 'cabinetPaint' && Math.abs(cabinetTint - 1.0) > 1e-3
       const applyShelfTint =
         matKey === 'shelfSteel' && Math.abs(shelfTint - 1.0) > 1e-3
+      const applyBarrelTint =
+        matKey === 'barrelPaint' && Math.abs(barrelTint - 1.0) > 1e-3
       const activeTint = applyWoodTint
         ? woodTint
         : applyCabinetTint
           ? cabinetTint
           : applyShelfTint
             ? shelfTint
-            : 1.0
+            : applyBarrelTint
+              ? barrelTint
+              : 1.0
       bucket.chunkTints[chunkIdx].push(activeTint)
-      if (applyWoodTint || applyCabinetTint || applyShelfTint) {
+      if (applyWoodTint || applyCabinetTint || applyShelfTint || applyBarrelTint) {
         bucket.hasTint[chunkIdx] = true
       }
 
@@ -8107,6 +8987,11 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(desc.spillArrangement ? { spillArrangement: desc.spillArrangement } : null),
       ...(desc.wearPreset ? { wearPreset: desc.wearPreset } : null),
       ...(Number.isFinite(desc.shelfTint) ? { shelfTint: desc.shelfTint } : null),
+      ...(desc.lidState ? { lidState: desc.lidState } : null),
+      ...(desc.finishPreset ? { finishPreset: desc.finishPreset } : null),
+      ...(desc.contentState ? { contentState: desc.contentState } : null),
+      ...(desc.leakagePreset ? { leakagePreset: desc.leakagePreset } : null),
+      ...(Number.isFinite(desc.barrelTint) ? { barrelTint: desc.barrelTint } : null),
       ...(desc.drawerState ? { drawerState: desc.drawerState } : null),
       ...(Number.isInteger(desc.drawerStoryVariant) ? { drawerStoryVariant: desc.drawerStoryVariant } : null),
       ...(Number.isInteger(desc.spilledPaperVariant) ? { spilledPaperVariant: desc.spilledPaperVariant } : null),
