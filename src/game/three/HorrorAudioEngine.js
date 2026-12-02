@@ -52,6 +52,7 @@ import {
   triggerExtractionDoorCloseCue,
   triggerExtractionLockPauseCue,
   triggerExtractionDepartCue,
+  triggerEnvironmentalFurnitureCue,
 } from './audioSynthesis.js'
 import {
   EXERTION_RELIEF_THRESHOLD_SEC,
@@ -100,6 +101,13 @@ export const ENEMY_AUDIO_LIMITS = Object.freeze({
   maxConcurrentBreaths: 2,
   maxConcurrentFootsteps: 3,
   maxActiveEnemyCues: 6,
+})
+
+export const FURNITURE_AUDIO_LIMITS = Object.freeze({
+  perPropCooldownSec: 6.0,
+  globalCooldownSec: 1.8,
+  maxConcurrentCues: 2,
+  maxDistance: 15.0,
 })
 
 export const AMBIENT_HORROR_CATEGORIES = Object.freeze({
@@ -597,6 +605,9 @@ export class HorrorAudioEngine {
     this._activeElevatorCues = new Set()
     this._activeEnemyCues = new Set()
     this._enemyCueScratch = []
+    this._activeFurnitureCues = new Set()
+    this._furnitureGlobalLastPlayedAt = -100
+    this._furniturePropLastPlayedAt = new Map()
     this._activeDuctClearingCleanups = new Set()
     this._lastDispatchRejectedBySlot = false
     this._pendingFadeCleanups = new Set()
@@ -1892,6 +1903,177 @@ export class HorrorAudioEngine {
     }
   }
 
+  _pruneFinishedFurnitureCues(nowSec = this._elapsedSec || 0) {
+    if (!this._activeFurnitureCues || this._activeFurnitureCues.size === 0) return
+    for (const entry of Array.from(this._activeFurnitureCues)) {
+      if (!entry || nowSec >= entry.expiresAt) {
+        this._activeFurnitureCues.delete(entry)
+      }
+    }
+  }
+
+  _stopActiveFurnitureCues({ immediate = false } = {}) {
+    if (!this._activeFurnitureCues || this._activeFurnitureCues.size === 0) return
+    const shouldImmediate = Boolean(immediate || this.isDisposed)
+    const entries = Array.from(this._activeFurnitureCues)
+    this._activeFurnitureCues.clear()
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]
+      if (!entry) continue
+      try {
+        entry.handle?.stop?.(
+          shouldImmediate
+            ? { immediate: true }
+            : {
+                immediate: false,
+                delayMs: 45,
+                scheduleDisconnect: (disconnectFn, delayMs) => {
+                  this._scheduleFadeCleanup(disconnectFn, delayMs)
+                },
+              }
+        )
+      } catch {
+        // Ignore already-stopped furniture cue errors
+      }
+      if (shouldImmediate) {
+        try {
+          entry.cleanup?.()
+        } catch {
+          // Ignore already-cleaned furniture destination errors
+        }
+      } else if (typeof entry.cleanup === 'function') {
+        this._scheduleFadeCleanup(entry.cleanup, 50)
+      }
+    }
+  }
+
+  /**
+   * Plays a positional, non-hazard environmental furniture cue (`desk_creak`,
+   * `desk_joint_snap`, `desk_paper_flutter`, `chair_wobble`, `chair_tip_full`).
+   * Never emits gameplay noise events (`emitSound`) or hazard subtitles.
+   */
+  playFurnitureCue(cueType, worldPos, options = {}) {
+    if (
+      this.isDisposed ||
+      !this.isUnlocked ||
+      !this.ctx ||
+      !this.effectsGain ||
+      this.isPaused ||
+      this._isGameOver ||
+      this._hasWon
+    ) {
+      return false
+    }
+    if (
+      this.volumes.muted ||
+      this.volumes.master <= 0.001 ||
+      this.volumes.effects <= 0.001 ||
+      this.volumes.ambience <= 0.001
+    ) {
+      return false
+    }
+    if (!worldPos || !Number.isFinite(worldPos.x) || !Number.isFinite(worldPos.z)) {
+      return false
+    }
+
+    const dx = worldPos.x - this._listenerPos.x
+    const dz = worldPos.z - this._listenerPos.z
+    const horizDist = Math.hypot(dx, dz)
+    if (horizDist > FURNITURE_AUDIO_LIMITS.maxDistance) {
+      return false
+    }
+
+    const nowSec = Number.isFinite(this._elapsedSec) ? this._elapsedSec : 0
+    this._pruneFinishedFurnitureCues(nowSec)
+    if (this._activeFurnitureCues.size >= FURNITURE_AUDIO_LIMITS.maxConcurrentCues) {
+      return false
+    }
+    if (
+      nowSec - this._furnitureGlobalLastPlayedAt <
+      FURNITURE_AUDIO_LIMITS.globalCooldownSec
+    ) {
+      return false
+    }
+
+    const propId = typeof options?.propId === 'string' && options.propId.length > 0
+      ? options.propId
+      : null
+    if (propId) {
+      const lastPropAt = this._furniturePropLastPlayedAt.get(propId)
+      if (
+        Number.isFinite(lastPropAt) &&
+        nowSec - lastPropAt < FURNITURE_AUDIO_LIMITS.perPropCooldownSec
+      ) {
+        return false
+      }
+    }
+
+    const impactDelaySec = Number.isFinite(options?.impactDelaySec)
+      ? Math.max(0.18, Math.min(0.95, options.impactDelaySec))
+      : 0.42
+    const estDurationSec =
+      cueType === 'chair_tip_full'
+        ? impactDelaySec + 0.45
+        : cueType === 'desk_joint_snap'
+          ? 0.5
+          : cueType === 'desk_paper_flutter'
+            ? 0.35
+            : 0.65
+
+    const { dest, attenuation, cleanup } = this._createPositionalDestination(worldPos, {
+      maxDistance: FURNITURE_AUDIO_LIMITS.maxDistance,
+      refDistance: 2.2,
+      rolloff: 1.15,
+      wallAttBase: 0.64,
+      minOcclusionGain: 0.2,
+      minLowpassCutoff: 420,
+      minSpatialGain: 0,
+      targetBus: this.effectsGain,
+      sendToReverb: false,
+      reverbSend: this._ambientReverbInput || undefined,
+      ttlMs: Math.ceil((estDurationSec + 0.45) * 1000),
+    })
+    if (!dest) {
+      return false
+    }
+
+    const ambienceScale = clamp01(this.volumes.ambience, 1.0)
+    const rawIntensity = Number.isFinite(options?.intensity) ? options.intensity : 1.0
+    const handle = triggerEnvironmentalFurnitureCue(this.ctx, dest, this.noiseBuffer, cueType, {
+      pitchScale: Number.isFinite(options?.pitchScale) ? options.pitchScale : 1.0,
+      intensity: Math.max(0.05, Math.min(1.15, rawIntensity * ambienceScale)),
+      impactDelaySec,
+    })
+    if (!handle || handle.durationSec <= 0) {
+      cleanup?.()
+      return false
+    }
+
+    this._furnitureGlobalLastPlayedAt = nowSec
+    if (propId) {
+      this._furniturePropLastPlayedAt.set(propId, nowSec)
+    }
+
+    const entry = {
+      handle,
+      cleanup,
+      expiresAt: nowSec + handle.durationSec + 0.15,
+    }
+    this._activeFurnitureCues.add(entry)
+    this._scheduleFadeCleanup(() => {
+      this._activeFurnitureCues.delete(entry)
+      entry.handle?.stop?.({ immediate: true })
+    }, Math.ceil((handle.durationSec + 0.2) * 1000))
+
+    this._recordCue(`furniture_${cueType}`, {
+      propId,
+      gain: attenuation?.gain ?? 1,
+      distance: attenuation?.distance ?? horizDist,
+      wallCount: attenuation?.wallCount ?? 0,
+    })
+    return true
+  }
+
   _stopAmbientBed({ immediate = true } = {}) {
     if (!this._ambientBed) return
     const bed = this._ambientBed
@@ -2031,6 +2213,7 @@ export class HorrorAudioEngine {
       this._stopActiveSilhouetteAudio({ immediate: true })
       this._stopActiveDirectorCues({ immediate: true })
       this._stopActiveEnemyCues({ immediate: true })
+      this._stopActiveFurnitureCues({ immediate: true })
       this.stopPlayerVoice({ immediate: true })
       this.stopAudition({ immediate: true })
       this._ambientBed?.setPaused?.(true)
@@ -2059,6 +2242,7 @@ export class HorrorAudioEngine {
       this._stopActiveSilhouetteAudio({ immediate: false })
       this._stopActiveDirectorCues({ immediate: false })
       this._stopActiveEnemyCues({ immediate: false })
+      this._stopActiveFurnitureCues({ immediate: false })
       this._stopActiveElevatorCues({ immediate: false })
       this.stopDuctClearingCues({ immediate: false })
       this.stopPlayerVoice({ immediate: false })
@@ -2137,6 +2321,9 @@ export class HorrorAudioEngine {
     this._stopActiveLightTransientCues({ immediate: true })
     this._stopActiveDirectorCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
+    this._stopActiveFurnitureCues({ immediate: true })
+    this._furnitureGlobalLastPlayedAt = -100
+    this._furniturePropLastPlayedAt.clear()
     this._stopActiveElevatorCues({ immediate: true })
     this.stopDuctClearingCues({ immediate: true })
     this._playerVoiceController?.reset()
@@ -2184,6 +2371,9 @@ export class HorrorAudioEngine {
     this._stopActiveLightTransientCues({ immediate: true })
     this._stopActiveDirectorCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
+    this._stopActiveFurnitureCues({ immediate: true })
+    this._furnitureGlobalLastPlayedAt = -100
+    this._furniturePropLastPlayedAt.clear()
     this.stopDuctClearingCues({ immediate: true })
     this._playerVoiceController?.reset()
     if (!preserveElevatorQueue) {
@@ -3172,6 +3362,7 @@ export class HorrorAudioEngine {
     this._stopActiveSilhouetteAudio({ immediate: true })
     this._stopActiveDirectorCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
+    this._stopActiveFurnitureCues({ immediate: true })
     this.stopDuctClearingCues({ immediate: true })
     this.stopPlayerVoice({ immediate: true, preserveDeath: true })
     this.clearPendingElevatorCues()
@@ -5728,6 +5919,8 @@ export class HorrorAudioEngine {
     this._stopActiveDirectorCues({ immediate: true })
     this._stopActiveLightTransientCues({ immediate: true })
     this._stopActiveEnemyCues({ immediate: true })
+    this._stopActiveFurnitureCues({ immediate: true })
+    this._furniturePropLastPlayedAt.clear()
     this._stopActiveElevatorCues({ immediate: true })
     this.stopDuctClearingCues({ immediate: true })
     this._playerVoiceController?.dispose()

@@ -2362,6 +2362,142 @@ function getOverturnedChairDescriptorParts(desc = null) {
   return parts
 }
 
+const chairTipSequenceCache = new Map()
+
+/**
+ * Computes cached keyframed ground-safe tip-over trajectory metadata for a
+ * `chair_broken` descriptor, landing flush on `y = 0` inside `tipOver.finalShapes`.
+ */
+export function resolveBrokenChairTipSequenceData(desc = null, targetPose = null, tipAxis = null) {
+  const pose = targetPose || desc?.tipOver?.targetPose || 'side_right'
+  const axis =
+    tipAxis ||
+    desc?.tipOver?.tipAxis ||
+    (pose === 'side_left'
+      ? 'left'
+      : pose === 'backward'
+        ? 'backward'
+        : pose === 'forward_tipped'
+          ? 'forward'
+          : 'right')
+
+  const frameCfg = resolveChairFrameConfig(desc, false)
+  const seatStyle = desc?.seatStyle || 'worn_aged'
+  const backrestStyle = desc?.backrestStyle || 'two_slat_cracked'
+
+  const cacheKey = [
+    'tipSeq',
+    pose,
+    axis,
+    frameCfg.variant,
+    frameCfg.damagedCorner,
+    frameCfg.stretcherStyle,
+    seatStyle,
+    backrestStyle,
+  ].join(':')
+  const cached = chairTipSequenceCache.get(cacheKey)
+  if (cached) return cached
+
+  const seatGeo = getPooledChairSeatGeometry(seatStyle)
+  const backGeo = getPooledChairBackrestGeometry(backrestStyle)
+  const frameGeo = getPooledChairFrameGeometry(frameCfg)
+
+  const seatMatrix = resolveChairSeatMatrix(frameCfg)
+  const backMatrix = resolveChairBackrestMatrix(seatMatrix, frameCfg.detachedBackrest)
+  const frameMatrix = new THREE.Matrix4()
+
+  const [rx, ry, rz] = resolveOverturnedBasePoseEuler(pose)
+  const endQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'XYZ'))
+  const basePoseMat = new THREE.Matrix4().compose(
+    new THREE.Vector3(0, 0, 0),
+    endQuat,
+    new THREE.Vector3(1, 1, 1)
+  )
+
+  const vTmp = new THREE.Vector3()
+  const triList = [
+    [seatGeo, seatMatrix],
+    [backGeo, backMatrix],
+    [frameGeo, frameMatrix],
+  ]
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+
+  for (let i = 0; i < triList.length; i += 1) {
+    const [geo, localM] = triList[i]
+    const comb = new THREE.Matrix4().multiplyMatrices(basePoseMat, localM)
+    const pos = geo.attributes.position
+    for (let k = 0; k < pos.count; k += 1) {
+      vTmp.fromBufferAttribute(pos, k).applyMatrix4(comb)
+      if (vTmp.x < minX) minX = vTmp.x
+      if (vTmp.x > maxX) maxX = vTmp.x
+      if (vTmp.y < minY) minY = vTmp.y
+      if (vTmp.z < minZ) minZ = vTmp.z
+      if (vTmp.z > maxZ) maxZ = vTmp.z
+    }
+  }
+
+  const isLengthZ = pose === 'backward' || pose === 'forward_tipped'
+  const limitHalfX = isLengthZ ? 0.225 : 0.415
+  const limitHalfZ = isLengthZ ? 0.415 : 0.245
+  const halfX = (maxX - minX) * 0.5
+  const halfZ = (maxZ - minZ) * 0.5
+  const fitRatio = Math.max(halfX / limitHalfX, halfZ / limitHalfZ)
+  const endScale = fitRatio > 1 ? 1 / fitRatio : 1
+
+  const centerShiftX = axis === 'right' ? 0.2 : axis === 'left' ? -0.2 : 0
+  const centerShiftZ = axis === 'forward' ? 0.22 : axis === 'backward' ? -0.2 : 0
+  const geomCenterX = (minX + maxX) * 0.5 * endScale
+  const geomCenterZ = (minZ + maxZ) * 0.5 * endScale
+  const endPosX = centerShiftX - geomCenterX
+  const endPosZ = centerShiftZ - geomCenterZ
+
+  const keyCount = 9
+  const liftKeysY = new Float32Array(keyCount)
+  const startQuat = new THREE.Quaternion()
+  const qSample = new THREE.Quaternion()
+  const mSample = new THREE.Matrix4()
+  const pSample = new THREE.Vector3()
+  const sSample = new THREE.Vector3()
+
+  for (let sIdx = 0; sIdx < keyCount; sIdx += 1) {
+    const u = sIdx / (keyCount - 1)
+    qSample.slerpQuaternions(startQuat, endQuat, u)
+    const sc = 1 + (endScale - 1) * u
+    sSample.set(sc, sc, sc)
+    pSample.set(endPosX * u, 0, endPosZ * u)
+    mSample.compose(pSample, qSample, sSample)
+
+    let sampleMinY = Infinity
+    for (let i = 0; i < triList.length; i += 1) {
+      const [geo, localM] = triList[i]
+      const comb = new THREE.Matrix4().multiplyMatrices(mSample, localM)
+      const pos = geo.attributes.position
+      for (let k = 0; k < pos.count; k += 1) {
+        vTmp.fromBufferAttribute(pos, k).applyMatrix4(comb)
+        if (vTmp.y < sampleMinY) sampleMinY = vTmp.y
+      }
+    }
+    liftKeysY[sIdx] = sampleMinY < 0 ? -sampleMinY : 0
+  }
+
+  const result = {
+    endQuat,
+    endScale,
+    endPosX,
+    endPosZ,
+    centerShiftX,
+    centerShiftZ,
+    liftKeysY,
+  }
+  chairTipSequenceCache.set(cacheKey, result)
+  return result
+}
+
 function buildBrokenChair(materials = getEnvironmentalPropMaterials(), desc = null) {
   const group = new THREE.Group()
   group.name = 'prop-chair-broken'
@@ -3089,6 +3225,8 @@ export function buildEnvironmentalProps(maze, options = {}) {
   const propChunkLayout = createMazeChunkLayout(maze, { maxChunksPerAxis: 2 })
   const bucketsByGeometry = new Map()
   const placedMeta = []
+  const animTargetsByBucketChunk = new Map()
+  const furnitureAnimTargets = []
   let builtCount = 0
   let totalSubInstances = 0
 
@@ -3107,6 +3245,23 @@ export function buildEnvironmentalProps(maze, options = {}) {
     _instQuat.setFromAxisAngle(_instYAxis, yaw)
     _instScale.set(scale, scale, scale)
     _instPropMatrix.compose(_instPos, _instQuat, _instScale)
+
+    const isAnimatableFurniture =
+      desc.type === PROP_TYPES.DESK_BROKEN || desc.type === PROP_TYPES.CHAIR_BROKEN
+    const animTargetEntry = isAnimatableFurniture
+      ? {
+          propId: desc.id || `prop-${desc.type}-${i}`,
+          propType: desc.type,
+          row: desc.row,
+          col: desc.col,
+          worldPos: [px, 0, pz],
+          rotationYaw: yaw,
+          scale,
+          baseWorldMatrix: _instPropMatrix.clone(),
+          meta: null,
+          parts: [],
+        }
+      : null
 
     const isWoodTintedProp =
       desc.type === PROP_TYPES.DESK_BROKEN ||
@@ -3142,23 +3297,46 @@ export function buildEnvironmentalProps(maze, options = {}) {
           chunkMatrices: Array.from({ length: propChunkLayout.totalChunks }, () => []),
           chunkTints: Array.from({ length: propChunkLayout.totalChunks }, () => []),
           hasTint: Array.from({ length: propChunkLayout.totalChunks }, () => false),
+          hasDynamicChair: Array.from({ length: propChunkLayout.totalChunks }, () => false),
         }
         byMaterial.set(mat, bucket)
       }
 
       const partWorldMatrix = new THREE.Matrix4()
       partWorldMatrix.multiplyMatrices(_instPropMatrix, part.localMatrix)
+      const instanceIndex = bucket.chunkMatrices[chunkIdx].length
       bucket.chunkMatrices[chunkIdx].push(partWorldMatrix)
+      if (desc.type === PROP_TYPES.CHAIR_BROKEN) {
+        bucket.hasDynamicChair[chunkIdx] = true
+      }
       const applyWoodTint =
         (matKey === 'deskWood' || matKey === 'chairWood') && Math.abs(woodTint - 1.0) > 1e-3
       bucket.chunkTints[chunkIdx].push(applyWoodTint ? woodTint : 1.0)
       if (applyWoodTint) {
         bucket.hasTint[chunkIdx] = true
       }
+
+      if (animTargetEntry) {
+        const partRec = {
+          name: part.name,
+          instancedMesh: null,
+          instanceIndex,
+          baseLocalMatrix: part.localMatrix.clone(),
+          baseWorldMatrix: partWorldMatrix,
+        }
+        animTargetEntry.parts.push(partRec)
+        let bucketMap = animTargetsByBucketChunk.get(bucket)
+        if (!bucketMap) {
+          bucketMap = Array.from({ length: propChunkLayout.totalChunks }, () => [])
+          animTargetsByBucketChunk.set(bucket, bucketMap)
+        }
+        bucketMap[chunkIdx].push(partRec)
+      }
+
       totalSubInstances += 1
     }
 
-    placedMeta.push({
+    const metaRecord = {
       propId: desc.id || null,
       propType: desc.type,
       row: desc.row,
@@ -3185,7 +3363,12 @@ export function buildEnvironmentalProps(maze, options = {}) {
       ...(Number.isInteger(desc.paperLayout) ? { paperLayout: desc.paperLayout } : null),
       ...(Number.isFinite(desc.woodTint) ? { woodTint: desc.woodTint } : null),
       ...(Array.isArray(desc.shapes) ? { shapes: desc.shapes } : null),
-    })
+    }
+    placedMeta.push(metaRecord)
+    if (animTargetEntry) {
+      animTargetEntry.meta = metaRecord
+      furnitureAnimTargets.push(animTargetEntry)
+    }
     builtCount += 1
   }
 
@@ -3204,6 +3387,7 @@ export function buildEnvironmentalProps(maze, options = {}) {
             matrices: bucket.chunkMatrices[cIdx],
             tints: bucket.chunkTints[cIdx],
             hasTint: bucket.hasTint[cIdx],
+            hasDynamicChair: bucket.hasDynamicChair[cIdx],
           })
         }
       }
@@ -3211,6 +3395,7 @@ export function buildEnvironmentalProps(maze, options = {}) {
 
       const splitAcrossChunks =
         propChunkLayout.isChunked && nonEmptyChunks.length > 1
+      const animBucketChunks = animTargetsByBucketChunk.get(bucket)
 
       for (let mIdx = 0; mIdx < nonEmptyChunks.length; mIdx += 1) {
         const entry = nonEmptyChunks[mIdx]
@@ -3238,6 +3423,23 @@ export function buildEnvironmentalProps(maze, options = {}) {
         }
         instanced.computeBoundingBox()
         instanced.computeBoundingSphere()
+        if (entry.hasDynamicChair) {
+          if (instanced.boundingBox) {
+            instanced.boundingBox.min.x -= 0.55
+            instanced.boundingBox.min.z -= 0.55
+            instanced.boundingBox.max.x += 0.55
+            instanced.boundingBox.max.z += 0.55
+          }
+          if (instanced.boundingSphere) {
+            instanced.boundingSphere.radius += 0.65
+          }
+        }
+        if (animBucketChunks && animBucketChunks[entry.chunkIndex]) {
+          const list = animBucketChunks[entry.chunkIndex]
+          for (let aIdx = 0; aIdx < list.length; aIdx += 1) {
+            list[aIdx].instancedMesh = instanced
+          }
+        }
         instanced.userData = {
           partName: bucket.primaryPartName,
           layerName: `props-instanced-${bucket.primaryPartName}`,
@@ -3269,6 +3471,7 @@ export function buildEnvironmentalProps(maze, options = {}) {
     meshCount,
     instanceCount: totalSubInstances,
     placedProps: placedMeta,
+    furnitureAnimTargets,
     chunkLayout: {
       chunkCols: propChunkLayout.chunkCols,
       chunkRows: propChunkLayout.chunkRows,

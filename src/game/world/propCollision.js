@@ -474,6 +474,7 @@ export function registerDynamicCollider(index, spec) {
   const record = {
     id: spec.id,
     ownerId: spec.ownerId ?? spec.propId ?? spec.id,
+    category: typeof spec.category === 'string' && spec.category.length > 0 ? spec.category : 'default',
     kind: COLLIDER_KIND_OBB,
     isDynamic: true,
     enabled: spec.enabled !== false,
@@ -584,6 +585,11 @@ export function updateDynamicCollider(index, id, patch = null) {
         ? col.radius || col.halfW
         : col.radius
 
+  const nextPropType =
+    typeof patch.propType === 'string' && patch.propType.length > 0
+      ? patch.propType
+      : col.propType
+  const propTypeChanged = nextPropType !== col.propType
   const nextEnemyOnly =
     patch.enemyOnly !== undefined ? Boolean(patch.enemyOnly) : Boolean(col.enemyOnly)
   const nextTraversable =
@@ -601,12 +607,14 @@ export function updateDynamicCollider(index, id, patch = null) {
       ? Number.isFinite(patch.height) && patch.height > 0
         ? patch.height
         : null
-      : col.height ?? null
+      : propTypeChanged
+        ? resolveColliderHeight(nextPropType, undefined, 1)
+        : col.height ?? null
   const nextBlocksVision =
     patch.blocksVision !== undefined
       ? Boolean(patch.blocksVision)
-      : patch.height !== undefined
-        ? resolveColliderBlocksVision(col.propType, patch.height, undefined, 1)
+      : patch.height !== undefined || propTypeChanged
+        ? resolveColliderBlocksVision(nextPropType, patch.height, undefined, 1)
         : col.blocksVision
 
   const geomChanged =
@@ -618,6 +626,7 @@ export function updateDynamicCollider(index, id, patch = null) {
       : nextHalfW !== col.halfW || nextHalfD !== col.halfD || nextYaw !== col.yaw)
   const enabledChanged = nextEnabled !== prevEnabled
   const metaChanged =
+    propTypeChanged ||
     nextEnemyOnly !== Boolean(col.enemyOnly) ||
     nextTraversable !== Boolean(col.traversable) ||
     nextStepHeight !== (col.stepHeight || 0) ||
@@ -646,6 +655,7 @@ export function updateDynamicCollider(index, id, patch = null) {
   if (patch.allowCorridorBlock !== undefined) {
     col.allowCorridorBlock = Boolean(patch.allowCorridorBlock)
   }
+  col.propType = nextPropType
   col.enemyOnly = nextEnemyOnly
   col.traversable = nextTraversable
   col.stepHeight = nextStepHeight
@@ -764,16 +774,204 @@ export function unregisterDynamicCollidersByOwner(index, ownerId) {
   return idsToRemove.length
 }
 
-export function clearDynamicColliders(index) {
+export function clearDynamicColliders(index, options = null) {
   if (!index) return 0
   ensureDynamicBookkeeping(index)
   if (index.dynamicSlotsById.size === 0) return 0
 
-  const ids = Array.from(index.dynamicSlotsById.keys())
+  const onlyCategory =
+    typeof options?.category === 'string' && options.category.length > 0
+      ? options.category
+      : null
+  const excludeCategory =
+    typeof options?.excludeCategory === 'string' && options.excludeCategory.length > 0
+      ? options.excludeCategory
+      : null
+
+  const ids = []
+  for (const [id, slotIdx] of index.dynamicSlotsById.entries()) {
+    const col = index.colliders[slotIdx]
+    const cat = col?.category || 'default'
+    if (onlyCategory && cat !== onlyCategory) continue
+    if (excludeCategory && cat === excludeCategory) continue
+    ids.push(id)
+  }
   for (let i = 0; i < ids.length; i += 1) {
     unregisterDynamicCollider(index, ids[i])
   }
   return ids.length
+}
+
+/**
+ * Enables or disables static prop colliders belonging to `ownerId` and updates
+ * `cellBuckets` in-place so disabled static colliders (e.g., an upright chair
+ * transitioning to a tipped dynamic OBB) do not produce phantom hits.
+ */
+export function setStaticPropCollidersEnabledByOwner(index, ownerId, enabled) {
+  if (!index || !Array.isArray(index.colliders) || !ownerId) {
+    return 0
+  }
+  ensureDynamicBookkeeping(index)
+  const targetEnabled = Boolean(enabled)
+  const staticEnd = Math.min(index.staticCount, index.colliders.length)
+  let changed = 0
+
+  for (let i = 0; i < staticEnd; i += 1) {
+    const col = index.colliders[i]
+    if (!col || col.isDynamic) continue
+    if (col.ownerId !== ownerId && col.propId !== ownerId) continue
+
+    const wasEnabled = col.enabled !== false
+    if (wasEnabled === targetEnabled && col.inBuckets === targetEnabled) {
+      continue
+    }
+
+    col.enabled = targetEnabled
+    if (!targetEnabled) {
+      if (col.inBuckets) {
+        removeSlotFromBuckets(
+          index,
+          i,
+          col.minRow,
+          col.maxRow,
+          col.minCol,
+          col.maxCol
+        )
+        col.inBuckets = false
+      }
+    } else {
+      computeBucketRange(index, col, _tmpBucketRange)
+      col.minRow = _tmpBucketRange.minRow
+      col.maxRow = _tmpBucketRange.maxRow
+      col.minCol = _tmpBucketRange.minCol
+      col.maxCol = _tmpBucketRange.maxCol
+      insertSlotIntoBuckets(
+        index,
+        i,
+        col.minRow,
+        col.maxRow,
+        col.minCol,
+        col.maxCol
+      )
+      col.inBuckets = true
+    }
+    changed += 1
+  }
+
+  if (changed > 0) {
+    index.version += 1
+  }
+  return changed
+}
+
+function obbOverlapsCircle(cx, cz, ux, uz, vx, vz, halfW, halfD, circleX, circleZ, radius) {
+  const dx = circleX - cx
+  const dz = circleZ - cz
+  const lx = dx * ux + dz * uz
+  const lz = dx * vx + dz * vz
+  const nx = clamp(lx, -halfW, halfW)
+  const nz = clamp(lz, -halfD, halfD)
+  const ex = lx - nx
+  const ez = lz - nz
+  return ex * ex + ez * ez < radius * radius
+}
+
+function obbOverlapsOBB(cxA, czA, uxA, uzA, vxA, vzA, hwA, hdA, colB) {
+  const tx = colB.cx - cxA
+  const tz = colB.cz - czA
+  const axesX0 = uxA
+  const axesZ0 = uzA
+  const axesX1 = vxA
+  const axesZ1 = vzA
+  const axesX2 = colB.ux
+  const axesZ2 = colB.uz
+  const axesX3 = colB.vx
+  const axesZ3 = colB.vz
+
+  for (let a = 0; a < 4; a += 1) {
+    const ax = a === 0 ? axesX0 : a === 1 ? axesX1 : a === 2 ? axesX2 : axesX3
+    const az = a === 0 ? axesZ0 : a === 1 ? axesZ1 : a === 2 ? axesZ2 : axesZ3
+    const dist = Math.abs(tx * ax + tz * az)
+    const projA =
+      hwA * Math.abs(uxA * ax + uzA * az) +
+      hdA * Math.abs(vxA * ax + vzA * az)
+    const projB =
+      colB.halfW * Math.abs(colB.ux * ax + colB.uz * az) +
+      colB.halfD * Math.abs(colB.vx * ax + colB.vz * az)
+    if (dist >= projA + projB - 1e-4) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Checks whether an oriented box `(cx, cz, ux, uz, vx, vz, halfW, halfD)` overlaps
+ * any enabled collider in `propColliders` excluding `options.ignoreOwnerId`.
+ */
+export function overlapsAnyOtherPropColliderOBB(
+  cx,
+  cz,
+  ux,
+  uz,
+  vx,
+  vz,
+  halfW,
+  halfD,
+  propColliders,
+  options = null
+) {
+  if (
+    !propColliders ||
+    !Array.isArray(propColliders.cellBuckets) ||
+    !Array.isArray(propColliders.colliders)
+  ) {
+    return false
+  }
+  const margin = Number.isFinite(options?.margin) ? Math.max(0, options.margin) : 0
+  const hw = halfW + margin
+  const hd = halfD + margin
+  const envX = Math.abs(ux) * hw + Math.abs(vx) * hd
+  const envZ = Math.abs(uz) * hw + Math.abs(vz) * hd
+  const minX = cx - envX
+  const maxX = cx + envX
+  const minZ = cz - envZ
+  const maxZ = cz + envZ
+
+  const { rows, cols, originX, originZ, cellBuckets, colliders } = propColliders
+  const minCol = clamp(Math.floor((minX - originX) / CELL_SIZE), 0, cols - 1)
+  const maxCol = clamp(Math.floor((maxX - originX) / CELL_SIZE), 0, cols - 1)
+  const minRow = clamp(Math.floor((minZ - originZ) / CELL_SIZE), 0, rows - 1)
+  const maxRow = clamp(Math.floor((maxZ - originZ) / CELL_SIZE), 0, rows - 1)
+  const ignoreOwnerId = options?.ignoreOwnerId ?? null
+  const ignoreTraversable = Boolean(options?.ignoreTraversable)
+
+  for (let r = minRow; r <= maxRow; r += 1) {
+    const rowOffset = r * cols
+    for (let c = minCol; c <= maxCol; c += 1) {
+      const bucket = cellBuckets[rowOffset + c]
+      if (!bucket || bucket.length === 0) continue
+      for (let i = 0; i < bucket.length; i += 1) {
+        const col = colliders[bucket[i]]
+        if (!col || col.enabled === false) continue
+        if (ignoreTraversable && col.traversable === true) continue
+        if (ignoreOwnerId && (col.ownerId === ignoreOwnerId || col.propId === ignoreOwnerId)) {
+          continue
+        }
+        if (col.maxX < minX || col.minX > maxX || col.maxZ < minZ || col.minZ > maxZ) {
+          continue
+        }
+        if (col.kind === COLLIDER_KIND_CIRCLE) {
+          if (obbOverlapsCircle(cx, cz, ux, uz, vx, vz, hw, hd, col.cx, col.cz, col.radius)) {
+            return true
+          }
+        } else if (obbOverlapsOBB(cx, cz, ux, uz, vx, vz, hw, hd, col)) {
+          return true
+        }
+      }
+    }
+  }
+  return false
 }
 
 export function getDynamicCollider(index, id) {

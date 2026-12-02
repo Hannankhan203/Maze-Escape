@@ -96,6 +96,7 @@ import {
 import { PlayerAnimator } from './PlayerAnimator.js'
 import { CeilingRubbleController } from './CeilingRubbleController.js'
 import { RottenFurnitureController } from './RottenFurnitureController.js'
+import { EnvironmentalFurnitureController } from './EnvironmentalFurnitureController.js'
 import { FallingPipesController } from './FallingPipesController.js'
 import { SteamRepairController } from './SteamRepairController.js'
 import { ElectricalWiringController } from './ElectricalWiringController.js'
@@ -525,6 +526,7 @@ export class MazeSceneEngine {
     this._playerAnimator = new PlayerAnimator(null, this.config.animation)
     this.rubbleController = new CeilingRubbleController(this)
     this.furnitureController = new RottenFurnitureController(this)
+    this.environmentalFurnitureController = new EnvironmentalFurnitureController(this)
     this.pipesController = new FallingPipesController(this)
     this.steamRepairController = new SteamRepairController(this)
     this.electricalWiringController = new ElectricalWiringController(this)
@@ -1399,6 +1401,7 @@ export class MazeSceneEngine {
 
     this.enemyManager?.setMaxEnemyLights?.(nextMaxEnemyLights)
     this.enemyManager?.setParticlesEnabled?.(next.particlesEnabled)
+    this.environmentalFurnitureController?.setParticlesEnabled?.(next.particlesEnabled)
     syncWorldSpaceConcreteQuality(this._mazeGroup, next.qualityPreset)
     syncWorldSpaceConcreteQuality(this._environment?.group, next.qualityPreset)
     syncMazeGroupSurfaceTextures(this._mazeGroup, next.qualityPreset)
@@ -1695,7 +1698,7 @@ export class MazeSceneEngine {
     const wasTraversingPipe = Boolean(this._isTraversingPipe)
     this.hazardManager?.clear()
     if (this._propCollisionIndex) {
-      clearDynamicColliders(this._propCollisionIndex)
+      clearDynamicColliders(this._propCollisionIndex, { excludeCategory: 'furniture' })
     }
     if (wasTraversingPipe && this._currentMaze && this._playerWorldPos) {
       const floorY = getElevatorFloorHeightAtWorld(
@@ -2324,6 +2327,9 @@ export class MazeSceneEngine {
     if (this.isDisposed || !this.horrorDirector) return null
     const updated = this.horrorDirector.updateConfig(partial)
     this.enemyManager?.setReducedMotion?.(Boolean(this.horrorDirector.reducedMotion))
+    this.environmentalFurnitureController?.setReducedMotion?.(
+      Boolean(this.horrorDirector.reducedMotion)
+    )
     if (this._startElevatorGroup?.userData) {
       this._startElevatorGroup.userData.reducedMotion = Boolean(
         this.horrorDirector.reducedMotion
@@ -2426,6 +2432,7 @@ export class MazeSceneEngine {
     }
     this.audioEngine?.setPaused(nextPaused)
     this.horrorDirector?.setPaused(nextPaused)
+    this.environmentalFurnitureController?.setPaused?.(nextPaused)
     this._notifyStealthChange(false)
   }
 
@@ -6628,6 +6635,7 @@ export class MazeSceneEngine {
     this._hasCompletedExtractionThisRun = false
     this._lastNotifiedExtractionActive = false
     this.resetCombat()
+    this.environmentalFurnitureController?.reset?.()
     if (this._mazeGroup) {
       disposeMazeGroup(this._mazeGroup)
       this._mazeGroup = null
@@ -6889,6 +6897,13 @@ export class MazeSceneEngine {
         maxEnemyLights: this.performanceProfile.maxEnemyLights,
         particlesEnabled: this.performanceProfile.particlesEnabled,
         reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
+      })
+    }
+
+    if (this.environmentalFurnitureController) {
+      this.environmentalFurnitureController.setMaze(maze, nextGroup, {
+        reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
+        particlesEnabled: Boolean(this.performanceProfile?.particlesEnabled),
       })
     }
 
@@ -8239,6 +8254,18 @@ export class MazeSceneEngine {
     }
     this._updateFlashlightShadowCache()
 
+    if (
+      this.environmentalFurnitureController &&
+      !this.isGameOver &&
+      !this.hasWon &&
+      !levelTransitionActive
+    ) {
+      this.environmentalFurnitureController.update(safeDelta, this._playerWorldPos, {
+        allowTrigger: !sequenceProtected,
+        allowAudio: !sequenceProtected,
+      })
+    }
+
     if (this.audioEngine) {
       this._activeHorrorEventType = this.horrorDirector?._activeEvent?.type || null
       const audioCtx = this._audioUpdateContext
@@ -8474,6 +8501,11 @@ export class MazeSceneEngine {
     if (this.furnitureController) {
       this.furnitureController.dispose()
       this.furnitureController = null
+    }
+
+    if (this.environmentalFurnitureController) {
+      this.environmentalFurnitureController.dispose()
+      this.environmentalFurnitureController = null
     }
 
     if (this.pipesController) {

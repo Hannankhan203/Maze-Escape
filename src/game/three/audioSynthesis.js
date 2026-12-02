@@ -7738,3 +7738,291 @@ export function triggerExtractionDepartCue(ctx, dest, noiseBuffer, duration = 2.
   )
   return handle
 }
+
+/**
+ * Subtle, grounded procedural non-hazard audio cues for Broken Desk and Broken Chair
+ * micro-animations and one-time tip-overs. Distinct from hazard collapse cues.
+ */
+export function triggerEnvironmentalFurnitureCue(
+  ctx,
+  dest,
+  noiseBuffer,
+  cueType = 'desk_creak',
+  { pitchScale = 1.0, intensity = 1.0, impactDelaySec = 0.42 } = {}
+) {
+  const scale = Math.max(0.75, Math.min(1.35, Number(pitchScale) || 1.0))
+  const amp = Math.max(0.05, Math.min(1.15, Number(intensity) || 1.0))
+  const safeImpactDelay = Math.max(0.18, Math.min(0.95, Number(impactDelaySec) || 0.42))
+
+  let cueDur = 0.65
+  if (cueType === 'chair_tip_full') {
+    cueDur = safeImpactDelay + 0.42
+  } else if (cueType === 'desk_joint_snap') {
+    cueDur = 0.48
+  } else if (cueType === 'desk_paper_flutter') {
+    cueDur = 0.34
+  } else if (cueType === 'chair_wobble') {
+    cueDur = 0.4
+  }
+
+  const handle = createAmbientCueHandle(ctx, dest, cueDur)
+  if (!handle.cueDest) return handle.finish()
+
+  if (cueType === 'desk_paper_flutter') {
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.14,
+          attack: 0.015,
+          gain: 0.055 * amp,
+          filterType: 'bandpass',
+          filterFreq: 3400 * scale,
+          filterFreqEnd: 2400 * scale,
+          filterQ: 2.2,
+          offset: 0.18,
+        })
+      )
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.11,
+          attack: 0.012,
+          gain: 0.04 * amp,
+          filterType: 'highpass',
+          filterFreq: 2800 * scale,
+          delay: 0.08,
+          offset: 0.62,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'desk_joint_snap') {
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 390 * scale,
+        freqEnd: 165 * scale,
+        duration: 0.09,
+        attack: 0.002,
+        gain: 0.13 * amp,
+        filterType: 'bandpass',
+        filterFreq: 960 * scale,
+        filterQ: 3.2,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.065,
+          attack: 0.001,
+          gain: 0.14 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1850 * scale,
+          filterFreqEnd: 980 * scale,
+          filterQ: 2.8,
+          offset: 0.25,
+        })
+      )
+    }
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sine',
+        freqStart: 122 * scale,
+        freqEnd: 68 * scale,
+        duration: 0.22,
+        attack: 0.006,
+        gain: 0.11 * amp,
+        filterType: 'lowpass',
+        filterFreq: 320,
+        delay: 0.05,
+      })
+    )
+    return handle.finish()
+  }
+
+  if (cueType === 'chair_wobble') {
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sawtooth',
+        freqStart: 182 * scale,
+        freqEnd: 146 * scale,
+        duration: 0.14,
+        attack: 0.012,
+        gain: 0.075 * amp,
+        filterType: 'bandpass',
+        filterFreq: 520 * scale,
+        filterQ: 4.1,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.045,
+          attack: 0.002,
+          gain: 0.07 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1180 * scale,
+          filterFreqEnd: 740,
+          filterQ: 2.6,
+          delay: 0.12,
+          offset: 0.4,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'chair_tip_creak' || cueType === 'chair_tip_full') {
+    // Initial strained leg slip & dry timber crack as chair loses balance
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'sawtooth',
+        freqStart: 215 * scale,
+        freqEnd: 138 * scale,
+        duration: 0.18,
+        attack: 0.008,
+        gain: 0.11 * amp,
+        filterType: 'bandpass',
+        filterFreq: 580 * scale,
+        filterQ: 3.8,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.07,
+          attack: 0.002,
+          gain: 0.1 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1620 * scale,
+          filterFreqEnd: 920,
+          filterQ: 2.6,
+          offset: 0.12,
+        })
+      )
+    }
+
+    if (cueType === 'chair_tip_full') {
+      // Floor-contact wood/tubular-steel thud + short secondary rattle bounce
+      handle.track(
+        playToneBurst(ctx, handle.cueDest, {
+          type: 'triangle',
+          freqStart: 136 * scale,
+          freqEnd: 54 * scale,
+          duration: 0.2,
+          attack: 0.003,
+          gain: 0.18 * amp,
+          filterType: 'lowpass',
+          filterFreq: 380,
+          delay: safeImpactDelay,
+        })
+      )
+      handle.track(
+        playToneBurst(ctx, handle.cueDest, {
+          type: 'sawtooth',
+          freqStart: 360 * scale,
+          freqEnd: 210 * scale,
+          duration: 0.09,
+          attack: 0.002,
+          gain: 0.1 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1040 * scale,
+          filterQ: 4.2,
+          delay: safeImpactDelay,
+        })
+      )
+      if (noiseBuffer) {
+        handle.track(
+          playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+            duration: 0.14,
+            attack: 0.002,
+            gain: 0.16 * amp,
+            filterType: 'bandpass',
+            filterFreq: 1320 * scale,
+            filterFreqEnd: 620,
+            filterQ: 2.0,
+            delay: safeImpactDelay,
+            offset: 0.52,
+          })
+        )
+        handle.track(
+          playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+            duration: 0.075,
+            attack: 0.002,
+            gain: 0.08 * amp,
+            filterType: 'bandpass',
+            filterFreq: 1480 * scale,
+            filterFreqEnd: 820,
+            filterQ: 2.4,
+            delay: safeImpactDelay + 0.11,
+            offset: 0.78,
+          })
+        )
+      }
+    }
+    return handle.finish()
+  }
+
+  if (cueType === 'chair_tip_impact') {
+    handle.track(
+      playToneBurst(ctx, handle.cueDest, {
+        type: 'triangle',
+        freqStart: 136 * scale,
+        freqEnd: 54 * scale,
+        duration: 0.2,
+        attack: 0.003,
+        gain: 0.18 * amp,
+        filterType: 'lowpass',
+        filterFreq: 380,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+          duration: 0.14,
+          attack: 0.002,
+          gain: 0.16 * amp,
+          filterType: 'bandpass',
+          filterFreq: 1320 * scale,
+          filterFreqEnd: 620,
+          filterQ: 2.0,
+          offset: 0.52,
+        })
+      )
+    }
+    return handle.finish()
+  }
+
+  // Default: 'desk_creak' / 'desk_drawer_slide'
+  handle.track(
+    playToneBurst(ctx, handle.cueDest, {
+      type: 'sawtooth',
+      freqStart: 168 * scale,
+      freqEnd: 128 * scale,
+      duration: 0.34,
+      attack: 0.025,
+      gain: 0.085 * amp,
+      filterType: 'bandpass',
+      filterFreq: 510 * scale,
+      filterQ: 3.6,
+    })
+  )
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.cueDest, noiseBuffer, {
+        duration: 0.28,
+        attack: 0.02,
+        gain: 0.07 * amp,
+        filterType: 'bandpass',
+        filterFreq: 1420 * scale,
+        filterFreqEnd: 920 * scale,
+        filterQ: 2.8,
+        delay: 0.04,
+        offset: 0.34,
+      })
+    )
+  }
+  return handle.finish()
+}
+
