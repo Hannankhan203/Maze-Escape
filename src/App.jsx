@@ -86,6 +86,18 @@ import {
   normalizeKeyBindings,
   resolveInputKeyToken,
 } from './game/three/threeConfig.js'
+import {
+  DEFAULT_FADE_IN_SEC,
+  DEFAULT_FADE_OUT_SEC,
+  REDUCED_MOTION_FADE_OUT_SEC,
+  StartScreenAmbienceController,
+} from './game/three/StartScreenAmbienceController.js'
+import {
+  getOrCreateSharedAudioContext,
+  resumeSharedAudioContext,
+  suspendSharedAudioContext,
+  unlockSharedAudioContextSync,
+} from './game/three/sharedAudioContext.js'
 import { COLLECTIBLE_TYPES } from './game/mechanics/collectiblesConfig.js'
 import { useRunTimer } from './hooks/useRunTimer.js'
 import { triggerHapticForGameEvent } from './utils/haptics.js'
@@ -106,6 +118,18 @@ function clampAbilityTickDeltaMs(rawDeltaMs, maxDeltaMs = MAX_ABILITY_TICK_DELTA
   const safeRaw = Number.isFinite(rawDeltaMs) && rawDeltaMs > 0 ? rawDeltaMs : 0
   const safeMax = Number.isFinite(maxDeltaMs) && maxDeltaMs > 0 ? maxDeltaMs : MAX_ABILITY_TICK_DELTA_MS
   return Math.min(safeMax, safeRaw)
+}
+
+function resolveEffectiveReducedMotion(settingReducedMotion) {
+  if (settingReducedMotion) return true
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    try {
+      return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+    } catch {
+      return false
+    }
+  }
+  return false
 }
 
 const BASE_MOUSE_SENSITIVITY = 0.0022
@@ -205,6 +229,8 @@ function DesktopMazeApp({
   const [isRestoredSession, setIsRestoredSession] = useState(false)
 
   const latestStateRef = useRef(state)
+  const latestAudioSettingsRef = useRef(settings.audio)
+  const startAmbienceRef = useRef(null)
   const savedBaselineRef = useRef(null)
   const autosaveControllerRef = useRef(null)
   const autosaveHideTimerRef = useRef(null)
@@ -523,6 +549,112 @@ function DesktopMazeApp({
     (isPlaying && (state.hasWon || state.isGameOver))
   const controlsEnabled = gameLaunchState === 'playing' && !isAnyModalOpen && !viewportError
   const audioPaused = gameLaunchState !== 'playing' || isMenuModalOpen
+  const hasInjectedAudioContext = Boolean(
+    viewportEngineConfig?.audio?.audioContext ||
+      typeof viewportEngineConfig?.audio?.createAudioContext === 'function'
+  )
+
+  // Own the start-screen ambience controller strictly inside DesktopMazeApp
+  // (never mounted on TouchUnsupportedScreen, survives StartScreen sub-view remounts, StrictMode-safe)
+  useEffect(() => {
+    const controller = new StartScreenAmbienceController({
+      audioSettings: {
+        muted: Boolean(latestAudioSettingsRef.current?.muted),
+        master: latestAudioSettingsRef.current?.master,
+        ambience: latestAudioSettingsRef.current?.ambience,
+      },
+    })
+    startAmbienceRef.current = controller
+
+    return () => {
+      if (startAmbienceRef.current === controller) {
+        startAmbienceRef.current = null
+      }
+      controller.dispose()
+    }
+  }, [])
+
+  // Keep start-screen ambience volume and mute state synchronized live with Settings
+  useEffect(() => {
+    latestAudioSettingsRef.current = settings.audio
+    startAmbienceRef.current?.setAudioSettings({
+      muted: Boolean(settings.audio.muted),
+      master: settings.audio.master,
+      ambience: settings.audio.ambience,
+    })
+  }, [settings.audio])
+
+  // Drive start-screen ambience exclusively from gameLaunchState:
+  // 'start' -> activate/unlock with gentle fade-in
+  // 'transitioning' -> fade out in sync with .lv-start-transition__bg (2.2s normal / 0.25s reduced motion)
+  // 'playing' -> defensive hard silence & node teardown
+  useEffect(() => {
+    const controller = startAmbienceRef.current
+    if (!controller) return
+
+    if (gameLaunchState === 'start') {
+      controller.activate({ fadeInSec: DEFAULT_FADE_IN_SEC })
+      return
+    }
+
+    if (gameLaunchState === 'transitioning') {
+      const effectiveReduced = resolveEffectiveReducedMotion(
+        Boolean(settings.gameplay.reducedMotion)
+      )
+      const targetFadeSec = effectiveReduced
+        ? REDUCED_MOTION_FADE_OUT_SEC
+        : DEFAULT_FADE_OUT_SEC
+      const overlayMinSec =
+        Number.isFinite(Number(effectiveArrivalConfig?.startOverlayMinMs)) &&
+        Number(effectiveArrivalConfig.startOverlayMinMs) > 0
+          ? Number(effectiveArrivalConfig.startOverlayMinMs) / 1000
+          : null
+      const fadeSec =
+        overlayMinSec !== null
+          ? Math.max(0.05, Math.min(targetFadeSec, Math.max(0.08, overlayMinSec - 0.05)))
+          : targetFadeSec
+      controller.fadeOut(fadeSec)
+      return
+    }
+
+    controller.stopImmediate()
+  }, [
+    gameLaunchState,
+    settings.gameplay.reducedMotion,
+    effectiveArrivalConfig?.startOverlayMinMs,
+  ])
+
+  // Coordinate shared AudioContext suspend/resume during active gameplay pause and tab visibility
+  // (never suspends during 'transitioning' so the start-screen fade-out completes smoothly)
+  useEffect(() => {
+    if (hasInjectedAudioContext || gameLaunchState !== 'playing') {
+      return undefined
+    }
+
+    const syncSharedContextState = () => {
+      const isTabHidden =
+        typeof document !== 'undefined' &&
+        Boolean(document.hidden || document.visibilityState === 'hidden')
+      if (audioPaused || isTabHidden) {
+        if (!startAmbienceRef.current?.isActiveOrFading()) {
+          void suspendSharedAudioContext()
+        }
+      } else {
+        void resumeSharedAudioContext({ createIfMissing: false })
+      }
+    }
+
+    syncSharedContextState()
+
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+      return undefined
+    }
+
+    document.addEventListener('visibilitychange', syncSharedContextState)
+    return () => {
+      document.removeEventListener('visibilitychange', syncSharedContextState)
+    }
+  }, [hasInjectedAudioContext, gameLaunchState, audioPaused])
 
   const handleViewportReady = useCallback((ctx) => {
     viewportEngineRef.current = ctx?.engine || null
@@ -1131,6 +1263,9 @@ function DesktopMazeApp({
   const handleStartSandboxTest = useCallback(
     (overrideConfig = null) => {
       if (!developerAccess) return
+      if (!hasInjectedAudioContext) {
+        unlockSharedAudioContextSync()
+      }
       const current = latestStateRef.current
       cancelActiveLevelTransition()
       clearArrivalSafetyTimeout()
@@ -1170,6 +1305,7 @@ function DesktopMazeApp({
     },
     [
       developerAccess,
+      hasInjectedAudioContext,
       sandboxConfig,
       cancelActiveLevelTransition,
       clearArrivalSafetyTimeout,
@@ -1315,6 +1451,9 @@ function DesktopMazeApp({
   }, [])
 
   const handleStartGame = useCallback(() => {
+    if (!hasInjectedAudioContext) {
+      unlockSharedAudioContextSync()
+    }
     const current = latestStateRef.current
     cancelActiveLevelTransition()
     clearArrivalSafetyTimeout()
@@ -1352,7 +1491,12 @@ function DesktopMazeApp({
     }
     setGameLaunchState('transitioning')
     setIsMazeReady(false)
-  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout, getAutosaveController])
+  }, [
+    hasInjectedAudioContext,
+    cancelActiveLevelTransition,
+    clearArrivalSafetyTimeout,
+    getAutosaveController,
+  ])
 
   const getSaveSnapshot = useCallback(() => {
     const current = latestStateRef.current
@@ -1463,6 +1607,9 @@ function DesktopMazeApp({
       dispatch(createRestoreCloudSaveAction(restoredState))
 
       if (!isPlaying) {
+        if (!hasInjectedAudioContext) {
+          unlockSharedAudioContextSync()
+        }
         setGameLaunchState('transitioning')
         setIsMazeReady(false)
       }
@@ -1471,6 +1618,7 @@ function DesktopMazeApp({
     },
     [
       isPlaying,
+      hasInjectedAudioContext,
       cancelActiveLevelTransition,
       clearArrivalSafetyTimeout,
       updateArrivalState,
@@ -1662,6 +1810,7 @@ function DesktopMazeApp({
   ])
 
   const handleStartTransitionComplete = useCallback(() => {
+    startAmbienceRef.current?.stopImmediate()
     if (typeof requestAnimationFrame !== 'function') {
       viewportEngineRef.current?.cancelSpawnSequence?.({ forceNotify: false })
       setIsSpawnIntroActive(false)
@@ -1883,6 +2032,12 @@ function DesktopMazeApp({
 
   const audioConfig = useMemo(
     () => ({
+      ...(hasInjectedAudioContext
+        ? {}
+        : {
+            createAudioContext: getOrCreateSharedAudioContext,
+            ownsContext: false,
+          }),
       ...(viewportEngineConfig?.audio || {}),
       volumes: audioVolumesConfig,
       spatialAudio: settings.audio.spatialAudio,
@@ -1890,6 +2045,7 @@ function DesktopMazeApp({
       subtitles: settings.audio.subtitles,
     }),
     [
+      hasInjectedAudioContext,
       viewportEngineConfig?.audio,
       audioVolumesConfig,
       settings.audio.spatialAudio,

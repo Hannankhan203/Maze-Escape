@@ -531,7 +531,10 @@ export class HorrorAudioEngine {
         ? options.createAudioContext
         : null
     this._injectedContext = options.audioContext || null
-    this._ownsContext = !options.audioContext
+    this._ownsContext =
+      typeof options.ownsContext === 'boolean'
+        ? options.ownsContext
+        : !options.audioContext
 
     this.volumes = {
       master: clamp01(options.volumes?.master, DEFAULT_AUDIO_VOLUMES.master),
@@ -2274,7 +2277,11 @@ export class HorrorAudioEngine {
       this._thunderstormRainBed?.setPaused?.(true)
       this._musicLayer?.setMood?.(MUSIC_MOODS.SILENT)
       this.clearSubtitles('paused')
-      if (this.ctx?.state === 'running' && typeof this.ctx.suspend === 'function') {
+      if (
+        this._ownsContext &&
+        this.ctx?.state === 'running' &&
+        typeof this.ctx.suspend === 'function'
+      ) {
         try {
           this.ctx.suspend().catch?.(() => {})
         } catch {
