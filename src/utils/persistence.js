@@ -45,6 +45,7 @@ export const DEFAULT_GAMEPLAY_SETTINGS = {
   visualScaresEnabled: true,
   reducedMotion: false,
   wayfinderGuide: true,
+  autosaveEnabled: true,
 }
 
 function resolveStorage(customStorage) {
@@ -476,6 +477,10 @@ export function sanitizeAllSettings(raw, fallbackOverrides = null) {
       typeof rawGameplay.wayfinderGuide === 'boolean'
         ? rawGameplay.wayfinderGuide
         : defaults.gameplay.wayfinderGuide,
+    autosaveEnabled:
+      typeof rawGameplay.autosaveEnabled === 'boolean'
+        ? rawGameplay.autosaveEnabled
+        : defaults.gameplay.autosaveEnabled,
   }
 
   return {

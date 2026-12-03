@@ -10,7 +10,9 @@ import VictoryModal from './components/game/VictoryModal.jsx'
 import { resolveVictoryModalViewModel } from './components/game/victoryModalState.js'
 import GameShell from './components/layout/GameShell.jsx'
 import TouchUnsupportedScreen from './components/gate/TouchUnsupportedScreen.jsx'
+import AutosaveStatusIndicator from './components/save/AutosaveStatusIndicator.jsx'
 import { AuthProvider } from './context/AuthContext.jsx'
+import { useAuth } from './context/useAuth.js'
 import {
   ELEVATOR_TRANSITION_PHASES,
   advanceElevatorTransitionToOpening,
@@ -49,6 +51,13 @@ import {
   generateFreshBaseSeed,
 } from './game/engine/gameReducer.js'
 import { reconstructGameStateFromCloudSave } from './game/engine/cloudSaveRestoration.js'
+import {
+  AUTOSAVE_STATUS,
+  AUTOSAVE_TRIGGERS,
+  buildLevelTransitionCheckpointKey,
+  createAutosaveController,
+  isGameplayStateEligibleForAutosave,
+} from './game/engine/autosaveController.js'
 import {
   createGameplayProgressFingerprint,
   hasUnsavedSessionProgress,
@@ -147,7 +156,19 @@ function DesktopMazeApp({
   const [state, dispatch] = useReducer(gameReducer, undefined, () =>
     initialGameState || createInitialGameState()
   )
+  const auth = useAuth()
   const [settings, setSettings] = useState(() => loadAllSettings())
+  const autosaveEnabled = settings.gameplay.autosaveEnabled !== false
+  const [autosaveStatus, setAutosaveStatus] = useState({
+    status: AUTOSAVE_STATUS.IDLE,
+    label: '',
+    detail: '',
+    trigger: null,
+    level: null,
+    updatedAtMs: 0,
+    uid: null,
+    lastConfirmedAutosave: null,
+  })
   const [developerAccess, setDeveloperAccess] = useState(() => isDeveloperAccessEnabled())
   const [initialStartView, setInitialStartView] = useState(() =>
     isSandboxViewRequested() ? 'dev-sandbox' : 'menu'
@@ -185,6 +206,21 @@ function DesktopMazeApp({
 
   const latestStateRef = useRef(state)
   const savedBaselineRef = useRef(null)
+  const autosaveControllerRef = useRef(null)
+  const autosaveHideTimerRef = useRef(null)
+  const prevAutosaveEnabledRef = useRef(autosaveEnabled)
+  const pendingLevelAutosaveRef = useRef(null)
+  const liveAutosaveGateRef = useRef({
+    isPlaying,
+    gameLaunchState,
+    isArrivalLocked: false,
+    isLevelTransitionActive: false,
+    isSpawnIntroActive: false,
+    isExtractionActive: false,
+    viewportError: null,
+    isAnyModalOpen: false,
+    autosaveEnabled,
+  })
   const completedActionRunIdRef = useRef(null)
   const levelTransitionRef = useRef(levelTransition)
   const arrivalStateRef = useRef(createIdleArrivalState())
@@ -290,12 +326,55 @@ function DesktopMazeApp({
     [clearTransitionTimers, updateLevelTransition]
   )
 
+  const clearAutosaveHideTimer = useCallback(() => {
+    if (autosaveHideTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout?.(autosaveHideTimerRef.current)
+      autosaveHideTimerRef.current = null
+    }
+  }, [])
+
+  const getAutosaveController = useCallback(() => {
+    if (!autosaveControllerRef.current) {
+      autosaveControllerRef.current = createAutosaveController({
+        onStatusChange: (nextStatus) => {
+          setAutosaveStatus(nextStatus)
+          clearAutosaveHideTimer()
+          if (typeof window === 'undefined') return
+          const hideDelayMs =
+            nextStatus.status === AUTOSAVE_STATUS.SAVED
+              ? 3600
+              : nextStatus.status === AUTOSAVE_STATUS.FAILED
+                ? 5600
+                : nextStatus.status === AUTOSAVE_STATUS.DISABLED
+                  ? 3200
+                  : 0
+          if (hideDelayMs > 0) {
+            autosaveHideTimerRef.current = window.setTimeout(() => {
+              autosaveHideTimerRef.current = null
+              autosaveControllerRef.current?.clearTransientStatus()
+            }, hideDelayMs)
+          }
+        },
+        onAutosaveConfirmed: ({ snapshot, fingerprint }) => {
+          if (!snapshot?.gameState) return
+          savedBaselineRef.current = {
+            fingerprint:
+              fingerprint || createGameplayProgressFingerprint(snapshot.gameState),
+            playtimeMs: snapshot.playtimeMs ?? 0,
+          }
+        },
+      })
+    }
+    return autosaveControllerRef.current
+  }, [clearAutosaveHideTimer])
+
   useEffect(
     () => () => {
       clearTransitionTimers()
       clearArrivalSafetyTimeout()
+      clearAutosaveHideTimer()
     },
-    [clearTransitionTimers, clearArrivalSafetyTimeout]
+    [clearTransitionTimers, clearArrivalSafetyTimeout, clearAutosaveHideTimer]
   )
 
   const lastNotifiedEventIdRef = useRef(null)
@@ -841,6 +920,18 @@ function DesktopMazeApp({
         if (completed) return
         completed = true
         clearTransitionTimers()
+        const finishedTransition = levelTransitionRef.current
+        if (
+          finishedTransition?.active &&
+          finishedTransition.transitionId === transitionId &&
+          !finishedTransition.error &&
+          finishedTransition.mazeCommitted
+        ) {
+          pendingLevelAutosaveRef.current = {
+            transitionId,
+            toLevel: finishedTransition.toLevel,
+          }
+        }
         transitionSourceStateRef.current = null
         minTravelElapsedRef.current = { transitionId: 0, elapsed: false }
         setPendingVictoryActionRunId(null)
@@ -897,9 +988,11 @@ function DesktopMazeApp({
   const handleRestartRun = useCallback(() => {
     cancelActiveLevelTransition()
     clearArrivalSafetyTimeout()
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
+    getAutosaveController().markSessionBoundary()
     arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL)
     setVictorySummary(null)
@@ -909,7 +1002,7 @@ function DesktopMazeApp({
     setIsDiagnosticsOpen(false)
     setIsExtractionActive(false)
     dispatch(createReplayLevelAction(latestStateRef.current))
-  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout])
+  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout, getAutosaveController])
 
   const handleNextLevel = useCallback(() => {
     const current = latestStateRef.current
@@ -917,6 +1010,7 @@ function DesktopMazeApp({
     if (levelTransitionRef.current.active || arrivalLockedRef.current) return
     if (completedActionRunIdRef.current === current.runId) return
     completedActionRunIdRef.current = current.runId
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
@@ -952,9 +1046,11 @@ function DesktopMazeApp({
     completedActionRunIdRef.current = current.runId
     cancelActiveLevelTransition()
     clearArrivalSafetyTimeout()
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
+    getAutosaveController().markSessionBoundary()
     arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL)
     setPendingVictoryActionRunId(current.runId)
@@ -966,7 +1062,7 @@ function DesktopMazeApp({
     setIsSpawnIntroActive(false)
     setSpawnIntroStage('IDLE')
     dispatch(createReplayLevelAction(current, { guardRunId: true }))
-  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout])
+  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout, getAutosaveController])
 
   const handleReturnToMainMenu = useCallback(() => {
     const current = latestStateRef.current
@@ -1003,12 +1099,19 @@ function DesktopMazeApp({
     setIsMazeReady(false)
     setInitialStartView('menu')
     syncSandboxUrlParam(false)
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
+    getAutosaveController().markSessionBoundary()
     setGameLaunchState('start')
     dispatch(createNewGameAction(current))
-  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout, updateArrivalState])
+  }, [
+    cancelActiveLevelTransition,
+    clearArrivalSafetyTimeout,
+    updateArrivalState,
+    getAutosaveController,
+  ])
 
   const handleSandboxConfigChange = useCallback((nextConfig) => {
     const saved = saveSandboxConfig(nextConfig)
@@ -1043,9 +1146,11 @@ function DesktopMazeApp({
       setIsSpawnIntroActive(false)
       setSpawnIntroStage('IDLE')
       setViewportError(null)
+      pendingLevelAutosaveRef.current = null
       savedBaselineRef.current = null
       setRestoredRunInitialElapsedMs(0)
       setIsRestoredSession(false)
+      getAutosaveController().markSessionBoundary()
 
       const { config: savedConfig } = saveSandboxConfig(
         overrideConfig || sandboxConfig
@@ -1068,6 +1173,7 @@ function DesktopMazeApp({
       sandboxConfig,
       cancelActiveLevelTransition,
       clearArrivalSafetyTimeout,
+      getAutosaveController,
     ]
   )
 
@@ -1087,11 +1193,18 @@ function DesktopMazeApp({
     setIsSpawnIntroActive(false)
     setSpawnIntroStage('IDLE')
     setViewportError(null)
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
+    getAutosaveController().markSessionBoundary()
     dispatch(createReplayLevelAction(current))
-  }, [developerAccess, cancelActiveLevelTransition, clearArrivalSafetyTimeout])
+  }, [
+    developerAccess,
+    cancelActiveLevelTransition,
+    clearArrivalSafetyTimeout,
+    getAutosaveController,
+  ])
 
   const handleRestartSandboxNewSeed = useCallback(() => {
     const current = latestStateRef.current
@@ -1110,9 +1223,11 @@ function DesktopMazeApp({
     setIsSpawnIntroActive(false)
     setSpawnIntroStage('IDLE')
     setViewportError(null)
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
+    getAutosaveController().markSessionBoundary()
 
     const freshSeed = generateFreshBaseSeed(current?.baseSeed ?? current?.seed)
     let nextConfig = current?.sandboxConfig || sandboxConfig
@@ -1135,6 +1250,7 @@ function DesktopMazeApp({
     sandboxConfig,
     cancelActiveLevelTransition,
     clearArrivalSafetyTimeout,
+    getAutosaveController,
   ])
 
   const handleReturnToSandboxConfig = useCallback(() => {
@@ -1165,9 +1281,11 @@ function DesktopMazeApp({
     if (developerAccess) {
       syncSandboxUrlParam(true)
     }
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
+    getAutosaveController().markSessionBoundary()
     setGameLaunchState('start')
     dispatch(createNewGameAction(current))
   }, [
@@ -1175,6 +1293,7 @@ function DesktopMazeApp({
     cancelActiveLevelTransition,
     clearArrivalSafetyTimeout,
     updateArrivalState,
+    getAutosaveController,
   ])
 
   const handleOpenManualEditorFromSandbox = useCallback(
@@ -1199,9 +1318,11 @@ function DesktopMazeApp({
     const current = latestStateRef.current
     cancelActiveLevelTransition()
     clearArrivalSafetyTimeout()
+    pendingLevelAutosaveRef.current = null
     savedBaselineRef.current = null
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
+    getAutosaveController().markSessionBoundary()
     arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.FRESH_GAME
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.FRESH_GAME)
     setIsSettingsOpen(false)
@@ -1231,7 +1352,7 @@ function DesktopMazeApp({
     }
     setGameLaunchState('transitioning')
     setIsMazeReady(false)
-  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout])
+  }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout, getAutosaveController])
 
   const getSaveSnapshot = useCallback(() => {
     const current = latestStateRef.current
@@ -1278,13 +1399,18 @@ function DesktopMazeApp({
     })
   }, [isPlaying, getElapsedMs])
 
-  const handleManualSaveConfirmed = useCallback(({ snapshot }) => {
-    if (!snapshot?.gameState) return
-    savedBaselineRef.current = {
-      fingerprint: createGameplayProgressFingerprint(snapshot.gameState),
-      playtimeMs: snapshot.playtimeMs ?? 0,
-    }
-  }, [])
+  const handleManualSaveConfirmed = useCallback(
+    ({ snapshot }) => {
+      if (!snapshot?.gameState) return
+      const fingerprint = createGameplayProgressFingerprint(snapshot.gameState)
+      savedBaselineRef.current = {
+        fingerprint,
+        playtimeMs: snapshot.playtimeMs ?? 0,
+      }
+      getAutosaveController().markManualSaveBaseline({ fingerprint })
+    },
+    [getAutosaveController]
+  )
 
   const handleRestoreCloudSave = useCallback(
     (saveDocument) => {
@@ -1302,6 +1428,7 @@ function DesktopMazeApp({
 
       cancelActiveLevelTransition()
       clearArrivalSafetyTimeout()
+      pendingLevelAutosaveRef.current = null
       viewportEngineRef.current?.cancelSpawnSequence?.({ forceNotify: false })
       completedActionRunIdRef.current = null
       arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.FRESH_GAME
@@ -1310,10 +1437,14 @@ function DesktopMazeApp({
         updateArrivalState((prev) => cancelArrivalSequenceState(prev))
       }
 
+      const restoredFingerprint = createGameplayProgressFingerprint(restoredState)
       savedBaselineRef.current = {
-        fingerprint: createGameplayProgressFingerprint(restoredState),
+        fingerprint: restoredFingerprint,
         playtimeMs,
       }
+      getAutosaveController().markRestoredSaveBaseline({
+        fingerprint: restoredFingerprint,
+      })
       setRestoredRunInitialElapsedMs(playtimeMs)
       setIsRestoredSession(true)
       setPendingVictoryActionRunId(null)
@@ -1343,8 +1474,192 @@ function DesktopMazeApp({
       cancelActiveLevelTransition,
       clearArrivalSafetyTimeout,
       updateArrivalState,
+      getAutosaveController,
     ]
   )
+
+  // Keep live autosave gate ref synchronized for safe eligibility checks
+  useEffect(() => {
+    liveAutosaveGateRef.current = {
+      isPlaying,
+      gameLaunchState,
+      isArrivalLocked,
+      isLevelTransitionActive,
+      isSpawnIntroActive,
+      isExtractionActive,
+      viewportError,
+      isAnyModalOpen,
+      autosaveEnabled,
+    }
+  }, [
+    isPlaying,
+    gameLaunchState,
+    isArrivalLocked,
+    isLevelTransitionActive,
+    isSpawnIntroActive,
+    isExtractionActive,
+    viewportError,
+    isAnyModalOpen,
+    autosaveEnabled,
+  ])
+
+  const checkLiveAutosaveEligibility = useCallback(() => {
+    const gate = liveAutosaveGateRef.current
+    return isGameplayStateEligibleForAutosave({
+      isPlaying: gate.isPlaying,
+      gameLaunchState: gate.gameLaunchState,
+      gameState: latestStateRef.current,
+      isArrivalLocked: gate.isArrivalLocked,
+      isLevelTransitionActive: gate.isLevelTransitionActive,
+      isSpawnIntroActive: gate.isSpawnIntroActive,
+      isExtractionActive: gate.isExtractionActive,
+      viewportError: gate.viewportError,
+    })
+  }, [])
+
+  // Sync account switches / sign-out to clear account-specific autosave state & cancel stale writes
+  useEffect(() => {
+    getAutosaveController().syncAccount(auth.userId)
+  }, [auth.userId, getAutosaveController])
+
+  // Sync local Autosave setting toggle without triggering writes when disabled
+  useEffect(() => {
+    const wasEnabled = prevAutosaveEnabledRef.current
+    prevAutosaveEnabledRef.current = autosaveEnabled
+    getAutosaveController().setEnabled(autosaveEnabled, {
+      announceDisabled: wasEnabled && !autosaveEnabled && isPlaying,
+    })
+  }, [autosaveEnabled, isPlaying, getAutosaveController])
+
+  // Primary Checkpoint Trigger: fire autosave strictly ONCE after a level transition completes
+  // and the newly generated level is initialized, mounted, and stable.
+  useEffect(() => {
+    const pending = pendingLevelAutosaveRef.current
+    if (!pending) {
+      return undefined
+    }
+
+    const isStableForTarget =
+      isGameplayStateEligibleForAutosave({
+        isPlaying,
+        gameLaunchState,
+        gameState: state,
+        isArrivalLocked,
+        isLevelTransitionActive,
+        isSpawnIntroActive,
+        isExtractionActive,
+        viewportError,
+      }) &&
+      Number(state.currentLevel) === Number(pending.toLevel) &&
+      Number(state.maze?.level) === Number(pending.toLevel)
+
+    if (!isStableForTarget) {
+      return undefined
+    }
+
+    // Consume pending transition immediately so re-renders cannot re-trigger it
+    pendingLevelAutosaveRef.current = null
+
+    if (!autosaveEnabled) {
+      return undefined
+    }
+
+    const checkpointKey = buildLevelTransitionCheckpointKey({
+      transitionId: pending.transitionId,
+      runId: state.runId,
+      level: state.currentLevel,
+      seed: state.seed,
+    })
+
+    void getAutosaveController().requestAutosave({
+      trigger: AUTOSAVE_TRIGGERS.LEVEL_TRANSITION,
+      checkpointKey,
+      getSnapshot: getSaveSnapshot,
+      checkEligibility: checkLiveAutosaveEligibility,
+      hasUnsavedChanges: true,
+      enabledOverride: autosaveEnabled,
+    })
+
+    return undefined
+  }, [
+    isPlaying,
+    gameLaunchState,
+    isArrivalLocked,
+    isLevelTransitionActive,
+    isSpawnIntroActive,
+    isExtractionActive,
+    viewportError,
+    state,
+    autosaveEnabled,
+    getAutosaveController,
+    getSaveSnapshot,
+    checkLiveAutosaveEligibility,
+  ])
+
+  // Secondary Safety Checkpoint: periodic autosave no more frequently than once every 60s
+  // while actively playing a standard level with unsaved progress (zero Firestore polling).
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      !isPlaying ||
+      gameLaunchState !== 'playing' ||
+      !autosaveEnabled ||
+      state.isSandbox ||
+      state.hasWon ||
+      state.isGameOver ||
+      isAnyModalOpen ||
+      isArrivalLocked ||
+      isExtractionActive ||
+      viewportError ||
+      !auth.isConfigured ||
+      !auth.userId
+    ) {
+      return undefined
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (
+        typeof document !== 'undefined' &&
+        (document.hidden || document.visibilityState === 'hidden')
+      ) {
+        return
+      }
+      if (!checkLiveAutosaveEligibility()) {
+        return
+      }
+      if (!hasUnsavedProgress()) {
+        return
+      }
+      void getAutosaveController().requestAutosave({
+        trigger: AUTOSAVE_TRIGGERS.PERIODIC,
+        getSnapshot: getSaveSnapshot,
+        checkEligibility: checkLiveAutosaveEligibility,
+        hasUnsavedChanges: true,
+        enabledOverride: liveAutosaveGateRef.current.autosaveEnabled,
+      })
+    }, 15_000)
+
+    return () => {
+      window.clearInterval(intervalId)
+    }
+  }, [
+    isPlaying,
+    gameLaunchState,
+    autosaveEnabled,
+    state.isSandbox,
+    state.hasWon,
+    state.isGameOver,
+    isAnyModalOpen,
+    isArrivalLocked,
+    isExtractionActive,
+    viewportError,
+    auth.isConfigured,
+    auth.userId,
+    checkLiveAutosaveEligibility,
+    hasUnsavedProgress,
+    getAutosaveController,
+    getSaveSnapshot,
+  ])
 
   const handleStartTransitionComplete = useCallback(() => {
     if (typeof requestAnimationFrame !== 'function') {
@@ -1699,6 +2014,7 @@ function DesktopMazeApp({
       visualScares: settings.gameplay.visualScaresEnabled,
       reducedMotion: settings.gameplay.reducedMotion,
       wayfinderGuide: settings.gameplay.wayfinderGuide,
+      autosaveEnabled: settings.gameplay.autosaveEnabled !== false,
     }),
     [settings.gameplay]
   )
@@ -1865,6 +2181,9 @@ function DesktopMazeApp({
                 }
               />
             )}
+            {!state.isSandbox ? (
+              <AutosaveStatusIndicator statusState={autosaveStatus} />
+            ) : null}
           </div>
         ) : (
           <StartScreen

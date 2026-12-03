@@ -536,3 +536,121 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* --- Unobtrusive Gameplay Autosave HUD Indicator --- */
+.lv-autosave-hud {
+  position: absolute;
+  top: 0.9rem;
+  right: 4.1rem;
+  z-index: 15;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  max-width: min(19rem, calc(100vw - 12rem));
+  padding: 0.45rem 0.75rem;
+  background-color: rgba(11, 16, 25, 0.86);
+  border: 1px solid var(--color-border-stone, #2c3b52);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(6px);
+  color: var(--color-text-primary, #e2e8f0);
+}
+
+.lv-autosave-hud__dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  flex: 0 0 0.5rem;
+  border-radius: 9999px;
+  background-color: #94a3b8;
+}
+
+.lv-autosave-hud__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.lv-autosave-hud__label {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+
+.lv-autosave-hud__detail {
+  font-size: 0.72rem;
+  line-height: 1.25;
+  color: var(--color-text-secondary, #94a3b8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lv-autosave-hud--saving {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.lv-autosave-hud--saving .lv-autosave-hud__dot {
+  background-color: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.65);
+  animation: lvAutosavePulse 1.1s ease-in-out infinite;
+}
+
+.lv-autosave-hud--saving .lv-autosave-hud__label {
+  color: #fbbf24;
+}
+
+.lv-autosave-hud--saved {
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+.lv-autosave-hud--saved .lv-autosave-hud__dot {
+  background-color: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
+}
+
+.lv-autosave-hud--saved .lv-autosave-hud__label {
+  color: #34d399;
+}
+
+.lv-autosave-hud--failed {
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.lv-autosave-hud--failed .lv-autosave-hud__dot {
+  background-color: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.55);
+}
+
+.lv-autosave-hud--failed .lv-autosave-hud__label {
+  color: #f87171;
+}
+
+.lv-autosave-hud--disabled {
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+.lv-autosave-hud--disabled .lv-autosave-hud__dot {
+  background-color: #64748b;
+}
+
+.lv-autosave-hud--disabled .lv-autosave-hud__label {
+  color: #cbd5e1;
+}
+
+@keyframes lvAutosavePulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+

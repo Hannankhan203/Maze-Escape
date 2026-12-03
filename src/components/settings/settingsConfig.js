@@ -299,6 +299,19 @@ export const SETTINGS_SCHEMA = {
         },
       ],
     },
+    {
+      group: 'Cloud Saves',
+      items: [
+        {
+          id: 'autosaveEnabled',
+          type: 'toggle',
+          label: 'Cloud Autosave',
+          description:
+            'Automatically save progress to your separate cloud Autosave slot after level transitions and safe intervals. Never overwrites manual save slots.',
+          defaultValue: true,
+        },
+      ],
+    },
   ],
 }
 
