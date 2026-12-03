@@ -5354,10 +5354,11 @@ function buildCeilingArchitectureAndExclusions(maze, options = {}, resolvedHazar
   const infraBoxes = []
 
   // 1) Elevator shaft cutouts + start/exit protection
-  const shaftCutouts =
-    options.shaftCutouts ||
-    options.ceilingGroup?.userData?.shaftCutouts ||
-    resolveElevatorShaftCutouts(maze)
+  const shaftCutouts = Array.isArray(options.shaftCutouts)
+    ? options.shaftCutouts
+    : Array.isArray(options.ceilingGroup?.userData?.shaftCutouts)
+      ? options.ceilingGroup.userData.shaftCutouts
+      : resolveElevatorShaftCutouts(maze)
   if (Array.isArray(shaftCutouts)) {
     for (let i = 0; i < shaftCutouts.length; i += 1) {
       const cut = shaftCutouts[i]

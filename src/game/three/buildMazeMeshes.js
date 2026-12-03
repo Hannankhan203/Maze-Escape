@@ -15,7 +15,10 @@ import {
   getMazeSurfaceTextureSet,
 } from './mazeSurfaceTextures.js'
 import { buildMazeCeiling } from './buildMazeCeiling.js'
-import { buildElevatorShafts } from './buildElevatorShafts.js'
+import {
+  buildElevatorShafts,
+  isElevatorShaftsEnabled,
+} from './buildElevatorShafts.js'
 import { buildEnvironmentalProps } from './buildEnvironmentalProps.js'
 import { buildStructuralDeterioration } from './buildStructuralDeterioration.js'
 import {
@@ -671,7 +674,7 @@ export function buildMazeMeshes(
   }
 
   // 5b. Vertical Elevator Shaft Openings & Procedural Shaft Interiors (start damaged + extraction industrial)
-  const elevatorShaftsGroup = isEnvEnabled(ENVIRONMENTAL_OBJECT_TYPES.ELEVATOR_SHAFTS)
+  const elevatorShaftsGroup = isElevatorShaftsEnabled(maze)
     ? buildElevatorShafts(maze, {
         surfaceSet,
         worldSeed,
