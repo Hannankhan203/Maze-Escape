@@ -1,0 +1,78 @@
+rules_version = '2';
+
+// The Abyss — Cloud Firestore Security Rules
+// Designed strictly for Firebase Spark Plan (Authentication & Firestore only).
+// Isolates all player data beneath /players/{uid}/saves/{slotId}.
+// Enforces strict UID-based access control, slot isolation, and metadata validation.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny-all to prevent unintended root-level collection access
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper: Check if user is authenticated with Firebase Auth
+    function isAuthenticated() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    // Helper: Check if the authenticated user owns the document path
+    function isOwner(uid) {
+      return isAuthenticated() && request.auth.uid == uid;
+    }
+
+    // Helper: Validate allowed slot IDs (1 autosave + up to 5 manual slots)
+    function isValidSlotId(slotId) {
+      return slotId in ['autosave', 'slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'];
+    }
+
+    // Helper: Validate save slot document structure, types, and constraints
+    function isValidSaveDoc(slotId) {
+      let data = request.resource.data;
+      let isAutosave = slotId == 'autosave';
+      let expectedSlotType = isAutosave ? 'autosave' : 'manual';
+
+      return data.keys().hasAll(['schemaVersion', 'slotId', 'slotType', 'slotName', 'updatedAt', 'metadata', 'gameState'])
+        && data.keys().hasOnly(['schemaVersion', 'slotId', 'slotType', 'slotNumber', 'slotName', 'createdAt', 'updatedAt', 'metadata', 'gameState'])
+        // Schema and slot identity validation
+        && data.schemaVersion is int && data.schemaVersion >= 1
+        && data.slotId == slotId
+        && data.slotType == expectedSlotType
+        && (!('slotNumber' in data) || data.slotNumber == null || (data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 5))
+        // Display label constraints
+        && data.slotName is string && data.slotName.size() > 0 && data.slotName.size() <= 64
+        // Timestamps
+        && (data.updatedAt is string || data.updatedAt is timestamp)
+        && (!('createdAt' in data) || data.createdAt is string || data.createdAt is timestamp)
+        // Metadata validation (compact preview for slot selector)
+        && data.metadata is map
+        && data.metadata.keys().hasAll(['level', 'playtimeMs', 'score', 'health'])
+        && data.metadata.level is int && data.metadata.level >= 1
+        && data.metadata.playtimeMs is int && data.metadata.playtimeMs >= 0
+        && data.metadata.score is int && data.metadata.score >= 0
+        && data.metadata.health is int && data.metadata.health >= 0 && data.metadata.health <= 100
+        // Game state payload (bounded map, deterministically regenerable maze excluded)
+        && data.gameState is map
+        && data.gameState.keys().hasAll(['baseSeed', 'seed', 'currentLevel', 'health', 'maxHealth', 'battery', 'maxBattery']);
+    }
+
+    // Player profiles and cloud save slots
+    match /players/{uid} {
+      // User profile document (for settings sync / account metadata)
+      allow read, write: if isOwner(uid);
+
+      // Cloud save slots subcollection
+      match /saves/{slotId} {
+        // Only the owning player can read or delete their save slots
+        allow read, delete: if isOwner(uid);
+
+        // Creates and updates must be authored by owner, target valid slot IDs, and pass schema validation
+        allow create, update: if isOwner(uid)
+          && isValidSlotId(slotId)
+          && isValidSaveDoc(slotId);
+      }
+    }
+  }
+}
