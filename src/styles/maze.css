@@ -3026,7 +3026,8 @@
   background-color: var(--color-bg-deep, #090d14);
   background-image: radial-gradient(circle at center, rgba(15, 23, 42, 0.88) 0%, rgba(5, 7, 11, 0.98) 100%);
   padding: var(--space-6);
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   flex: 1;
 }
 
@@ -3046,8 +3047,10 @@
   justify-content: center;
   width: 100%;
   max-width: 420px;
+  margin: auto;
   gap: var(--space-6);
   text-align: center;
+  padding: var(--space-4) 0;
 }
 
 .lv-start-header {
@@ -3079,6 +3082,25 @@
   flex-direction: column;
   gap: var(--space-3);
   width: 100%;
+}
+
+@media (max-height: 720px) {
+  .lv-start-screen {
+    padding: var(--space-4);
+  }
+  .lv-start-container {
+    gap: var(--space-3);
+    padding: var(--space-2) 0;
+  }
+  .lv-start-title {
+    font-size: clamp(1.75rem, 5vw, 2.5rem);
+  }
+  .lv-start-subtitle {
+    font-size: var(--text-sm, 0.875rem);
+  }
+  .lv-start-actions {
+    gap: var(--space-2);
+  }
 }
 
 /* --- Cinematic Start Transition Overlay --- */

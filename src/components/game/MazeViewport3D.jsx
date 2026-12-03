@@ -2415,7 +2415,7 @@ function MazeViewport3D({
 
         {showDevAuditionPanel ? (
           <div
-            className="pointer-events-auto absolute bottom-3 left-3 z-40 flex max-w-[420px] flex-col gap-1.5 rounded border border-amber-500/40 bg-black/85 p-2.5 text-xs text-amber-100 shadow-lg backdrop-blur-sm"
+            className="lv-audio-audition-panel"
             data-viewport-control="true"
             data-audio-audition-panel="true"
             role="region"
@@ -2423,15 +2423,15 @@ function MazeViewport3D({
             onClick={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <div className="flex items-center justify-between gap-3 border-b border-amber-500/25 pb-1">
-              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+            <div className="lv-audio-audition-header">
+              <span className="lv-audio-audition-title">
                 Dev Audio Audition
               </span>
               <button
                 type="button"
                 data-viewport-control="true"
                 data-audio-audition-stop="true"
-                className="rounded border border-rose-400/40 bg-rose-950/70 px-2 py-0.5 font-mono text-[10px] uppercase text-rose-200 hover:bg-rose-900/80"
+                className="lv-audio-audition-stop"
                 onClick={(event) => {
                   event.stopPropagation()
                   handleStopAudition()
@@ -2440,7 +2440,7 @@ function MazeViewport3D({
                 Stop
               </button>
             </div>
-            <div className="flex flex-wrap gap-1 border-b border-amber-500/15 pb-1">
+            <div className="lv-audio-audition-filters">
               {[
                 { id: 'all', label: 'All' },
                 { id: 'enemy_breath', label: 'Enemy Breath' },
@@ -2453,11 +2453,11 @@ function MazeViewport3D({
                   type="button"
                   data-viewport-control="true"
                   className={[
-                    'rounded px-1.5 py-0.5 font-mono text-[9px] uppercase transition-colors',
+                    'lv-audio-audition-filter-btn',
                     auditionCategoryFilter === cat.id
-                      ? 'bg-amber-400/30 text-amber-100 font-semibold border border-amber-400/60'
-                      : 'bg-neutral-800/70 text-amber-300/60 hover:text-amber-200',
-                  ].join(' ')}
+                      ? 'lv-audio-audition-filter-btn--active'
+                      : '',
+                  ].filter(Boolean).join(' ')}
                   onClick={(event) => {
                     event.stopPropagation()
                     setAuditionCategoryFilter(cat.id)
@@ -2467,7 +2467,7 @@ function MazeViewport3D({
                 </button>
               ))}
             </div>
-            <div className="flex max-h-[220px] flex-wrap gap-1.5 overflow-y-auto pr-1">
+            <div className="lv-audio-audition-presets">
               {AUDITION_PRESETS.filter(
                 (p) => auditionCategoryFilter === 'all' || p.category === auditionCategoryFilter
               ).map((preset) => {
@@ -2480,11 +2480,9 @@ function MazeViewport3D({
                     data-audio-audition-preset={preset.id}
                     aria-pressed={isPlaying}
                     className={[
-                      'rounded border px-2 py-1 font-mono text-[10px] transition-colors',
-                      isPlaying
-                        ? 'border-amber-300 bg-amber-500/30 text-amber-100'
-                        : 'border-amber-500/30 bg-neutral-900/90 text-amber-200/90 hover:border-amber-400/60 hover:bg-neutral-800',
-                    ].join(' ')}
+                      'lv-audio-audition-preset-btn',
+                      isPlaying ? 'lv-audio-audition-preset-btn--active' : '',
+                    ].filter(Boolean).join(' ')}
                     onClick={(event) => {
                       event.stopPropagation()
                       handleAuditionCue(preset.id)
@@ -2496,7 +2494,7 @@ function MazeViewport3D({
               })}
             </div>
             <div
-              className="font-mono text-[10px] text-amber-200/75"
+              className="lv-audio-audition-status"
               data-audio-audition-status="true"
             >
               {activeAuditionState

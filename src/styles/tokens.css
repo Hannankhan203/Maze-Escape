@@ -126,6 +126,7 @@
   --bp-tablet: 768px;
   --bp-desktop: 1024px;
   --container-max: 1040px;
+  --container-max-ultrawide: min(84rem, 90vw);
 }
 
 /* Optional High-Contrast Wall Mode */

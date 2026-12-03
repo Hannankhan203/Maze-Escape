@@ -717,7 +717,7 @@
 
 .lv-start-page__inner {
   width: 100%;
-  max-width: 56rem;
+  max-width: var(--container-max-ultrawide, 72rem);
   min-height: 100%;
   margin: 0 auto;
   padding: clamp(1.5rem, 3.5vw, 2.75rem) clamp(1rem, 3vw, 2rem) var(--space-8);

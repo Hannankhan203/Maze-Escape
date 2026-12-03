@@ -310,23 +310,9 @@ export default function ManualGridEditorModal({
         </div>
       </div>
 
-      <div
-        className="lv-manual-layout"
-        style={{ display: 'grid', gridTemplateColumns: '320px 1fr', gap: '1rem' }}
-      >
+      <div className="lv-manual-layout">
         {/* Left Sidebar: Category & Entity Palette + Cell Inspector */}
-        <div
-          className="lv-manual-sidebar"
-          style={{
-            background: 'rgba(12, 17, 26, 0.9)',
-            border: '1px solid var(--color-border-stone)',
-            borderRadius: '8px',
-            padding: '1rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.85rem',
-          }}
-        >
+        <div className="lv-manual-sidebar">
           <h3 style={{ margin: 0, fontSize: '0.85rem', color: 'var(--color-player-hover)' }}>
             Entity Palette
           </h3>
@@ -544,20 +530,7 @@ export default function ManualGridEditorModal({
         </div>
 
         {/* Right Main: Maze Grid Viewport */}
-        <div
-          className="lv-manual-viewport"
-          style={{
-            background: 'rgba(12, 17, 26, 0.95)',
-            border: '1px solid var(--color-border-stone)',
-            borderRadius: '8px',
-            padding: '1rem',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.75rem',
-            position: 'relative',
-            overflow: 'hidden',
-          }}
-        >
+        <div className="lv-manual-viewport">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
             <span
               style={{
@@ -624,21 +597,7 @@ export default function ManualGridEditorModal({
             </div>
           ) : null}
 
-          <div
-            className="lv-manual-grid-scroll"
-            style={{
-              flex: 1,
-              overflow: 'auto',
-              maxHeight: '520px',
-              background: '#070a0f',
-              border: '1px solid var(--color-border-stone)',
-              borderRadius: '6px',
-              padding: '1rem',
-              display: 'flex',
-              justifyContent: 'center',
-              alignItems: 'center',
-            }}
-          >
+          <div className="lv-manual-grid-scroll">
             {previewMaze ? (
               <div
                 style={{
@@ -725,14 +684,7 @@ export default function ManualGridEditorModal({
           </div>
 
           {/* Footer Actions */}
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              paddingTop: '8px',
-            }}
-          >
+          <div className="lv-manual-footer-actions">
             {typeof onBack === 'function' ? (
               <Button
                 variant="secondary"

@@ -402,8 +402,10 @@
   z-index: var(--z-modal);
   width: 100%;
   max-width: 28rem;
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
+  max-height: min(90vh, calc(100dvh - 3rem));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background-color: var(--color-bg-elevated);
   border: 1px solid var(--color-border-active);
   border-radius: var(--radius-lg);
@@ -425,6 +427,7 @@
 }
 
 .lv-modal__header {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -471,6 +474,10 @@
 }
 
 .lv-modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   padding-top: var(--space-4);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
@@ -478,6 +485,7 @@
 }
 
 .lv-modal__footer {
+  flex-shrink: 0;
   margin-top: var(--space-6);
   display: flex;
   flex-wrap: wrap;
