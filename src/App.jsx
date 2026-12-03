@@ -10,6 +10,7 @@ import VictoryModal from './components/game/VictoryModal.jsx'
 import { resolveVictoryModalViewModel } from './components/game/victoryModalState.js'
 import GameShell from './components/layout/GameShell.jsx'
 import TouchUnsupportedScreen from './components/gate/TouchUnsupportedScreen.jsx'
+import { AuthProvider } from './context/AuthContext.jsx'
 import {
   ELEVATOR_TRANSITION_PHASES,
   advanceElevatorTransitionToOpening,
@@ -112,7 +113,11 @@ export default function App(props) {
     return <TouchUnsupportedScreen />
   }
 
-  return <DesktopMazeApp {...props} />
+  return (
+    <AuthProvider>
+      <DesktopMazeApp {...props} />
+    </AuthProvider>
+  )
 }
 
 function DesktopMazeApp({
