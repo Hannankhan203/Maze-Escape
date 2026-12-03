@@ -1,0 +1,291 @@
+/* ==========================================================================
+   THE ABYSS — Authentication & Survivor Profile Styles
+   Dark Industrial Vault Theme
+   ========================================================================== */
+
+.lv-auth-modal .lv-modal {
+  max-width: 27rem;
+}
+
+.lv-auth-container {
+  display: flex;
+  flex-direction: column;
+  gap: 1.125rem;
+}
+
+/* --- Tabs --- */
+.lv-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.375rem;
+  background-color: var(--color-bg-chamber, #090d16);
+  border: 1px solid var(--color-border-stone, #1e293b);
+  border-radius: var(--radius-sm, 6px);
+  padding: 0.25rem;
+}
+
+.lv-auth-tab {
+  padding: 0.5rem 0.75rem;
+  border-radius: 4px;
+  background: transparent;
+  border: none;
+  color: var(--color-text-muted, #94a3b8);
+  font-family: var(--font-display, inherit);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+
+.lv-auth-tab:hover:not(:disabled) {
+  color: var(--color-text-primary, #f8fafc);
+  background-color: rgba(255, 255, 255, 0.04);
+}
+
+.lv-auth-tab--active {
+  background-color: var(--color-bg-elevated, #131b2a);
+  color: #38bdf8;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
+
+/* --- Form Fields --- */
+.lv-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.lv-auth-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.lv-auth-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #94a3b8;
+  font-family: var(--font-mono, monospace);
+}
+
+.lv-auth-input-wrapper {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.lv-auth-input {
+  width: 100%;
+  box-sizing: border-box;
+  background-color: #070a10;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  color: #f8fafc;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.875rem;
+  font-family: var(--font-body, inherit);
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.lv-auth-input:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+}
+
+.lv-auth-input--with-toggle {
+  padding-right: 2.5rem;
+}
+
+.lv-auth-input-toggle {
+  position: absolute;
+  right: 0.4rem;
+  background: transparent;
+  border: none;
+  color: #64748b;
+  cursor: pointer;
+  padding: 0.35rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.lv-auth-input-toggle:hover {
+  color: #cbd5e1;
+}
+
+/* --- Notifications & Callouts --- */
+.lv-auth-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: 6px;
+  background-color: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.lv-auth-error__icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.lv-auth-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem;
+  border-radius: 6px;
+  background-color: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.lv-auth-notice--warning {
+  background-color: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+}
+
+.lv-auth-notice__title {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+}
+
+/* --- Dividers & Alternatives --- */
+.lv-auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  color: #475569;
+  font-size: 0.6875rem;
+  font-family: var(--font-mono, monospace);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin: 0.25rem 0;
+}
+
+.lv-auth-divider::before,
+.lv-auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background-color: #1e293b;
+}
+
+/* --- Profile Status View --- */
+.lv-auth-profile-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  background-color: #070a10;
+  border: 1px solid #1e293b;
+  border-radius: 6px;
+  padding: 1rem;
+}
+
+.lv-auth-profile-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.lv-auth-profile-label {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  font-weight: 600;
+  color: #64748b;
+  font-family: var(--font-mono, monospace);
+}
+
+.lv-auth-profile-value {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #f8fafc;
+  word-break: break-all;
+}
+
+.lv-auth-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 4px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  font-family: var(--font-mono, monospace);
+  letter-spacing: 0.04em;
+}
+
+.lv-auth-badge--email {
+  background-color: rgba(16, 185, 129, 0.15);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: #6ee7b7;
+}
+
+.lv-auth-badge--guest {
+  background-color: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fcd34d;
+}
+
+.lv-auth-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+/* --- Header Status Chip (Start Screen) --- */
+.lv-auth-status-chip {
+  position: absolute;
+  top: 1rem;
+  right: 1.25rem;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  background-color: rgba(11, 16, 24, 0.88);
+  border: 1px solid rgba(74, 98, 133, 0.38);
+  border-radius: 9999px;
+  color: #cbd5e1;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.75rem;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  cursor: pointer;
+  transition: all 140ms ease;
+  user-select: none;
+}
+
+.lv-auth-status-chip:hover {
+  border-color: rgba(56, 189, 248, 0.6);
+  background-color: rgba(16, 24, 38, 0.95);
+  color: #f8fafc;
+}
+
+@media (max-width: 640px) {
+  .lv-auth-status-chip {
+    top: 0.5rem;
+    right: 0.5rem;
+    font-size: 0.6875rem;
+    padding: 0.25rem 0.5rem;
+  }
+}
