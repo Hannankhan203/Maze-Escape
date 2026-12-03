@@ -15,7 +15,7 @@ export const SETTINGS_CATEGORIES = [
   {
     id: 'controls',
     label: 'Mouse & Controls',
-    description: 'Look sensitivity, axis inversion, touch controls, and keybinds',
+    description: 'Look sensitivity, axis inversion, and keybinds',
   },
   {
     id: 'graphics',
@@ -134,7 +134,7 @@ export const SETTINGS_SCHEMA = {
           id: 'invertY',
           type: 'toggle',
           label: 'Invert Y-Axis',
-          description: 'Invert vertical pitch look for mouse, drag-look, and touch',
+          description: 'Invert vertical pitch look for mouse and drag-look',
           defaultValue: false,
         },
       ],
