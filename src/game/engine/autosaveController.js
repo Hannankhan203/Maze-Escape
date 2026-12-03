@@ -23,6 +23,7 @@ import { auth as firebaseAuth, isFirebaseConfigured } from '../../services/fireb
 import {
   AUTOSAVE_SLOT_ID,
   CLOUD_SAVE_ERROR_CODES,
+  hasSaveInSlot,
   writeAutosave,
 } from '../../services/cloudSaveService.js'
 import { GAME_MODES } from '../sandbox/sandboxSession.js'
@@ -145,10 +146,11 @@ function defaultGetLiveAuthContext() {
 
 /**
  * Creates an isolated, stateful autosave coordinator with concurrency locking,
- * checkpoint deduplication, periodic throttling, and account-switch safety.
+ * checkpoint deduplication, periodic throttling, and account-switch collision safety.
  */
 export function createAutosaveController({
   writeAutosaveFn = writeAutosave,
+  checkExistingAutosaveFn = () => hasSaveInSlot(AUTOSAVE_SLOT_ID),
   getLiveAuthContext = defaultGetLiveAuthContext,
   nowFn = () => Date.now(),
   minPeriodicIntervalMs = MIN_PERIODIC_AUTOSAVE_INTERVAL_MS,
@@ -169,6 +171,8 @@ export function createAutosaveController({
   let lastConfirmedAutosave = null
   let lastPeriodicAnchorMs = nowFn()
   let queuedLevelTransition = null
+  let requiresExistingAutosaveCheck = false
+  let autosaveCollisionProtected = false
 
   let statusState = {
     status: AUTOSAVE_STATUS.IDLE,
@@ -197,6 +201,8 @@ export function createAutosaveController({
   function getStatus() {
     return {
       ...statusState,
+      requiresExistingAutosaveCheck,
+      autosaveCollisionProtected,
       lastConfirmedAutosave: lastConfirmedAutosave
         ? { ...lastConfirmedAutosave }
         : null,
@@ -236,9 +242,13 @@ export function createAutosaveController({
     }
   }
 
-  function syncAccount(nextUid) {
+  function syncAccount(nextUid, { protectExistingAutosave = false } = {}) {
     const normalizedUid = typeof nextUid === 'string' && nextUid.trim() ? nextUid : null
     if (normalizedUid === activeUid) {
+      if (protectExistingAutosave && normalizedUid) {
+        requiresExistingAutosaveCheck = true
+        autosaveCollisionProtected = false
+      }
       return
     }
     activeUid = normalizedUid
@@ -247,6 +257,8 @@ export function createAutosaveController({
     lastConfirmedFingerprint = null
     lastConfirmedAutosave = null
     queuedLevelTransition = null
+    requiresExistingAutosaveCheck = Boolean(protectExistingAutosave && normalizedUid)
+    autosaveCollisionProtected = false
     lastPeriodicAnchorMs = nowFn()
     emitStatus({
       status: enabled ? AUTOSAVE_STATUS.IDLE : AUTOSAVE_STATUS.DISABLED,
@@ -260,6 +272,8 @@ export function createAutosaveController({
   function markSessionBoundary({ resetCheckpointHistory = true } = {}) {
     sessionEpoch += 1
     queuedLevelTransition = null
+    requiresExistingAutosaveCheck = false
+    autosaveCollisionProtected = false
     lastPeriodicAnchorMs = nowFn()
     if (resetCheckpointHistory) {
       completedCheckpointKeys = new Set()
@@ -270,6 +284,8 @@ export function createAutosaveController({
   function markRestoredSaveBaseline({ fingerprint = null } = {}) {
     sessionEpoch += 1
     queuedLevelTransition = null
+    requiresExistingAutosaveCheck = false
+    autosaveCollisionProtected = false
     lastConfirmedFingerprint = typeof fingerprint === 'string' ? fingerprint : null
     lastPeriodicAnchorMs = nowFn()
   }
@@ -293,6 +309,24 @@ export function createAutosaveController({
         label: '',
         detail: '',
         trigger: null,
+      })
+    }
+  }
+
+  async function drainQueuedLevelTransitionIfValid() {
+    if (
+      queuedLevelTransition &&
+      enabled &&
+      queuedLevelTransition.epoch === sessionEpoch
+    ) {
+      const nextQueued = queuedLevelTransition
+      queuedLevelTransition = null
+      await requestAutosave({
+        trigger: nextQueued.trigger,
+        checkpointKey: nextQueued.checkpointKey,
+        getSnapshot: nextQueued.getSnapshot,
+        checkEligibility: nextQueued.checkEligibility,
+        hasUnsavedChanges: true,
       })
     }
   }
@@ -365,7 +399,9 @@ export function createAutosaveController({
     }
 
     if (preAuth.uid !== activeUid) {
-      syncAccount(preAuth.uid)
+      syncAccount(preAuth.uid, {
+        protectExistingAutosave: activeUid !== null,
+      })
     }
 
     // 4. Deduplicate completed level-transition checkpoints
@@ -395,6 +431,28 @@ export function createAutosaveController({
       }
     }
 
+    // 5.5. If a previous check already confirmed the switched-to account has an existing
+    // cloud autosave document, never overwrite it automatically with the unmigrated run.
+    if (autosaveCollisionProtected) {
+      lastPeriodicAnchorMs = now
+      if (trigger === AUTOSAVE_TRIGGERS.LEVEL_TRANSITION) {
+        emitStatus({
+          status: AUTOSAVE_STATUS.FAILED,
+          label: 'Existing Autosave protected',
+          detail:
+            'Your account already has a cloud Autosave. Use Save Game in the Pause Menu to save this run to a manual slot.',
+          trigger,
+          level: resolvedSnapshot.gameState.currentLevel ?? 1,
+        })
+      }
+      return {
+        ok: false,
+        skipped: true,
+        protectedExistingAutosave: true,
+        reason: 'existing_autosave_protected',
+      }
+    }
+
     // 6. Prevent overlapping writes via in-flight lock
     if (inFlight) {
       if (trigger === AUTOSAVE_TRIGGERS.LEVEL_TRANSITION) {
@@ -417,6 +475,79 @@ export function createAutosaveController({
 
     inFlight = true
     lastPeriodicAnchorMs = now
+
+    // 6.5. Verify whether the newly authenticated account already has an `autosave` document
+    // before writing an active run that was started prior to a mid-run account switch.
+    if (requiresExistingAutosaveCheck) {
+      let existingCheck
+      try {
+        existingCheck = await checkExistingAutosaveFn(AUTOSAVE_SLOT_ID)
+      } catch (error) {
+        existingCheck = {
+          ok: false,
+          error: {
+            code: CLOUD_SAVE_ERROR_CODES.UNEXPECTED,
+            message: error?.message || 'Unable to verify existing cloud autosave.',
+          },
+        }
+      }
+
+      const postCheckAuth = getLiveAuthContext()
+      if (
+        sessionEpoch !== writeEpoch ||
+        !postCheckAuth?.uid ||
+        postCheckAuth.uid !== writeUid
+      ) {
+        inFlight = false
+        await drainQueuedLevelTransitionIfValid()
+        return {
+          ok: false,
+          stale: true,
+          reason: 'account_or_session_changed',
+        }
+      }
+
+      if (!existingCheck?.ok) {
+        inFlight = false
+        lastPeriodicAnchorMs = nowFn()
+        emitStatus({
+          status: AUTOSAVE_STATUS.FAILED,
+          label: 'Autosave failed',
+          detail: mapAutosaveErrorMessage(existingCheck?.error),
+          trigger,
+          level: writeLevel,
+        })
+        await drainQueuedLevelTransitionIfValid()
+        return existingCheck
+      }
+
+      if (existingCheck.data?.exists) {
+        inFlight = false
+        requiresExistingAutosaveCheck = false
+        autosaveCollisionProtected = true
+        lastPeriodicAnchorMs = nowFn()
+        emitStatus({
+          status: AUTOSAVE_STATUS.FAILED,
+          label: 'Existing Autosave protected',
+          detail:
+            'Your account already has a cloud Autosave. Use Save Game in the Pause Menu to save this run to a manual slot.',
+          trigger,
+          level: writeLevel,
+        })
+        await drainQueuedLevelTransitionIfValid()
+        return {
+          ok: false,
+          skipped: true,
+          protectedExistingAutosave: true,
+          reason: 'existing_autosave_protected',
+        }
+      }
+
+      // No existing autosave document exists on the newly signed-in account:
+      // safe to write the active run into this account's empty autosave slot.
+      requiresExistingAutosaveCheck = false
+    }
+
     emitStatus({
       status: AUTOSAVE_STATUS.SAVING,
       label: 'Autosaving…',
@@ -430,6 +561,7 @@ export function createAutosaveController({
       result = await writeAutosaveFn(resolvedSnapshot.gameState, {
         playtimeMs: resolvedSnapshot.playtimeMs,
         score: resolvedSnapshot.score,
+        expectedUid: writeUid,
       })
     } catch (error) {
       result = {
@@ -449,6 +581,7 @@ export function createAutosaveController({
       sessionEpoch !== writeEpoch || !postAuth?.uid || postAuth.uid !== writeUid
 
     if (accountOrSessionChanged) {
+      await drainQueuedLevelTransitionIfValid()
       return {
         ok: false,
         stale: true,
@@ -500,21 +633,7 @@ export function createAutosaveController({
     }
 
     // 8. Drain at most one queued level-transition checkpoint if still valid & enabled
-    if (
-      queuedLevelTransition &&
-      enabled &&
-      queuedLevelTransition.epoch === sessionEpoch
-    ) {
-      const nextQueued = queuedLevelTransition
-      queuedLevelTransition = null
-      await requestAutosave({
-        trigger: nextQueued.trigger,
-        checkpointKey: nextQueued.checkpointKey,
-        getSnapshot: nextQueued.getSnapshot,
-        checkEligibility: nextQueued.checkEligibility,
-        hasUnsavedChanges: true,
-      })
-    }
+    await drainQueuedLevelTransitionIfValid()
 
     return result
   }

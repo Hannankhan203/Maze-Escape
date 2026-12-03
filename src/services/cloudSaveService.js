@@ -1649,6 +1649,19 @@ export async function writeAutosave(gameStateInput, options = {}) {
   if (!authResult.ok) return authResult
 
   const { uid } = authResult.data
+  if (
+    options &&
+    typeof options === 'object' &&
+    typeof options.expectedUid === 'string' &&
+    options.expectedUid.trim() &&
+    options.expectedUid !== uid
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
+      'Authenticated user changed before autosave write could execute.'
+    )
+  }
+
   const lockKey = getSlotLockKey(uid, AUTOSAVE_SLOT_ID)
   if (inFlightSlotOperations.has(lockKey)) {
     return createFailure(

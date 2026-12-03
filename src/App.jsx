@@ -1366,6 +1366,7 @@ function DesktopMazeApp({
           previousBaseSeed: current?.baseSeed ?? current?.seed,
         })
       )
+      gameLaunchStateRef.current = 'transitioning'
       setGameLaunchState('transitioning')
       setIsMazeReady(false)
     },
@@ -1447,6 +1448,7 @@ function DesktopMazeApp({
         previousBaseSeed: current?.baseSeed ?? current?.seed,
       })
     )
+    gameLaunchStateRef.current = 'transitioning'
     setGameLaunchState('transitioning')
     setIsMazeReady(Boolean(viewportEngineRef.current))
   }, [
@@ -1685,6 +1687,7 @@ function DesktopMazeApp({
         if (!hasInjectedAudioContext) {
           unlockSharedAudioContextSync()
         }
+        gameLaunchStateRef.current = 'transitioning'
         setGameLaunchState('transitioning')
         setIsMazeReady(false)
       }
@@ -1744,14 +1747,22 @@ function DesktopMazeApp({
   // Clear savedBaselineRef when the authenticated UID genuinely changes (e.g. guest signing into
   // an existing email account or signing out), while preserving savedBaselineRef when the UID stays
   // identical (e.g. guest-to-account upgrade via linkWithCredential).
+  // When switching to a different account mid-run while gameplay is active, enable existing-autosave
+  // collision protection so the newly signed-in account's existing cloud Autosave is never silently
+  // overwritten by the active run.
   useEffect(() => {
     const previousUid = prevAuthUserIdRef.current
     const currentUid = auth.userId || null
-    if (previousUid !== currentUid) {
+    const didUidChange = previousUid !== currentUid
+    if (didUidChange) {
       savedBaselineRef.current = null
       prevAuthUserIdRef.current = currentUid
     }
-    getAutosaveController().syncAccount(currentUid)
+    getAutosaveController().syncAccount(currentUid, {
+      protectExistingAutosave: Boolean(
+        didUidChange && gameLaunchStateRef.current !== 'start' && currentUid
+      ),
+    })
   }, [auth.userId, getAutosaveController])
 
   // Sync local Autosave setting toggle without triggering writes when disabled
