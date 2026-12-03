@@ -8,21 +8,25 @@ export const ELEVATOR_SHAFT_CONFIG = {
   exitShaftTopY: 25.4, // ~21.8m vertical interior above ceiling soffit
   wallOuterHalfSpan: 1.78, // sits strictly above 3.60m soffit, never encroaching corridors
   depthFadeStartY: 4.15,
-  depthFadeEndStartY: 16.8,
-  depthFadeEndExitY: 22.2,
+  depthFadeEndStartY: 22.0,
+  depthFadeEndExitY: 24.8,
 }
 
 export const ELEVATOR_SHAFT_PALETTE = {
-  startConcrete: 0x171f2b,
-  startRustedSteel: 0x4f2e21,
-  startDarkIron: 0x181e27,
-  startCable: 0x222730,
-  startRebar: 0x5f3828,
-  exitConcrete: 0x223044,
-  exitSteel: 0x3b4d63,
-  exitDarkTrim: 0x1a2433,
-  exitCable: 0x303a47,
-  exitConduit: 0x45586e,
+  startConcrete: 0x262422,
+  startRustedSteel: 0x613a29,
+  startDarkIron: 0x2c3038,
+  startRail: 0x5c626b,
+  startSheave: 0x4b4744,
+  startCable: 0x484d55,
+  startRebar: 0x76432e,
+  exitConcrete: 0x293950,
+  exitSteel: 0x4a5e76,
+  exitDarkTrim: 0x232f42,
+  exitRail: 0x8694a4,
+  exitSheave: 0x6c7c8e,
+  exitCable: 0x5d6978,
+  exitConduit: 0x5b6d82,
   darkCrown: 0x030508,
 }
 
@@ -36,18 +40,19 @@ function smoothstepUnit(t) {
 }
 
 /**
- * Computes normalized vertical depth brightness factor [minVis .. 1.0] for shaft geometry.
+ * Computes normalized vertical depth visibility factor [minVis .. 1.0] for shaft geometry.
  * Remains full brightness at & below soffit fade start so lower framing stays clearly lit,
- * then decays progressively into abyssal darkness near the upper shaft cap.
+ * then decays gradually through the mid/upper shaft into abyssal crown darkness.
  */
 export function computeShaftDepthVisibility(
   y,
   fadeStartY = ELEVATOR_SHAFT_CONFIG.depthFadeStartY,
   fadeEndY = ELEVATOR_SHAFT_CONFIG.depthFadeEndExitY,
-  minVis = 0.015
+  minVis = 0.014,
+  curvePower = 1.15
 ) {
   const norm = clamp((y - fadeStartY) / Math.max(0.5, fadeEndY - fadeStartY), 0, 1)
-  const falloff = Math.pow(1 - smoothstepUnit(norm), 1.65)
+  const falloff = Math.pow(1 - smoothstepUnit(norm), curvePower)
   return Math.max(minVis, falloff)
 }
 
@@ -67,16 +72,17 @@ vShaftWorldY = shaftWorldPos.y;
 /**
  * Applies GPU depth-based vertical darkening to any shaft or moving cab MeshStandardMaterial
  * so all direct, ambient, hemisphere, directional, and specular contributions decay
- * monotonically into cavernous darkness near the top of the shaft.
+ * monotonically into cavernous darkness near the top of the shaft without premature mid-shaft crush.
  */
 export function applyShaftDepthDarknessShader(
   material,
   {
     fadeStartY = ELEVATOR_SHAFT_CONFIG.depthFadeStartY,
     fadeEndY = ELEVATOR_SHAFT_CONFIG.depthFadeEndExitY,
-    minVis = 0.01,
+    minVis = 0.012,
     tintHex = ELEVATOR_SHAFT_PALETTE.darkCrown,
     baseBrightness = 1.0,
+    curvePower = 1.15,
   } = {}
 ) {
   if (!material) return material
@@ -88,6 +94,7 @@ export function applyShaftDepthDarknessShader(
     uShaftMinVis: { value: minVis },
     uShaftDarkTint: { value: new THREE.Vector3(darkTint.r, darkTint.g, darkTint.b) },
     uShaftBaseBrightness: { value: baseBrightness },
+    uShaftCurvePower: { value: curvePower },
   }
 
   material.userData.shaftDepthUniforms = uniforms
@@ -96,6 +103,7 @@ export function applyShaftDepthDarknessShader(
     fadeEndY,
     minVis,
     baseBrightness,
+    curvePower,
   }
 
   const prevCompile = material.onBeforeCompile
@@ -108,6 +116,7 @@ export function applyShaftDepthDarknessShader(
     shader.uniforms.uShaftMinVis = uniforms.uShaftMinVis
     shader.uniforms.uShaftDarkTint = uniforms.uShaftDarkTint
     shader.uniforms.uShaftBaseBrightness = uniforms.uShaftBaseBrightness
+    shader.uniforms.uShaftCurvePower = uniforms.uShaftCurvePower
 
     shader.vertexShader = `varying float vShaftWorldY;\n${shader.vertexShader}`.replace(
       '#include <project_vertex>',
@@ -121,6 +130,7 @@ uniform float uShaftFadeEndY;
 uniform float uShaftMinVis;
 uniform vec3 uShaftDarkTint;
 uniform float uShaftBaseBrightness;
+uniform float uShaftCurvePower;
 ` +
       shader.fragmentShader
         .replace(
@@ -128,7 +138,7 @@ uniform float uShaftBaseBrightness;
           /* glsl */ `
 float shaftNorm = clamp((vShaftWorldY - uShaftFadeStartY) / max(0.5, uShaftFadeEndY - uShaftFadeStartY), 0.0, 1.0);
 float shaftSmooth = shaftNorm * shaftNorm * (3.0 - 2.0 * shaftNorm);
-float shaftVis = max(uShaftMinVis, pow(max(0.0, 1.0 - shaftSmooth), 1.75));
+float shaftVis = max(uShaftMinVis, pow(max(0.0, 1.0 - shaftSmooth), uShaftCurvePower));
 vec3 shaftBaseLit = gl_FragColor.rgb * uShaftBaseBrightness;
 gl_FragColor.rgb = mix(uShaftDarkTint, shaftBaseLit, shaftVis);
 #include <tonemapping_fragment>
@@ -138,13 +148,13 @@ gl_FragColor.rgb = mix(uShaftDarkTint, shaftBaseLit, shaftVis);
           '#include <fog_fragment>',
           /* glsl */ `
 #include <fog_fragment>
-float shaftUpperSuppress = smoothstep(0.55, 0.96, shaftNorm);
-gl_FragColor.rgb = mix(gl_FragColor.rgb, uShaftDarkTint, shaftUpperSuppress * 0.9);
+float shaftCrownSuppress = smoothstep(0.88, 0.995, shaftNorm);
+gl_FragColor.rgb = mix(gl_FragColor.rgb, uShaftDarkTint, shaftCrownSuppress * 0.92);
 `
         )
   }
 
-  material.customProgramCacheKey = () => 'elevator-shaft-depth-v2'
+  material.customProgramCacheKey = () => 'elevator-shaft-depth-v3'
   material.needsUpdate = true
   return material
 }

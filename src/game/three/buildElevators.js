@@ -886,8 +886,9 @@ export function createBrokenStartElevator(
   const startShaderOpts = {
     fadeStartY: ELEVATOR_SHAFT_CONFIG.depthFadeStartY,
     fadeEndY: ELEVATOR_SHAFT_CONFIG.depthFadeEndStartY,
-    minVis: 0.004,
-    baseBrightness: 0.72,
+    minVis: 0.014,
+    baseBrightness: 0.88,
+    curvePower: 1.08,
   }
 
   const deckMat = new THREE.MeshStandardMaterial({
@@ -936,8 +937,8 @@ export function createBrokenStartElevator(
   const cableMat = applyShaftDepthDarknessShader(
     new THREE.MeshStandardMaterial({
       color: ELEVATOR_PALETTE.cableSteel,
-      roughness: 0.72,
-      metalness: 0.68,
+      roughness: 0.62,
+      metalness: 0.62,
     }),
     startShaderOpts
   )
@@ -2041,8 +2042,9 @@ export function createExtractionElevator(
   const exitShaderOpts = {
     fadeStartY: ELEVATOR_SHAFT_CONFIG.depthFadeStartY,
     fadeEndY: ELEVATOR_SHAFT_CONFIG.depthFadeEndExitY,
-    minVis: 0.008,
+    minVis: 0.016,
     baseBrightness: 1.0,
+    curvePower: 0.98,
   }
 
   const deckMat = new THREE.MeshStandardMaterial({
@@ -2111,8 +2113,8 @@ export function createExtractionElevator(
   const cableMat = applyShaftDepthDarknessShader(
     new THREE.MeshStandardMaterial({
       color: ELEVATOR_PALETTE.cableSteel,
-      roughness: 0.58,
-      metalness: 0.75,
+      roughness: 0.5,
+      metalness: 0.74,
     }),
     exitShaderOpts
   )

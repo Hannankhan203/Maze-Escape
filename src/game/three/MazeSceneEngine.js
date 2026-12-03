@@ -55,6 +55,7 @@ import {
 import { syncCeilingVentsQuality } from './buildCeilingVents.js'
 import { syncCeilingElectricalQuality } from './buildCeilingElectrical.js'
 import {
+  syncElevatorShaftsLighting,
   syncElevatorShaftsQuality,
   syncExtractionShaftState,
 } from './buildElevatorShafts.js'
@@ -1557,7 +1558,9 @@ export class MazeSceneEngine {
 
   _syncCeilingLights(lightScaleOverride = null, options = {}) {
     const lightsTarget = this._ceilingLightsGroup || this._mazeGroup
-    if (!lightsTarget) return false
+    const shaftsGroup =
+      this._elevatorShaftsGroup || this._mazeGroup?.userData?.elevatorShaftsGroup || null
+    if (!lightsTarget && !shaftsGroup) return false
     let lightScale = lightScaleOverride
     if (!Number.isFinite(lightScale)) {
       if (this._devBrightnessOverride) {
@@ -1568,33 +1571,53 @@ export class MazeSceneEngine {
         lightScale = baseAmbient > 1e-4 ? currentAmbient / baseAmbient : 1
       }
     }
-    const overheadShadowBudget = resolveOverheadShadowLightBudget({
-      qualityPreset: this.graphicsConfig?.qualityPreset,
-      isSoftwareGl: this.isSoftwareGl,
-    })
-    const dynamicShadowCasters =
-      overheadShadowBudget > 0 ? this._collectDynamicShadowCasters() : null
-    const suppressOutages = Boolean(
-      this._devBrightnessOverride ||
-        this.isGameOver ||
-        this.hasWon ||
-        this.isSpawnSequenceActive() ||
-        this.isExtractionSequenceActive() ||
-        this.isLevelTransitionActive() ||
-        this._arrivalActive
-    )
-    return stepCeilingLights(lightsTarget, this._elapsedSec, {
-      playerWorldPos: this._playerWorldPos,
-      lightScale,
-      reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
-      highContrast: Boolean(this.graphicsConfig?.highContrast),
-      qualityPreset: this.graphicsConfig?.qualityPreset,
-      isSoftwareGl: this.isSoftwareGl,
-      dynamicShadowCasters,
-      paused: Boolean(this.isPaused),
-      suppressOutages,
-      advanceOutage: options?.advanceOutage !== false,
-    })
+    const stepped = lightsTarget
+      ? (() => {
+          const overheadShadowBudget = resolveOverheadShadowLightBudget({
+            qualityPreset: this.graphicsConfig?.qualityPreset,
+            isSoftwareGl: this.isSoftwareGl,
+          })
+          const dynamicShadowCasters =
+            overheadShadowBudget > 0 ? this._collectDynamicShadowCasters() : null
+          const suppressOutages = Boolean(
+            this._devBrightnessOverride ||
+              this.isGameOver ||
+              this.hasWon ||
+              this.isSpawnSequenceActive() ||
+              this.isExtractionSequenceActive() ||
+              this.isLevelTransitionActive() ||
+              this._arrivalActive
+          )
+          return stepCeilingLights(lightsTarget, this._elapsedSec, {
+            playerWorldPos: this._playerWorldPos,
+            lightScale,
+            reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
+            highContrast: Boolean(this.graphicsConfig?.highContrast),
+            qualityPreset: this.graphicsConfig?.qualityPreset,
+            isSoftwareGl: this.isSoftwareGl,
+            dynamicShadowCasters,
+            paused: Boolean(this.isPaused),
+            suppressOutages,
+            advanceOutage: options?.advanceOutage !== false,
+          })
+        })()
+      : false
+
+    if (shaftsGroup) {
+      const shaftScale = Number.isFinite(this._ceilingLightsGroup?.userData?.currentLightScale)
+        ? this._ceilingLightsGroup.userData.currentLightScale
+        : lightScale
+      syncElevatorShaftsLighting(shaftsGroup, {
+        elapsedSec: this._elapsedSec,
+        lightScale: shaftScale,
+        reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
+        highContrast: Boolean(this.graphicsConfig?.highContrast),
+        qualityPreset: this.graphicsConfig?.qualityPreset,
+        isSoftwareGl: this.isSoftwareGl,
+      })
+    }
+
+    return stepped
   }
 
   getEnvironment() {
