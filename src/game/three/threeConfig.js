@@ -6,6 +6,89 @@ export const DEFAULT_AUDIO_VOLUMES = {
   muted: false,
 }
 
+export const DEFAULT_CAMERA_FOV = 65
+export const MIN_CAMERA_FOV = 55
+export const MAX_CAMERA_FOV = 85
+export const MIN_REFERENCE_ASPECT = 1.5
+export const MAX_REFERENCE_ASPECT = 1.8
+export const MAX_ADAPTIVE_VERTICAL_FOV = 95
+
+/**
+ * Computes horizontal FOV in degrees from a vertical FOV (degrees) and viewport aspect ratio.
+ */
+export function computeHorizontalFov(verticalFovDeg, aspect) {
+  const safeVertical = Math.max(10, Math.min(170, Number(verticalFovDeg) || DEFAULT_CAMERA_FOV))
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
+  const halfVRad = (safeVertical * Math.PI) / 360
+  const halfHRad = Math.atan(Math.tan(halfVRad) * safeAspect)
+  return (halfHRad * 360) / Math.PI
+}
+
+/**
+ * Computes vertical FOV in degrees from a target horizontal FOV (degrees) and viewport aspect ratio.
+ */
+export function computeVerticalFovFromHorizontal(horizontalFovDeg, aspect) {
+  const safeHorizontal = Math.max(10, Math.min(170, Number(horizontalFovDeg) || 95))
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
+  const halfHRad = (safeHorizontal * Math.PI) / 360
+  const halfVRad = Math.atan(Math.tan(halfHRad) / safeAspect)
+  return (halfVRad * 360) / Math.PI
+}
+
+/**
+ * Resolves an aspect-aware vertical FOV for PerspectiveCamera given the user's
+ * configured baseline vertical FOV (`baseVerticalFov`) and viewport aspect ratio.
+ *
+ * - Standard desktop widescreen band (1.5 <= aspect <= 1.8, covering 1440x900
+ *   16:10 through 1280x720 / 1920x1080 / 2560x1440 16:9): preserves the exact
+ *   user vertical FOV setting.
+ * - Narrow / portrait desktop windows (aspect < 1.5): smoothly expands vertical
+ *   FOV along a continuous curve to prevent cramped tunnel vision, capped gently.
+ * - Ultrawide displays (aspect > 1.8, e.g. 3440x1440 / 32:9): dampens horizontal
+ *   stretching and enforces a smooth horizontal ceiling while preserving immersion.
+ */
+export function resolveAspectAwareVerticalFov(
+  baseVerticalFov = DEFAULT_CAMERA_FOV,
+  aspect = 16 / 9
+) {
+  const rawBase = Number(baseVerticalFov)
+  const clampedBase = Number.isFinite(rawBase)
+    ? Math.max(MIN_CAMERA_FOV, Math.min(MAX_CAMERA_FOV, rawBase))
+    : DEFAULT_CAMERA_FOV
+
+  if (!Number.isFinite(aspect) || aspect <= 0) {
+    return clampedBase
+  }
+
+  if (aspect >= MIN_REFERENCE_ASPECT && aspect <= MAX_REFERENCE_ASPECT) {
+    return clampedBase
+  }
+
+  const halfBaseRad = (clampedBase * Math.PI) / 360
+  const tanHalfBase = Math.tan(halfBaseRad)
+
+  if (aspect < MIN_REFERENCE_ASPECT) {
+    const safeAspect = Math.max(0.25, aspect)
+    const scaledTan = tanHalfBase * Math.pow(MIN_REFERENCE_ASPECT / safeAspect, 0.75)
+    const expandedDeg = (Math.atan(scaledTan) * 360) / Math.PI
+    const maxVertical = Math.min(MAX_ADAPTIVE_VERTICAL_FOV, clampedBase + 28)
+    return Math.min(maxVertical, Math.max(clampedBase, expandedDeg))
+  }
+
+  // Ultrawide (aspect > MAX_REFERENCE_ASPECT)
+  const scaledTan = tanHalfBase * Math.pow(MAX_REFERENCE_ASPECT / aspect, 0.55)
+  const dampedDeg = (Math.atan(scaledTan) * 360) / Math.PI
+  const refMaxHorizontal = computeHorizontalFov(clampedBase, MAX_REFERENCE_ASPECT)
+  const maxHorizontalCeiling = Math.min(120, refMaxHorizontal + 8)
+  const ceilingVerticalDeg = computeVerticalFovFromHorizontal(
+    maxHorizontalCeiling,
+    aspect
+  )
+  const minVerticalFloor = Math.max(45, clampedBase * 0.72)
+
+  return Math.max(minVerticalFloor, Math.min(dampedDeg, ceilingVerticalDeg))
+}
+
 export const CAMERA_MODES = {
   FIRST_PERSON: 'first-person',
   THIRD_PERSON: 'third-person',

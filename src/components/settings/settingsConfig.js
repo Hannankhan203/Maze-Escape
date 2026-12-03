@@ -237,8 +237,9 @@ export const SETTINGS_SCHEMA = {
         {
           id: 'fieldOfView',
           type: 'slider',
-          label: 'Field of View (FOV)',
-          description: 'Horizontal viewing angle in degrees for first-person mode',
+          label: 'Vertical Field of View (FOV)',
+          description:
+            'Baseline vertical viewing angle in degrees (adapts automatically for narrow and ultrawide windows)',
           min: 55,
           max: 85,
           step: 5,

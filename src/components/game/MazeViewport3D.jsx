@@ -652,21 +652,120 @@ function MazeViewport3D({
 
   useEffect(() => {
     const canvasHost = canvasHostRef.current
-    if (!canvasHost || typeof ResizeObserver !== 'function') {
+    if (!canvasHost) {
       return undefined
     }
 
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (!entry) return
-      const { width, height } = entry.contentRect
-      engineRef.current?.resize(width, height)
-      onResizeRef.current?.({ width, height })
-    })
+    let disposed = false
+    let rafId = null
+    let removeDprWatcher = null
 
-    observer.observe(canvasHost)
+    const syncViewportSize = (explicitWidth, explicitHeight) => {
+      if (disposed || !canvasHostRef.current) return
+      const host = canvasHostRef.current
+      const rect =
+        typeof host.getBoundingClientRect === 'function'
+          ? host.getBoundingClientRect()
+          : null
+      const width =
+        typeof explicitWidth === 'number' && explicitWidth > 0
+          ? explicitWidth
+          : rect?.width > 0
+            ? rect.width
+            : host.clientWidth || 0
+      const height =
+        typeof explicitHeight === 'number' && explicitHeight > 0
+          ? explicitHeight
+          : rect?.height > 0
+            ? rect.height
+            : host.clientHeight || 0
+      if (width <= 0 || height <= 0) return
+      const resized = engineRef.current?.resize(width, height)
+      if (resized !== false) {
+        onResizeRef.current?.({ width, height })
+      }
+    }
+
+    const scheduleSync = () => {
+      if (disposed) return
+      if (typeof requestAnimationFrame === 'function') {
+        if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId)
+        }
+        rafId = requestAnimationFrame(() => {
+          rafId = null
+          syncViewportSize()
+        })
+      } else {
+        syncViewportSize()
+      }
+    }
+
+    let observer = null
+    if (typeof ResizeObserver === 'function') {
+      observer = new ResizeObserver((entries) => {
+        const entry = entries[0]
+        if (!entry) {
+          syncViewportSize()
+          return
+        }
+        const { width, height } = entry.contentRect
+        syncViewportSize(width, height)
+      })
+      observer.observe(canvasHost)
+    }
+
+    const watchDpr = () => {
+      if (
+        disposed ||
+        typeof window === 'undefined' ||
+        typeof window.matchMedia !== 'function'
+      ) {
+        return
+      }
+      const dpr = Number(window.devicePixelRatio) || 1
+      const mediaQuery = window.matchMedia(`(resolution: ${dpr}dppx)`)
+      const handleDprChange = () => {
+        removeDprWatcher?.()
+        removeDprWatcher = null
+        scheduleSync()
+        watchDpr()
+      }
+      if (typeof mediaQuery.addEventListener === 'function') {
+        mediaQuery.addEventListener('change', handleDprChange, { once: true })
+        removeDprWatcher = () => {
+          mediaQuery.removeEventListener('change', handleDprChange)
+        }
+      } else if (typeof mediaQuery.addListener === 'function') {
+        mediaQuery.addListener(handleDprChange)
+        removeDprWatcher = () => {
+          mediaQuery.removeListener(handleDprChange)
+        }
+      }
+    }
+    watchDpr()
+
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      window.addEventListener('resize', scheduleSync, { passive: true })
+    }
+
     return () => {
-      observer.disconnect()
+      disposed = true
+      observer?.disconnect()
+      removeDprWatcher?.()
+      removeDprWatcher = null
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.removeEventListener === 'function'
+      ) {
+        window.removeEventListener('resize', scheduleSync)
+      }
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
     }
   }, [])
 
@@ -1783,591 +1882,636 @@ function MazeViewport3D({
           aria-hidden="true"
         />
 
-        {/* Compact Top-Left HUD: Level Indicator + Icons & Numerical Values */}
-        <div
-          className="maze-vitals-hud"
-          role="status"
-          aria-label={`HP ${health} of ${maxHealth}${objectivesEnabled && totalKeys > 0 ? `, Keys ${keysCollected} of ${totalKeys}` : ''}`}
-        >
-          <div
-            className="maze-level-hud"
-            data-testid="maze-level-hud"
-            data-current-level={String(resolvedCurrentLevel)}
-            data-level-code={formattedLevelNumber}
-            data-level-display={formattedLevelDisplay}
-            aria-label={levelAriaLabel}
-          >
-            <span className="maze-level-hud__prefix">LEVEL</span>{' '}
-            <span
-              className="maze-level-hud__number"
-              data-testid="maze-level-hud-number"
-            >
-              {formattedLevelNumber}
-            </span>
-          </div>
-          <span
-            className="maze-level-hud__live-announcer"
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            data-testid="maze-level-hud-live"
-            data-announced-level={String(resolvedCurrentLevel)}
-          >
-            {levelAriaLabel}
-          </span>
+        {/* Responsive Gameplay HUD Layer (ultrawide-bounded, collision-free zones) */}
+        <div className="maze-hud-layer">
+          <div className="maze-hud-inner">
+            <div className="maze-hud-top">
+              {/* Top-Left Vertical Stack: Vitals Panel + Active Collectible Effects */}
+              <div className="maze-hud-top-left">
+                <div
+                  className="maze-vitals-hud"
+                  role="status"
+                  aria-label={`HP ${health} of ${maxHealth}${objectivesEnabled && totalKeys > 0 ? `, Keys ${keysCollected} of ${totalKeys}` : ''}`}
+                >
+                  <div
+                    className="maze-level-hud"
+                    data-testid="maze-level-hud"
+                    data-current-level={String(resolvedCurrentLevel)}
+                    data-level-code={formattedLevelNumber}
+                    data-level-display={formattedLevelDisplay}
+                    aria-label={levelAriaLabel}
+                  >
+                    <span className="maze-level-hud__prefix">LEVEL</span>{' '}
+                    <span
+                      className="maze-level-hud__number"
+                      data-testid="maze-level-hud-number"
+                    >
+                      {formattedLevelNumber}
+                    </span>
+                  </div>
+                  <span
+                    className="maze-level-hud__live-announcer"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    data-testid="maze-level-hud-live"
+                    data-announced-level={String(resolvedCurrentLevel)}
+                  >
+                    {levelAriaLabel}
+                  </span>
 
-          {isSandboxMode ? (
-            <div className="maze-sandbox-hud-cluster" data-testid="maze-sandbox-hud-cluster">
-              <div
-                className="maze-sandbox-hud-badge"
-                data-testid="maze-sandbox-badge"
-                aria-label="Developer Sandbox Mode"
-              >
-                SANDBOX
+                  {isSandboxMode ? (
+                    <div className="maze-sandbox-hud-cluster" data-testid="maze-sandbox-hud-cluster">
+                      <div
+                        className="maze-sandbox-hud-badge"
+                        data-testid="maze-sandbox-badge"
+                        aria-label="Developer Sandbox Mode"
+                      >
+                        SANDBOX
+                      </div>
+                      <button
+                        type="button"
+                        className="maze-sandbox-hud-diagnostics-btn"
+                        data-testid="maze-sandbox-diagnostics-btn"
+                        data-viewport-control="true"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (typeof onOpenDiagnostics === 'function') {
+                            onOpenDiagnostics()
+                          }
+                          setShowDiagnosticsModal(true)
+                        }}
+                        title="Open Sandbox Runtime Diagnostics (Hotkey: F1 or Shift+D)"
+                      >
+                        DIAGNOSTICS
+                      </button>
+                      {sandboxBrightnessAllowed ? (
+                        <button
+                          type="button"
+                          className={[
+                            'maze-sandbox-hud-brightness-btn',
+                            resolvedDevBrightness
+                              ? 'maze-sandbox-hud-brightness-btn--active'
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                          data-testid="maze-sandbox-brightness-btn"
+                          data-viewport-control="true"
+                          data-active={String(Boolean(resolvedDevBrightness))}
+                          aria-pressed={Boolean(resolvedDevBrightness)}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleToggleDevBrightness()
+                          }}
+                          title="Toggle Developer Full-Environment Brightness Override (Sandbox Only)"
+                        >
+                          <svg
+                            className="maze-sandbox-hud-brightness-icon"
+                            viewBox="0 0 24 24"
+                            width="13"
+                            height="13"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <circle cx="12" cy="12" r="4" />
+                            <path d="M12 2v2" />
+                            <path d="M12 20v2" />
+                            <path d="m4.93 4.93 1.41 1.41" />
+                            <path d="m17.66 17.66 1.41 1.41" />
+                            <path d="M2 12h2" />
+                            <path d="M20 12h2" />
+                            <path d="m6.34 17.66-1.41 1.41" />
+                            <path d="m19.07 4.93-1.41 1.41" />
+                          </svg>
+                          <span className="maze-sandbox-hud-brightness-label">
+                            {resolvedDevBrightness
+                              ? 'TEST BRIGHTNESS: ON'
+                              : 'TEST BRIGHTNESS: OFF'}
+                          </span>
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  <div
+                    className="maze-score-hud"
+                    data-testid="maze-score-hud"
+                    data-score={String(resolvedHudScore)}
+                    data-cumulative-score={String(resolvedCumulativeScore)}
+                    aria-label={`Score ${resolvedHudScore}`}
+                  >
+                    <span className="maze-score-hud__prefix">SCORE</span>{' '}
+                    <span
+                      className="maze-score-hud__number"
+                      data-testid="maze-score-hud-number"
+                    >
+                      {formattedHudScore}
+                    </span>
+                  </div>
+
+                  <div
+                    className={[
+                      'maze-vitals-hud__item',
+                      'maze-vitals-hud__item--hp',
+                      health <= 25
+                        ? 'maze-vitals-hud__item--critical'
+                        : health <= 55
+                          ? 'maze-vitals-hud__item--warning'
+                          : '',
+                      isImmune && !isGameOver ? 'maze-vitals-hud__item--immune' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    aria-label={`Health ${health} of ${maxHealth}`}
+                  >
+                    <span className="maze-vitals-hud__icon" aria-hidden="true">
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
+                      </svg>
+                    </span>
+                    <span className="maze-vitals-hud__numeric">{health}</span>
+                  </div>
+
+                  <div
+                    ref={staminaHudRef}
+                    className="maze-vitals-hud__item maze-vitals-hud__item--stamina"
+                    data-level="normal"
+                    aria-label="Stamina"
+                  >
+                    <span className="maze-vitals-hud__icon maze-vitals-hud__icon--stamina" aria-hidden="true">
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                      </svg>
+                    </span>
+                    <span ref={staminaNumericRef} className="maze-vitals-hud__numeric">
+                      100%
+                    </span>
+                  </div>
+
+                  <div
+                    ref={batteryHudRef}
+                    className="maze-vitals-hud__item maze-vitals-hud__item--battery"
+                    data-active={String(Boolean(flashlightActive))}
+                    data-level="normal"
+                    aria-label="Flashlight battery"
+                  >
+                    <span className="maze-vitals-hud__icon maze-vitals-hud__icon--battery" aria-hidden="true">
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.3"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z" />
+                        <line x1="6" x2="18" y1="6" y2="6" />
+                      </svg>
+                    </span>
+                    <span ref={batteryNumericRef} className="maze-vitals-hud__numeric">
+                      100%
+                    </span>
+                  </div>
+
+                  {objectivesEnabled && totalKeys > 0 ? (
+                    <div
+                      className={[
+                        'maze-vitals-hud__item',
+                        'maze-vitals-hud__item--keys',
+                        isExitLocked
+                          ? 'maze-vitals-hud__item--keys-locked'
+                          : 'maze-vitals-hud__item--keys-unlocked',
+                      ].join(' ')}
+                      aria-label={`Keys ${keysCollected} of ${totalKeys}`}
+                    >
+                      <span className="maze-vitals-hud__icon maze-vitals-hud__icon--keycard" aria-hidden="true">
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.3"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <circle cx="7.5" cy="15.5" r="5.5" />
+                          <path d="m21 2-9.6 9.6" />
+                          <path d="m15.5 7.5 3 3L22 7l-3-3" />
+                        </svg>
+                      </span>
+                      <span className="maze-vitals-hud__numeric">
+                        {keysCollected}/{totalKeys}
+                      </span>
+                    </div>
+                  ) : null}
+
+                  {floatingDamage ? (
+                    <div className="maze-vitals-hud__floating-hit" aria-hidden="true">
+                      {floatingDamage}
+                    </div>
+                  ) : null}
+                </div>
+
+                {!isGameOver && !hasWon ? (
+                  <div className="maze-active-effects" aria-live="polite" aria-label="Active collectible effects">
+                    {(activeEffects?.timeFragmentRemainingMs || 0) > 0 ? (
+                      <div className="maze-active-effect maze-active-effect--time_fragment" data-active-effect="time_fragment">
+                        <span>Time Slow</span>
+                        <span>{(activeEffects.timeFragmentRemainingMs / 1000).toFixed(1)}s</span>
+                      </div>
+                    ) : null}
+                    {(activeEffects?.watchersEyeRemainingMs || 0) > 0 ? (
+                      <div className="maze-active-effect maze-active-effect--watchers_eye" data-active-effect="watchers_eye">
+                        <span>Watcher&apos;s Eye</span>
+                        <span>{(activeEffects.watchersEyeRemainingMs / 1000).toFixed(1)}s</span>
+                      </div>
+                    ) : null}
+                    {(activeEffects?.spiritLanternRemainingMs || 0) > 0 ? (
+                      <div className="maze-active-effect maze-active-effect--spirit_lantern" data-active-effect="spirit_lantern">
+                        <span>Spirit Lantern</span>
+                        <span>{(activeEffects.spiritLanternRemainingMs / 1000).toFixed(1)}s</span>
+                      </div>
+                    ) : null}
+                    {(activeEffects?.phantomVeilRemainingMs || 0) > 0 ? (
+                      <div className="maze-active-effect maze-active-effect--phantom_veil" data-active-effect="phantom_veil">
+                        <span>Phantom Veil</span>
+                        <span>{(activeEffects.phantomVeilRemainingMs / 1000).toFixed(1)}s</span>
+                      </div>
+                    ) : null}
+                    {(activeEffects?.spectralCompassRemainingMs || 0) > 0 ? (
+                      <div className="maze-active-effect maze-active-effect--spectral_compass" data-active-effect="spectral_compass">
+                        <span>Spectral Compass</span>
+                        <span>{(activeEffects.spectralCompassRemainingMs / 1000).toFixed(1)}s</span>
+                      </div>
+                    ) : null}
+                    {(activeEffects?.wardingCharmsCount || 0) > 0 ? (
+                      <div className="maze-active-effect maze-active-effect--warding_charm" data-active-effect="warding_charm">
+                        <span>Warding Shield</span>
+                        <span>x{activeEffects.wardingCharmsCount}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
-              <button
-                type="button"
-                className="maze-sandbox-hud-diagnostics-btn"
-                data-testid="maze-sandbox-diagnostics-btn"
-                data-viewport-control="true"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (typeof onOpenDiagnostics === 'function') {
-                    onOpenDiagnostics()
-                  }
-                  setShowDiagnosticsModal(true)
-                }}
-                title="Open Sandbox Runtime Diagnostics (Hotkey: F1 or Shift+D)"
-              >
-                DIAGNOSTICS
-              </button>
-              {sandboxBrightnessAllowed ? (
+
+              {/* Top-Center Stack: Manual Inventory + Fullscreen Hint + Contextual Notices */}
+              <div className="maze-hud-top-center">
+                {!isGameOver && !hasWon ? (
+                  <div
+                    className="maze-manual-inventory"
+                    data-viewport-control="true"
+                    role="group"
+                    aria-label="Stored collectibles"
+                  >
+                    {manualCollectibleSlots.map((slot) => (
+                      <button
+                        key={slot.type}
+                        type="button"
+                        className={[
+                          'maze-manual-slot',
+                          `maze-manual-slot--${slot.type}`,
+                          slot.isActive ? 'maze-manual-slot--active' : '',
+                          slot.count > 0 ? 'maze-manual-slot--ready' : 'maze-manual-slot--empty',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        data-viewport-control="true"
+                        data-manual-collectible={slot.type}
+                        data-stored-count={String(slot.count)}
+                        data-active={String(slot.isActive)}
+                        data-keybind={slot.shortcutLabel}
+                        disabled={!slot.canActivate}
+                        aria-pressed={slot.isActive}
+                        aria-label={
+                          slot.isActive
+                            ? `${slot.label} (${slot.shortcutLabel}) active (${(slot.remainingMs / 1000).toFixed(1)}s)`
+                            : slot.count > 0
+                              ? `Activate ${slot.label} (${slot.shortcutLabel}) (${slot.count} stored)`
+                              : `${slot.label} (${slot.shortcutLabel}) (0 stored)`
+                        }
+                        onPointerDown={(event) => {
+                          event.stopPropagation()
+                          if (!slot.canActivate) return
+                          if (typeof event.button === 'number' && event.button !== 0) return
+                          event.preventDefault()
+                          manualPointerGuardRef.current[slot.type] = true
+                          manualActivationSeqRef.current += 1
+                          handleEngineActivateAbility(slot.type, {
+                            inputEventId: `hud-${slot.type}-${manualActivationSeqRef.current}`,
+                          })
+                        }}
+                        onPointerUp={(event) => {
+                          event.stopPropagation()
+                        }}
+                        onPointerCancel={(event) => {
+                          event.stopPropagation()
+                          manualPointerGuardRef.current[slot.type] = false
+                        }}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          if (manualPointerGuardRef.current[slot.type]) {
+                            manualPointerGuardRef.current[slot.type] = false
+                            return
+                          }
+                          if (!slot.canActivate) return
+                          manualActivationSeqRef.current += 1
+                          handleEngineActivateAbility(slot.type, {
+                            inputEventId: `hud-${slot.type}-${manualActivationSeqRef.current}`,
+                          })
+                        }}
+                      >
+                        {slot.shortcutLabel ? (
+                          <kbd className="maze-manual-slot__key">{slot.shortcutLabel}</kbd>
+                        ) : null}
+                        <span className="maze-manual-slot__label">{slot.shortLabel}</span>
+                        <span className="maze-manual-slot__count">
+                          {slot.isActive
+                            ? `${(slot.remainingMs / 1000).toFixed(1)}s`
+                            : `x${slot.count}`}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
+                {fullscreenState.isFullscreen && fullscreenState.showEscHint ? (
+                  <div
+                    className="maze-fullscreen-hint"
+                    role="status"
+                    aria-live="polite"
+                    data-fullscreen-esc-hint="true"
+                  >
+                    Press <kbd className="maze-fullscreen-hint__key">ESC</kbd> to exit fullscreen
+                  </div>
+                ) : null}
+
+                {hidingDeniedNotice && !isGameOver && !hasWon ? (
+                  <div
+                    key={hidingDeniedNotice.id}
+                    className="maze-hiding-denied-notice"
+                    role="alert"
+                    aria-live="assertive"
+                    data-hiding-denied-notice="true"
+                  >
+                    {hidingDeniedNotice.text}
+                  </div>
+                ) : null}
+
+                {gateNotice && !hidingDeniedNotice && !isGameOver && !hasWon ? (
+                  <div
+                    key={gateNotice.id}
+                    className={[
+                      'maze-gate-notice',
+                      gateNotice.type === 'gate_unlocked'
+                        ? 'maze-gate-notice--unlocked'
+                        : 'maze-gate-notice--locked',
+                    ].join(' ')}
+                    role="status"
+                    aria-live="assertive"
+                    data-gate-notice={gateNotice.type}
+                  >
+                    {gateNotice.text}
+                  </div>
+                ) : null}
+
+                {pickupNotice && !gateNotice && !hidingDeniedNotice && !isGameOver && !hasWon ? (
+                  <div
+                    key={`pickup-${pickupNotice.id}`}
+                    className={[
+                      'maze-pickup-notice',
+                      `maze-pickup-notice--${pickupNotice.kind}`,
+                    ].join(' ')}
+                    role="status"
+                    aria-live="polite"
+                    data-pickup-notice={pickupNotice.kind}
+                  >
+                    {pickupNotice.text}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Top-Right Controls: Fullscreen Toggle */}
+              <div className="maze-hud-top-right">
                 <button
                   type="button"
                   className={[
-                    'maze-sandbox-hud-brightness-btn',
-                    resolvedDevBrightness
-                      ? 'maze-sandbox-hud-brightness-btn--active'
-                      : '',
+                    'maze-fullscreen-btn',
+                    fullscreenState.isFullscreen ? 'maze-fullscreen-btn--active' : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
-                  data-testid="maze-sandbox-brightness-btn"
                   data-viewport-control="true"
-                  data-active={String(Boolean(resolvedDevBrightness))}
-                  aria-pressed={Boolean(resolvedDevBrightness)}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    handleToggleDevBrightness()
-                  }}
-                  title="Toggle Developer Full-Environment Brightness Override (Sandbox Only)"
-                >
-                  <svg
-                    className="maze-sandbox-hud-brightness-icon"
-                    viewBox="0 0 24 24"
-                    width="13"
-                    height="13"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <circle cx="12" cy="12" r="4" />
-                    <path d="M12 2v2" />
-                    <path d="M12 20v2" />
-                    <path d="m4.93 4.93 1.41 1.41" />
-                    <path d="m17.66 17.66 1.41 1.41" />
-                    <path d="M2 12h2" />
-                    <path d="M20 12h2" />
-                    <path d="m6.34 17.66-1.41 1.41" />
-                    <path d="m19.07 4.93-1.41 1.41" />
-                  </svg>
-                  <span className="maze-sandbox-hud-brightness-label">
-                    {resolvedDevBrightness
-                      ? 'TEST BRIGHTNESS: ON'
-                      : 'TEST BRIGHTNESS: OFF'}
-                  </span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          <div
-            className="maze-score-hud"
-            data-testid="maze-score-hud"
-            data-score={String(resolvedHudScore)}
-            data-cumulative-score={String(resolvedCumulativeScore)}
-            aria-label={`Score ${resolvedHudScore}`}
-          >
-            <span className="maze-score-hud__prefix">SCORE</span>{' '}
-            <span
-              className="maze-score-hud__number"
-              data-testid="maze-score-hud-number"
-            >
-              {formattedHudScore}
-            </span>
-          </div>
-
-          <div
-            className={[
-              'maze-vitals-hud__item',
-              'maze-vitals-hud__item--hp',
-              health <= 25
-                ? 'maze-vitals-hud__item--critical'
-                : health <= 55
-                  ? 'maze-vitals-hud__item--warning'
-                  : '',
-              isImmune && !isGameOver ? 'maze-vitals-hud__item--immune' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            aria-label={`Health ${health} of ${maxHealth}`}
-          >
-            <span className="maze-vitals-hud__icon" aria-hidden="true">
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" />
-              </svg>
-            </span>
-            <span className="maze-vitals-hud__numeric">{health}</span>
-          </div>
-
-          <div
-            ref={staminaHudRef}
-            className="maze-vitals-hud__item maze-vitals-hud__item--stamina"
-            data-level="normal"
-            aria-label="Stamina"
-          >
-            <span className="maze-vitals-hud__icon maze-vitals-hud__icon--stamina" aria-hidden="true">
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
-              </svg>
-            </span>
-            <span ref={staminaNumericRef} className="maze-vitals-hud__numeric">
-              100%
-            </span>
-          </div>
-
-          <div
-            ref={batteryHudRef}
-            className="maze-vitals-hud__item maze-vitals-hud__item--battery"
-            data-active={String(Boolean(flashlightActive))}
-            data-level="normal"
-            aria-label="Flashlight battery"
-          >
-            <span className="maze-vitals-hud__icon maze-vitals-hud__icon--battery" aria-hidden="true">
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z" />
-                <line x1="6" x2="18" y1="6" y2="6" />
-              </svg>
-            </span>
-            <span ref={batteryNumericRef} className="maze-vitals-hud__numeric">
-              100%
-            </span>
-          </div>
-
-          {objectivesEnabled && totalKeys > 0 ? (
-            <div
-              className={[
-                'maze-vitals-hud__item',
-                'maze-vitals-hud__item--keys',
-                isExitLocked
-                  ? 'maze-vitals-hud__item--keys-locked'
-                  : 'maze-vitals-hud__item--keys-unlocked',
-              ].join(' ')}
-              aria-label={`Keys ${keysCollected} of ${totalKeys}`}
-            >
-              <span className="maze-vitals-hud__icon maze-vitals-hud__icon--keycard" aria-hidden="true">
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.3"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <circle cx="7.5" cy="15.5" r="5.5" />
-                  <path d="m21 2-9.6 9.6" />
-                  <path d="m15.5 7.5 3 3L22 7l-3-3" />
-                </svg>
-              </span>
-              <span className="maze-vitals-hud__numeric">
-                {keysCollected}/{totalKeys}
-              </span>
-            </div>
-          ) : null}
-
-          {floatingDamage ? (
-            <div className="maze-vitals-hud__floating-hit" aria-hidden="true">
-              {floatingDamage}
-            </div>
-          ) : null}
-        </div>
-
-        {!isGameOver && !hasWon ? (
-          <div className="maze-active-effects" aria-live="polite" aria-label="Active collectible effects">
-            {(activeEffects?.timeFragmentRemainingMs || 0) > 0 ? (
-              <div className="maze-active-effect maze-active-effect--time_fragment" data-active-effect="time_fragment">
-                <span>Time Slow</span>
-                <span>{(activeEffects.timeFragmentRemainingMs / 1000).toFixed(1)}s</span>
-              </div>
-            ) : null}
-            {(activeEffects?.watchersEyeRemainingMs || 0) > 0 ? (
-              <div className="maze-active-effect maze-active-effect--watchers_eye" data-active-effect="watchers_eye">
-                <span>Watcher&apos;s Eye</span>
-                <span>{(activeEffects.watchersEyeRemainingMs / 1000).toFixed(1)}s</span>
-              </div>
-            ) : null}
-            {(activeEffects?.spiritLanternRemainingMs || 0) > 0 ? (
-              <div className="maze-active-effect maze-active-effect--spirit_lantern" data-active-effect="spirit_lantern">
-                <span>Spirit Lantern</span>
-                <span>{(activeEffects.spiritLanternRemainingMs / 1000).toFixed(1)}s</span>
-              </div>
-            ) : null}
-            {(activeEffects?.phantomVeilRemainingMs || 0) > 0 ? (
-              <div className="maze-active-effect maze-active-effect--phantom_veil" data-active-effect="phantom_veil">
-                <span>Phantom Veil</span>
-                <span>{(activeEffects.phantomVeilRemainingMs / 1000).toFixed(1)}s</span>
-              </div>
-            ) : null}
-            {(activeEffects?.spectralCompassRemainingMs || 0) > 0 ? (
-              <div className="maze-active-effect maze-active-effect--spectral_compass" data-active-effect="spectral_compass">
-                <span>Spectral Compass</span>
-                <span>{(activeEffects.spectralCompassRemainingMs / 1000).toFixed(1)}s</span>
-              </div>
-            ) : null}
-            {(activeEffects?.wardingCharmsCount || 0) > 0 ? (
-              <div className="maze-active-effect maze-active-effect--warding_charm" data-active-effect="warding_charm">
-                <span>Warding Shield</span>
-                <span>x{activeEffects.wardingCharmsCount}</span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {!isGameOver && !hasWon ? (
-          <div
-            className="maze-manual-inventory"
-            data-viewport-control="true"
-            role="group"
-            aria-label="Stored collectibles"
-          >
-            {manualCollectibleSlots.map((slot) => (
-              <button
-                key={slot.type}
-                type="button"
-                className={[
-                  'maze-manual-slot',
-                  `maze-manual-slot--${slot.type}`,
-                  slot.isActive ? 'maze-manual-slot--active' : '',
-                  slot.count > 0 ? 'maze-manual-slot--ready' : 'maze-manual-slot--empty',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                data-viewport-control="true"
-                data-manual-collectible={slot.type}
-                data-stored-count={String(slot.count)}
-                data-active={String(slot.isActive)}
-                data-keybind={slot.shortcutLabel}
-                disabled={!slot.canActivate}
-                aria-pressed={slot.isActive}
-                aria-label={
-                  slot.isActive
-                    ? `${slot.label} (${slot.shortcutLabel}) active (${(slot.remainingMs / 1000).toFixed(1)}s)`
-                    : slot.count > 0
-                      ? `Activate ${slot.label} (${slot.shortcutLabel}) (${slot.count} stored)`
-                      : `${slot.label} (${slot.shortcutLabel}) (0 stored)`
-                }
-                onPointerDown={(event) => {
-                  event.stopPropagation()
-                  if (!slot.canActivate) return
-                  if (typeof event.button === 'number' && event.button !== 0) return
-                  event.preventDefault()
-                  manualPointerGuardRef.current[slot.type] = true
-                  manualActivationSeqRef.current += 1
-                  handleEngineActivateAbility(slot.type, {
-                    inputEventId: `hud-${slot.type}-${manualActivationSeqRef.current}`,
-                  })
-                }}
-                onPointerUp={(event) => {
-                  event.stopPropagation()
-                }}
-                onPointerCancel={(event) => {
-                  event.stopPropagation()
-                  manualPointerGuardRef.current[slot.type] = false
-                }}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  if (manualPointerGuardRef.current[slot.type]) {
-                    manualPointerGuardRef.current[slot.type] = false
-                    return
+                  data-fullscreen-toggle="true"
+                  disabled={!fullscreenState.supported}
+                  aria-pressed={fullscreenState.isFullscreen}
+                  aria-label={
+                    !fullscreenState.supported
+                      ? 'Fullscreen is not supported in this browser'
+                      : fullscreenState.isFullscreen
+                        ? 'Exit fullscreen'
+                        : 'Enter fullscreen'
                   }
-                  if (!slot.canActivate) return
-                  manualActivationSeqRef.current += 1
-                  handleEngineActivateAbility(slot.type, {
-                    inputEventId: `hud-${slot.type}-${manualActivationSeqRef.current}`,
-                  })
-                }}
-              >
-                {slot.shortcutLabel ? (
-                  <kbd className="maze-manual-slot__key">{slot.shortcutLabel}</kbd>
+                  title={
+                    !fullscreenState.supported
+                      ? 'Fullscreen is not supported in this browser'
+                      : fullscreenState.isFullscreen
+                        ? 'Exit fullscreen (ESC)'
+                        : 'Enter fullscreen'
+                  }
+                  onClick={handleToggleFullscreen}
+                >
+                  {fullscreenState.isFullscreen ? (
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M8 3v3a2 2 0 0 1-2 2H3" />
+                      <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
+                      <path d="M3 16h3a2 2 0 0 1 2 2v3" />
+                      <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
+                    </svg>
+                  ) : (
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M15 3h6v6" />
+                      <path d="M9 21H3v-6" />
+                      <path d="M21 3l-7 7" />
+                      <path d="M3 21l7-7" />
+                    </svg>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="maze-hud-bottom">
+              {/* Bottom-Left: Responsive Tactical Minimap */}
+              <div className="maze-hud-bottom-left">
+                <Minimap3D
+                  ref={minimapRef}
+                  maze={maze}
+                  runId={runId}
+                  currentLevel={resolvedCurrentLevel}
+                  playerCell={playerCell}
+                  items={items}
+                  keycards={keycards}
+                  echoPath={echoPath}
+                  activeEffects={isGameOver || hasWon ? null : activeEffects}
+                  hazards={maze?.hazards || null}
+                  enemies={maze?.enemies || null}
+                  objectivesEnabled={objectivesEnabled}
+                  isExitLocked={isExitLocked}
+                  controlsEnabled={isInteractive}
+                  wayfinderEnabled={wayfinderEnabled}
+                  spiritLanternActive={
+                    !isGameOver &&
+                    !hasWon &&
+                    (activeEffects?.spiritLanternRemainingMs || 0) > 0
+                  }
+                  echoRevealActive={
+                    !isGameOver &&
+                    !hasWon &&
+                    (activeEffects?.echoRevealRemainingMs || 0) > 0
+                  }
+                  watchersEyeActive={
+                    !isGameOver &&
+                    !hasWon &&
+                    (activeEffects?.watchersEyeRemainingMs || 0) > 0
+                  }
+                  spectralCompassActive={
+                    !isGameOver &&
+                    !hasWon &&
+                    (activeEffects?.spectralCompassRemainingMs || 0) > 0
+                  }
+                />
+              </div>
+
+              {/* Bottom-Center Stack: Active Hiding HUD + Context Interaction Prompt */}
+              <div className="maze-hud-bottom-center">
+                {stealthState.isHiding &&
+                isInteractive &&
+                !isSpawnSequenceActive &&
+                !isExtractionSequenceActive ? (
+                  <div
+                    className={[
+                      'maze-hiding-hud',
+                      stealthState.hidingWarning ? 'maze-hiding-hud--warning' : '',
+                      stealthState.hidingCompromised ? 'maze-hiding-hud--compromised' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    role="status"
+                    aria-live="polite"
+                    data-hiding-hud="true"
+                    data-hiding-spot-type={stealthState.hidingSpotType || ''}
+                  >
+                    <div className="maze-hiding-hud__header">
+                      <span className="maze-hiding-hud__label">
+                        {stealthState.hidingCompromised
+                          ? 'COVER BLOWN'
+                          : `HIDDEN · ${stealthState.hidingSpotLabel || 'CONCEALED'}`}
+                      </span>
+                      <span className="maze-hiding-hud__timer">
+                        {`${Math.max(0, Math.ceil(stealthState.hidingTimeRemainingSec || 0))}s`}
+                      </span>
+                    </div>
+                    <div className="maze-hiding-hud__meter" aria-hidden="true">
+                      <div
+                        className="maze-hiding-hud__fill"
+                        style={{
+                          width: `${Math.min(100, Math.max(0, Math.round((stealthState.hidingExposure || 0) * 100)))}%`,
+                        }}
+                      />
+                    </div>
+                    {stealthState.hidingFlashlightLeak ? (
+                      <div className="maze-hiding-hud__alert">
+                        Flashlight leaks cover! Turn off beam
+                      </div>
+                    ) : stealthState.hidingWarning && !stealthState.hidingCompromised ? (
+                      <div className="maze-hiding-hud__alert">
+                        Cover weakening — prepare to move
+                      </div>
+                    ) : null}
+                  </div>
                 ) : null}
-                <span className="maze-manual-slot__label">{slot.shortLabel}</span>
-                <span className="maze-manual-slot__count">
-                  {slot.isActive
-                    ? `${(slot.remainingMs / 1000).toFixed(1)}s`
-                    : `x${slot.count}`}
-                </span>
-              </button>
-            ))}
-          </div>
-        ) : null}
 
-        {hidingDeniedNotice && !isGameOver && !hasWon ? (
-          <div
-            key={hidingDeniedNotice.id}
-            className="maze-hiding-denied-notice"
-            role="alert"
-            aria-live="assertive"
-            data-hiding-denied-notice="true"
-          >
-            {hidingDeniedNotice.text}
-          </div>
-        ) : null}
-
-        {gateNotice && !hidingDeniedNotice && !isGameOver && !hasWon ? (
-          <div
-            key={gateNotice.id}
-            className={[
-              'maze-gate-notice',
-              gateNotice.type === 'gate_unlocked'
-                ? 'maze-gate-notice--unlocked'
-                : 'maze-gate-notice--locked',
-            ].join(' ')}
-            role="status"
-            aria-live="assertive"
-            data-gate-notice={gateNotice.type}
-          >
-            {gateNotice.text}
-          </div>
-        ) : null}
-
-        {pickupNotice && !gateNotice && !isGameOver && !hasWon ? (
-          <div
-            key={`pickup-${pickupNotice.id}`}
-            className={[
-              'maze-pickup-notice',
-              `maze-pickup-notice--${pickupNotice.kind}`,
-            ].join(' ')}
-            role="status"
-            aria-live="polite"
-            data-pickup-notice={pickupNotice.kind}
-          >
-            {pickupNotice.text}
-          </div>
-        ) : null}
-
-        <button
-          type="button"
-          className={[
-            'maze-fullscreen-btn',
-            fullscreenState.isFullscreen ? 'maze-fullscreen-btn--active' : '',
-          ]
-            .filter(Boolean)
-            .join(' ')}
-          data-viewport-control="true"
-          data-fullscreen-toggle="true"
-          disabled={!fullscreenState.supported}
-          aria-pressed={fullscreenState.isFullscreen}
-          aria-label={
-            !fullscreenState.supported
-              ? 'Fullscreen is not supported in this browser'
-              : fullscreenState.isFullscreen
-                ? 'Exit fullscreen'
-                : 'Enter fullscreen'
-          }
-          title={
-            !fullscreenState.supported
-              ? 'Fullscreen is not supported in this browser'
-              : fullscreenState.isFullscreen
-                ? 'Exit fullscreen (ESC)'
-                : 'Enter fullscreen'
-          }
-          onClick={handleToggleFullscreen}
-        >
-          {fullscreenState.isFullscreen ? (
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M8 3v3a2 2 0 0 1-2 2H3" />
-              <path d="M21 8h-3a2 2 0 0 1-2-2V3" />
-              <path d="M3 16h3a2 2 0 0 1 2 2v3" />
-              <path d="M16 21v-3a2 2 0 0 1 2-2h3" />
-            </svg>
-          ) : (
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M15 3h6v6" />
-              <path d="M9 21H3v-6" />
-              <path d="M21 3l-7 7" />
-              <path d="M3 21l7-7" />
-            </svg>
-          )}
-        </button>
-
-        <Minimap3D
-          ref={minimapRef}
-          maze={maze}
-          runId={runId}
-          currentLevel={resolvedCurrentLevel}
-          playerCell={playerCell}
-          items={items}
-          keycards={keycards}
-          echoPath={echoPath}
-          activeEffects={isGameOver || hasWon ? null : activeEffects}
-          hazards={maze?.hazards || null}
-          enemies={maze?.enemies || null}
-          objectivesEnabled={objectivesEnabled}
-          isExitLocked={isExitLocked}
-          controlsEnabled={isInteractive}
-          wayfinderEnabled={wayfinderEnabled}
-          spiritLanternActive={
-            !isGameOver &&
-            !hasWon &&
-            (activeEffects?.spiritLanternRemainingMs || 0) > 0
-          }
-          echoRevealActive={
-            !isGameOver &&
-            !hasWon &&
-            (activeEffects?.echoRevealRemainingMs || 0) > 0
-          }
-          watchersEyeActive={
-            !isGameOver &&
-            !hasWon &&
-            (activeEffects?.watchersEyeRemainingMs || 0) > 0
-          }
-          spectralCompassActive={
-            !isGameOver &&
-            !hasWon &&
-            (activeEffects?.spectralCompassRemainingMs || 0) > 0
-          }
-        />
-
-        <AudioSubtitlesOverlay
-          audioEngine={audioEngineState}
-          enabled={Boolean(engineConfig?.audio?.subtitles ?? engineConfig?.subtitles)}
-          paused={Boolean(audioPaused)}
-          gameOver={Boolean(isGameOver)}
-          won={Boolean(hasWon)}
-        />
-
-        {fullscreenState.isFullscreen && fullscreenState.showEscHint ? (
-          <div
-            className="maze-fullscreen-hint"
-            role="status"
-            aria-live="polite"
-            data-fullscreen-esc-hint="true"
-          >
-            Press <kbd className="maze-fullscreen-hint__key">ESC</kbd> to exit fullscreen
-          </div>
-        ) : null}
-
-        {/* Active Hiding Spot HUD Indicator */}
-        {stealthState.isHiding &&
-        isInteractive &&
-        !isSpawnSequenceActive &&
-        !isExtractionSequenceActive ? (
-          <div
-            className={[
-              'maze-hiding-hud',
-              stealthState.hidingWarning ? 'maze-hiding-hud--warning' : '',
-              stealthState.hidingCompromised ? 'maze-hiding-hud--compromised' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            role="status"
-            aria-live="polite"
-            data-hiding-hud="true"
-            data-hiding-spot-type={stealthState.hidingSpotType || ''}
-          >
-            <div className="maze-hiding-hud__header">
-              <span className="maze-hiding-hud__label">
-                {stealthState.hidingCompromised
-                  ? 'COVER BLOWN'
-                  : `HIDDEN · ${stealthState.hidingSpotLabel || 'CONCEALED'}`}
-              </span>
-              <span className="maze-hiding-hud__timer">
-                {`${Math.max(0, Math.ceil(stealthState.hidingTimeRemainingSec || 0))}s`}
-              </span>
-            </div>
-            <div className="maze-hiding-hud__meter" aria-hidden="true">
-              <div
-                className="maze-hiding-hud__fill"
-                style={{
-                  width: `${Math.min(100, Math.max(0, Math.round((stealthState.hidingExposure || 0) * 100)))}%`,
-                }}
-              />
-            </div>
-            {stealthState.hidingFlashlightLeak ? (
-              <div className="maze-hiding-hud__alert">
-                Flashlight leaks cover! Turn off beam
+                {stealthState.canInteract &&
+                isInteractive &&
+                !isSpawnSequenceActive &&
+                !isExtractionSequenceActive ? (
+                  <div
+                    className="maze-interact-prompt"
+                    role="status"
+                    aria-live="polite"
+                    data-interactable-kind={stealthState.nearbyInteractableKind || 'hazard'}
+                    data-hiding-active={String(Boolean(stealthState.isHiding))}
+                  >
+                    <span className="maze-interact-prompt__key">
+                      {stealthState.isHiding ? 'Right-Click' : 'Left-Click'}
+                    </span>
+                    <span className="maze-interact-prompt__text">
+                      {stealthState.nearbyInteractableLabel || 'Interact'}
+                    </span>
+                  </div>
+                ) : null}
               </div>
-            ) : stealthState.hidingWarning && !stealthState.hidingCompromised ? (
-              <div className="maze-hiding-hud__alert">
-                Cover weakening — prepare to move
+
+              {/* Bottom-Right: Audio Subtitles */}
+              <div className="maze-hud-bottom-right">
+                <AudioSubtitlesOverlay
+                  audioEngine={audioEngineState}
+                  enabled={Boolean(engineConfig?.audio?.subtitles ?? engineConfig?.subtitles)}
+                  paused={Boolean(audioPaused)}
+                  gameOver={Boolean(isGameOver)}
+                  won={Boolean(hasWon)}
+                />
               </div>
-            ) : null}
+            </div>
           </div>
-        ) : null}
+        </div>
 
         {/* Persistent Center Crosshair & Manual Ceiling Rubble Mouse Interaction Feedback */}
         <CenterCrosshair
@@ -2391,27 +2535,6 @@ function MazeViewport3D({
           thirdPersonCameraMode={resolvedThirdPersonMode}
           pointerLocked={isPointerLocked}
         />
-
-        {/* Context-Sensitive Mouse Interaction Prompt (Hiding Spots & Hazards) */}
-        {stealthState.canInteract &&
-        isInteractive &&
-        !isSpawnSequenceActive &&
-        !isExtractionSequenceActive ? (
-          <div
-            className="maze-interact-prompt"
-            role="status"
-            aria-live="polite"
-            data-interactable-kind={stealthState.nearbyInteractableKind || 'hazard'}
-            data-hiding-active={String(Boolean(stealthState.isHiding))}
-          >
-            <span className="maze-interact-prompt__key">
-              {stealthState.isHiding ? 'Right-Click' : 'Left-Click'}
-            </span>
-            <span className="maze-interact-prompt__text">
-              {stealthState.nearbyInteractableLabel || 'Interact'}
-            </span>
-          </div>
-        ) : null}
 
         {showDevAuditionPanel ? (
           <div

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
-  MINIMAP_LOGICAL_SIZE,
   applyMinimapRevealEffects,
   buildMinimapSnapshot,
   createExplorationState,
@@ -15,7 +14,8 @@ import {
   WAYFINDER_HINT_DURATION_MS,
 } from '../../game/mechanics/wayfinder.js'
 
-const CANVAS_DRAW_SIZE = MINIMAP_LOGICAL_SIZE
+const DEFAULT_MINIMAP_CANVAS_WIDTH = 154
+const DEFAULT_MINIMAP_CANVAS_HEIGHT = 124
 
 function resolveAuthoritativeMinimapLevel(currentLevel, maze) {
   if (Number.isInteger(currentLevel) && currentLevel >= 1) {
@@ -66,6 +66,10 @@ function Minimap3D({
   })
   const lastRenderSigRef = useRef('')
   const lastRevealSigRef = useRef('')
+  const canvasSizeRef = useRef({
+    width: DEFAULT_MINIMAP_CANVAS_WIDTH,
+    height: DEFAULT_MINIMAP_CANVAS_HEIGHT,
+  })
   const wayfinderRouteCacheRef = useRef({ key: '', resolved: null })
   const hintTimeoutRef = useRef(null)
 
@@ -326,7 +330,29 @@ function Minimap3D({
       const canvas = canvasRef.current
       if (!canvas) return
 
-      const { dpr } = syncMinimapCanvasResolution(canvas, CANVAS_DRAW_SIZE)
+      const rect =
+        typeof canvas.getBoundingClientRect === 'function'
+          ? canvas.getBoundingClientRect()
+          : null
+      const measuredWidth =
+        rect && Number.isFinite(rect.width) && rect.width > 0
+          ? Math.round(rect.width)
+          : canvas.clientWidth > 0
+            ? Math.round(canvas.clientWidth)
+            : canvasSizeRef.current.width
+      const measuredHeight =
+        rect && Number.isFinite(rect.height) && rect.height > 0
+          ? Math.round(rect.height)
+          : canvas.clientHeight > 0
+            ? Math.round(canvas.clientHeight)
+            : canvasSizeRef.current.height
+      canvasSizeRef.current.width = measuredWidth
+      canvasSizeRef.current.height = measuredHeight
+
+      const { dpr, logicalWidth, logicalHeight } = syncMinimapCanvasResolution(
+        canvas,
+        { width: measuredWidth, height: measuredHeight }
+      )
 
       const wx = Number.isFinite(motion.worldPos?.x)
         ? motion.worldPos.x.toFixed(2)
@@ -349,7 +375,7 @@ function Minimap3D({
             : 'ne'
       const effectSig = `${data.spiritLanternActive ? 1 : 0}${data.echoRevealActive ? 1 : 0}${data.watchersEyeActive ? 1 : 0}${data.spectralCompassActive ? 1 : 0}`
       const wfSig = `${data.activeHint?.direction || ''}:${currentWayfinder?.direction || ''}:${currentWayfinder?.targetType || ''}`
-      const sig = `${data.runKey}|${dpr}|${exploration.discoveredCount}|${wx},${wz}|${yawSig}|${data.items.length}|${data.keycards.length}|${data.isExitLocked}|${effectSig}|${enemyThreatSig}|${wfSig}`
+      const sig = `${data.runKey}|${logicalWidth}x${logicalHeight}@${dpr}|${exploration.discoveredCount}|${wx},${wz}|${yawSig}|${data.items.length}|${data.keycards.length}|${data.isExitLocked}|${effectSig}|${enemyThreatSig}|${wfSig}`
 
       if (!force && sig === lastRenderSigRef.current) {
         return
@@ -376,7 +402,8 @@ function Minimap3D({
         watchersEyeActive: data.watchersEyeActive,
         spectralCompassActive: data.spectralCompassActive,
         activeEffects: data.activeEffects,
-        logicalSize: CANVAS_DRAW_SIZE,
+        logicalWidth,
+        logicalHeight,
         dpr,
       })
     },
@@ -418,21 +445,77 @@ function Minimap3D({
     drawCanvas,
   ])
 
+  const hasMaze = Boolean(maze)
+
   useEffect(() => {
-    if (
-      typeof window === 'undefined' ||
-      typeof window.addEventListener !== 'function'
-    ) {
+    if (typeof window === 'undefined' || !hasMaze) {
       return undefined
     }
-    const handleResize = () => {
-      drawCanvas(false)
+
+    let disposed = false
+    let removeDprWatcher = null
+    let rafId = null
+
+    const scheduleRedraw = () => {
+      if (disposed) return
+      if (typeof requestAnimationFrame === 'function') {
+        if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(rafId)
+        }
+        rafId = requestAnimationFrame(() => {
+          rafId = null
+          if (!disposed) {
+            drawCanvas(false)
+          }
+        })
+      } else {
+        drawCanvas(false)
+      }
     }
-    window.addEventListener('resize', handleResize, { passive: true })
+
+    let resizeObserver = null
+    if (typeof ResizeObserver === 'function' && canvasRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        scheduleRedraw()
+      })
+      resizeObserver.observe(canvasRef.current)
+    }
+
+    const watchDpr = () => {
+      if (disposed || typeof window.matchMedia !== 'function') {
+        return
+      }
+      const dpr = Number(window.devicePixelRatio) || 1
+      const mq = window.matchMedia(`(resolution: ${dpr}dppx)`)
+      const onDprChange = () => {
+        removeDprWatcher?.()
+        removeDprWatcher = null
+        scheduleRedraw()
+        watchDpr()
+      }
+      if (typeof mq.addEventListener === 'function') {
+        mq.addEventListener('change', onDprChange, { once: true })
+        removeDprWatcher = () => mq.removeEventListener('change', onDprChange)
+      } else if (typeof mq.addListener === 'function') {
+        mq.addListener(onDprChange)
+        removeDprWatcher = () => mq.removeListener(onDprChange)
+      }
+    }
+    watchDpr()
+
+    window.addEventListener?.('resize', scheduleRedraw, { passive: true })
+
     return () => {
-      window.removeEventListener('resize', handleResize)
+      disposed = true
+      resizeObserver?.disconnect()
+      removeDprWatcher?.()
+      removeDprWatcher = null
+      window.removeEventListener?.('resize', scheduleRedraw)
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId)
+      }
     }
-  }, [drawCanvas])
+  }, [drawCanvas, hasMaze])
 
   const triggerHint = useCallback(() => {
     if (!controlsEnabled || !wayfinderEnabled) return null
@@ -610,8 +693,8 @@ function Minimap3D({
       <div className="maze-minimap__body">
         <canvas
           ref={canvasRef}
-          width={CANVAS_DRAW_SIZE}
-          height={CANVAS_DRAW_SIZE}
+          width={DEFAULT_MINIMAP_CANVAS_WIDTH}
+          height={DEFAULT_MINIMAP_CANVAS_HEIGHT}
           className="maze-minimap__canvas"
           role="img"
           aria-label="Fog-of-war exploration minimap"

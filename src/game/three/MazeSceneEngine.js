@@ -148,9 +148,13 @@ import {
   syncExitGateOutlineColor,
 } from './highContrastOutlines.js'
 import {
+  DEFAULT_CAMERA_FOV,
   DEFAULT_GRAPHICS_SETTINGS,
   GRAPHICS_QUALITY_PRESETS,
+  MAX_CAMERA_FOV,
+  MIN_CAMERA_FOV,
   normalizeGraphicsSettings,
+  resolveAspectAwareVerticalFov,
 } from './threeConfig.js'
 import { isProductionEnvironment } from '../sandbox/sandboxAccess.js'
 
@@ -191,7 +195,7 @@ function deriveCardinalDirection(dRow, dCol, dirX, dirZ) {
 }
 
 const DEFAULT_CONFIG = {
-  fov: 65,
+  fov: DEFAULT_CAMERA_FOV,
   near: 0.1,
   far: 400,
   backgroundColor: LUMEN_VAULT_SCENE_COLORS.voidBackground,
@@ -797,8 +801,19 @@ export class MazeSceneEngine {
     }
 
     try {
-      const initialWidth = Math.max(1, Math.floor(canvasHost.clientWidth || 1))
-      const initialHeight = Math.max(1, Math.floor(canvasHost.clientHeight || 1))
+      const hostRect =
+        typeof canvasHost.getBoundingClientRect === 'function'
+          ? canvasHost.getBoundingClientRect()
+          : null
+      const initialWidth = Math.max(
+        1,
+        Math.round(canvasHost.clientWidth || hostRect?.width || 1)
+      )
+      const initialHeight = Math.max(
+        1,
+        Math.round(canvasHost.clientHeight || hostRect?.height || 1)
+      )
+      this._lastViewportMetrics = null
 
     this.scene = new THREE.Scene()
     this.collectibleManager = new CollectibleManager(this.scene)
@@ -825,7 +840,7 @@ export class MazeSceneEngine {
 
     const initialFovRaw = Number(this.config.fov ?? this.config.camera?.fov ?? DEFAULT_CONFIG.fov)
     const initialFov = Number.isFinite(initialFovRaw)
-      ? Math.max(55, Math.min(85, initialFovRaw))
+      ? Math.max(MIN_CAMERA_FOV, Math.min(MAX_CAMERA_FOV, initialFovRaw))
       : DEFAULT_CONFIG.fov
     this.config.fov = initialFov
     this.cameraShakeEnabled =
@@ -835,9 +850,15 @@ export class MazeSceneEngine {
           ? this.config.camera.cameraShake
           : true
 
-    this.camera = new THREE.PerspectiveCamera(
+    const initialAspect = initialWidth / initialHeight
+    const initialEffectiveFov = resolveAspectAwareVerticalFov(
       initialFov,
-      initialWidth / initialHeight,
+      initialAspect
+    )
+
+    this.camera = new THREE.PerspectiveCamera(
+      initialEffectiveFov,
+      initialAspect,
       this.config.near,
       this.config.far
     )
@@ -1316,10 +1337,11 @@ export class MazeSceneEngine {
     }
 
     this.renderer = nextRenderer
+    this._lastViewportMetrics = null
     this._applyRendererSettings(nextRenderer, requested)
     this.invalidateFlashlightShadow({ resetFirstRender: true })
     invalidateOverheadShadowCache(this._ceilingLightsGroup || this._mazeGroup)
-    this.resize(undefined, undefined, { render: false })
+    this.resize(undefined, undefined, { render: false, force: true })
 
     if (
       this.renderer.domElement &&
@@ -5646,12 +5668,28 @@ export class MazeSceneEngine {
         typeof partialConfig.fov !== 'boolean' &&
         Number.isFinite(Number(partialConfig.fov))
       ) {
-        const nextFov = Math.max(55, Math.min(85, Number(partialConfig.fov)))
-        this.config.fov = nextFov
-        if (this.camera && this.camera.fov !== nextFov) {
-          this.camera.fov = nextFov
-          this.camera.updateProjectionMatrix?.()
-          shouldRenderFrame = true
+        const nextBaseFov = Math.max(
+          MIN_CAMERA_FOV,
+          Math.min(MAX_CAMERA_FOV, Number(partialConfig.fov))
+        )
+        this.config.fov = nextBaseFov
+        if (this.camera) {
+          const currentAspect =
+            Number.isFinite(this.camera.aspect) && this.camera.aspect > 0
+              ? this.camera.aspect
+              : 16 / 9
+          const nextEffectiveFov = resolveAspectAwareVerticalFov(
+            nextBaseFov,
+            currentAspect
+          )
+          if (Math.abs(this.camera.fov - nextEffectiveFov) > 1e-4) {
+            this.camera.fov = nextEffectiveFov
+            this.camera.updateProjectionMatrix?.()
+            if (this._lastViewportMetrics) {
+              this._lastViewportMetrics.fov = nextEffectiveFov
+            }
+            shouldRenderFrame = true
+          }
         }
       }
     }
@@ -7130,10 +7168,12 @@ export class MazeSceneEngine {
   }
 
   getPixelRatio() {
-    const deviceRatio =
+    const rawRatio =
       typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number'
         ? window.devicePixelRatio
         : 1
+    const deviceRatio =
+      Number.isFinite(rawRatio) && rawRatio > 0 ? Math.max(1, rawRatio) : 1
     const maxCap = Math.max(1, Number(this.performanceProfile?.pixelRatioCap) || 2)
     return this.isSoftwareGl ? 1 : Math.min(deviceRatio, maxCap)
   }
@@ -7144,25 +7184,85 @@ export class MazeSceneEngine {
 
   resize(width, height, options = {}) {
     if (this.isDisposed || !this.camera || !this.renderer) {
-      return
+      return false
     }
 
+    const hostRect =
+      (typeof width !== 'number' || width <= 0 || typeof height !== 'number' || height <= 0) &&
+      typeof this.canvasHost?.getBoundingClientRect === 'function'
+        ? this.canvasHost.getBoundingClientRect()
+        : null
+
     const rawWidth =
-      typeof width === 'number' ? width : this.canvasHost?.clientWidth || 0
+      typeof width === 'number' && Number.isFinite(width) && width > 0
+        ? width
+        : this.canvasHost?.clientWidth || hostRect?.width || 0
     const rawHeight =
-      typeof height === 'number' ? height : this.canvasHost?.clientHeight || 0
+      typeof height === 'number' && Number.isFinite(height) && height > 0
+        ? height
+        : this.canvasHost?.clientHeight || hostRect?.height || 0
 
-    const safeWidth = Math.max(1, Math.floor(rawWidth))
-    const safeHeight = Math.max(1, Math.floor(rawHeight))
+    const safeWidth = Math.max(1, Math.round(rawWidth))
+    const safeHeight = Math.max(1, Math.round(rawHeight))
+    const nextAspect = safeWidth / safeHeight
+    const baseFov = Number.isFinite(Number(this.config?.fov))
+      ? Number(this.config.fov)
+      : DEFAULT_CONFIG.fov
+    const nextFov = resolveAspectAwareVerticalFov(baseFov, nextAspect)
+    const nextPixelRatio = this.getPixelRatio()
 
-    this.camera.aspect = safeWidth / safeHeight
-    this.camera.updateProjectionMatrix()
+    const prev = this._lastViewportMetrics
+    const cameraChanged =
+      !prev ||
+      Math.abs(this.camera.aspect - nextAspect) > 1e-6 ||
+      Math.abs(this.camera.fov - nextFov) > 1e-4
 
-    this.renderer.setPixelRatio(this.getPixelRatio())
-    this.renderer.setSize(safeWidth, safeHeight, false)
+    const currentRendererDpr =
+      typeof this.renderer.getPixelRatio === 'function'
+        ? this.renderer.getPixelRatio()
+        : nextPixelRatio
+    const expectedBackingWidth = Math.floor(safeWidth * nextPixelRatio)
+    const expectedBackingHeight = Math.floor(safeHeight * nextPixelRatio)
+    const domEl = this.renderer.domElement
+    const backingMismatch =
+      Boolean(domEl && typeof domEl.width === 'number' && typeof domEl.height === 'number') &&
+      (domEl.width !== expectedBackingWidth || domEl.height !== expectedBackingHeight)
+
+    const rendererChanged =
+      !prev ||
+      prev.width !== safeWidth ||
+      prev.height !== safeHeight ||
+      Math.abs(prev.pixelRatio - nextPixelRatio) > 1e-4 ||
+      Math.abs(currentRendererDpr - nextPixelRatio) > 1e-4 ||
+      backingMismatch
+
+    if (!options?.force && !cameraChanged && !rendererChanged) {
+      return false
+    }
+
+    if (cameraChanged || options?.force) {
+      this.camera.aspect = nextAspect
+      this.camera.fov = nextFov
+      this.camera.updateProjectionMatrix()
+    }
+
+    if (rendererChanged || options?.force) {
+      this.renderer.setPixelRatio(nextPixelRatio)
+      this.renderer.setSize(safeWidth, safeHeight, false)
+    }
+
+    this._lastViewportMetrics = {
+      width: safeWidth,
+      height: safeHeight,
+      pixelRatio: nextPixelRatio,
+      aspect: nextAspect,
+      fov: nextFov,
+    }
+
     if (this.isPaused && options?.render !== false) {
       this.renderFrame()
     }
+    return true
   }
 
   _applyFogDistanceCulling() {
