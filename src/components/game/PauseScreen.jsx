@@ -368,6 +368,8 @@ export default function PauseScreen({
         isOpen={isAuthModalOpen}
         onClose={() => setIsAuthModalOpen(false)}
         initialMode={authModalInitialMode}
+        isLaunchGate={false}
+        onAuthSuccess={null}
       />
     </div>
   )

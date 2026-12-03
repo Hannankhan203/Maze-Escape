@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
 import Modal from '../common/Modal.jsx'
 import SettingsView from '../settings/SettingsView.jsx'
@@ -10,6 +10,8 @@ import { authenticateDeveloperCode, isProductionEnvironment } from '../../game/s
 import AccountStatusBar from '../auth/AccountStatusBar.jsx'
 import AuthModal from '../auth/AuthModal.jsx'
 import SaveLoadView from '../save/SaveLoadView.jsx'
+import { useAuth } from '../../context/useAuth.js'
+import { unlockSharedAudioContextSync } from '../../game/three/sharedAudioContext.js'
 
 const START_PAGE_META = {
   'load-game': {
@@ -69,6 +71,8 @@ export default function StartScreen({
   initialFocusCoord = null,
   onConsumeManualFocus = null,
 }) {
+  const { isAuthenticated, loading: authLoading } = useAuth()
+
   const [activeView, setActiveView] = useState(() => {
     if (initialShowSettings) return 'settings'
     if (initialView === 'dev-sandbox' && !developerAccess) return 'menu'
@@ -77,12 +81,121 @@ export default function StartScreen({
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
   const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in')
+  const [isPendingStartLaunch, setIsPendingStartLaunch] = useState(false)
   const [isSaveLoadBusy, setIsSaveLoadBusy] = useState(false)
 
+  const isMountedRef = useRef(true)
+  const pendingStartLaunchRef = useRef(false)
+  const launchDispatchedRef = useRef(false)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  // Idempotent game-launch executor with duplicate-launch protection
+  const executeGameLaunch = useCallback(() => {
+    if (!isMountedRef.current || launchDispatchedRef.current) {
+      return
+    }
+    launchDispatchedRef.current = true
+    pendingStartLaunchRef.current = false
+    setIsPendingStartLaunch(false)
+    setIsAuthModalOpen(false)
+    onStartGame?.()
+  }, [onStartGame])
+
+  // Open AuthModal for non-launch operations (e.g., from Load Game or signed-in Account pill)
   const handleOpenAuthModal = useCallback((mode = 'sign_in') => {
+    pendingStartLaunchRef.current = false
+    setIsPendingStartLaunch(false)
     setAuthModalInitialMode(mode)
     setIsAuthModalOpen(true)
   }, [])
+
+  // Cancel / dismiss AuthModal without launching the game
+  const handleCloseAuthModal = useCallback(() => {
+    pendingStartLaunchRef.current = false
+    setIsPendingStartLaunch(false)
+    setIsAuthModalOpen(false)
+  }, [])
+
+  // Continue pending game launch automatically after successful Start-Game authentication
+  const handleLaunchGateAuthSuccess = useCallback(() => {
+    if (
+      !isMountedRef.current ||
+      !pendingStartLaunchRef.current ||
+      launchDispatchedRef.current
+    ) {
+      return
+    }
+    executeGameLaunch()
+  }, [executeGameLaunch])
+
+  // START GAME click handler gated on authentication state
+  const handleStartGameClick = useCallback(() => {
+    unlockSharedAudioContextSync()
+    if (launchDispatchedRef.current) {
+      return
+    }
+
+    // 1. Authenticated player (Email account or active Firebase Anonymous Guest):
+    //    Launch directly into the game without showing an authentication popup.
+    if (!authLoading && isAuthenticated) {
+      executeGameLaunch()
+      return
+    }
+
+    // 2. Firebase authentication still restoring persisted session:
+    //    Preserve pending launch intent until authLoading becomes false.
+    if (authLoading) {
+      pendingStartLaunchRef.current = true
+      setAuthModalInitialMode('sign_in')
+      setIsPendingStartLaunch(true)
+      return
+    }
+
+    // 3. Unauthenticated player:
+    //    Record pending launch intent and open the authentication-choice popup.
+    pendingStartLaunchRef.current = true
+    setIsPendingStartLaunch(true)
+    setAuthModalInitialMode('sign_in')
+    setIsAuthModalOpen(true)
+  }, [authLoading, isAuthenticated, executeGameLaunch])
+
+  // If Start Game was clicked while Firebase auth was still restoring a persisted session,
+  // automatically launch once authLoading resolves to an authenticated user.
+  useEffect(() => {
+    if (
+      authLoading ||
+      !isAuthenticated ||
+      !pendingStartLaunchRef.current ||
+      launchDispatchedRef.current
+    ) {
+      return undefined
+    }
+
+    const timerId = setTimeout(() => {
+      if (
+        !isMountedRef.current ||
+        !pendingStartLaunchRef.current ||
+        launchDispatchedRef.current
+      ) {
+        return
+      }
+      executeGameLaunch()
+    }, 0)
+
+    return () => {
+      clearTimeout(timerId)
+    }
+  }, [authLoading, isAuthenticated, executeGameLaunch])
+
+  const effectiveAuthModalOpen = Boolean(
+    isAuthModalOpen || (isPendingStartLaunch && !authLoading && !isAuthenticated)
+  )
 
   // Secret activation gesture state (7 clicks on title)
   const [titleClickCount, setTitleClickCount] = useState(0)
@@ -98,6 +211,8 @@ export default function StartScreen({
       if (nextView === 'dev-sandbox' && !developerAccess) {
         return
       }
+      pendingStartLaunchRef.current = false
+      setIsPendingStartLaunch(false)
       setActiveView(nextView)
       onSandboxViewChange?.(nextView === 'dev-sandbox')
     },
@@ -110,7 +225,7 @@ export default function StartScreen({
   useEffect(() => {
     if (
       effectiveView === 'menu' ||
-      isAuthModalOpen ||
+      effectiveAuthModalOpen ||
       isSaveLoadBusy ||
       typeof window === 'undefined'
     ) {
@@ -136,7 +251,7 @@ export default function StartScreen({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [effectiveView, isAuthModalOpen, isSaveLoadBusy, navigateView])
+  }, [effectiveView, effectiveAuthModalOpen, isSaveLoadBusy, navigateView])
 
   const handleTitleClick = () => {
     if (developerAccess || isProductionEnvironment()) return
@@ -309,10 +424,11 @@ export default function StartScreen({
               variant="primary"
               size="lg"
               fullWidth
-              onClick={onStartGame}
+              onClick={handleStartGameClick}
+              disabled={Boolean(authLoading && isPendingStartLaunch)}
               data-testid="start-game-btn"
             >
-              Start Game
+              {authLoading && isPendingStartLaunch ? 'Checking Session...' : 'Start Game'}
             </Button>
             <Button
               variant="secondary"
@@ -488,9 +604,11 @@ export default function StartScreen({
       </Modal>
 
       <AuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
+        isOpen={effectiveAuthModalOpen}
+        onClose={handleCloseAuthModal}
         initialMode={authModalInitialMode}
+        isLaunchGate={isPendingStartLaunch}
+        onAuthSuccess={isPendingStartLaunch ? handleLaunchGateAuthSuccess : null}
       />
     </div>
   )

@@ -93,21 +93,22 @@ export function AuthProvider({ children }) {
   }, [])
 
   // 1. Sign In (Existing Email/Password Account)
+  // Permits signing into an existing account from an unauthenticated state OR from an
+  // active anonymous guest session (switching UIDs while preserving in-memory gameplay).
   const signIn = useCallback(
     async (email, password) => {
       return withSubmissionLock(async () => {
         if (!auth) {
           throw new Error('Firebase Authentication is not configured.')
         }
-        if (auth.currentUser) {
+        if (auth.currentUser && !auth.currentUser.isAnonymous) {
           throw new Error(
-            auth.currentUser.isAnonymous
-              ? 'You are currently in a guest session. Upgrade your guest account or sign out before signing into another account.'
-              : 'You are already signed in. Sign out first to switch accounts.'
+            'You are already signed in. Sign out first to switch accounts.'
           )
         }
         validateCredentials(email, password)
         const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password)
+        setAuthSession(toAuthSnapshot(userCredential.user))
         return userCredential.user
       })
     },
@@ -130,6 +131,7 @@ export function AuthProvider({ children }) {
         }
         validateCredentials(email, password)
         const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password)
+        setAuthSession(toAuthSnapshot(userCredential.user))
         return userCredential.user
       })
     },
@@ -143,9 +145,11 @@ export function AuthProvider({ children }) {
         throw new Error('Firebase Authentication is not configured.')
       }
       if (auth.currentUser) {
+        setAuthSession(toAuthSnapshot(auth.currentUser))
         return auth.currentUser
       }
       const userCredential = await signInAnonymously(auth)
+      setAuthSession(toAuthSnapshot(userCredential.user))
       return userCredential.user
     })
   }, [withSubmissionLock])

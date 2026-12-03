@@ -234,6 +234,8 @@ function DesktopMazeApp({
   const startAmbienceRef = useRef(null)
   const pauseAmbienceRef = useRef(null)
   const savedBaselineRef = useRef(null)
+  const prevAuthUserIdRef = useRef(auth.userId || null)
+  const gameLaunchStateRef = useRef(gameLaunchState)
   const autosaveControllerRef = useRef(null)
   const autosaveHideTimerRef = useRef(null)
   const prevAutosaveEnabledRef = useRef(autosaveEnabled)
@@ -276,6 +278,10 @@ function DesktopMazeApp({
   useEffect(() => {
     latestStateRef.current = state
   }, [state])
+
+  useEffect(() => {
+    gameLaunchStateRef.current = gameLaunchState
+  }, [gameLaunchState])
 
   useEffect(() => {
     viewportErrorRef.current = viewportError
@@ -1295,6 +1301,7 @@ function DesktopMazeApp({
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
     getAutosaveController().markSessionBoundary()
+    gameLaunchStateRef.current = 'start'
     setGameLaunchState('start')
     dispatch(createNewGameAction(current))
   }, [
@@ -1484,6 +1491,7 @@ function DesktopMazeApp({
     setRestoredRunInitialElapsedMs(0)
     setIsRestoredSession(false)
     getAutosaveController().markSessionBoundary()
+    gameLaunchStateRef.current = 'start'
     setGameLaunchState('start')
     dispatch(createNewGameAction(current))
   }, [
@@ -1513,6 +1521,10 @@ function DesktopMazeApp({
   }, [])
 
   const handleStartGame = useCallback(() => {
+    if (gameLaunchStateRef.current !== 'start') {
+      return
+    }
+    gameLaunchStateRef.current = 'transitioning'
     if (!hasInjectedAudioContext) {
       unlockSharedAudioContextSync()
     }
@@ -1728,9 +1740,18 @@ function DesktopMazeApp({
     })
   }, [])
 
-  // Sync account switches / sign-out to clear account-specific autosave state & cancel stale writes
+  // Sync account switches / sign-out to clear account-specific autosave state & cancel stale writes.
+  // Clear savedBaselineRef when the authenticated UID genuinely changes (e.g. guest signing into
+  // an existing email account or signing out), while preserving savedBaselineRef when the UID stays
+  // identical (e.g. guest-to-account upgrade via linkWithCredential).
   useEffect(() => {
-    getAutosaveController().syncAccount(auth.userId)
+    const previousUid = prevAuthUserIdRef.current
+    const currentUid = auth.userId || null
+    if (previousUid !== currentUid) {
+      savedBaselineRef.current = null
+      prevAuthUserIdRef.current = currentUid
+    }
+    getAutosaveController().syncAccount(currentUid)
   }, [auth.userId, getAutosaveController])
 
   // Sync local Autosave setting toggle without triggering writes when disabled

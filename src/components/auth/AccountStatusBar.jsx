@@ -1,7 +1,9 @@
 // Reusable Account Status & Authentication Entry Bar for THE ABYSS
-// Integrated into Start Screen and Pause Screen navigation without cluttering gameplay HUD.
+// On Start Screen (placement="start"): renders nothing when unauthenticated so the Start Screen
+// maintains a clean main navigation menu; renders a subtle account-status indicator when signed in.
+// On Pause Menu (placement="pause"): reflects Email Account, Firebase Anonymous Guest, or Local
+// Guest Session states with direct Account, Upgrade Account, Sign In, Create Account, and Sign Out actions.
 
-import { useState } from 'react'
 import { useAuth } from '../../context/useAuth.js'
 
 export default function AccountStatusBar({
@@ -17,37 +19,20 @@ export default function AccountStatusBar({
     isSubmitting,
     authError,
     clearError,
-    signInAsGuest,
   } = useAuth()
 
-  const [guestActionError, setGuestActionError] = useState(null)
-
   const handleOpen = (mode) => {
-    setGuestActionError(null)
     clearError()
     onOpenAuthModal?.(mode)
   }
 
-  const handleDirectGuestSignIn = async () => {
-    if (loading || isSubmitting || isAuthenticated) return
-    setGuestActionError(null)
-    clearError()
-
-    if (!isConfigured) {
-      onOpenAuthModal?.('sign_in')
-      return
-    }
-
-    try {
-      await signInAsGuest()
-    } catch (err) {
-      setGuestActionError(
-        err instanceof Error ? err.message : 'Unable to start guest session.'
-      )
-    }
+  // Start Screen must never permanently display unauthenticated Sign In / Create Account / Play as Guest
+  // buttons. Only display a subtle session status indicator on the Start Screen when already authenticated.
+  if (placement === 'start' && (loading || !isConfigured || !isAuthenticated)) {
+    return null
   }
 
-  const visibleError = guestActionError || (!isAuthenticated ? authError : null)
+  const visibleError = !isAuthenticated ? authError : null
 
   return (
     <div
@@ -55,7 +40,7 @@ export default function AccountStatusBar({
       data-testid={`${placement}-account-bar`}
     >
       <div
-        className="lv-account-bar"
+        className={`lv-account-bar lv-account-bar--${placement}`}
         role="region"
         aria-label="Account status and authentication"
       >
@@ -74,7 +59,9 @@ export default function AccountStatusBar({
                 className="lv-auth-badge-dot lv-auth-badge-dot--offline"
                 aria-hidden="true"
               />
-              <span className="lv-account-bar__label">Offline Mode</span>
+              <span className="lv-account-bar__label">
+                Local Guest Session (Offline)
+              </span>
             </div>
             <div className="lv-account-bar__actions">
               <button
@@ -118,16 +105,37 @@ export default function AccountStatusBar({
 
             <div className="lv-account-bar__actions">
               {isGuest ? (
+                <>
+                  <button
+                    type="button"
+                    className="lv-account-bar__btn lv-account-bar__btn--accent"
+                    onClick={() => handleOpen('convert_guest')}
+                    disabled={isSubmitting}
+                    data-testid="account-bar-upgrade-btn"
+                  >
+                    Upgrade Account
+                  </button>
+                  <button
+                    type="button"
+                    className="lv-account-bar__btn"
+                    onClick={() => handleOpen('sign_in')}
+                    disabled={isSubmitting}
+                    data-testid="account-bar-guest-signin-btn"
+                  >
+                    Sign In to Existing Account
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  className="lv-account-bar__btn lv-account-bar__btn--accent"
-                  onClick={() => handleOpen('convert_guest')}
+                  className="lv-account-bar__btn"
+                  onClick={() => handleOpen('profile')}
                   disabled={isSubmitting}
-                  data-testid="account-bar-upgrade-btn"
+                  data-testid="account-bar-account-btn"
                 >
-                  Upgrade Account
+                  Account
                 </button>
-              ) : null}
+              )}
               <button
                 type="button"
                 className="lv-account-bar__btn lv-account-bar__btn--danger"
@@ -146,7 +154,7 @@ export default function AccountStatusBar({
                 className="lv-auth-badge-dot lv-auth-badge-dot--idle"
                 aria-hidden="true"
               />
-              <span className="lv-account-bar__label">Not Signed In</span>
+              <span className="lv-account-bar__label">Local Guest Session</span>
             </div>
             <div className="lv-account-bar__actions">
               <button
@@ -167,15 +175,6 @@ export default function AccountStatusBar({
               >
                 Create Account
               </button>
-              <button
-                type="button"
-                className="lv-account-bar__btn"
-                onClick={handleDirectGuestSignIn}
-                disabled={isSubmitting}
-                data-testid="auth-entry-guest-btn"
-              >
-                {isSubmitting ? 'Connecting...' : 'Play as Guest'}
-              </button>
             </div>
           </>
         )}
@@ -192,7 +191,6 @@ export default function AccountStatusBar({
             type="button"
             className="lv-account-bar__error-dismiss"
             onClick={() => {
-              setGuestActionError(null)
               clearError()
             }}
             aria-label="Dismiss authentication error"

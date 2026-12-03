@@ -1,11 +1,13 @@
 // Player Authentication Modal for THE ABYSS
-// Supports Sign In, Create Account, Guest Mode, Guest-to-Account Conversion,
+// Supports Start-Game Authentication Gate (Sign In, Create Account, Continue as Guest),
+// Guest-to-Account Upgrade (linkWithCredential), Existing-Account Sign-In from Guest,
 // Account Status, and Confirmed Sign Out using AuthContext.
 
 import { useState, useEffect, useRef } from 'react'
 import Modal from '../common/Modal.jsx'
 import Button from '../common/Button.jsx'
 import { useAuth } from '../../context/useAuth.js'
+import { unlockSharedAudioContextSync } from '../../game/three/sharedAudioContext.js'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
@@ -16,6 +18,9 @@ function resolveInitialViewMode({ isAuthenticated, isGuest, initialMode }) {
     }
     if (isGuest && (initialMode === 'convert_guest' || initialMode === 'create_account')) {
       return 'convert_guest'
+    }
+    if (isGuest && initialMode === 'sign_in') {
+      return 'sign_in'
     }
     return 'profile'
   }
@@ -30,6 +35,8 @@ export default function AuthModal({
   isOpen = false,
   onClose = null,
   initialMode = 'sign_in',
+  isLaunchGate = false,
+  onAuthSuccess = null,
 }) {
   const {
     userId,
@@ -54,7 +61,7 @@ export default function AuthModal({
   )
   const [openedFromProfile, setOpenedFromProfile] = useState(false)
 
-  // Entered email is preserved when switching between Sign In and Create Account.
+  // Entered email is preserved when switching between Sign In and Create Account or retrying.
   // Passwords remain strictly temporary input state and are cleared on close/switch/success.
   const [emailInput, setEmailInput] = useState('')
   const [passwordInput, setPasswordInput] = useState('')
@@ -65,6 +72,9 @@ export default function AuthModal({
   const [actionSuccess, setActionSuccess] = useState(null)
 
   const closeTimerRef = useRef(null)
+  const isMountedRef = useRef(true)
+  const authSuccessFiredRef = useRef(false)
+  const sessionTokenRef = useRef(0)
 
   const clearPendingCloseTimer = () => {
     if (closeTimerRef.current !== null) {
@@ -80,18 +90,32 @@ export default function AuthModal({
     setShowConfirmPassword(false)
   }
 
-  // Cleanup any scheduled close timeout on unmount or when modal closes
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      clearPendingCloseTimer()
+    }
+  }, [])
+
+  // Cleanup any scheduled close timeout and invalidate stale async callbacks when modal closes
   useEffect(() => {
     if (!isOpen) {
+      sessionTokenRef.current += 1
+      authSuccessFiredRef.current = false
       clearPendingCloseTimer()
+    } else {
+      sessionTokenRef.current += 1
+      authSuccessFiredRef.current = false
     }
     return () => {
       clearPendingCloseTimer()
     }
   }, [isOpen])
 
-  // Sync modal state when opened or when auth state/target mode changes
-  const syncKey = isOpen ? `${isAuthenticated}-${isGuest}-${initialMode}` : null
+  // Sync modal state when opened, when initial loading finishes, or when target mode changes.
+  // Do not reset mode mid-submission when AuthContext updates isAuthenticated/isGuest.
+  const syncKey = isOpen ? `open-${loading}-${initialMode}-${isLaunchGate}` : null
   const [prevSyncKey, setPrevSyncKey] = useState(syncKey)
 
   if (syncKey !== prevSyncKey) {
@@ -103,7 +127,6 @@ export default function AuthModal({
       setOpenedFromProfile(false)
       setMode(resolveInitialViewMode({ isAuthenticated, isGuest, initialMode }))
     } else {
-      // Clear temporary password inputs whenever the modal closes
       clearTemporarySecrets()
       setLocalError(null)
       setActionSuccess(null)
@@ -115,15 +138,41 @@ export default function AuthModal({
     if (isOpen) {
       clearError()
     }
-  }, [isOpen, isAuthenticated, isGuest, initialMode, clearError])
+  }, [isOpen, initialMode, isLaunchGate, clearError])
 
   const handleClose = () => {
+    sessionTokenRef.current += 1
+    authSuccessFiredRef.current = false
     clearPendingCloseTimer()
     clearTemporarySecrets()
     setLocalError(null)
     setActionSuccess(null)
     clearError()
     onClose?.()
+  }
+
+  // Race-safe launch continuation trigger:
+  // Guarantees onAuthSuccess is invoked at most once for the current open modal session,
+  // never after cancellation/unmount, and never conflicts with a delayed close timer.
+  const triggerLaunchAuthSuccess = (capturedToken, payload) => {
+    if (
+      !isMountedRef.current ||
+      !isOpen ||
+      authSuccessFiredRef.current ||
+      capturedToken !== sessionTokenRef.current ||
+      typeof onAuthSuccess !== 'function'
+    ) {
+      return false
+    }
+    authSuccessFiredRef.current = true
+    sessionTokenRef.current += 1
+    clearPendingCloseTimer()
+    clearTemporarySecrets()
+    setLocalError(null)
+    setActionSuccess(null)
+    clearError()
+    onAuthSuccess(payload)
+    return true
   }
 
   const handleSwitchMode = (nextMode, { fromProfile = false } = {}) => {
@@ -153,7 +202,7 @@ export default function AuthModal({
     e.nativeEvent?.stopPropagation?.()
   }
 
-  // Prevent accidental submission on non-Enter keys inside inputs
+  // Prevent accidental hotkey propagation on non-Enter keys inside inputs
   const handleInputKeyDown = (e) => {
     if (!e) return
     if (e.key === 'Escape' || e.key === 'Tab') {
@@ -165,16 +214,22 @@ export default function AuthModal({
 
   const scheduleClose = (delayMs = 450) => {
     clearPendingCloseTimer()
+    const capturedToken = sessionTokenRef.current
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null
+      if (!isMountedRef.current || capturedToken !== sessionTokenRef.current) {
+        return
+      }
       handleClose()
     }, delayMs)
   }
 
-  // 1. Sign In Handler
+  // 1. Sign In Handler (supports both unauthenticated Sign In and Guest -> Existing Account Sign In)
   const handleSignIn = async (e) => {
     e.preventDefault()
     if (isSubmitting || loading) return
+    unlockSharedAudioContextSync()
+    const capturedToken = sessionTokenRef.current
     setLocalError(null)
     setActionSuccess(null)
 
@@ -197,12 +252,23 @@ export default function AuthModal({
     }
 
     try {
-      await signIn(trimmedEmail, passwordInput)
+      const signedInUser = await signIn(trimmedEmail, passwordInput)
+      if (!isMountedRef.current || capturedToken !== sessionTokenRef.current) {
+        return
+      }
       clearTemporarySecrets()
+      if (isLaunchGate && typeof onAuthSuccess === 'function') {
+        triggerLaunchAuthSuccess(capturedToken, {
+          method: 'sign_in',
+          user: signedInUser,
+          isLocalGuest: false,
+        })
+        return
+      }
       setActionSuccess('Signed in successfully.')
       scheduleClose(450)
     } catch {
-      // Error is mapped and stored in AuthContext
+      // Error is mapped and stored in AuthContext; popup remains open with email preserved
     }
   }
 
@@ -210,6 +276,8 @@ export default function AuthModal({
   const handleCreateAccount = async (e) => {
     e.preventDefault()
     if (isSubmitting || loading) return
+    unlockSharedAudioContextSync()
+    const capturedToken = sessionTokenRef.current
     setLocalError(null)
     setActionSuccess(null)
 
@@ -236,34 +304,103 @@ export default function AuthModal({
     }
 
     try {
-      await createAccount(trimmedEmail, passwordInput)
+      const createdUser = await createAccount(trimmedEmail, passwordInput)
+      if (!isMountedRef.current || capturedToken !== sessionTokenRef.current) {
+        return
+      }
       clearTemporarySecrets()
+      if (isLaunchGate && typeof onAuthSuccess === 'function') {
+        triggerLaunchAuthSuccess(capturedToken, {
+          method: 'create_account',
+          user: createdUser,
+          isLocalGuest: false,
+        })
+        return
+      }
       setActionSuccess('Account created and signed in.')
       scheduleClose(450)
     } catch {
-      // Error handled by AuthContext
+      // Error handled by AuthContext; popup remains open with email preserved
     }
   }
 
-  // 3. Guest Mode Handler
+  // 3. Continue as Guest Handler (Firebase Anonymous Auth with Local-Only Guest Fallback on Launch Gate)
   const handleGuestSignIn = async () => {
-    if (isSubmitting || loading || isAuthenticated) return
+    if (isSubmitting || loading) return
+    unlockSharedAudioContextSync()
+    const capturedToken = sessionTokenRef.current
     setLocalError(null)
     setActionSuccess(null)
+
+    if (isAuthenticated) {
+      if (isLaunchGate && typeof onAuthSuccess === 'function') {
+        triggerLaunchAuthSuccess(capturedToken, {
+          method: isGuest ? 'firebase_guest' : 'authenticated',
+          isLocalGuest: false,
+        })
+      } else {
+        handleClose()
+      }
+      return
+    }
+
+    // When Firebase is unconfigured, allow local-only guest session continuation from the launch gate
+    if (!isConfigured) {
+      if (isLaunchGate && typeof onAuthSuccess === 'function') {
+        clearTemporarySecrets()
+        triggerLaunchAuthSuccess(capturedToken, {
+          method: 'local_guest',
+          user: null,
+          isLocalGuest: true,
+        })
+      }
+      return
+    }
+
     try {
-      await signInAsGuest()
+      const guestUser = await signInAsGuest()
+      if (!isMountedRef.current || capturedToken !== sessionTokenRef.current) {
+        return
+      }
       clearTemporarySecrets()
+      if (isLaunchGate && typeof onAuthSuccess === 'function') {
+        triggerLaunchAuthSuccess(capturedToken, {
+          method: 'firebase_guest',
+          user: guestUser,
+          isLocalGuest: false,
+        })
+        return
+      }
       setActionSuccess('Guest session started.')
       scheduleClose(450)
     } catch {
-      // Error handled by AuthContext
+      // When anonymous authentication cannot be completed due to a network/service failure
+      // during Start Game launch-gate continuation, allow a local-only guest session so
+      // the player can enter gameplay without falsely claiming cloud saves are active.
+      if (
+        isMountedRef.current &&
+        capturedToken === sessionTokenRef.current &&
+        isLaunchGate &&
+        typeof onAuthSuccess === 'function'
+      ) {
+        clearError()
+        setLocalError(null)
+        clearTemporarySecrets()
+        triggerLaunchAuthSuccess(capturedToken, {
+          method: 'local_guest',
+          user: null,
+          isLocalGuest: true,
+        })
+      }
     }
   }
 
-  // 4. Convert Guest Handler
+  // 4. Convert Guest Handler (linkWithCredential preserving anonymous Firebase UID & saves)
   const handleConvertGuest = async (e) => {
     e.preventDefault()
     if (isSubmitting || loading) return
+    unlockSharedAudioContextSync()
+    const capturedToken = sessionTokenRef.current
     setLocalError(null)
     setActionSuccess(null)
 
@@ -291,13 +428,14 @@ export default function AuthModal({
 
     try {
       await convertGuestToAccount(trimmedEmail, passwordInput)
+      if (!isMountedRef.current || capturedToken !== sessionTokenRef.current) {
+        return
+      }
       clearTemporarySecrets()
-      setActionSuccess('Guest account upgraded successfully. Your session identity was preserved.')
-      clearPendingCloseTimer()
-      closeTimerRef.current = setTimeout(() => {
-        closeTimerRef.current = null
-        setMode('profile')
-      }, 750)
+      setActionSuccess(
+        'Guest account upgraded successfully. Your session identity and cloud saves were preserved.'
+      )
+      scheduleClose(550)
     } catch {
       // Error handled by AuthContext; active guest session remains preserved
     }
@@ -306,9 +444,13 @@ export default function AuthModal({
   // 5. Confirmed Sign Out Handler
   const handleSignOut = async () => {
     if (isSubmitting || loading) return
+    const capturedToken = sessionTokenRef.current
     setLocalError(null)
     try {
       await signOut()
+      if (!isMountedRef.current || capturedToken !== sessionTokenRef.current) {
+        return
+      }
       setEmailInput('')
       clearTemporarySecrets()
       handleClose()
@@ -318,18 +460,36 @@ export default function AuthModal({
   }
 
   const activeError = localError || authError
+  const isGuestSigningIntoExistingAccount = Boolean(
+    isAuthenticated && isGuest && mode === 'sign_in'
+  )
 
   const getModalMeta = () => {
     if (loading) {
       return {
-        title: 'ACCOUNT STATUS',
+        title: isLaunchGate ? 'ENTERING THE ABYSS' : 'ACCOUNT STATUS',
         subtitle: 'Checking Authentication Session',
+      }
+    }
+    if (isLaunchGate) {
+      return {
+        title: 'ENTER THE ABYSS',
+        subtitle:
+          mode === 'create_account'
+            ? 'Create an Account or Continue as Guest to Launch'
+            : 'Sign In, Create an Account, or Continue as Guest',
       }
     }
     if (!isConfigured) {
       return {
-        title: 'AUTHENTICATION UNAVAILABLE',
-        subtitle: 'Firebase Configuration Missing',
+        title: 'LOCAL GUEST SESSION',
+        subtitle: 'Cloud Authentication Unavailable (Offline Mode)',
+      }
+    }
+    if (isGuestSigningIntoExistingAccount) {
+      return {
+        title: 'SIGN IN TO EXISTING ACCOUNT',
+        subtitle: 'Switch From Current Guest Session to Registered Account',
       }
     }
     switch (mode) {
@@ -372,6 +532,13 @@ export default function AuthModal({
     handleClose()
   }
 
+  const showSignInOrCreateForm = Boolean(
+    !loading &&
+      isConfigured &&
+      (mode === 'sign_in' || mode === 'create_account') &&
+      (!isAuthenticated || isGuestSigningIntoExistingAccount || Boolean(actionSuccess))
+  )
+
   return (
     <Modal
       isOpen={isOpen}
@@ -380,6 +547,8 @@ export default function AuthModal({
       subtitle={subtitle}
       size="sm"
       className="lv-auth-modal"
+      closeOnEscape={!isSubmitting}
+      closeOnBackdrop={!isSubmitting}
     >
       <div
         className="lv-auth-container"
@@ -402,7 +571,7 @@ export default function AuthModal({
               onClick={handleClose}
               data-testid="auth-loading-close-btn"
             >
-              Back
+              Cancel
             </Button>
           </div>
         ) : null}
@@ -411,22 +580,52 @@ export default function AuthModal({
         {!loading && !isConfigured ? (
           <div className="lv-auth-form" data-testid="auth-offline-view">
             <div className="lv-auth-notice lv-auth-notice--warning" role="alert">
-              <span className="lv-auth-notice__title">Offline Mode Active</span>
+              <span className="lv-auth-notice__title">
+                {isLaunchGate
+                  ? 'Cloud Authentication Unavailable — Local Guest Play Available'
+                  : 'Local Guest Session (Offline Mode)'}
+              </span>
               <span>
-                Firebase authentication is unavailable because environment configuration is missing.
-                Local settings and gameplay continue to work normally without signing in.
+                Firebase authentication is unavailable in this environment. Cloud autosaves and
+                cloud save slots are disabled, but you can play normally in a local guest session.
               </span>
             </div>
-            <Button
-              variant="primary"
-              size="md"
-              fullWidth
-              type="button"
-              onClick={handleClose}
-              data-testid="auth-close-btn"
-            >
-              Back to Menu
-            </Button>
+
+            {isLaunchGate ? (
+              <div className="lv-auth-actions">
+                <Button
+                  variant="primary"
+                  size="md"
+                  fullWidth
+                  type="button"
+                  onClick={handleGuestSignIn}
+                  data-testid="auth-guest-btn"
+                >
+                  Continue as Guest (Local Session)
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  fullWidth
+                  type="button"
+                  onClick={handleClose}
+                  data-testid="auth-cancel-btn"
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="primary"
+                size="md"
+                fullWidth
+                type="button"
+                onClick={handleClose}
+                data-testid="auth-close-btn"
+              >
+                Back to Menu
+              </Button>
+            )}
           </div>
         ) : null}
 
@@ -472,8 +671,9 @@ export default function AuthModal({
               <div className="lv-auth-notice" role="note">
                 <span className="lv-auth-notice__title">Guest Session Active</span>
                 <span>
-                  You are signed in as an anonymous guest. Upgrade to an email and password account
-                  to keep this guest account identity permanently.
+                  You are signed in as an anonymous guest. Upgrade this guest account with an email
+                  and password to keep your current guest UID and cloud saves permanently, or sign
+                  in to a different existing account.
                 </span>
               </div>
             ) : null}
@@ -486,17 +686,30 @@ export default function AuthModal({
 
             <div className="lv-auth-actions">
               {isGuest ? (
-                <Button
-                  variant="primary"
-                  size="md"
-                  fullWidth
-                  type="button"
-                  onClick={() => handleSwitchMode('convert_guest', { fromProfile: true })}
-                  disabled={isSubmitting}
-                  data-testid="auth-upgrade-btn"
-                >
-                  Upgrade Guest Account
-                </Button>
+                <>
+                  <Button
+                    variant="primary"
+                    size="md"
+                    fullWidth
+                    type="button"
+                    onClick={() => handleSwitchMode('convert_guest', { fromProfile: true })}
+                    disabled={isSubmitting}
+                    data-testid="auth-upgrade-btn"
+                  >
+                    Upgrade Guest Account
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    fullWidth
+                    type="button"
+                    onClick={() => handleSwitchMode('sign_in', { fromProfile: true })}
+                    disabled={isSubmitting}
+                    data-testid="auth-guest-switch-signin-btn"
+                  >
+                    Sign In to Existing Account
+                  </Button>
+                </>
               ) : null}
 
               <Button
@@ -588,7 +801,9 @@ export default function AuthModal({
                   size="md"
                   fullWidth
                   type="button"
-                  onClick={() => handleSwitchMode('convert_guest', { fromProfile: openedFromProfile })}
+                  onClick={() =>
+                    handleSwitchMode('convert_guest', { fromProfile: openedFromProfile })
+                  }
                   disabled={isSubmitting}
                   data-testid="auth-signout-upgrade-btn"
                 >
@@ -610,46 +825,77 @@ export default function AuthModal({
           </div>
         ) : null}
 
-        {/* Unauthenticated Sign In & Create Account Forms */}
-        {!loading &&
-        isConfigured &&
-        !isAuthenticated &&
-        (mode === 'sign_in' || mode === 'create_account') ? (
+        {/* Unauthenticated Sign In & Create Account Forms + Guest->Existing Account Sign In */}
+        {showSignInOrCreateForm ? (
           <div className="lv-auth-form">
-            <div className="lv-auth-tabs" role="tablist" aria-label="Authentication mode">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'sign_in'}
-                className={[
-                  'lv-auth-tab',
-                  mode === 'sign_in' ? 'lv-auth-tab--active' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                onClick={() => handleSwitchMode('sign_in')}
-                disabled={isSubmitting}
-                data-testid="auth-tab-signin"
+            {isLaunchGate ? (
+              <div
+                className="lv-auth-launch-callout"
+                role="note"
+                data-testid="auth-launch-gate-banner"
               >
-                Sign In
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'create_account'}
-                className={[
-                  'lv-auth-tab',
-                  mode === 'create_account' ? 'lv-auth-tab--active' : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ')}
-                onClick={() => handleSwitchMode('create_account')}
-                disabled={isSubmitting}
-                data-testid="auth-tab-create"
+                <span className="lv-auth-launch-callout__title">
+                  Authentication Choice
+                </span>
+                <span className="lv-auth-launch-callout__text">
+                  You are not signed in. Sign in or create an account to enable persistent cloud
+                  saves, or continue as a guest to enter THE ABYSS immediately.
+                </span>
+              </div>
+            ) : null}
+
+            {isGuestSigningIntoExistingAccount ? (
+              <div
+                className="lv-auth-notice lv-auth-notice--warning"
+                role="note"
+                data-testid="auth-guest-switch-notice"
               >
-                Create Account
-              </button>
-            </div>
+                <span className="lv-auth-notice__title">
+                  Switching to an Existing Account
+                </span>
+                <span>
+                  Signing into an existing account changes your active cloud UID. Your current
+                  in-memory gameplay run will remain intact as unsaved progress under your account,
+                  while any cloud saves created during this guest session remain associated with the
+                  original guest session.
+                </span>
+              </div>
+            ) : (
+              <div className="lv-auth-tabs" role="tablist" aria-label="Authentication mode">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'sign_in'}
+                  className={[
+                    'lv-auth-tab',
+                    mode === 'sign_in' ? 'lv-auth-tab--active' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => handleSwitchMode('sign_in')}
+                  disabled={isSubmitting}
+                  data-testid="auth-tab-signin"
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === 'create_account'}
+                  className={[
+                    'lv-auth-tab',
+                    mode === 'create_account' ? 'lv-auth-tab--active' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  onClick={() => handleSwitchMode('create_account')}
+                  disabled={isSubmitting}
+                  data-testid="auth-tab-create"
+                >
+                  Create Account
+                </button>
+              </div>
+            )}
 
             {activeError ? (
               <div className="lv-auth-error" role="alert" data-testid="auth-error-banner">
@@ -853,49 +1099,80 @@ export default function AuthModal({
                       ? 'Signing In...'
                       : 'Creating Account...'
                     : mode === 'sign_in'
-                      ? 'Sign In'
-                      : 'Create Account'}
+                      ? isLaunchGate
+                        ? 'Sign In & Enter'
+                        : 'Sign In'
+                      : isLaunchGate
+                        ? 'Create Account & Enter'
+                        : 'Create Account'}
                 </Button>
 
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  type="button"
-                  fullWidth
-                  onClick={handleClose}
-                  disabled={isSubmitting}
-                  data-testid="auth-cancel-btn"
-                >
-                  Cancel / Back
-                </Button>
+                {isGuestSigningIntoExistingAccount ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    type="button"
+                    fullWidth
+                    onClick={() =>
+                      handleSwitchMode('convert_guest', { fromProfile: openedFromProfile })
+                    }
+                    disabled={isSubmitting}
+                    data-testid="auth-switch-to-upgrade-btn"
+                  >
+                    Upgrade Current Guest Account Instead
+                  </Button>
+                ) : null}
               </div>
             </form>
 
-            <div className="lv-auth-divider">OR</div>
+            {!isGuestSigningIntoExistingAccount ? (
+              <>
+                <div className="lv-auth-divider">OR</div>
 
-            <Button
-              variant="secondary"
-              size="md"
-              type="button"
-              fullWidth
-              onClick={handleGuestSignIn}
-              disabled={isSubmitting}
-              data-testid="auth-guest-btn"
-            >
-              {isSubmitting ? 'Connecting...' : 'Play as Guest'}
-            </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  type="button"
+                  fullWidth
+                  onClick={handleGuestSignIn}
+                  disabled={isSubmitting}
+                  className="lv-auth-guest-choice-btn"
+                  data-testid="auth-guest-btn"
+                >
+                  {isSubmitting ? 'Connecting...' : 'Continue as Guest'}
+                </Button>
+              </>
+            ) : null}
+
+            <div className="lv-auth-actions">
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                fullWidth
+                onClick={isGuestSigningIntoExistingAccount ? handleCancelSubflow : handleClose}
+                disabled={isSubmitting}
+                data-testid="auth-cancel-btn"
+              >
+                {isLaunchGate ? 'Cancel' : 'Cancel / Back'}
+              </Button>
+            </div>
           </div>
         ) : null}
 
         {/* Guest-to-Account Conversion Form */}
-        {!loading && isConfigured && isAuthenticated && isGuest && mode === 'convert_guest' ? (
+        {!loading &&
+        isConfigured &&
+        isAuthenticated &&
+        (isGuest || Boolean(actionSuccess)) &&
+        mode === 'convert_guest' ? (
           <div className="lv-auth-form" data-testid="auth-convert-view">
             <div className="lv-auth-notice" role="note">
-              <span className="lv-auth-notice__title">Preserve Guest Identity</span>
+              <span className="lv-auth-notice__title">Preserve Guest Identity & Cloud Saves</span>
               <span>
                 Upgrading links an email and password directly to your existing guest account,
-                preserving your guest identity and current session without creating a duplicate
-                account.
+                preserving your guest UID, cloud save slots, and current gameplay session without
+                creating a duplicate account.
               </span>
             </div>
 
@@ -1096,7 +1373,20 @@ export default function AuthModal({
                 </Button>
                 <Button
                   variant="secondary"
-                  size="md"
+                  size="sm"
+                  type="button"
+                  fullWidth
+                  onClick={() =>
+                    handleSwitchMode('sign_in', { fromProfile: openedFromProfile })
+                  }
+                  disabled={isSubmitting}
+                  data-testid="convert-switch-signin-btn"
+                >
+                  Sign In to Existing Account Instead
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
                   type="button"
                   fullWidth
                   onClick={handleCancelSubflow}

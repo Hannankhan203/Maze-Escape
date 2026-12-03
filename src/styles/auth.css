@@ -540,6 +540,63 @@
   color: var(--color-shard, #38bdf8);
 }
 
+/* --- Launch-Gate Authentication Choice Callout & Guest Button --- */
+.lv-auth-launch-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 6px;
+  background-color: rgba(14, 19, 29, 0.92);
+  border: 1px solid rgba(245, 158, 11, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  color: var(--color-text-secondary, #cbd5e1);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.lv-auth-launch-callout__title {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-player-glow, #fde68a);
+}
+
+.lv-auth-launch-callout__text {
+  color: var(--color-text-secondary, #cbd5e1);
+}
+
+.lv-auth-guest-choice-btn {
+  border-color: rgba(245, 158, 11, 0.42);
+  background-color: rgba(24, 35, 52, 0.92);
+  color: var(--color-player-glow, #fde68a);
+}
+
+.lv-auth-guest-choice-btn:hover:not(:disabled) {
+  border-color: var(--color-player, #f59e0b);
+  background-color: rgba(245, 158, 11, 0.16);
+  color: #fffbeb;
+}
+
+/* Subtle signed-in indicator on Start Screen; full account controls on Pause Menu */
+.lv-account-bar--start {
+  background-color: rgba(10, 15, 24, 0.82);
+  border-color: rgba(44, 59, 82, 0.78);
+  padding: 0.35rem 0.65rem;
+}
+
+.lv-account-bar-wrap--pause {
+  align-items: center;
+  max-width: 480px;
+}
+
+.lv-account-bar--pause {
+  width: 100%;
+  justify-content: space-between;
+}
+
 /* --- Responsive Narrow Desktop & Ultrawide Behavior --- */
 @media (max-width: 720px) {
   .lv-account-bar-wrap {
