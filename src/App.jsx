@@ -43,10 +43,16 @@ import {
   createInitialGameState,
   createNewGameAction,
   createReplayLevelAction,
+  createRestoreCloudSaveAction,
   createStartSandboxAction,
   gameReducer,
   generateFreshBaseSeed,
 } from './game/engine/gameReducer.js'
+import { reconstructGameStateFromCloudSave } from './game/engine/cloudSaveRestoration.js'
+import {
+  createGameplayProgressFingerprint,
+  hasUnsavedSessionProgress,
+} from './game/engine/unsavedProgress.js'
 import {
   isDeveloperAccessEnabled,
   isProductionEnvironment,
@@ -174,8 +180,11 @@ function DesktopMazeApp({
   const [arrivalEntryPath, setArrivalEntryPath] = useState(
     initialPlaying ? ARRIVAL_ENTRY_PATHS.FRESH_GAME : null
   )
+  const [restoredRunInitialElapsedMs, setRestoredRunInitialElapsedMs] = useState(0)
+  const [isRestoredSession, setIsRestoredSession] = useState(false)
 
   const latestStateRef = useRef(state)
+  const savedBaselineRef = useRef(null)
   const completedActionRunIdRef = useRef(null)
   const levelTransitionRef = useRef(levelTransition)
   const arrivalStateRef = useRef(createIdleArrivalState())
@@ -493,6 +502,7 @@ function DesktopMazeApp({
 
   const { getFormattedTime, getElapsedMs } = useRunTimer({
     resetKey: state.runId,
+    initialElapsedMs: restoredRunInitialElapsedMs,
     isPaused:
       !isPlaying ||
       isMenuModalOpen ||
@@ -579,9 +589,15 @@ function DesktopMazeApp({
         tag === 'textarea' ||
         tag === 'select' ||
         event.target?.isContentEditable ||
-        event.target?.closest?.('[role="dialog"], [data-auth-overlay="true"]') ||
+        event.target?.closest?.(
+          '[role="dialog"], [data-auth-overlay="true"], [data-save-load-overlay="true"]'
+        ) ||
         (typeof document !== 'undefined' &&
-          Boolean(document.querySelector('[data-auth-overlay="true"]')))
+          Boolean(
+            document.querySelector(
+              '[data-auth-overlay="true"], [data-save-load-overlay="true"]'
+            )
+          ))
       ) {
         return
       }
@@ -881,6 +897,9 @@ function DesktopMazeApp({
   const handleRestartRun = useCallback(() => {
     cancelActiveLevelTransition()
     clearArrivalSafetyTimeout()
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
     arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL)
     setVictorySummary(null)
@@ -898,6 +917,9 @@ function DesktopMazeApp({
     if (levelTransitionRef.current.active || arrivalLockedRef.current) return
     if (completedActionRunIdRef.current === current.runId) return
     completedActionRunIdRef.current = current.runId
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
     arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.NEXT_LEVEL
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.NEXT_LEVEL)
     transitionSourceStateRef.current = current
@@ -930,6 +952,9 @@ function DesktopMazeApp({
     completedActionRunIdRef.current = current.runId
     cancelActiveLevelTransition()
     clearArrivalSafetyTimeout()
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
     arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL)
     setPendingVictoryActionRunId(current.runId)
@@ -978,6 +1003,9 @@ function DesktopMazeApp({
     setIsMazeReady(false)
     setInitialStartView('menu')
     syncSandboxUrlParam(false)
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
     setGameLaunchState('start')
     dispatch(createNewGameAction(current))
   }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout, updateArrivalState])
@@ -1015,6 +1043,9 @@ function DesktopMazeApp({
       setIsSpawnIntroActive(false)
       setSpawnIntroStage('IDLE')
       setViewportError(null)
+      savedBaselineRef.current = null
+      setRestoredRunInitialElapsedMs(0)
+      setIsRestoredSession(false)
 
       const { config: savedConfig } = saveSandboxConfig(
         overrideConfig || sandboxConfig
@@ -1056,6 +1087,9 @@ function DesktopMazeApp({
     setIsSpawnIntroActive(false)
     setSpawnIntroStage('IDLE')
     setViewportError(null)
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
     dispatch(createReplayLevelAction(current))
   }, [developerAccess, cancelActiveLevelTransition, clearArrivalSafetyTimeout])
 
@@ -1076,6 +1110,9 @@ function DesktopMazeApp({
     setIsSpawnIntroActive(false)
     setSpawnIntroStage('IDLE')
     setViewportError(null)
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
 
     const freshSeed = generateFreshBaseSeed(current?.baseSeed ?? current?.seed)
     let nextConfig = current?.sandboxConfig || sandboxConfig
@@ -1128,6 +1165,9 @@ function DesktopMazeApp({
     if (developerAccess) {
       syncSandboxUrlParam(true)
     }
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
     setGameLaunchState('start')
     dispatch(createNewGameAction(current))
   }, [
@@ -1159,6 +1199,9 @@ function DesktopMazeApp({
     const current = latestStateRef.current
     cancelActiveLevelTransition()
     clearArrivalSafetyTimeout()
+    savedBaselineRef.current = null
+    setRestoredRunInitialElapsedMs(0)
+    setIsRestoredSession(false)
     arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.FRESH_GAME
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.FRESH_GAME)
     setIsSettingsOpen(false)
@@ -1189,6 +1232,119 @@ function DesktopMazeApp({
     setGameLaunchState('transitioning')
     setIsMazeReady(false)
   }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout])
+
+  const getSaveSnapshot = useCallback(() => {
+    const current = latestStateRef.current
+    if (!current) return null
+    const maxBattery = Math.max(1, Number(current.maxBattery) || 100)
+    const engineBattery = viewportEngineRef.current?.battery
+    const resolvedBattery = Number.isFinite(engineBattery)
+      ? Math.max(0, Math.min(maxBattery, engineBattery))
+      : Number.isFinite(current.battery)
+        ? Math.max(0, Math.min(maxBattery, current.battery))
+        : maxBattery
+    const playtimeMs =
+      typeof getElapsedMs === 'function' ? Math.max(0, Math.round(getElapsedMs())) : 0
+    const score = Math.max(
+      0,
+      Math.round(
+        (Number(current.cumulativeScore) || 0) +
+          (Number(current.shardBonus) || 0) +
+          (Number(current.collectibleBonus) || 0)
+      )
+    )
+    return {
+      gameState: {
+        ...current,
+        battery: resolvedBattery,
+      },
+      playtimeMs,
+      score,
+      isSandbox: Boolean(current.isSandbox),
+    }
+  }, [getElapsedMs])
+
+  const hasUnsavedProgress = useCallback(() => {
+    const current = latestStateRef.current
+    const elapsedMs =
+      typeof getElapsedMs === 'function' ? Math.max(0, Math.round(getElapsedMs())) : 0
+    const liveBattery = viewportEngineRef.current?.battery
+    return hasUnsavedSessionProgress({
+      isPlaying,
+      gameState: current,
+      elapsedMs,
+      liveBattery,
+      savedBaseline: savedBaselineRef.current,
+    })
+  }, [isPlaying, getElapsedMs])
+
+  const handleManualSaveConfirmed = useCallback(({ snapshot }) => {
+    if (!snapshot?.gameState) return
+    savedBaselineRef.current = {
+      fingerprint: createGameplayProgressFingerprint(snapshot.gameState),
+      playtimeMs: snapshot.playtimeMs ?? 0,
+    }
+  }, [])
+
+  const handleRestoreCloudSave = useCallback(
+    (saveDocument) => {
+      const current = latestStateRef.current
+      const reconstructed = reconstructGameStateFromCloudSave(saveDocument, {
+        previousRunId: current?.runId || 0,
+      })
+
+      // Never disrupt or partially mutate the active session if reconstruction fails
+      if (!reconstructed.ok) {
+        return reconstructed
+      }
+
+      const { gameState: restoredState, playtimeMs } = reconstructed.data
+
+      cancelActiveLevelTransition()
+      clearArrivalSafetyTimeout()
+      viewportEngineRef.current?.cancelSpawnSequence?.({ forceNotify: false })
+      completedActionRunIdRef.current = null
+      arrivalEntryPathRef.current = ARRIVAL_ENTRY_PATHS.FRESH_GAME
+      setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.FRESH_GAME)
+      if (arrivalStateRef.current.active) {
+        updateArrivalState((prev) => cancelArrivalSequenceState(prev))
+      }
+
+      savedBaselineRef.current = {
+        fingerprint: createGameplayProgressFingerprint(restoredState),
+        playtimeMs,
+      }
+      setRestoredRunInitialElapsedMs(playtimeMs)
+      setIsRestoredSession(true)
+      setPendingVictoryActionRunId(null)
+      setVictorySummary(null)
+      setIsPauseOpen(false)
+      setIsSettingsOpen(false)
+      setIsDiagnosticsOpen(false)
+      setDevBrightnessOverride(false)
+      setIsExtractionActive(false)
+      setIsSpawnIntroActive(false)
+      setSpawnIntroStage('IDLE')
+      setViewportError(null)
+      setInitialStartView('menu')
+      syncSandboxUrlParam(false)
+
+      dispatch(createRestoreCloudSaveAction(restoredState))
+
+      if (!isPlaying) {
+        setGameLaunchState('transitioning')
+        setIsMazeReady(false)
+      }
+
+      return { ok: true }
+    },
+    [
+      isPlaying,
+      cancelActiveLevelTransition,
+      clearArrivalSafetyTimeout,
+      updateArrivalState,
+    ]
+  )
 
   const handleStartTransitionComplete = useCallback(() => {
     if (typeof requestAnimationFrame !== 'function') {
@@ -1468,7 +1624,8 @@ function DesktopMazeApp({
       ...(viewportEngineConfig || {}),
       skipSpawnSequence:
         viewportEngineConfig?.skipSpawnSequence ??
-        (Boolean(initialPlaying) && typeof requestAnimationFrame !== 'function'),
+        (isRestoredSession ||
+          (Boolean(initialPlaying) && typeof requestAnimationFrame !== 'function')),
       fov: settings.gameplay.fieldOfView,
       cameraShake: settings.gameplay.cameraShake,
       mouseSensitivity: settings.controls.mouseSensitivity,
@@ -1486,6 +1643,7 @@ function DesktopMazeApp({
     }),
     [
       initialPlaying,
+      isRestoredSession,
       viewportEngineConfig,
       settings.gameplay.fieldOfView,
       settings.gameplay.cameraShake,
@@ -1656,6 +1814,7 @@ function DesktopMazeApp({
                 controlsEnabled={controlsEnabled}
                 health={state.health}
                 maxHealth={state.maxHealth}
+                battery={state.battery}
                 isGameOver={state.isGameOver}
                 audioPaused={audioPaused}
                 cameraMode={settings.gameplay.cameraMode}
@@ -1711,6 +1870,7 @@ function DesktopMazeApp({
           <StartScreen
             key={initialStartView}
             onStartGame={handleStartGame}
+            onRestoreCloudSave={handleRestoreCloudSave}
             audioSettings={modalAudioSettings}
             onAudioSettingChange={handleAudioSettingChange}
             controlSettings={modalControlSettings}
@@ -1778,6 +1938,10 @@ function DesktopMazeApp({
           developerAccess && state.isSandbox ? handleReturnToSandboxConfig : null
         }
         onMainMenu={handleReturnToMainMenu}
+        getSaveSnapshot={getSaveSnapshot}
+        hasUnsavedProgress={hasUnsavedProgress}
+        onManualSaveConfirmed={handleManualSaveConfirmed}
+        onRestoreCloudSave={handleRestoreCloudSave}
         audioSettings={modalAudioSettings}
         onAudioSettingChange={handleAudioSettingChange}
         controlSettings={modalControlSettings}

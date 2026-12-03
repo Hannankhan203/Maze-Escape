@@ -74,15 +74,20 @@ export function createRunTimer(options = {}) {
   }
 
   function reset(resetOptions = {}) {
-    accumulatedMs = 0
+    const initialMs =
+      Number.isFinite(resetOptions.initialElapsedMs) &&
+      resetOptions.initialElapsedMs > 0
+        ? resetOptions.initialElapsedMs
+        : 0
+    accumulatedMs = initialMs
     startedAt = null
-    hasStarted = false
+    hasStarted = initialMs > 0
     isRunning = false
-    isPaused = false
+    isPaused = initialMs > 0
     if (resetOptions.autoStart) {
       start()
     }
-    return 0
+    return accumulatedMs
   }
 
   function sync(shouldRun) {

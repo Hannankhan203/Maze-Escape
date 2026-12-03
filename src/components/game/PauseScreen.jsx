@@ -6,9 +6,22 @@ import SettingsView from '../settings/SettingsView.jsx'
 import AboutContent from './AboutContent.jsx'
 import HowToPlayContent from './HowToPlayContent.jsx'
 import AbilitiesContent from './AbilitiesContent.jsx'
+import SaveLoadView from '../save/SaveLoadView.jsx'
 import bgImage from '../../assets/images/start_screen_background_1795627907701.jpg'
 
 const PAUSE_PAGE_META = {
+  'save-game': {
+    pageTestId: 'pause-save-game-view',
+    title: 'SAVE GAME',
+    subtitle: 'Manual Cloud Save Slots (Slots 1 – 5)',
+    headerBackTestId: 'save-game-header-back-btn',
+  },
+  'load-game': {
+    pageTestId: 'pause-load-game-view',
+    title: 'LOAD GAME',
+    subtitle: 'Cloud Save Slots & Session Restoration',
+    headerBackTestId: 'load-game-header-back-btn',
+  },
   abilities: {
     pageTestId: 'pause-abilities-view',
     title: 'ABILITIES & COLLECTIBLES',
@@ -63,10 +76,15 @@ export default function PauseScreen({
   onReturnToSandbox = null,
   onMainMenu = null,
   onRestartNewSeed = null,
+  getSaveSnapshot = null,
+  hasUnsavedProgress = null,
+  onManualSaveConfirmed = null,
+  onRestoreCloudSave = null,
 }) {
   const [activeView, setActiveView] = useState(initialView)
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
   const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in')
+  const [isSaveLoadBusy, setIsSaveLoadBusy] = useState(false)
 
   const handleOpenAuthModal = useCallback((mode = 'sign_in') => {
     setAuthModalInitialMode(mode)
@@ -74,7 +92,12 @@ export default function PauseScreen({
   }, [])
 
   useEffect(() => {
-    if (activeView === 'menu' || isAuthModalOpen || typeof window === 'undefined') {
+    if (
+      activeView === 'menu' ||
+      isAuthModalOpen ||
+      isSaveLoadBusy ||
+      typeof window === 'undefined'
+    ) {
       return undefined
     }
 
@@ -97,7 +120,7 @@ export default function PauseScreen({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [activeView, isAuthModalOpen])
+  }, [activeView, isAuthModalOpen, isSaveLoadBusy])
 
   if (!isOpen) return null
 
@@ -150,7 +173,22 @@ export default function PauseScreen({
             </header>
 
             <div className="lv-start-page__body">
-              {activeView === 'settings' ? (
+              {activeView === 'save-game' || activeView === 'load-game' ? (
+                <SaveLoadView
+                  mode={activeView === 'save-game' ? 'save' : 'load'}
+                  context="pause"
+                  onModeChange={(nextMode) =>
+                    setActiveView(nextMode === 'save' ? 'save-game' : 'load-game')
+                  }
+                  onOpenAuthModal={handleOpenAuthModal}
+                  getSaveSnapshot={getSaveSnapshot}
+                  hasUnsavedProgress={hasUnsavedProgress}
+                  onManualSaveConfirmed={onManualSaveConfirmed}
+                  onRestoreCloudSave={onRestoreCloudSave}
+                  isSandbox={isSandbox}
+                  onBusyChange={setIsSaveLoadBusy}
+                />
+              ) : activeView === 'settings' ? (
                 <SettingsView
                   audioSettings={audioSettings}
                   onAudioSettingChange={onAudioSettingChange}
@@ -217,6 +255,24 @@ export default function PauseScreen({
             role="group"
             aria-label="Pause menu actions"
           >
+            <Button
+              variant="secondary"
+              size="lg"
+              fullWidth
+              onClick={() => setActiveView('save-game')}
+              data-testid="pause-save-game-btn"
+            >
+              Save Game
+            </Button>
+            <Button
+              variant="secondary"
+              size="lg"
+              fullWidth
+              onClick={() => setActiveView('load-game')}
+              data-testid="pause-load-game-btn"
+            >
+              Load Game
+            </Button>
             <Button
               variant="secondary"
               size="lg"

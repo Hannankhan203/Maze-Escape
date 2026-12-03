@@ -36,6 +36,7 @@ export const LEVEL_TRANSITION_ACTIONS = Object.freeze({
   SET_LEVEL: 'SET_LEVEL',
   RESET_RUN: 'RESET_RUN',
   START_SANDBOX: 'START_SANDBOX',
+  RESTORE_CLOUD_SAVE: 'RESTORE_CLOUD_SAVE',
 })
 
 export function getNextSeed(currentSeed) {
@@ -367,6 +368,17 @@ export function createStartSandboxAction(sandboxConfig, options = {}) {
     sandboxPayload: payload,
     maxHealth: Number.isFinite(options?.maxHealth) ? options.maxHealth : 100,
     maxBattery: Number.isFinite(options?.maxBattery) ? options.maxBattery : 100,
+  }
+}
+
+/**
+ * Builds an atomic RESTORE_CLOUD_SAVE action from a fully validated,
+ * deterministically reconstructed game state snapshot.
+ */
+export function createRestoreCloudSaveAction(restoredState) {
+  return {
+    type: LEVEL_TRANSITION_ACTIONS.RESTORE_CLOUD_SAVE,
+    restoredState,
   }
 }
 
@@ -2418,6 +2430,29 @@ export function gameReducer(state, action) {
 
     case 'START_SANDBOX': {
       return applyStartSandboxTransition(state, action)
+    }
+
+    case 'RESTORE_CLOUD_SAVE': {
+      const restored = action?.restoredState
+      if (
+        !restored ||
+        typeof restored !== 'object' ||
+        !restored.maze ||
+        !Array.isArray(restored.maze.grid) ||
+        !restored.playerPos ||
+        !Number.isInteger(restored.playerPos.row) ||
+        !Number.isInteger(restored.playerPos.col)
+      ) {
+        return state
+      }
+      const nextRunId = Math.max(
+        (state?.runId || 0) + 1,
+        Number.isInteger(restored.runId) ? restored.runId : 1
+      )
+      return {
+        ...restored,
+        runId: nextRunId,
+      }
     }
 
     case 'SET_OBJECTIVES_ENABLED': {

@@ -9,8 +9,15 @@ import bgImage from '../../assets/images/start_screen_background_1795627907701.j
 import { authenticateDeveloperCode, isProductionEnvironment } from '../../game/sandbox/sandboxAccess.js'
 import AccountStatusBar from '../auth/AccountStatusBar.jsx'
 import AuthModal from '../auth/AuthModal.jsx'
+import SaveLoadView from '../save/SaveLoadView.jsx'
 
 const START_PAGE_META = {
+  'load-game': {
+    pageTestId: 'start-load-game-view',
+    title: 'LOAD GAME',
+    subtitle: 'Cloud Save Slots & Session Restoration',
+    headerBackTestId: 'load-game-header-back-btn',
+  },
   settings: {
     pageTestId: 'start-settings-view',
     title: 'SETTINGS',
@@ -39,6 +46,7 @@ const START_PAGE_META = {
 
 export default function StartScreen({
   onStartGame,
+  onRestoreCloudSave = null,
   audioSettings = null,
   onAudioSettingChange = null,
   controlSettings = null,
@@ -69,6 +77,7 @@ export default function StartScreen({
 
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
   const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in')
+  const [isSaveLoadBusy, setIsSaveLoadBusy] = useState(false)
 
   const handleOpenAuthModal = useCallback((mode = 'sign_in') => {
     setAuthModalInitialMode(mode)
@@ -99,7 +108,12 @@ export default function StartScreen({
     activeView === 'dev-sandbox' && !developerAccess ? 'menu' : activeView
 
   useEffect(() => {
-    if (effectiveView === 'menu' || isAuthModalOpen || typeof window === 'undefined') {
+    if (
+      effectiveView === 'menu' ||
+      isAuthModalOpen ||
+      isSaveLoadBusy ||
+      typeof window === 'undefined'
+    ) {
       return undefined
     }
 
@@ -122,7 +136,7 @@ export default function StartScreen({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [effectiveView, isAuthModalOpen, navigateView])
+  }, [effectiveView, isAuthModalOpen, isSaveLoadBusy, navigateView])
 
   const handleTitleClick = () => {
     if (developerAccess || isProductionEnvironment()) return
@@ -222,7 +236,15 @@ export default function StartScreen({
             </header>
 
             <div className="lv-start-page__body">
-              {effectiveView === 'settings' ? (
+              {effectiveView === 'load-game' ? (
+                <SaveLoadView
+                  mode="load"
+                  context="start"
+                  onOpenAuthModal={handleOpenAuthModal}
+                  onRestoreCloudSave={onRestoreCloudSave}
+                  onBusyChange={setIsSaveLoadBusy}
+                />
+              ) : effectiveView === 'settings' ? (
                 <SettingsView
                   audioSettings={audioSettings}
                   onAudioSettingChange={onAudioSettingChange}
@@ -291,6 +313,15 @@ export default function StartScreen({
               data-testid="start-game-btn"
             >
               Start Game
+            </Button>
+            <Button
+              variant="secondary"
+              size="lg"
+              fullWidth
+              onClick={() => navigateView('load-game')}
+              data-testid="start-load-game-btn"
+            >
+              Load Game
             </Button>
             <Button
               variant="secondary"

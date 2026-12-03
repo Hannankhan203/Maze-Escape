@@ -1,0 +1,538 @@
+/* ==========================================================================
+   THE ABYSS — Cloud Save / Load Full-Page Slot Interface Styles
+   Dark Industrial Vault Theme (Matches Start Screen, Pause Screen & Settings)
+   ========================================================================== */
+
+.lv-saveload {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 1rem);
+  width: 100%;
+  padding-bottom: var(--space-6, 1.5rem);
+}
+
+/* --- Top Toolbar: Account Identity & Refresh --- */
+.lv-saveload__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.75rem 1rem;
+  background-color: rgba(14, 19, 29, 0.9);
+  border: 1px solid var(--color-border-stone, #2c3b52);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--bevel-stone);
+}
+
+.lv-saveload__account-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+}
+
+.lv-saveload__account-label {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary, #94a3b8);
+}
+
+.lv-saveload__account-value {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-primary, #f1f5f9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 24rem;
+}
+
+.lv-saveload__toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* --- Current Session Strip (Save Mode) --- */
+.lv-saveload__session-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+  padding: 0.75rem 1rem;
+  background-color: rgba(24, 35, 52, 0.78);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  border-radius: var(--radius-md, 8px);
+}
+
+.lv-saveload__session-title {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--color-player-glow, #fde68a);
+}
+
+.lv-saveload__session-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  color: var(--color-text-primary, #f1f5f9);
+}
+
+.lv-saveload__session-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.lv-saveload__session-stat-label {
+  color: var(--color-text-secondary, #94a3b8);
+  text-transform: uppercase;
+  font-size: 0.68rem;
+  letter-spacing: 0.05em;
+}
+
+/* --- Status Banners & Notices --- */
+.lv-saveload__banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.8rem 1rem;
+  border-radius: var(--radius-md, 8px);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.lv-saveload__banner--info {
+  background-color: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  color: #bae6fd;
+}
+
+.lv-saveload__banner--warning {
+  background-color: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  color: var(--color-player-glow, #fde68a);
+}
+
+.lv-saveload__banner--error {
+  background-color: rgba(244, 63, 94, 0.13);
+  border: 1px solid rgba(244, 63, 94, 0.42);
+  color: #fecdd3;
+}
+
+.lv-saveload__banner--success {
+  background-color: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+  color: var(--color-exit-glow, #6ee7b7);
+}
+
+.lv-saveload__banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.lv-saveload__banner-title {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.lv-saveload__banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+/* --- Auth / Offline Gate Card --- */
+.lv-saveload__gate {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.5rem;
+  background-color: rgba(14, 19, 29, 0.92);
+  border: 1px solid var(--color-border-stone, #2c3b52);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--bevel-stone), var(--shadow-slab);
+}
+
+.lv-saveload__gate-title {
+  font-family: var(--font-display, inherit);
+  font-size: 1.125rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-text-primary, #f1f5f9);
+}
+
+.lv-saveload__gate-copy {
+  font-size: 0.9rem;
+  color: var(--color-text-secondary, #94a3b8);
+  line-height: 1.55;
+  max-width: 46rem;
+}
+
+.lv-saveload__gate-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-top: 0.25rem;
+}
+
+/* --- Inline Confirmation Panel (Overwrite & Unsaved Progress) --- */
+.lv-saveload__confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 1.15rem 1.25rem;
+  background-color: rgba(20, 26, 38, 0.96);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.16), var(--shadow-slab);
+}
+
+.lv-saveload__confirm--danger {
+  border-color: rgba(244, 63, 94, 0.55);
+  box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.16), var(--shadow-slab);
+}
+
+.lv-saveload__confirm-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.lv-saveload__confirm-title {
+  font-family: var(--font-display, inherit);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--color-player-glow, #fde68a);
+}
+
+.lv-saveload__confirm--danger .lv-saveload__confirm-title {
+  color: #fecdd3;
+}
+
+.lv-saveload__confirm-copy {
+  font-size: 0.875rem;
+  color: var(--color-text-secondary, #cbd5e1);
+  line-height: 1.5;
+}
+
+.lv-saveload__confirm-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  gap: 0.65rem;
+  padding: 0.75rem;
+  background-color: rgba(9, 13, 22, 0.82);
+  border: 1px solid var(--color-border-stone, #2c3b52);
+  border-radius: var(--radius-sm, 6px);
+}
+
+.lv-saveload__confirm-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.lv-saveload__confirm-field-label {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-secondary, #94a3b8);
+}
+
+.lv-saveload__confirm-field-value {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-text-primary, #f1f5f9);
+}
+
+.lv-saveload__confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+/* --- Slot Sections & Responsive Grid --- */
+.lv-saveload__section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.lv-saveload__section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid rgba(44, 59, 82, 0.75);
+}
+
+.lv-saveload__section-title {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-primary, #f1f5f9);
+}
+
+.lv-saveload__section-note {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary, #94a3b8);
+}
+
+.lv-saveload__slot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr));
+  gap: 0.85rem;
+}
+
+.lv-saveload__slot-grid--single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* --- Slot Card --- */
+.lv-save-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+  padding: 1rem 1.1rem;
+  background-color: rgba(14, 19, 29, 0.9);
+  border: 1px solid var(--color-border-stone, #2c3b52);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: var(--bevel-stone);
+  text-align: left;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.lv-save-slot--selectable {
+  cursor: pointer;
+}
+
+.lv-save-slot--selectable:hover:not(.lv-save-slot--disabled) {
+  border-color: var(--color-border-active, #4a6285);
+  background-color: rgba(24, 35, 52, 0.94);
+}
+
+.lv-save-slot--selected {
+  border-color: var(--color-player, #f59e0b);
+  background-color: rgba(28, 39, 56, 0.96);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25), var(--shadow-slab);
+}
+
+.lv-save-slot--autosave {
+  border-left: 3px solid var(--color-shard, #38bdf8);
+}
+
+.lv-save-slot--empty {
+  background-color: rgba(11, 15, 24, 0.72);
+  border-style: dashed;
+}
+
+.lv-save-slot--disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
+.lv-save-slot__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.lv-save-slot__identity {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.lv-save-slot__type {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-secondary, #94a3b8);
+}
+
+.lv-save-slot__name {
+  font-family: var(--font-display, inherit);
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--color-text-primary, #f1f5f9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lv-save-slot__status {
+  flex-shrink: 0;
+  padding: 0.16rem 0.5rem;
+  border-radius: 4px;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.lv-save-slot__status--occupied {
+  background-color: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: var(--color-exit-glow, #6ee7b7);
+}
+
+.lv-save-slot__status--autosave {
+  background-color: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  color: #7dd3fc;
+}
+
+.lv-save-slot__status--empty {
+  background-color: rgba(100, 116, 139, 0.14);
+  border: 1px solid rgba(100, 116, 139, 0.32);
+  color: #94a3b8;
+}
+
+.lv-save-slot__metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem 0.65rem;
+  padding: 0.6rem 0.7rem;
+  background-color: rgba(8, 12, 20, 0.78);
+  border: 1px solid rgba(44, 59, 82, 0.65);
+  border-radius: var(--radius-sm, 6px);
+}
+
+.lv-save-slot__metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.lv-save-slot__metric-label {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.64rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-secondary, #94a3b8);
+}
+
+.lv-save-slot__metric-value {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--color-text-primary, #f1f5f9);
+}
+
+.lv-save-slot__empty-copy {
+  font-size: 0.84rem;
+  color: var(--color-text-secondary, #94a3b8);
+  padding: 0.4rem 0;
+}
+
+.lv-save-slot__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: auto;
+  padding-top: 0.2rem;
+}
+
+.lv-save-slot__timestamp {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.72rem;
+  color: var(--color-text-secondary, #94a3b8);
+}
+
+/* --- Custom Slot Label Bar (Save Mode) --- */
+.lv-saveload__label-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem 1rem;
+  padding: 0.9rem 1rem;
+  background-color: rgba(14, 19, 29, 0.92);
+  border: 1px solid var(--color-border-stone, #2c3b52);
+  border-radius: var(--radius-md, 8px);
+}
+
+.lv-saveload__label-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.lv-saveload__label-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.lv-saveload__loading-panel {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.25rem 1rem;
+  background-color: rgba(14, 19, 29, 0.82);
+  border: 1px solid var(--color-border-stone, #2c3b52);
+  border-radius: var(--radius-md, 8px);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85rem;
+  letter-spacing: 0.04em;
+  color: var(--color-text-secondary, #cbd5e1);
+}
+
+@media (max-width: 720px) {
+  .lv-saveload__slot-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .lv-save-slot__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

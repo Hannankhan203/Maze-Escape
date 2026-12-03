@@ -64,6 +64,7 @@ function MazeViewport3D({
   controlsEnabled = true,
   health = 100,
   maxHealth = 100,
+  battery = undefined,
   isGameOver = false,
   audioPaused = false,
   cameraMode = 'first-person',
@@ -452,6 +453,7 @@ function MazeViewport3D({
     hasWon,
     health,
     maxHealth,
+    battery,
     isGameOver,
     controlsEnabled,
     showDiagnosticsModal,
@@ -590,6 +592,7 @@ function MazeViewport3D({
       hasWon,
       health,
       maxHealth,
+      battery,
       isGameOver,
       controlsEnabled,
       showDiagnosticsModal,
@@ -630,6 +633,7 @@ function MazeViewport3D({
     hasWon,
     health,
     maxHealth,
+    battery,
     isGameOver,
     controlsEnabled,
     showDiagnosticsModal,
@@ -1029,6 +1033,9 @@ function MazeViewport3D({
               })
             }
           }
+          if (Number.isFinite(latestPropsRef.current.battery)) {
+            engine.setBattery?.(latestPropsRef.current.battery)
+          }
           const initialSpawnActive = Boolean(engine.isSpawnSequenceActive?.())
           const initialArrivalLocked = Boolean(
             latestPropsRef.current.isArrivalLocked || initialSpawnActive
@@ -1407,6 +1414,26 @@ function MazeViewport3D({
         })
       } else {
         engine.resetCombat({ preserveSpawnSequence: true })
+      }
+      const resetCell = latestPropsRef.current.playerCell
+      if (
+        resetCell &&
+        Number.isInteger(resetCell.row) &&
+        Number.isInteger(resetCell.col)
+      ) {
+        const engineCell = engine.getPlayerGridCell?.()
+        if (
+          !engineCell ||
+          engineCell.row !== resetCell.row ||
+          engineCell.col !== resetCell.col
+        ) {
+          engine.setPlayerGridPosition(resetCell.row, resetCell.col, {
+            immediate: true,
+          })
+        }
+      }
+      if (Number.isFinite(latestPropsRef.current.battery)) {
+        engine.setBattery?.(latestPropsRef.current.battery)
       }
       if (isMazeChange && engine.isLevelTransitionActive?.()) {
         engine.renderFrame?.()

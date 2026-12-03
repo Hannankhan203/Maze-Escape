@@ -10,6 +10,7 @@ import { createRunTimer, formatElapsedTime } from '../game/mechanics/runTimer.js
  */
 export function useRunTimer({
   resetKey,
+  initialElapsedMs = 0,
   isPaused = false,
   hasWon = false,
   isGameOver = false,
@@ -20,10 +21,15 @@ export function useRunTimer({
   const prevResetKeyRef = useRef(null)
   const recordedWinKeyRef = useRef(null)
   const onVictoryTimeRef = useRef(onVictoryTime)
+  const initialElapsedMsRef = useRef(initialElapsedMs)
 
   useEffect(() => {
     onVictoryTimeRef.current = onVictoryTime
   }, [onVictoryTime])
+
+  useEffect(() => {
+    initialElapsedMsRef.current = initialElapsedMs
+  }, [initialElapsedMs])
 
   useEffect(() => {
     if (!timerRef.current) {
@@ -33,9 +39,14 @@ export function useRunTimer({
 
     if (prevResetKeyRef.current !== resetKey) {
       prevResetKeyRef.current = resetKey
-      timer.reset({ autoStart: false })
+      const startMs =
+        Number.isFinite(initialElapsedMsRef.current) &&
+        initialElapsedMsRef.current > 0
+          ? initialElapsedMsRef.current
+          : 0
+      timer.reset({ autoStart: false, initialElapsedMs: startMs })
       if (timeDisplayRef.current) {
-        timeDisplayRef.current.textContent = formatElapsedTime(0)
+        timeDisplayRef.current.textContent = formatElapsedTime(startMs)
       }
     }
 
