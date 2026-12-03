@@ -43,15 +43,26 @@ export default function SandboxDiagnosticsModal({
   }, [isOpen])
 
   useEffect(() => {
-    if (!isOpen) return undefined
+    if (!isOpen || typeof window === 'undefined') return undefined
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation?.()
-        onClose?.()
+      if (
+        !e ||
+        e.defaultPrevented ||
+        e.repeat ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.key !== 'Escape'
+      ) {
+        return
       }
+      e.preventDefault?.()
+      e.stopPropagation?.()
+      e.stopImmediatePropagation?.()
+      onClose?.()
     }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [isOpen, onClose])
 
   if (!isOpen) return null
@@ -76,19 +87,12 @@ export default function SandboxDiagnosticsModal({
         ? genReport.manualCoordinateVerifications
         : []
 
-  const statusColor =
+  const statusPillClass =
     status === 'PASS'
-      ? 'var(--color-emerald-400, #34d399)'
+      ? 'lv-diagnostics-status-pill--pass'
       : status === 'WARNING'
-        ? 'var(--color-amber-400, #fbbf24)'
-        : 'var(--color-rose-400, #f87171)'
-
-  const statusBg =
-    status === 'PASS'
-      ? 'rgba(52, 211, 153, 0.15)'
-      : status === 'WARNING'
-        ? 'rgba(251, 191, 36, 0.15)'
-        : 'rgba(248, 113, 113, 0.15)'
+        ? 'lv-diagnostics-status-pill--warning'
+        : 'lv-diagnostics-status-pill--fail'
 
   const comparisonItems = comparisonRows.filter((row) => {
     if (categoryFilter !== 'all' && row.categoryId !== categoryFilter) return false
@@ -118,13 +122,15 @@ export default function SandboxDiagnosticsModal({
   return (
     <div
       className="lv-diagnostics-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="diagnostics-modal-title"
       data-testid="sandbox-diagnostics-modal"
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="lv-diagnostics-modal">
+      <div
+        className="lv-diagnostics-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="diagnostics-modal-title"
+      >
         {/* Header */}
         <header className="lv-diagnostics-header">
           <div className="lv-diagnostics-header__left">
@@ -134,9 +140,8 @@ export default function SandboxDiagnosticsModal({
                 Developer Sandbox Inspector
               </h2>
               <div
-                className="lv-diagnostics-status-pill"
+                className={`lv-diagnostics-status-pill ${statusPillClass}`}
                 data-testid="diagnostics-status-badge"
-                style={{ color: statusColor, backgroundColor: statusBg, borderColor: statusColor }}
               >
                 STATUS: {status}
               </div>
@@ -217,7 +222,7 @@ export default function SandboxDiagnosticsModal({
               </div>
               <div className="lv-diagnostics-metric-card">
                 <span className="lv-diagnostics-metric-label">Manual vs Automatic</span>
-                <span className="lv-diagnostics-metric-val" style={{ color: '#fbbf24' }}>
+                <span className="lv-diagnostics-metric-val lv-diagnostics-metric-val--amber">
                   {generationSummary.totalManual}M / {generationSummary.totalAutomatic}A
                 </span>
                 <span className="lv-diagnostics-metric-sub">
@@ -227,8 +232,11 @@ export default function SandboxDiagnosticsModal({
               <div className="lv-diagnostics-metric-card">
                 <span className="lv-diagnostics-metric-label">Failed Placements</span>
                 <span
-                  className="lv-diagnostics-metric-val"
-                  style={{ color: generationSummary.totalFailed ? '#f87171' : '#34d399' }}
+                  className={`lv-diagnostics-metric-val ${
+                    generationSummary.totalFailed
+                      ? 'lv-diagnostics-metric-val--bad'
+                      : 'lv-diagnostics-metric-val--good'
+                  }`}
                 >
                   {generationSummary.totalFailed}
                 </span>
@@ -239,8 +247,11 @@ export default function SandboxDiagnosticsModal({
               <div className="lv-diagnostics-metric-card">
                 <span className="lv-diagnostics-metric-label">Preferences & Fallback</span>
                 <span
-                  className="lv-diagnostics-metric-val"
-                  style={{ color: genReport?.anyFallbackUsed ? '#fbbf24' : '#34d399' }}
+                  className={`lv-diagnostics-metric-val ${
+                    genReport?.anyFallbackUsed
+                      ? 'lv-diagnostics-metric-val--amber'
+                      : 'lv-diagnostics-metric-val--good'
+                  }`}
                 >
                   {genReport?.anyFallbackUsed ? 'Fallback Used' : 'Strict / Exact'}
                 </span>
@@ -378,6 +389,7 @@ export default function SandboxDiagnosticsModal({
               <input
                 type="text"
                 className="lv-diagnostics-search"
+                aria-label="Search entities or categories in comparison table"
                 placeholder="Search entity or category..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -385,6 +397,7 @@ export default function SandboxDiagnosticsModal({
               />
               <select
                 className="lv-diagnostics-select"
+                aria-label="Filter comparison table by category"
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
                 data-testid="diagnostics-category-select"
@@ -603,12 +616,14 @@ export default function SandboxDiagnosticsModal({
                 <input
                   type="text"
                   className="lv-diagnostics-search"
+                  aria-label="Filter live entities"
                   placeholder="Filter active entities..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
                 <select
                   className="lv-diagnostics-select"
+                  aria-label="Filter live entities by category"
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
                 >

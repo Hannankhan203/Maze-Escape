@@ -30,6 +30,7 @@ export const PLACEMENT_MODES = Object.freeze({
   AUTO: 'auto',
   PREFERENCE: 'preference',
   MANUAL: 'manual',
+  HYBRID: 'hybrid',
 })
 
 const HAZARD_LABELS = Object.freeze({
@@ -540,9 +541,11 @@ function sanitizeItemEntry(rawEntry, defaultEnabled = true, categoryId = null, i
   const placementMode =
     rawEntry.placementMode === PLACEMENT_MODES.MANUAL
       ? PLACEMENT_MODES.MANUAL
-      : rawEntry.placementMode === PLACEMENT_MODES.PREFERENCE
-        ? PLACEMENT_MODES.PREFERENCE
-        : PLACEMENT_MODES.AUTO
+      : rawEntry.placementMode === PLACEMENT_MODES.HYBRID
+        ? PLACEMENT_MODES.HYBRID
+        : rawEntry.placementMode === PLACEMENT_MODES.PREFERENCE
+          ? PLACEMENT_MODES.PREFERENCE
+          : PLACEMENT_MODES.AUTO
 
   let placementPreference = 'auto'
   if (
@@ -599,9 +602,11 @@ export function setItemPlacementMode(config, categoryId, itemId, placementMode) 
   const mode =
     placementMode === PLACEMENT_MODES.MANUAL
       ? PLACEMENT_MODES.MANUAL
-      : placementMode === PLACEMENT_MODES.PREFERENCE
-        ? PLACEMENT_MODES.PREFERENCE
-        : PLACEMENT_MODES.AUTO
+      : placementMode === PLACEMENT_MODES.HYBRID
+        ? PLACEMENT_MODES.HYBRID
+        : placementMode === PLACEMENT_MODES.PREFERENCE
+          ? PLACEMENT_MODES.PREFERENCE
+          : PLACEMENT_MODES.AUTO
 
   const draft = {
     ...base,
@@ -659,15 +664,31 @@ export function setManualPlacements(config, categoryId, itemId, manualPlacements
 
 export function addManualPlacement(config, categoryId, itemId, row, col, placementId = null) {
   const { config: base } = normalizeSandboxConfig(config)
-  const entry = base.categories?.[categoryId]?.items?.[itemId]
+  const targetCategory = base.categories?.[categoryId]
+  const entry = targetCategory?.items?.[itemId]
   if (!entry || !Number.isInteger(row) || !Number.isInteger(col)) {
     return { config: base, notices: [] }
   }
-  const existing = Array.isArray(entry.manualPlacements) ? [...entry.manualPlacements] : []
+  if (!isItemQuantityEligible(categoryId, itemId)) {
+    return {
+      config: base,
+      notices: [
+        'This architectural or singleton element does not support manual coordinate placement.',
+      ],
+    }
+  }
   const r = Math.floor(row)
   const c = Math.floor(col)
+  if (r < 0 || c < 0) {
+    return {
+      config: base,
+      notices: ['Ignored invalid negative manual coordinate placement.'],
+    }
+  }
+  const existing = Array.isArray(entry.manualPlacements) ? [...entry.manualPlacements] : []
   const idx = existing.findIndex((p) => p.row === r && p.col === c)
-  if (idx !== -1) {
+  const isAdding = idx === -1
+  if (!isAdding) {
     existing.splice(idx, 1)
   } else {
     existing.push({
@@ -676,7 +697,50 @@ export function addManualPlacement(config, categoryId, itemId, row, col, placeme
       ...(typeof placementId === 'string' && placementId.trim() ? { id: placementId.trim() } : {}),
     })
   }
-  return setManualPlacements(base, categoryId, itemId, existing)
+
+  let nextEnabled = entry.enabled
+  let nextQuantity = entry.quantity
+  let nextPlacementMode = entry.placementMode
+
+  if (isAdding) {
+    nextEnabled = true
+    if (
+      nextQuantity !== null &&
+      nextQuantity !== undefined &&
+      Number.isFinite(Number(nextQuantity)) &&
+      nextQuantity < existing.length
+    ) {
+      const limits = getItemQuantityLimits(categoryId, itemId)
+      nextQuantity = Math.min(limits.max, existing.length)
+    }
+    if (
+      nextPlacementMode !== PLACEMENT_MODES.MANUAL &&
+      nextPlacementMode !== PLACEMENT_MODES.HYBRID
+    ) {
+      nextPlacementMode = PLACEMENT_MODES.HYBRID
+    }
+  }
+
+  const draft = {
+    ...base,
+    customModified: true,
+    categories: {
+      ...base.categories,
+      [categoryId]: {
+        items: {
+          ...targetCategory.items,
+          [itemId]: {
+            ...entry,
+            enabled: nextEnabled,
+            quantity: nextQuantity,
+            placementMode: nextPlacementMode,
+            manualPlacements: existing,
+          },
+        },
+      },
+    },
+  }
+  return normalizeSandboxConfig(draft)
 }
 
 export function updateManualPlacement(config, categoryId, itemId, targetIndexOrCoord, nextCoord) {
@@ -1275,6 +1339,8 @@ export function getSandboxCategorySummary(config, categoryId) {
       zeroQuantityCount: 0,
       explicitSpawnTotal: 0,
       customPreferenceCount: 0,
+      manualSpawnTotal: 0,
+      manualModeCount: 0,
     }
   }
 
@@ -1284,6 +1350,8 @@ export function getSandboxCategorySummary(config, categoryId) {
   let zeroQuantityCount = 0
   let explicitSpawnTotal = 0
   let customPreferenceCount = 0
+  let manualSpawnTotal = 0
+  let manualModeCount = 0
 
   for (const item of categoryMeta.items) {
     const entry = itemsMap[item.id]
@@ -1299,6 +1367,21 @@ export function getSandboxCategorySummary(config, categoryId) {
         }
         if (entry.placementPreference && entry.placementPreference !== 'auto') {
           customPreferenceCount += 1
+        }
+        const validManualCount = Array.isArray(entry.manualPlacements)
+          ? entry.manualPlacements.filter(
+              (p) => p && Number.isInteger(p.row) && Number.isInteger(p.col)
+            ).length
+          : 0
+        if (entry.quantity !== 0 && validManualCount > 0) {
+          manualSpawnTotal += validManualCount
+        }
+        if (
+          entry.placementMode === PLACEMENT_MODES.MANUAL ||
+          entry.placementMode === PLACEMENT_MODES.HYBRID ||
+          (entry.quantity !== 0 && validManualCount > 0)
+        ) {
+          manualModeCount += 1
         }
       }
     }
@@ -1317,6 +1400,8 @@ export function getSandboxCategorySummary(config, categoryId) {
     zeroQuantityCount,
     explicitSpawnTotal,
     customPreferenceCount,
+    manualSpawnTotal,
+    manualModeCount,
   }
 }
 
@@ -1330,6 +1415,8 @@ export function getSandboxConfigSummary(config) {
   let zeroQuantityCount = 0
   let totalConfiguredSpawnCount = 0
   let customPreferenceCount = 0
+  let manualPlacementCount = 0
+  let manualModeCount = 0
 
   for (const cat of SANDBOX_CATEGORIES) {
     const summary = getSandboxCategorySummary(normalized, cat.id)
@@ -1341,6 +1428,8 @@ export function getSandboxConfigSummary(config) {
     zeroQuantityCount += summary.zeroQuantityCount
     totalConfiguredSpawnCount += summary.explicitSpawnTotal
     customPreferenceCount += summary.customPreferenceCount
+    manualPlacementCount += summary.manualSpawnTotal
+    manualModeCount += summary.manualModeCount
   }
 
   const keycardEntry =
@@ -1369,6 +1458,8 @@ export function getSandboxConfigSummary(config) {
     zeroQuantityCount,
     totalConfiguredSpawnCount,
     customPreferenceCount,
+    manualPlacementCount,
+    manualModeCount,
     globalSpawnLimit: SANDBOX_GLOBAL_LIMITS.maxTotalSpawnableEntities,
     allowPreferenceFallback: Boolean(normalized.allowPreferenceFallback),
     byCategory,

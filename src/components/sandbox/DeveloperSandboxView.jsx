@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import Button from '../common/Button.jsx'
 import ToggleSwitch from '../common/ToggleSwitch.jsx'
 import ManualGridEditorModal from './ManualGridEditorModal.jsx'
@@ -10,9 +10,11 @@ import {
   SANDBOX_PRESETS,
   applySandboxPreset,
   createDefaultSandboxConfig,
+  exportSandboxConfigJson,
   getItemQuantityLimits,
   getSandboxConfigSummary,
   getSupportedPlacementPreferences,
+  importSandboxConfigJson,
   isItemQuantityEligible,
   isSandboxItemEnabled,
   resetSandboxConfig,
@@ -20,9 +22,12 @@ import {
   setItemPlacementPreference,
   setItemQuantity,
   setSandboxAllowFallback,
+  setSandboxSeed,
   toggleSandboxItem,
   validateSandboxConfig,
 } from '../../game/sandbox/sandboxConfig.js'
+
+const MAX_SANDBOX_SEED = 2147483647
 
 function groupItemsBySubGroup(items = []) {
   const order = []
@@ -72,6 +77,12 @@ export default function DeveloperSandboxView({
   const [statusNotices, setStatusNotices] = useState([])
   const [showManualEditor, setShowManualEditor] = useState(false)
   const [manualFocusCoord, setManualFocusCoord] = useState(null)
+  const [seedDraft, setSeedDraft] = useState(null)
+  const [seedValidationError, setSeedValidationError] = useState(null)
+  const [showJsonPanel, setShowJsonPanel] = useState(false)
+  const [jsonText, setJsonText] = useState('')
+  const [jsonFeedback, setJsonFeedback] = useState(null)
+  const jsonTextareaRef = useRef(null)
 
   const isManualEditorOpen =
     showManualEditor || Boolean(initialShowManualEditor) || Boolean(initialFocusCoord)
@@ -172,6 +183,8 @@ export default function DeveloperSandboxView({
     if (!sandboxConfig) {
       setInternalConfig(result.config)
     }
+    setSeedDraft(null)
+    setSeedValidationError(null)
     setStatusNotices([])
     if (typeof onResetConfig === 'function') {
       onResetConfig(result.config)
@@ -180,16 +193,154 @@ export default function DeveloperSandboxView({
     }
   }
 
+  const handleSeedInputChange = (rawVal) => {
+    const trimmed = String(rawVal ?? '').trim()
+    if (trimmed === '') {
+      setSeedDraft(null)
+      setSeedValidationError(null)
+      commitConfigResult(setSandboxSeed(normalizedConfig, null))
+      return
+    }
+    setSeedDraft(rawVal)
+    const num = Number(trimmed)
+    if (!/^\d+$/.test(trimmed) || !Number.isInteger(num) || num < 1 || num > MAX_SANDBOX_SEED) {
+      setSeedValidationError(
+        `Invalid seed "${rawVal}". Enter a positive integer between 1 and ${MAX_SANDBOX_SEED}, or clear for Auto.`
+      )
+      return
+    }
+    const result = setSandboxSeed(normalizedConfig, num)
+    setSeedDraft(null)
+    setSeedValidationError(null)
+    commitConfigResult(result)
+  }
+
+  const handleRandomizeSeed = () => {
+    const nextSeed = createRandomSandboxSeed()
+    setSeedDraft(null)
+    setSeedValidationError(null)
+    commitConfigResult(setSandboxSeed(normalizedConfig, nextSeed))
+  }
+
+  const handleClearSeed = () => {
+    setSeedDraft(null)
+    setSeedValidationError(null)
+    commitConfigResult(setSandboxSeed(normalizedConfig, null))
+  }
+
+  const handleToggleJsonPanel = () => {
+    setShowJsonPanel((prev) => {
+      const nextOpen = !prev
+      if (nextOpen && !jsonText.trim()) {
+        setJsonText(exportSandboxConfigJson(normalizedConfig))
+      }
+      return nextOpen
+    })
+    setJsonFeedback(null)
+  }
+
+  const handleExportConfigJson = () => {
+    const exported = exportSandboxConfigJson(normalizedConfig)
+    setJsonText(exported)
+    setJsonFeedback({
+      type: 'success',
+      messages: ['Exported current Sandbox configuration to JSON.'],
+    })
+  }
+
+  const handleCopyJson = async () => {
+    const payload = jsonText.trim() ? jsonText : exportSandboxConfigJson(normalizedConfig)
+    if (!jsonText.trim()) {
+      setJsonText(payload)
+    }
+
+    try {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        await navigator.clipboard.writeText(payload)
+        setJsonFeedback({
+          type: 'success',
+          messages: ['Copied Sandbox JSON configuration to clipboard.'],
+        })
+        return
+      }
+    } catch {
+      // Fall through to manual selection fallback
+    }
+
+    if (jsonTextareaRef.current) {
+      jsonTextareaRef.current.focus()
+      jsonTextareaRef.current.select()
+    }
+    setJsonFeedback({
+      type: 'warning',
+      messages: [
+        'Clipboard access is unavailable in this browser context. The JSON text has been selected for manual copy (Ctrl+C / Cmd+C).',
+      ],
+    })
+  }
+
+  const handleApplyImportedJson = () => {
+    const result = importSandboxConfigJson(jsonText, normalizedConfig)
+    const isValidImport = Boolean(result?.valid || result?.success || result?.imported)
+    if (!isValidImport) {
+      const errorList =
+        Array.isArray(result?.errors) && result.errors.length > 0
+          ? result.errors
+          : [result?.error || 'Invalid Sandbox JSON configuration.']
+      setJsonFeedback({
+        type: 'error',
+        messages: errorList,
+      })
+      return
+    }
+
+    const postValidation = validateSandboxConfig(result.config)
+    if (!postValidation.valid) {
+      setJsonFeedback({
+        type: 'error',
+        messages: postValidation.errors,
+      })
+      return
+    }
+
+    setSeedDraft(null)
+    setSeedValidationError(null)
+    commitConfigResult({
+      config: postValidation.config,
+      notices: result.notices,
+    })
+
+    const feedbackMessages = [
+      ...(Array.isArray(result.notices) ? result.notices : []),
+      ...(Array.isArray(postValidation.warnings) ? postValidation.warnings : []),
+    ]
+    setJsonFeedback({
+      type: postValidation.warnings.length > 0 ? 'warning' : 'success',
+      messages:
+        feedbackMessages.length > 0
+          ? feedbackMessages
+          : ['Configuration successfully imported and applied.'],
+    })
+  }
+
   const handleStartTest = () => {
     if (!validation.valid) return
+    const hasConfiguredSeed =
+      Number.isInteger(normalizedConfig.seed) && normalizedConfig.seed > 0
     const testConfig = {
       ...normalizedConfig,
-      seed: createRandomSandboxSeed(),
+      seed: hasConfiguredSeed ? normalizedConfig.seed : createRandomSandboxSeed(),
     }
     onStartTestLevel?.(testConfig)
   }
 
   const handleApplyPreset = (presetId) => {
+    setSeedDraft(null)
+    setSeedValidationError(null)
     const result = applySandboxPreset(normalizedConfig, presetId)
     commitConfigResult(result)
   }
@@ -268,6 +419,146 @@ export default function DeveloperSandboxView({
             Open Manual Grid Editor
           </Button>
         </div>
+      </div>
+
+      {/* Seed & JSON Configuration Import/Export Top Controls */}
+      <div className="lv-sandbox-top-controls" data-testid="sandbox-top-controls">
+        <div className="lv-sandbox-seed-bar" data-testid="sandbox-seed-bar">
+          <div className="lv-sandbox-seed-group">
+            <label htmlFor="sandbox-seed-input" className="lv-sandbox-presets-label">
+              Deterministic Seed:
+            </label>
+            <input
+              id="sandbox-seed-input"
+              type="text"
+              inputMode="numeric"
+              className="lv-sandbox-seed-input"
+              placeholder="Auto (Random)"
+              aria-label="Deterministic Sandbox Seed"
+              aria-invalid={Boolean(seedValidationError)}
+              value={
+                seedDraft !== null
+                  ? seedDraft
+                  : normalizedConfig.seed !== null && normalizedConfig.seed !== undefined
+                    ? String(normalizedConfig.seed)
+                    : ''
+              }
+              onChange={(e) => handleSeedInputChange(e.target.value)}
+              data-testid="sandbox-seed-input"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleRandomizeSeed}
+              data-testid="sandbox-randomize-seed-btn"
+            >
+              Randomize Seed
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={normalizedConfig.seed === null && seedDraft === null}
+              onClick={handleClearSeed}
+              data-testid="sandbox-clear-seed-btn"
+            >
+              Clear (Auto)
+            </Button>
+            <span className="lv-sandbox-preset-meta" data-testid="sandbox-seed-status">
+              {normalizedConfig.seed
+                ? `Locked: ${normalizedConfig.seed}`
+                : 'Mode: Auto (Random on launch)'}
+            </span>
+          </div>
+
+          <div className="lv-sandbox-seed-group">
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-expanded={showJsonPanel}
+              aria-controls="sandbox-json-config-panel"
+              onClick={handleToggleJsonPanel}
+              data-testid="sandbox-toggle-json-panel-btn"
+            >
+              {showJsonPanel ? 'Close JSON Panel' : 'Import / Export JSON'}
+            </Button>
+          </div>
+        </div>
+
+        {seedValidationError ? (
+          <div
+            className="lv-sandbox-alert lv-sandbox-alert--error"
+            role="alert"
+            data-testid="sandbox-seed-error"
+          >
+            <span>{seedValidationError}</span>
+          </div>
+        ) : null}
+
+        {showJsonPanel ? (
+          <div
+            id="sandbox-json-config-panel"
+            className="lv-sandbox-json-panel"
+            data-testid="sandbox-json-panel"
+          >
+            <div className="lv-sandbox-json-actions">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleExportConfigJson}
+                data-testid="sandbox-export-json-btn"
+              >
+                Export Current Config
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleCopyJson}
+                data-testid="sandbox-copy-json-btn"
+              >
+                Copy JSON
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleApplyImportedJson}
+                data-testid="sandbox-apply-json-btn"
+              >
+                Apply Imported JSON
+              </Button>
+            </div>
+            <label htmlFor="sandbox-json-textarea" className="lv-sandbox-preset-meta">
+              Sandbox Configuration JSON Payload (Schema v{normalizedConfig.version}):
+            </label>
+            <textarea
+              id="sandbox-json-textarea"
+              ref={jsonTextareaRef}
+              className="lv-sandbox-json-textarea"
+              aria-label="Sandbox Configuration JSON"
+              value={jsonText}
+              onChange={(e) => setJsonText(e.target.value)}
+              placeholder="Paste or export Sandbox configuration JSON here..."
+              data-testid="sandbox-json-textarea"
+            />
+            {jsonFeedback ? (
+              <div
+                className={[
+                  'lv-sandbox-alert',
+                  jsonFeedback.type === 'error'
+                    ? 'lv-sandbox-alert--error'
+                    : jsonFeedback.type === 'warning'
+                      ? 'lv-sandbox-alert--warning'
+                      : 'lv-sandbox-alert--notice',
+                ].join(' ')}
+                role={jsonFeedback.type === 'error' ? 'alert' : 'status'}
+                data-testid="sandbox-json-feedback"
+              >
+                {jsonFeedback.messages.map((msg, idx) => (
+                  <span key={idx}>{msg}</span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {/* Distribution Strictness / Fallback Option */}

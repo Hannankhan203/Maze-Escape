@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import Button from '../common/Button.jsx'
 import {
   SANDBOX_CATEGORIES,
@@ -8,15 +8,23 @@ import {
   createDefaultSandboxConfig,
   isItemQuantityEligible,
   removeManualPlacement,
+  setSandboxSeed,
   validateSandboxConfig,
 } from '../../game/sandbox/sandboxConfig.js'
 import { generateMaze } from '../../game/generation/mazeGenerator.js'
 import { CELL_TYPES } from '../../game/generation/mazeConfig.js'
+import {
+  DEFAULT_INITIAL_LEVEL,
+  getLevelConfig,
+  normalizeBaseSeed,
+} from '../../game/mechanics/levelProgression.js'
 
 const MAX_UNDO_HISTORY = 50
 const DEFAULT_PREVIEW_SEED = 123456
 
-
+function createRandomSandboxSeed() {
+  return Math.floor(Math.random() * 900000) + 100000
+}
 
 export default function ManualGridEditorModal({
   sandboxConfig = null,
@@ -50,7 +58,11 @@ export default function ManualGridEditorModal({
       ? { row: initialFocusCoord.row, col: initialFocusCoord.col }
       : null
   )
-  const previewSeed = DEFAULT_PREVIEW_SEED
+  const [previewSeed, setPreviewSeed] = useState(() =>
+    Number.isInteger(sandboxConfig?.seed) && sandboxConfig.seed > 0
+      ? sandboxConfig.seed
+      : DEFAULT_PREVIEW_SEED
+  )
   const [zoomLevel, setZoomLevel] = useState(1)
   const [feedbackNotice, setFeedbackNotice] = useState(() =>
     Number.isInteger(initialFocusCoord?.row) &&
@@ -68,14 +80,21 @@ export default function ManualGridEditorModal({
     SANDBOX_CATEGORIES.find((cat) => cat.id === activeCategoryId) ||
     SANDBOX_CATEGORIES[0]
 
-  const effectivePreviewSeed = config?.seed || previewSeed
+  const effectivePreviewSeed =
+    Number.isInteger(config?.seed) && config.seed > 0 ? config.seed : previewSeed
 
-  // Generate preview maze with current config & seed
+  // Match the exact Level 1 seed derivation, 21x21 grid dimensions, and 0.12
+  // Sandbox braidFactor used by createStartSandboxAction / applyStartSandboxTransition.
   const previewMaze = useMemo(() => {
     try {
+      const normalizedBase = normalizeBaseSeed(
+        Number(effectivePreviewSeed) || DEFAULT_PREVIEW_SEED
+      )
+      const levelConfig = getLevelConfig(DEFAULT_INITIAL_LEVEL, normalizedBase)
       return generateMaze({
-        seed: effectivePreviewSeed,
-        level: 1,
+        seed: levelConfig.seed,
+        baseSeed: levelConfig.baseSeed,
+        level: DEFAULT_INITIAL_LEVEL,
         sandboxConfig: config,
       })
     } catch {
@@ -84,6 +103,43 @@ export default function ManualGridEditorModal({
   }, [config, effectivePreviewSeed])
 
   const validation = useMemo(() => validateSandboxConfig(config), [config])
+
+  // Escape-to-close containment: close Manual Grid Editor and return to
+  // DeveloperSandboxView without letting StartScreen's global Escape listener
+  // exit the entire Developer Sandbox back to the Start Screen main menu.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof onBack !== 'function') {
+      return undefined
+    }
+
+    const handleKeyDown = (event) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.key !== 'Escape'
+      ) {
+        return
+      }
+      const target = event.target
+      const tagName = target?.tagName ? String(target.tagName).toUpperCase() : ''
+      if (tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT') {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      onBack()
+    }
+
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true)
+    }
+  }, [onBack])
 
   const commitConfig = (nextConfig, notices = []) => {
     const nextSlice = history.slice(0, historyIndex + 1)
@@ -103,6 +159,9 @@ export default function ManualGridEditorModal({
       const prev = history[historyIndex - 1]
       setHistoryIndex(historyIndex - 1)
       setConfig(prev)
+      if (Number.isInteger(prev?.seed) && prev.seed > 0) {
+        setPreviewSeed(prev.seed)
+      }
       setFeedbackNotice({ type: 'info', message: 'Reverted last placement change.' })
       onChangeConfig?.(prev, [])
     }
@@ -113,14 +172,24 @@ export default function ManualGridEditorModal({
       const next = history[historyIndex + 1]
       setHistoryIndex(historyIndex + 1)
       setConfig(next)
+      if (Number.isInteger(next?.seed) && next.seed > 0) {
+        setPreviewSeed(next.seed)
+      }
       setFeedbackNotice({ type: 'info', message: 'Reapplied placement change.' })
       onChangeConfig?.(next, [])
     }
   }
 
-
-
-
+  const handleNewPreviewSeed = () => {
+    const nextSeed = createRandomSandboxSeed()
+    setPreviewSeed(nextSeed)
+    const seeded = setSandboxSeed(config, nextSeed)
+    commitConfig(seeded.config, seeded.notices)
+    setFeedbackNotice({
+      type: 'info',
+      message: `Generated and locked new preview seed: ${nextSeed}.`,
+    })
+  }
 
   const handleCellClick = (row, col) => {
     setFocusedCell({ row, col })
@@ -177,8 +246,16 @@ export default function ManualGridEditorModal({
       }
     }
 
+    // If config.seed is null, persist the active preview seed before applying
+    // the manual placement so the preview topology is preserved at runtime.
+    let baseForPlacement = config
+    if (!Number.isInteger(baseForPlacement?.seed) || baseForPlacement.seed <= 0) {
+      const seeded = setSandboxSeed(baseForPlacement, effectivePreviewSeed)
+      baseForPlacement = seeded.config
+    }
+
     const result = addManualPlacement(
-      config,
+      baseForPlacement,
       activeCategoryId,
       selectedItemId,
       row,
@@ -189,16 +266,16 @@ export default function ManualGridEditorModal({
       type: result.notices?.length ? 'warning' : 'success',
       message:
         result.notices?.[0] ||
-        `Placed ${selectedItemId} at (${row}, ${col}).`,
+        `Updated manual placement for ${selectedItemId} at (${row}, ${col}).`,
     })
   }
 
-  const handleRemoveSinglePlacement = (categoryId, itemId, index) => {
-    const result = removeManualPlacement(config, categoryId, itemId, index)
+  const handleRemoveSinglePlacement = (categoryId, itemId, row, col) => {
+    const result = removeManualPlacement(config, categoryId, itemId, row, col)
     commitConfig(result.config, result.notices)
     setFeedbackNotice({
       type: 'info',
-      message: `Removed manual ${itemId} placement.`,
+      message: `Removed manual ${itemId} placement at (${row}, ${col}).`,
     })
   }
 
@@ -228,19 +305,41 @@ export default function ManualGridEditorModal({
     })
   }
 
-  // Gather all manual placements for rendering & cell inspector
-  const manualPlacementMap = useMemo(() => {
-    const map = new Map() // "row,col" -> [{ categoryId, itemId, index, id }]
+  const handleLaunchFromManualEditor = () => {
+    if (!validation.valid) return
+    let launchConfig = config
+    if (!Number.isInteger(launchConfig?.seed) || launchConfig.seed <= 0) {
+      const seeded = setSandboxSeed(launchConfig, effectivePreviewSeed)
+      launchConfig = seeded.config
+      commitConfig(launchConfig, seeded.notices)
+    }
+    onStartTestLevel?.(launchConfig)
+  }
+
+  // Gather eligible manual placements for rendering & cell inspector.
+  // Only include placements for items that are enabled and have non-zero quantity
+  // so the preview grid never shows placements that runtime generation would ignore.
+  const placedItemsMap = useMemo(() => {
+    const map = new Map() // "row,col" -> [{ categoryId, itemId, row, col, index, id }]
     for (const cat of SANDBOX_CATEGORIES) {
       const itemsMap = config.categories?.[cat.id]?.items || {}
       for (const [itemId, entry] of Object.entries(itemsMap)) {
+        const isRuntimeEligible =
+          Boolean(entry?.enabled) &&
+          entry?.quantity !== 0 &&
+          isItemQuantityEligible(cat.id, itemId)
+        if (!isRuntimeEligible) continue
+
         if (Array.isArray(entry.manualPlacements)) {
           entry.manualPlacements.forEach((p, index) => {
+            if (!p || !Number.isInteger(p.row) || !Number.isInteger(p.col)) return
             const key = `${p.row},${p.col}`
             if (!map.has(key)) map.set(key, [])
             map.get(key).push({
               categoryId: cat.id,
               itemId,
+              row: p.row,
+              col: p.col,
               index,
               id: p.id || null,
             })
@@ -252,7 +351,7 @@ export default function ManualGridEditorModal({
   }, [config])
 
   const focusedCellPlacements = focusedCell
-    ? manualPlacementMap.get(`${focusedCell.row},${focusedCell.col}`) || []
+    ? placedItemsMap.get(`${focusedCell.row},${focusedCell.col}`) || []
     : []
 
   const focusedCellTypeLabel = (() => {
@@ -264,23 +363,40 @@ export default function ManualGridEditorModal({
     if (previewMaze.exit.row === row && previewMaze.exit.col === col) {
       return 'Exit Gate'
     }
-    return previewMaze.grid[row]?.[col] === CELL_TYPES.PATH ? 'Walkable Corridor' : 'Solid Wall'
+    return previewMaze.grid[row]?.[col] === CELL_TYPES.PATH
+      ? 'Walkable Corridor'
+      : 'Solid Wall'
   })()
 
+  const cellPixelSize = Math.round(22 * zoomLevel)
+
   return (
-    <div className="lv-sandbox-view lv-manual-editor" data-testid="manual-grid-editor-view">
+    <div
+      className="lv-sandbox-view lv-manual-editor"
+      data-testid="manual-grid-editor-view"
+    >
       {/* Editor Header & Controls Bar */}
       <div className="lv-sandbox-section-bar">
         <div className="lv-sandbox-section-bar__copy">
-          <h2 className="lv-sandbox-section-bar__title">Manual Grid Placement Editor</h2>
+          <h2 className="lv-sandbox-section-bar__title">
+            Manual Grid Placement Editor
+          </h2>
           <p className="lv-sandbox-section-bar__desc">
-            Inspect maze topology and assign exact cell coordinates for entities. Seed:{' '}
+            Inspect maze topology and assign exact cell coordinates for entities. Base Seed:{' '}
             {effectivePreviewSeed}
             {config?.seed ? ' (Locked)' : ' (Preview)'} · Dimensions:{' '}
             {previewMaze ? `${previewMaze.rows}x${previewMaze.cols}` : '...'}
           </p>
         </div>
         <div className="lv-sandbox-section-bar__actions">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={handleNewPreviewSeed}
+            data-testid="manual-editor-new-seed-btn"
+          >
+            New Preview Seed
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -313,115 +429,119 @@ export default function ManualGridEditorModal({
       <div className="lv-manual-layout">
         {/* Left Sidebar: Category & Entity Palette + Cell Inspector */}
         <div className="lv-manual-sidebar">
-          <h3 style={{ margin: 0, fontSize: '0.85rem', color: 'var(--color-player-hover)' }}>
-            Entity Palette
-          </h3>
+          <div className="lv-manual-palette-header">
+            <h3 className="lv-manual-palette-title">Entity Palette</h3>
+            <label htmlFor="manual-editor-category-select" className="lv-manual-sr-only">
+              Filter Palette by Category
+            </label>
+          </div>
 
-          <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-            {SANDBOX_CATEGORIES.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => {
-                  setActiveCategoryId(cat.id)
-                  setSelectedItemId(null)
-                }}
-                style={{
-                  padding: '4px 8px',
-                  background:
-                    activeCategoryId === cat.id
-                      ? 'var(--color-bg-elevated)'
-                      : 'transparent',
-                  border: '1px solid var(--color-border-stone)',
-                  color:
-                    activeCategoryId === cat.id
-                      ? 'var(--color-player)'
-                      : 'var(--color-text-secondary)',
-                  borderRadius: '4px',
-                  fontSize: '11px',
-                  cursor: 'pointer',
-                }}
-              >
-                {cat.shortLabel}
-              </button>
-            ))}
+          <div
+            className="lv-manual-category-filter"
+            role="group"
+            aria-label="Entity palette categories"
+          >
+            {SANDBOX_CATEGORIES.map((cat) => {
+              const isActive = activeCategoryId === cat.id
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  aria-pressed={isActive}
+                  className={[
+                    'lv-manual-category-btn',
+                    isActive ? 'lv-manual-category-btn--active' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  data-testid={`manual-category-btn-${cat.id}`}
+                  onClick={() => {
+                    setActiveCategoryId(cat.id)
+                    setSelectedItemId(null)
+                  }}
+                >
+                  {cat.shortLabel}
+                </button>
+              )
+            })}
           </div>
 
           <div
             className="lv-manual-palette-list"
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px',
-              maxHeight: '280px',
-              overflowY: 'auto',
-            }}
+            role="listbox"
+            aria-label={`${activeCategoryMeta.label} entity palette`}
           >
             {activeCategoryMeta.items.map((item) => {
-              const entry = config.categories?.[activeCategoryId]?.items?.[item.id] || {}
-              const manualCount = Array.isArray(entry.manualPlacements)
-                ? entry.manualPlacements.length
-                : 0
+              const entry =
+                config.categories?.[activeCategoryId]?.items?.[item.id] || {}
+              const isRuntimeEnabled =
+                Boolean(entry?.enabled) && entry?.quantity !== 0
+              const manualCount =
+                isRuntimeEnabled && Array.isArray(entry.manualPlacements)
+                  ? entry.manualPlacements.length
+                  : 0
               const isSelected = selectedItemId === item.id
               const eligible = isItemQuantityEligible(activeCategoryId, item.id)
 
               return (
-                <div
+                <button
                   key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  aria-label={`${item.label}, ${
+                    eligible
+                      ? `Config quantity ${
+                          entry.quantity !== null && entry.quantity !== undefined
+                            ? entry.quantity
+                            : 'Auto'
+                        }, Placed ${manualCount}${!isRuntimeEnabled ? ' (Currently disabled)' : ''}`
+                      : 'Architectural layer (ineligible for manual placement)'
+                  }`}
+                  className={[
+                    'lv-manual-palette-item',
+                    isSelected ? 'lv-manual-palette-item--selected' : '',
+                    !eligible ? 'lv-manual-palette-item--ineligible' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                   onClick={() => setSelectedItemId(item.id)}
-                  style={{
-                    padding: '8px',
-                    background: isSelected
-                      ? 'rgba(245, 158, 11, 0.15)'
-                      : 'var(--color-bg-chamber)',
-                    border: `1px solid ${
-                      isSelected ? 'var(--color-player)' : 'var(--color-border-stone)'
-                    }`,
-                    borderRadius: '6px',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    opacity: eligible ? 1 : 0.65,
-                  }}
                   data-testid={`palette-item-${activeCategoryId}-${item.id}`}
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '2px',
-                      minWidth: 0,
-                    }}
-                  >
-                    <span
-                      style={{
-                        fontSize: '12px',
-                        fontWeight: 600,
-                        color: 'var(--color-text-primary)',
-                      }}
-                    >
+                  <div className="lv-manual-palette-item__info">
+                    <span className="lv-manual-palette-item__label">
                       {item.label}
                     </span>
-                    <span style={{ fontSize: '10px', color: 'var(--color-text-muted)' }}>
+                    <span className="lv-manual-palette-item__meta">
                       {eligible
-                        ? `Config Qty: ${entry.quantity !== null && entry.quantity !== undefined ? entry.quantity : 'Auto'} · Placed: ${manualCount}`
+                        ? `Config Qty: ${
+                            entry.quantity !== null && entry.quantity !== undefined
+                              ? entry.quantity
+                              : 'Auto'
+                          } · Placed: ${manualCount}${
+                            !isRuntimeEnabled ? ' · Disabled' : ''
+                          }`
                         : 'Architectural layer'}
                     </span>
                   </div>
-                </div>
+                  {manualCount > 0 ? (
+                    <span className="lv-manual-palette-item__badge">
+                      {manualCount}
+                    </span>
+                  ) : null}
+                </button>
               )
             })}
           </div>
 
           {selectedItemId ? (
-            <div style={{ display: 'flex', gap: '8px' }}>
+            <div className="lv-manual-clear-selected-wrap">
               <Button
                 variant="secondary"
                 size="sm"
+                fullWidth
                 onClick={handleClearSelected}
                 data-testid="manual-clear-selected-btn"
-                style={{ width: '100%' }}
               >
                 Clear Placements for Selected
               </Button>
@@ -432,56 +552,36 @@ export default function ManualGridEditorModal({
             <div
               className="lv-manual-cell-inspector"
               data-testid="manual-cell-inspector"
-              style={{
-                padding: '8px',
-                background: 'rgba(15, 23, 42, 0.85)',
-                border: '1px solid var(--color-border-stone)',
-                borderRadius: '6px',
-                fontSize: '11px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '6px',
-              }}
             >
-              <div style={{ fontWeight: 700, color: '#93c5fd' }}>
+              <div className="lv-manual-cell-inspector__title">
                 Cell ({focusedCell.row}, {focusedCell.col}) · {focusedCellTypeLabel}
               </div>
               {focusedCellPlacements.length === 0 ? (
-                <div style={{ color: 'var(--color-text-muted)' }}>
+                <div className="lv-manual-cell-inspector__empty">
                   No manual placements at this coordinate.
                 </div>
               ) : (
                 focusedCellPlacements.map((p) => (
                   <div
-                    key={`${p.categoryId}-${p.itemId}-${p.index}`}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '6px',
-                      background: 'rgba(30, 41, 59, 0.7)',
-                      padding: '4px 6px',
-                      borderRadius: '4px',
-                    }}
+                    key={`${p.categoryId}-${p.itemId}-${p.row}-${p.col}-${p.index}`}
+                    className="lv-manual-placement-row"
                   >
-                    <span style={{ color: 'var(--color-text-primary)', fontFamily: 'var(--font-mono)' }}>
+                    <span className="lv-manual-placement-row__label">
                       {p.itemId} ({p.categoryId})
                     </span>
                     <button
                       type="button"
+                      className="lv-manual-remove-btn"
+                      aria-label={`Remove ${p.itemId} at row ${p.row}, column ${p.col}`}
                       data-testid={`manual-remove-${p.categoryId}-${p.itemId}-${p.index}`}
                       onClick={() =>
-                        handleRemoveSinglePlacement(p.categoryId, p.itemId, p.index)
+                        handleRemoveSinglePlacement(
+                          p.categoryId,
+                          p.itemId,
+                          p.row,
+                          p.col
+                        )
                       }
-                      style={{
-                        background: 'rgba(239, 68, 68, 0.16)',
-                        border: '1px solid rgba(248, 113, 113, 0.45)',
-                        color: '#fca5a5',
-                        borderRadius: '3px',
-                        padding: '2px 6px',
-                        fontSize: '10px',
-                        cursor: 'pointer',
-                      }}
                     >
                       Remove
                     </button>
@@ -493,36 +593,23 @@ export default function ManualGridEditorModal({
 
           {/* Validation Panel */}
           <div
-            className="lv-manual-validation-panel"
-            style={{
-              marginTop: 'auto',
-              padding: '8px',
-              background: validation.valid
-                ? 'rgba(16, 185, 129, 0.1)'
-                : 'rgba(244, 63, 94, 0.1)',
-              border: `1px solid ${
-                validation.valid ? 'rgba(16, 185, 129, 0.4)' : 'var(--color-danger)'
-              }`,
-              borderRadius: '6px',
-              fontSize: '11px',
-            }}
+            className={[
+              'lv-manual-validation-panel',
+              validation.valid
+                ? 'lv-manual-validation-panel--valid'
+                : 'lv-manual-validation-panel--invalid',
+            ].join(' ')}
           >
-            <div
-              style={{
-                fontWeight: 700,
-                color: validation.valid ? '#34d399' : '#f87171',
-                marginBottom: '4px',
-              }}
-            >
+            <div className="lv-manual-validation-panel__status">
               {validation.valid ? 'STATUS: VALID' : 'STATUS: BLOCKED'}
             </div>
             {validation.errors.map((err, i) => (
-              <div key={i} style={{ color: '#fca5a5' }}>
+              <div key={i} className="lv-manual-validation-panel__error">
                 • {err}
               </div>
             ))}
             {validation.warnings.map((warn, i) => (
-              <div key={i} style={{ color: '#fde047' }}>
+              <div key={i} className="lv-manual-validation-panel__warning">
                 • {warn}
               </div>
             ))}
@@ -531,67 +618,71 @@ export default function ManualGridEditorModal({
 
         {/* Right Main: Maze Grid Viewport */}
         <div className="lv-manual-viewport">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-            <span
-              style={{
-                fontSize: '12px',
-                fontFamily: 'var(--font-mono)',
-                color: 'var(--color-text-secondary)',
-              }}
-            >
+          <div className="lv-manual-toolbar">
+            <span className="lv-manual-toolbar__hint">
               {selectedItemId
-                ? `Click walkable cells to place: ${selectedItemId}`
+                ? `Click or press Enter/Space on walkable cells to place: ${selectedItemId}`
                 : 'Select an entity from the palette to begin manual placement'}
             </span>
-            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-              <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)' }}>Zoom:</span>
+            <div className="lv-manual-zoom-controls">
+              <span className="lv-manual-zoom-label">Zoom:</span>
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => setZoomLevel((z) => Math.max(0.6, +(z - 0.2).toFixed(1)))}
+                aria-label="Zoom out grid"
+                onClick={() =>
+                  setZoomLevel((z) => Math.max(0.6, +(z - 0.2).toFixed(1)))
+                }
               >
                 -
               </Button>
-              <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
+              <span className="lv-manual-zoom-value">
                 {Math.round(zoomLevel * 100)}%
               </span>
               <Button
                 size="sm"
                 variant="secondary"
-                onClick={() => setZoomLevel((z) => Math.min(2.0, +(z + 0.2).toFixed(1)))}
+                aria-label="Zoom in grid"
+                onClick={() =>
+                  setZoomLevel((z) => Math.min(2.0, +(z + 0.2).toFixed(1)))
+                }
               >
                 +
               </Button>
             </div>
           </div>
 
+          <div className="lv-manual-legend" aria-label="Grid cell color legend">
+            <span className="lv-manual-legend__item">
+              <span className="lv-manual-legend__swatch lv-manual-legend__swatch--path" />
+              Corridor
+            </span>
+            <span className="lv-manual-legend__item">
+              <span className="lv-manual-legend__swatch lv-manual-legend__swatch--wall" />
+              Wall
+            </span>
+            <span className="lv-manual-legend__item">
+              <span className="lv-manual-legend__swatch lv-manual-legend__swatch--start" />
+              Start (S)
+            </span>
+            <span className="lv-manual-legend__item">
+              <span className="lv-manual-legend__swatch lv-manual-legend__swatch--exit" />
+              Exit (E)
+            </span>
+            <span className="lv-manual-legend__item">
+              <span className="lv-manual-legend__swatch lv-manual-legend__swatch--placed" />
+              Manual Spawn
+            </span>
+          </div>
+
           {feedbackNotice ? (
             <div
               role="status"
               data-testid="manual-editor-feedback"
-              style={{
-                padding: '6px 10px',
-                borderRadius: '5px',
-                fontSize: '11px',
-                fontFamily: 'var(--font-mono)',
-                background:
-                  feedbackNotice.type === 'error'
-                    ? 'rgba(239, 68, 68, 0.14)'
-                    : feedbackNotice.type === 'warning'
-                      ? 'rgba(245, 158, 11, 0.14)'
-                      : feedbackNotice.type === 'success'
-                        ? 'rgba(16, 185, 129, 0.14)'
-                        : 'rgba(56, 189, 248, 0.12)',
-                border:
-                  feedbackNotice.type === 'error'
-                    ? '1px solid rgba(248, 113, 113, 0.45)'
-                    : feedbackNotice.type === 'warning'
-                      ? '1px solid rgba(245, 158, 11, 0.45)'
-                      : feedbackNotice.type === 'success'
-                        ? '1px solid rgba(52, 211, 153, 0.45)'
-                        : '1px solid rgba(56, 189, 248, 0.4)',
-                color: '#f8fafc',
-              }}
+              className={[
+                'lv-manual-feedback-banner',
+                `lv-manual-feedback-banner--${feedbackNotice.type || 'info'}`,
+              ].join(' ')}
             >
               {feedbackNotice.message}
             </div>
@@ -600,15 +691,11 @@ export default function ManualGridEditorModal({
           <div className="lv-manual-grid-scroll">
             {previewMaze ? (
               <div
+                className="lv-manual-grid-canvas"
+                role="grid"
+                aria-label={`Maze placement grid, ${previewMaze.rows} rows by ${previewMaze.cols} columns`}
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: `repeat(${previewMaze.cols}, ${Math.round(
-                    22 * zoomLevel
-                  )}px)`,
-                  gap: '1px',
-                  backgroundColor: '#1e293b',
-                  padding: '4px',
-                  borderRadius: '4px',
+                  gridTemplateColumns: `repeat(${previewMaze.cols}, ${cellPixelSize}px)`,
                 }}
                 data-testid="manual-maze-grid-canvas"
               >
@@ -619,10 +706,14 @@ export default function ManualGridEditorModal({
                     const isExit =
                       previewMaze.exit.row === r && previewMaze.exit.col === c
                     const cellKey = `${r},${c}`
-                    const placedList = manualPlacementMap.get(cellKey) || []
+                    const placedList = placedItemsMap.get(cellKey) || []
                     const isWall = cell === CELL_TYPES.WALL
                     const isFocused =
-                      focusedCell && focusedCell.row === r && focusedCell.col === c
+                      Boolean(
+                        focusedCell &&
+                          focusedCell.row === r &&
+                          focusedCell.col === c
+                      )
                     const isEnemyBufferRestricted =
                       activeCategoryId === SANDBOX_CATEGORY_IDS.ENEMIES &&
                       !isWall &&
@@ -631,34 +722,60 @@ export default function ManualGridEditorModal({
                         Math.abs(c - previewMaze.start.col) <
                         3
 
-                    let bg = isWall ? '#0f172a' : '#334155'
-                    if (isStart) bg = '#3b82f6'
-                    else if (isExit) bg = '#10b981'
-                    else if (placedList.length > 0) bg = '#f59e0b'
-                    else if (isEnemyBufferRestricted) bg = 'rgba(185, 28, 28, 0.45)'
+                    const stateDesc = isStart
+                      ? 'Start Elevator'
+                      : isExit
+                        ? 'Exit Gate'
+                        : isWall
+                          ? 'Solid Wall'
+                          : isEnemyBufferRestricted
+                            ? 'Walkable Corridor (Enemy safety buffer < 3 tiles)'
+                            : 'Walkable Corridor'
+                    const placedDesc = placedList.length
+                      ? `, Placed: ${placedList.map((p) => p.itemId).join(', ')}`
+                      : ''
+                    const cellAriaLabel = `Row ${r}, Column ${c}: ${stateDesc}${placedDesc}`
+
+                    const cellClasses = [
+                      'lv-manual-grid-cell',
+                      isWall
+                        ? 'lv-manual-grid-cell--wall'
+                        : 'lv-manual-grid-cell--path',
+                      isStart ? 'lv-manual-grid-cell--start' : '',
+                      isExit ? 'lv-manual-grid-cell--exit' : '',
+                      placedList.length > 0 ? 'lv-manual-grid-cell--placed' : '',
+                      isEnemyBufferRestricted && placedList.length === 0
+                        ? 'lv-manual-grid-cell--restricted'
+                        : '',
+                      isFocused ? 'lv-manual-grid-cell--focused' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')
 
                     return (
-                      <div
+                      <button
                         key={cellKey}
+                        type="button"
+                        className={cellClasses}
+                        aria-label={cellAriaLabel}
+                        aria-pressed={isFocused}
                         onClick={() => handleCellClick(r, c)}
-                        title={`Row ${r}, Col ${c}${isStart ? ' [START]' : isExit ? ' [EXIT]' : isEnemyBufferRestricted ? ' [ENEMY SAFETY BUFFER < 3]' : ''}${placedList.length ? ` · ${placedList.map((p) => p.itemId).join(', ')}` : ''}`}
+                        title={`Row ${r}, Col ${c}${
+                          isStart
+                            ? ' [START]'
+                            : isExit
+                              ? ' [EXIT]'
+                              : isEnemyBufferRestricted
+                                ? ' [ENEMY SAFETY BUFFER < 3]'
+                                : ''
+                        }${
+                          placedList.length
+                            ? ` · ${placedList.map((p) => p.itemId).join(', ')}`
+                            : ''
+                        }`}
                         style={{
-                          width: `${Math.round(22 * zoomLevel)}px`,
-                          height: `${Math.round(22 * zoomLevel)}px`,
-                          backgroundColor: bg,
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '9px',
-                          color: '#fff',
-                          fontWeight: 700,
-                          cursor: isWall || isStart || isExit ? 'default' : 'pointer',
-                          border: isFocused
-                            ? '2px solid #38bdf8'
-                            : placedList.length > 0
-                              ? '1px solid #fff'
-                              : 'none',
-                          boxSizing: 'border-box',
+                          width: `${cellPixelSize}px`,
+                          height: `${cellPixelSize}px`,
                         }}
                         data-cell-row={r}
                         data-cell-col={c}
@@ -671,13 +788,13 @@ export default function ManualGridEditorModal({
                             : placedList.length > 0
                               ? placedList.length
                               : ''}
-                      </div>
+                      </button>
                     )
                   })
                 )}
               </div>
             ) : (
-              <div style={{ color: 'var(--color-text-muted)' }}>
+              <div className="lv-manual-grid-empty">
                 Generating preview...
               </div>
             )}
@@ -701,7 +818,7 @@ export default function ManualGridEditorModal({
               variant="primary"
               size="lg"
               disabled={!validation.valid}
-              onClick={() => onStartTestLevel?.(config)}
+              onClick={handleLaunchFromManualEditor}
               data-testid="manual-editor-start-test-btn"
             >
               Start Test Level with Manual Placements
