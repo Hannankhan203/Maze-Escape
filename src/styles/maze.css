@@ -838,6 +838,14 @@
   pointer-events: none;
 }
 
+@media (min-width: 2560px) {
+  .maze-hud-inner {
+    max-width: 96rem;
+    margin-left: auto;
+    margin-right: auto;
+  }
+}
+
 .maze-hud-top {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(2.25rem, 1fr);
