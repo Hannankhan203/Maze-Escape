@@ -28,7 +28,7 @@ const PAUSE_PAGE_META = {
   about: {
     pageTestId: 'pause-about-view',
     title: 'ABOUT / CREDITS',
-    subtitle: 'Maze Escape — Abandoned Underground Facility',
+    subtitle: 'The Abyss — Abandoned Underground Facility',
     headerBackTestId: 'about-header-back-btn',
   },
 }

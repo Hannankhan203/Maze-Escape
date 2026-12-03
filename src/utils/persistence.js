@@ -15,8 +15,10 @@ import {
 export const SETTINGS_SCHEMA_VERSION = 2
 
 export const STORAGE_KEYS = {
-  PREFERENCES: 'maze-escape:preferences:v1',
-  SETTINGS: 'maze-escape:settings:v1',
+  PREFERENCES: 'the-abyss:preferences:v1',
+  LEGACY_PREFERENCES: 'maze-escape:preferences:v1',
+  SETTINGS: 'the-abyss:settings:v1',
+  LEGACY_SETTINGS: 'maze-escape:settings:v1',
 }
 
 export const TOUCH_CONTROL_MODES = ['auto', 'always', 'off']
@@ -231,7 +233,13 @@ export function sanitizePreferences(raw, fallbackOverrides = null) {
 }
 
 export function loadPreferences(storage, fallbackOverrides = null) {
-  const raw = safeReadJson(STORAGE_KEYS.PREFERENCES, storage)
+  let raw = safeReadJson(STORAGE_KEYS.PREFERENCES, storage)
+  if (!raw) {
+    raw = safeReadJson(STORAGE_KEYS.LEGACY_PREFERENCES, storage)
+    if (raw) {
+      safeWriteJson(STORAGE_KEYS.PREFERENCES, raw, storage)
+    }
+  }
   return sanitizePreferences(raw, fallbackOverrides)
 }
 
@@ -510,12 +518,21 @@ export function extractLegacyPreferencesFromSettings(settings) {
  * writes to storage during initialization.
  */
 export function loadAllSettings(storage, fallbackOverrides = null) {
-  const rawSettings = safeReadJson(STORAGE_KEYS.SETTINGS, storage)
+  let rawSettings = safeReadJson(STORAGE_KEYS.SETTINGS, storage)
+  if (!rawSettings) {
+    rawSettings = safeReadJson(STORAGE_KEYS.LEGACY_SETTINGS, storage)
+    if (rawSettings) {
+      safeWriteJson(STORAGE_KEYS.SETTINGS, rawSettings, storage)
+    }
+  }
   if (rawSettings) {
     return sanitizeAllSettings(rawSettings, fallbackOverrides)
   }
 
-  const rawLegacyPrefs = safeReadJson(STORAGE_KEYS.PREFERENCES, storage)
+  let rawLegacyPrefs = safeReadJson(STORAGE_KEYS.PREFERENCES, storage)
+  if (!rawLegacyPrefs) {
+    rawLegacyPrefs = safeReadJson(STORAGE_KEYS.LEGACY_PREFERENCES, storage)
+  }
   if (rawLegacyPrefs) {
     return sanitizeAllSettings(rawLegacyPrefs, fallbackOverrides)
   }

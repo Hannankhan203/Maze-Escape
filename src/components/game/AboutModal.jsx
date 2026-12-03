@@ -10,7 +10,7 @@ export default function AboutModal({ isOpen, onClose }) {
       isOpen={isOpen}
       onClose={onClose}
       title="About / Credits"
-      subtitle="Maze Escape — Abandoned Underground Facility"
+      subtitle="The Abyss — Abandoned Underground Facility"
       size="md"
       className="lv-modal--about"
       footer={

@@ -24,7 +24,7 @@ const START_PAGE_META = {
   about: {
     pageTestId: 'start-about-view',
     title: 'ABOUT / CREDITS',
-    subtitle: 'Maze Escape — Abandoned Underground Facility',
+    subtitle: 'The Abyss — Abandoned Underground Facility',
     headerBackTestId: 'about-header-back-btn',
   },
   'dev-sandbox': {
@@ -260,7 +260,7 @@ export default function StartScreen({
               style={{ cursor: 'pointer' }}
               data-testid="start-title-secret"
             >
-              MAZE ESCAPE
+              THE ABYSS
             </h1>
             <p className="lv-start-subtitle">You were never meant to leave.</p>
           </div>

@@ -45,7 +45,7 @@ export default function TouchUnsupportedScreen() {
             </svg>
           </div>
           <h1 id="touch-gate-title" className="lv-touch-gate__brand">
-            MAZE ESCAPE
+            THE ABYSS
           </h1>
         </header>
 
@@ -63,7 +63,7 @@ export default function TouchUnsupportedScreen() {
             soon.
           </p>
           <p id="touch-gate-explanation" className="lv-touch-gate__body">
-            Maze Escape is currently playable only on desktop browsers using a
+            The Abyss is currently playable only on desktop browsers using a
             keyboard and mouse. Touchscreen devices, including tablets and
             touchscreen laptops, will be supported through a future downloadable
             app.

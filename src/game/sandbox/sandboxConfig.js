@@ -15,7 +15,8 @@ import {
 } from '../mechanics/hidingConfig.js'
 
 export const SANDBOX_CONFIG_VERSION = 1
-export const SANDBOX_STORAGE_KEY = 'maze-escape:dev-sandbox:v1'
+export const SANDBOX_STORAGE_KEY = 'the-abyss:dev-sandbox:v1'
+export const LEGACY_SANDBOX_STORAGE_KEY = 'maze-escape:dev-sandbox:v1'
 
 export const SANDBOX_CATEGORY_IDS = Object.freeze({
   HAZARDS: 'hazards',
@@ -1405,7 +1406,13 @@ export function loadSandboxConfig(storage) {
     return createDefaultSandboxConfig()
   }
   try {
-    const raw = targetStorage.getItem(SANDBOX_STORAGE_KEY)
+    let raw = targetStorage.getItem(SANDBOX_STORAGE_KEY)
+    if (!raw || !raw.trim()) {
+      raw = targetStorage.getItem(LEGACY_SANDBOX_STORAGE_KEY)
+      if (raw && targetStorage.setItem) {
+        targetStorage.setItem(SANDBOX_STORAGE_KEY, raw)
+      }
+    }
     if (typeof raw !== 'string' || !raw.trim()) {
       return createDefaultSandboxConfig()
     }
@@ -1769,7 +1776,7 @@ export function exportSandboxConfigJson(config) {
   const { config: normalized } = normalizeSandboxConfig(config)
   const summary = getSandboxConfigSummary(normalized)
   const payload = {
-    app: 'Maze Escape',
+    app: 'The Abyss',
     schemaVersion: SANDBOX_CONFIG_VERSION,
     exportedAt: new Date().toISOString(),
     config: normalized,
@@ -1825,9 +1832,9 @@ export function importSandboxConfigJson(jsonString, existingConfig = null) {
     )
   }
 
-  if (parsed.app !== undefined && parsed.app !== 'Maze Escape') {
+  if (parsed.app !== undefined && parsed.app !== 'The Abyss' && parsed.app !== 'Maze Escape') {
     return fail(
-      `Unsupported application signature '${String(parsed.app)}'. Expected 'Maze Escape'.`,
+      `Unsupported application signature '${String(parsed.app)}'. Expected 'The Abyss' or 'Maze Escape'.`,
       'Rejected mismatched application payload; preserved previous configuration.'
     )
   }

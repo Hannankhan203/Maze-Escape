@@ -1,6 +1,6 @@
-# Maze Escape
+# The Abyss
 
-A browser-based maze game built with React and Vite.
+An immersive underground industrial survival horror game built with React and Vite.
 
 ## Technology Stack
 
