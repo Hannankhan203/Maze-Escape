@@ -1,15 +1,33 @@
 /**
- * Dedicated procedural industrial horror ambience controller for THE ABYSS start screen.
+ * Dedicated procedural psychological horror ambience controller for THE ABYSS start screen.
  *
- * Synthesizes an original, dark, slowly evolving subterranean soundscape exclusively
- * via the Web Audio API with zero external audio assets or network requests:
- *   Layer 1 — Industrial Sub-Bass Drone (detuned low oscillators + slow LP & AM drift)
- *   Layer 2 — Underground Ventilation (reused createNoiseBuffer pink noise -> duct rumble & hollow airflow)
- *   Layer 3 — Metallic Resonance (subtle dark partials + narrow-band duct resonance, no piercing highs)
- *   Layer 4 — Sparse Atmospheric Events (infrequent distant structural groans & pressure shifts)
+ * Synthesizes an original, unsettling subterranean facility soundscape exclusively via the
+ * Web Audio API (zero external audio files, zero network requests, zero new dependencies).
  *
- * Uses separated fadeGain and settingsGain stages so live Settings slider or mute updates
- * can never overwrite or interrupt an in-progress Start Game transition fade-out.
+ * Continuous Atmospheric Beds:
+ *   Layer 1 — Industrial Drone & Transformer Hum (sub-bass weight + midrange harmonics for laptop speakers)
+ *   Layer 2 — Underground Ventilation & Hollow Pipe Resonance (reuses createNoiseBuffer pink noise)
+ *   Layer 3 — Unsettling Dissonant Tonal Bed (slowly breathing non-melodic clusters)
+ *
+ * Independently Scheduled Irregular Horror Events (two unsynchronized non-periodic channels):
+ *   Channel A — Distant Industrial Horror Events:
+ *     - Irregular metallic knocks & heavy distant impacts
+ *     - Slow metal scraping & structural creaking
+ *     - Distant machinery starting, straining & stopping
+ *     - Hollow underground pipe & duct resonance surges
+ *     - Low-mid structural groans
+ *   Channel B — Psychological Horror Textures:
+ *     - Subtle reversed atmospheric swells
+ *     - Distant breath-like / whisper-like nonverbal formant textures (no intelligible speech)
+ *     - Unsettling dissonant tonal shimmers
+ *     - Brief eerie distant harmonic glints that emerge and vanish naturally
+ *
+ * Mastering & Small-Speaker Translation:
+ *   All continuous layers, transient events, and dark corridor echo sends route through:
+ *     sub-mud highpass (42 Hz) -> midrange laptop presence shelf (+4.5 dB @ 720 Hz)
+ *     -> warm top-end lowpass (4200 Hz) -> master DynamicsCompressor -> fadeGain -> settingsGain -> destination
+ *   Separating fadeGain and settingsGain guarantees live volume/mute updates never interrupt
+ *   an active Start Game transition fade-out, and ensures mute/fade silence every layer & echo tail.
  */
 
 import { createNoiseBuffer } from './audioSynthesis.js'
@@ -21,17 +39,42 @@ import {
   unlockSharedAudioContextSync,
 } from './sharedAudioContext.js'
 
-export const BASE_START_AMBIENCE_GAIN = 0.34
+export const BASE_START_AMBIENCE_GAIN = 0.78
 export const DEFAULT_FADE_IN_SEC = 1.6
 export const DEFAULT_FADE_OUT_SEC = 2.2
 export const REDUCED_MOTION_FADE_OUT_SEC = 0.25
 
 const MIN_SETTINGS_RAMP_TAU_SEC = 0.055
 const ANTI_CLICK_STOP_SEC = 0.025
-const FIRST_EVENT_DELAY_MIN_MS = 8500
-const FIRST_EVENT_DELAY_MAX_MS = 14500
-const NEXT_EVENT_DELAY_MIN_MS = 14000
-const NEXT_EVENT_DELAY_MAX_MS = 25000
+
+// Irregular scheduling ranges for Channel A (Industrial Events) and Channel B (Psychological Textures)
+const INDUSTRIAL_FIRST_DELAY_MIN_MS = 3200
+const INDUSTRIAL_FIRST_DELAY_MAX_MS = 7200
+const INDUSTRIAL_NEXT_DELAY_MIN_MS = 7800
+const INDUSTRIAL_NEXT_DELAY_MAX_MS = 16800
+
+const PSYCH_FIRST_DELAY_MIN_MS = 6200
+const PSYCH_FIRST_DELAY_MAX_MS = 11800
+const PSYCH_NEXT_DELAY_MIN_MS = 10800
+const PSYCH_NEXT_DELAY_MAX_MS = 21500
+
+const MAX_CONCURRENT_EVENTS_TOTAL = 2
+const MAX_CONCURRENT_EVENTS_PER_CHANNEL = 1
+
+const INDUSTRIAL_EVENT_TYPES = [
+  'metallic_knock',
+  'metal_scrape',
+  'machinery_cycle',
+  'pipe_resonance',
+  'structural_groan',
+]
+
+const PSYCH_EVENT_TYPES = [
+  'reversed_swell',
+  'breath_whisper',
+  'dissonant_shimmer',
+  'eerie_glint',
+]
 
 const START_LAUNCH_TRIGGER_SELECTOR =
   '[data-testid="start-game-btn"], [data-testid="sandbox-start-test-btn"]'
@@ -40,6 +83,21 @@ function clamp01(value, fallback = 0) {
   const numeric = Number(value)
   if (!Number.isFinite(numeric)) return fallback
   return Math.max(0, Math.min(1, numeric))
+}
+
+function randomBetween(min, max) {
+  return min + Math.random() * (max - min)
+}
+
+function pickNonRepeating(list, lastValue) {
+  if (!list.length) return null
+  if (list.length === 1) return list[0]
+  let chosen = list[Math.floor(Math.random() * list.length)]
+  if (chosen === lastValue) {
+    const idx = list.indexOf(chosen)
+    chosen = list[(idx + 1 + Math.floor(Math.random() * (list.length - 1))) % list.length]
+  }
+  return chosen
 }
 
 function computeEffectiveGain({ muted = false, master = 0.85, ambience = 0.55 } = {}) {
@@ -60,17 +118,47 @@ function setParamSmooth(param, value, now, tau = MIN_SETTINGS_RAMP_TAU_SEC) {
   }
 }
 
+function setParamAt(param, value, time) {
+  if (!param) return
+  if (typeof param.setValueAtTime === 'function') {
+    param.setValueAtTime(value, time)
+  } else {
+    param.value = value
+  }
+}
+
+function rampParamLinear(param, value, time) {
+  if (!param) return
+  if (typeof param.linearRampToValueAtTime === 'function') {
+    param.linearRampToValueAtTime(value, time)
+  } else if (typeof param.setValueAtTime === 'function') {
+    param.setValueAtTime(value, time)
+  } else {
+    param.value = value
+  }
+}
+
+function rampParamExp(param, value, time) {
+  if (!param) return
+  const safeVal = Math.max(0.0001, value)
+  if (typeof param.exponentialRampToValueAtTime === 'function') {
+    try {
+      param.exponentialRampToValueAtTime(safeVal, time)
+      return
+    } catch {
+      // Fallback to linear ramp if previous value was 0
+    }
+  }
+  rampParamLinear(param, value, time)
+}
+
 function anchorParam(param, now) {
   if (!param) return 0
   const current = Number.isFinite(param.value) ? param.value : 0
   if (typeof param.cancelScheduledValues === 'function') {
     param.cancelScheduledValues(now)
   }
-  if (typeof param.setValueAtTime === 'function') {
-    param.setValueAtTime(current, now)
-  } else {
-    param.value = current
-  }
+  setParamAt(param, current, now)
   return current
 }
 
@@ -129,13 +217,15 @@ export class StartScreenAmbienceController {
     this._noiseBuffer = null
     this._fadeOutTimerId = null
     this._stopCleanupTimerId = null
-    this._sparseEventTimerId = null
+    this._industrialEventTimerId = null
+    this._psychEventTimerId = null
     this._activeTransientEvents = new Set()
     this._unlockListenersAttached = false
     this._visibilityListenerAttached = false
     this._boundUnlockHandler = null
     this._boundVisibilityHandler = null
-    this._eventVariantIndex = 0
+    this._lastIndustrialType = null
+    this._lastPsychType = null
     this._operationToken = 0
   }
 
@@ -188,7 +278,7 @@ export class StartScreenAmbienceController {
       this._state = 'running'
       this._syncSettingsGain({ immediate: false })
       this._scheduleFadeIn(fadeInSec)
-      this._scheduleNextSparseEvent(true)
+      this._scheduleAllEventChannels(true)
       return
     }
 
@@ -252,6 +342,7 @@ export class StartScreenAmbienceController {
   /**
    * Live updates master/ambience/muted settings.
    * Modifies only the dedicated settingsGain stage so an active fade-out is never disturbed.
+   * Mute silences every continuous layer, echo tail, and active/future transient event.
    */
   setAudioSettings({ muted, master, ambience } = {}) {
     if (this._state === 'disposed') return
@@ -276,9 +367,15 @@ export class StartScreenAmbienceController {
       this._syncSettingsGain({ immediate: false })
       if (this._state === 'running') {
         if (effectiveGain <= 0.0001) {
-          this._clearSparseEventTimer()
-        } else if (!this._sparseEventTimerId && !this._isTabHidden) {
-          this._scheduleNextSparseEvent(true)
+          this._clearEventTimers()
+          this._stopAllTransientEvents({ fadeSec: 0.06 })
+        } else if (!this._isTabHidden) {
+          if (this._industrialEventTimerId === null) {
+            this._scheduleNextIndustrialEvent(true)
+          }
+          if (this._psychEventTimerId === null) {
+            this._scheduleNextPsychEvent(true)
+          }
         }
       }
       return
@@ -304,8 +401,9 @@ export class StartScreenAmbienceController {
   }
 
   /**
-   * Smoothly fades the start-screen soundtrack to complete silence over `durationSec`
-   * (e.g., 2.2s normal motion or 0.25s reduced motion), then stops and disconnects all nodes.
+   * Smoothly fades the entire start-screen soundscape (beds, events, and echo tails)
+   * to complete silence over `durationSec` (2.2s normal motion / 0.25s reduced motion),
+   * then stops and disconnects every node.
    *
    * Safe when called even if the soundtrack never started (e.g., first click was Start Game).
    */
@@ -315,8 +413,10 @@ export class StartScreenAmbienceController {
     this._wantActive = false
     this._operationToken += 1
     this._removeUnlockListeners()
-    this._clearSparseEventTimer()
-    this._stopAllTransientEvents({ fadeSec: Math.min(0.4, Math.max(0.05, Number(durationSec) || 0.25)) })
+    this._clearEventTimers()
+    this._stopAllTransientEvents({
+      fadeSec: Math.min(0.45, Math.max(0.05, Number(durationSec) || 0.25)),
+    })
 
     if (!this._graph || !this._ctx) {
       this._clearFadeAndStopTimers()
@@ -344,11 +444,7 @@ export class StartScreenAmbienceController {
     if (fadeParam) {
       const currentVal = anchorParam(fadeParam, now)
       if (currentVal <= 0.0001) {
-        if (typeof fadeParam.setValueAtTime === 'function') {
-          fadeParam.setValueAtTime(0, now)
-        } else {
-          fadeParam.value = 0
-        }
+        setParamAt(fadeParam, 0, now)
       } else if (typeof fadeParam.linearRampToValueAtTime === 'function') {
         if (safeDuration >= 0.8) {
           // Mirror CSS lvBgFadeOut (0% -> 1.0, 75% -> 0.25, 100% -> 0.0) for visual/audio sync
@@ -389,7 +485,7 @@ export class StartScreenAmbienceController {
     this._wantActive = false
     this._operationToken += 1
     this._removeUnlockListeners()
-    this._clearSparseEventTimer()
+    this._clearEventTimers()
     this._clearFadeAndStopTimers()
     this._stopAllTransientEvents({ fadeSec: ANTI_CLICK_STOP_SEC })
 
@@ -433,7 +529,7 @@ export class StartScreenAmbienceController {
     this._operationToken += 1
     this._removeUnlockListeners()
     this._removeVisibilityListener()
-    this._clearSparseEventTimer()
+    this._clearEventTimers()
     this._clearFadeAndStopTimers()
     this._stopAllTransientEvents({ fadeSec: 0 })
     this._teardownGraphImmediate()
@@ -566,7 +662,7 @@ export class StartScreenAmbienceController {
     }
 
     this._operationToken += 1
-    this._clearSparseEventTimer()
+    this._clearEventTimers()
     this._stopAllTransientEvents({ fadeSec: ANTI_CLICK_STOP_SEC })
 
     if (this._state === 'fading_out') {
@@ -582,11 +678,7 @@ export class StartScreenAmbienceController {
         const fadeParam = this._graph.fadeGain?.gain
         if (fadeParam) {
           anchorParam(fadeParam, now)
-          if (typeof fadeParam.linearRampToValueAtTime === 'function') {
-            fadeParam.linearRampToValueAtTime(0, now + 0.08)
-          } else {
-            setParamSmooth(fadeParam, 0, now, 0.025)
-          }
+          rampParamLinear(fadeParam, 0, now + 0.08)
         }
         this._clearFadeAndStopTimers()
         if (typeof window !== 'undefined') {
@@ -653,7 +745,7 @@ export class StartScreenAmbienceController {
   }
 
   // ---------------------------------------------------------------------------
-  // Procedural Graph Synthesis (4 Atmospheric Layers)
+  // Procedural Graph Synthesis & Mastering Chain
   // ---------------------------------------------------------------------------
 
   _startGraphWithFadeIn(fadeInSec = DEFAULT_FADE_IN_SEC) {
@@ -670,7 +762,7 @@ export class StartScreenAmbienceController {
     this._state = 'running'
     this._syncSettingsGain({ immediate: true })
     this._scheduleFadeIn(fadeInSec)
-    this._scheduleNextSparseEvent(true)
+    this._scheduleAllEventChannels(true)
   }
 
   _scheduleFadeIn(fadeInSec = DEFAULT_FADE_IN_SEC) {
@@ -698,11 +790,7 @@ export class StartScreenAmbienceController {
       if (typeof param.cancelScheduledValues === 'function') {
         param.cancelScheduledValues(now)
       }
-      if (typeof param.setValueAtTime === 'function') {
-        param.setValueAtTime(targetGain, now)
-      } else {
-        param.value = targetGain
-      }
+      setParamAt(param, targetGain, now)
     } else {
       setParamSmooth(param, targetGain, now, MIN_SETTINGS_RAMP_TAU_SEC)
     }
@@ -733,11 +821,34 @@ export class StartScreenAmbienceController {
       return source
     }
 
-    // Master output stages: mixBus -> fadeGain -> settingsGain -> destination
-    const mixBus = trackNode(ctx.createBiquadFilter())
-    mixBus.type = 'lowpass'
-    mixBus.frequency.value = 1450
-    mixBus.Q.value = 0.7
+    // -------------------------------------------------------------------------
+    // Master Tone-Shaping, Small-Speaker Clarity & Headroom Protection Chain:
+    //   mixBus -> subHighpass (42 Hz) -> laptopPresenceEQ (+4.5 dB @ 720 Hz)
+    //          -> warmLowpass (4200 Hz) -> compressor -> fadeGain -> settingsGain -> destination
+    // -------------------------------------------------------------------------
+    const mixBus = trackNode(ctx.createGain())
+    mixBus.gain.value = 1.0
+
+    const subHighpass = trackNode(ctx.createBiquadFilter())
+    subHighpass.type = 'highpass'
+    subHighpass.frequency.value = 42
+    subHighpass.Q.value = 0.7
+
+    // Gentle midrange presence boost so metallic scrapes, knocks, pipes, and whispers
+    // translate clearly through built-in laptop and mobile speakers without harshness.
+    const laptopPresenceEq = trackNode(ctx.createBiquadFilter())
+    laptopPresenceEq.type = 'peaking'
+    laptopPresenceEq.frequency.value = 720
+    laptopPresenceEq.Q.value = 0.65
+    if (laptopPresenceEq.gain) {
+      laptopPresenceEq.gain.value = 4.5
+    }
+
+    // Rolls off brittle high-frequency hiss while preserving eerie metallic & breath detail
+    const warmLowpass = trackNode(ctx.createBiquadFilter())
+    warmLowpass.type = 'lowpass'
+    warmLowpass.frequency.value = 4200
+    warmLowpass.Q.value = 0.7
 
     const fadeGain = trackNode(ctx.createGain())
     fadeGain.gain.value = 0
@@ -745,28 +856,104 @@ export class StartScreenAmbienceController {
     const settingsGain = trackNode(ctx.createGain())
     settingsGain.gain.value = computeEffectiveGain(this._audioSettings)
 
-    mixBus.connect(fadeGain)
+    mixBus.connect(subHighpass)
+    subHighpass.connect(laptopPresenceEq)
+    laptopPresenceEq.connect(warmLowpass)
+
+    if (typeof ctx.createDynamicsCompressor === 'function') {
+      const compressor = trackNode(ctx.createDynamicsCompressor())
+      if (compressor.threshold) compressor.threshold.value = -14
+      if (compressor.knee) compressor.knee.value = 12
+      if (compressor.ratio) compressor.ratio.value = 5.5
+      if (compressor.attack) compressor.attack.value = 0.008
+      if (compressor.release) compressor.release.value = 0.22
+      warmLowpass.connect(compressor)
+      compressor.connect(fadeGain)
+    } else {
+      warmLowpass.connect(fadeGain)
+    }
+
     fadeGain.connect(settingsGain)
     settingsGain.connect(ctx.destination)
 
     // -------------------------------------------------------------------------
-    // Layer 1 — Industrial Sub-Bass Drone
+    // Lightweight Dark Subterranean Corridor Echo/Reverb Send (pre-fadeGain!)
+    // Gives metallic knocks, scrapes, pipes, and psychological textures cavernous space
+    // while guaranteeing fadeOut() and mute silence every echo tail cleanly.
+    // -------------------------------------------------------------------------
+    const reverbSendBus = trackNode(ctx.createGain())
+    reverbSendBus.gain.value = 0.42
+
+    if (typeof ctx.createDelay === 'function') {
+      const delaySpecs = [
+        { time: 0.26, cutoff: 1750, feedback: 0.34, pan: -0.35 },
+        { time: 0.41, cutoff: 1350, feedback: 0.28, pan: 0.35 },
+      ]
+      for (let i = 0; i < delaySpecs.length; i += 1) {
+        const spec = delaySpecs[i]
+        const delay = trackNode(ctx.createDelay(1.0))
+        if (delay.delayTime) delay.delayTime.value = spec.time
+
+        const dampFilter = trackNode(ctx.createBiquadFilter())
+        dampFilter.type = 'lowpass'
+        dampFilter.frequency.value = spec.cutoff
+        dampFilter.Q.value = 0.7
+
+        const feedbackGain = trackNode(ctx.createGain())
+        feedbackGain.gain.value = spec.feedback
+
+        const wetGain = trackNode(ctx.createGain())
+        wetGain.gain.value = 0.55
+
+        reverbSendBus.connect(delay)
+        delay.connect(dampFilter)
+        dampFilter.connect(feedbackGain)
+        feedbackGain.connect(delay)
+        dampFilter.connect(wetGain)
+
+        if (typeof ctx.createStereoPanner === 'function') {
+          const panner = trackNode(ctx.createStereoPanner())
+          panner.pan.value = spec.pan
+          wetGain.connect(panner)
+          panner.connect(mixBus)
+        } else {
+          wetGain.connect(mixBus)
+        }
+      }
+    } else {
+      reverbSendBus.connect(mixBus)
+    }
+
+    // Dedicated event bus (fed by Industrial & Psychological events -> dry mix + corridor reverb)
+    const eventBus = trackNode(ctx.createGain())
+    eventBus.gain.value = 1.0
+    eventBus.connect(mixBus)
+
+    const eventReverbTap = trackNode(ctx.createGain())
+    eventReverbTap.gain.value = 0.72
+    eventBus.connect(eventReverbTap)
+    eventReverbTap.connect(reverbSendBus)
+
+    // -------------------------------------------------------------------------
+    // Layer 1 — Industrial Sub-Bass Drone & Midrange Transformer Hum
+    // Includes 110–147 Hz harmonic weight so laptop speakers hear ominous presence.
     // -------------------------------------------------------------------------
     const droneFilter = trackNode(ctx.createBiquadFilter())
     droneFilter.type = 'lowpass'
-    droneFilter.frequency.value = 165
-    droneFilter.Q.value = 1.15
+    droneFilter.frequency.value = 340
+    droneFilter.Q.value = 1.2
 
     const droneAmpGain = trackNode(ctx.createGain())
-    droneAmpGain.gain.value = 0.85
+    droneAmpGain.gain.value = 0.84
 
     droneFilter.connect(droneAmpGain)
     droneAmpGain.connect(mixBus)
 
     const droneSpecs = [
-      { type: 'sine', freq: 36.71, gain: 0.36 },     // D1 deep subterranean floor
-      { type: 'triangle', freq: 54.78, gain: 0.14 }, // Detuned ~A1 hollow industrial hum
-      { type: 'sine', freq: 73.68, gain: 0.11 },     // Detuned D2 slow structural beating
+      { type: 'sine', freq: 48.99, gain: 0.25 },      // Deep G1 subterranean floor
+      { type: 'triangle', freq: 73.18, gain: 0.20 },  // Detuned D2 hollow industrial iron hum
+      { type: 'sawtooth', freq: 109.65, gain: 0.085 }, // Detuned A2 midrange transformer grit (laptop-audible)
+      { type: 'sine', freq: 146.52, gain: 0.10 },     // D3 beating harmonic body
     ]
     for (let i = 0; i < droneSpecs.length; i += 1) {
       const spec = droneSpecs[i]
@@ -782,28 +969,28 @@ export class StartScreenAmbienceController {
       osc.start(now)
     }
 
-    // Slow, barely perceptible filter drift (0.043 Hz -> ~23s cycle)
+    // Slow, eerie filter breathing (0.041 Hz -> ~24s cycle)
     const droneFilterLfo = trackSource(ctx.createOscillator())
     droneFilterLfo.type = 'sine'
-    droneFilterLfo.frequency.value = 0.043
+    droneFilterLfo.frequency.value = 0.041
     const droneFilterLfoGain = trackNode(ctx.createGain())
-    droneFilterLfoGain.gain.value = 26
+    droneFilterLfoGain.gain.value = 90
     droneFilterLfo.connect(droneFilterLfoGain)
     droneFilterLfoGain.connect(droneFilter.frequency)
     droneFilterLfo.start(now)
 
-    // Slow, non-rhythmic amplitude breathing (0.031 Hz -> ~32s cycle)
+    // Slow, non-rhythmic amplitude drift (0.029 Hz -> ~34s cycle)
     const droneAmpLfo = trackSource(ctx.createOscillator())
     droneAmpLfo.type = 'sine'
-    droneAmpLfo.frequency.value = 0.031
+    droneAmpLfo.frequency.value = 0.029
     const droneAmpLfoGain = trackNode(ctx.createGain())
-    droneAmpLfoGain.gain.value = 0.11
+    droneAmpLfoGain.gain.value = 0.12
     droneAmpLfo.connect(droneAmpLfoGain)
     droneAmpLfoGain.connect(droneAmpGain.gain)
     droneAmpLfo.start(now)
 
     // -------------------------------------------------------------------------
-    // Layer 2 — Underground Ventilation & Distant Machinery
+    // Layer 2 — Underground Ventilation, Distant Machinery & Hollow Pipe Resonance
     // -------------------------------------------------------------------------
     if (!this._noiseBuffer || this._noiseBuffer.sampleRate !== ctx.sampleRate) {
       this._noiseBuffer = createNoiseBuffer(ctx, 4.0)
@@ -814,14 +1001,14 @@ export class StartScreenAmbienceController {
       noiseSource.buffer = this._noiseBuffer
       noiseSource.loop = true
 
-      // 2a. Deep subterranean machinery / air-handler rumble
+      // 2a. Deep subterranean air-handler / machinery rumble (mid-bass friendly)
       const rumbleFilter = trackNode(ctx.createBiquadFilter())
       rumbleFilter.type = 'bandpass'
-      rumbleFilter.frequency.value = 88
-      rumbleFilter.Q.value = 1.65
+      rumbleFilter.frequency.value = 135
+      rumbleFilter.Q.value = 1.5
 
       const rumbleGain = trackNode(ctx.createGain())
-      rumbleGain.gain.value = 0.30
+      rumbleGain.gain.value = 0.25
 
       noiseSource.connect(rumbleFilter)
       rumbleFilter.connect(rumbleGain)
@@ -829,27 +1016,27 @@ export class StartScreenAmbienceController {
 
       const rumbleLfo = trackSource(ctx.createOscillator())
       rumbleLfo.type = 'sine'
-      rumbleLfo.frequency.value = 0.053
+      rumbleLfo.frequency.value = 0.047
       const rumbleLfoGain = trackNode(ctx.createGain())
-      rumbleLfoGain.gain.value = 18
+      rumbleLfoGain.gain.value = 30
       rumbleLfo.connect(rumbleLfoGain)
       rumbleLfoGain.connect(rumbleFilter.frequency)
       rumbleLfo.start(now)
 
-      // 2b. Distant hollow ventilation shaft draft
+      // 2b. Distant hollow ventilation shaft airflow
       const airflowFilter = trackNode(ctx.createBiquadFilter())
       airflowFilter.type = 'bandpass'
-      airflowFilter.frequency.value = 350
-      airflowFilter.Q.value = 2.8
+      airflowFilter.frequency.value = 470
+      airflowFilter.Q.value = 2.6
 
       const airflowGain = trackNode(ctx.createGain())
-      airflowGain.gain.value = 0.095
+      airflowGain.gain.value = 0.12
 
       noiseSource.connect(airflowFilter)
       airflowFilter.connect(airflowGain)
       if (typeof ctx.createStereoPanner === 'function') {
         const airflowPan = trackNode(ctx.createStereoPanner())
-        airflowPan.pan.value = -0.18
+        airflowPan.pan.value = -0.22
         airflowGain.connect(airflowPan)
         airflowPan.connect(mixBus)
       } else {
@@ -858,53 +1045,58 @@ export class StartScreenAmbienceController {
 
       const airflowLfo = trackSource(ctx.createOscillator())
       airflowLfo.type = 'sine'
-      airflowLfo.frequency.value = 0.029
+      airflowLfo.frequency.value = 0.027
       const airflowLfoGain = trackNode(ctx.createGain())
-      airflowLfoGain.gain.value = 70
+      airflowLfoGain.gain.value = 105
       airflowLfo.connect(airflowLfoGain)
       airflowLfoGain.connect(airflowFilter.frequency)
       airflowLfo.start(now)
 
-      // 3a. Narrow-band metallic ductwork resonance (warm midrange, never piercing)
-      const ductResFilter = trackNode(ctx.createBiquadFilter())
-      ductResFilter.type = 'bandpass'
-      ductResFilter.frequency.value = 510
-      ductResFilter.Q.value = 14
-      const ductResGain = trackNode(ctx.createGain())
-      ductResGain.gain.value = 0.018
+      // 2c. Hollow underground pipe & ductwork resonance (clearly audible on small speakers)
+      const pipeResFilter = trackNode(ctx.createBiquadFilter())
+      pipeResFilter.type = 'bandpass'
+      pipeResFilter.frequency.value = 720
+      pipeResFilter.Q.value = 11.5
 
-      noiseSource.connect(ductResFilter)
-      ductResFilter.connect(ductResGain)
+      const pipeResGain = trackNode(ctx.createGain())
+      pipeResGain.gain.value = 0.048
+
+      noiseSource.connect(pipeResFilter)
+      pipeResFilter.connect(pipeResGain)
       if (typeof ctx.createStereoPanner === 'function') {
-        const ductPan = trackNode(ctx.createStereoPanner())
-        ductPan.pan.value = 0.22
-        ductResGain.connect(ductPan)
-        ductPan.connect(mixBus)
+        const pipePan = trackNode(ctx.createStereoPanner())
+        pipePan.pan.value = 0.26
+        pipeResGain.connect(pipePan)
+        pipePan.connect(mixBus)
+        pipePan.connect(reverbSendBus)
       } else {
-        ductResGain.connect(mixBus)
+        pipeResGain.connect(mixBus)
+        pipeResGain.connect(reverbSendBus)
       }
 
-      const ductResLfo = trackSource(ctx.createOscillator())
-      ductResLfo.type = 'sine'
-      ductResLfo.frequency.value = 0.023
-      const ductResLfoGain = trackNode(ctx.createGain())
-      ductResLfoGain.gain.value = 58
-      ductResLfo.connect(ductResLfoGain)
-      ductResLfoGain.connect(ductResFilter.frequency)
-      ductResLfo.start(now)
+      const pipeResLfo = trackSource(ctx.createOscillator())
+      pipeResLfo.type = 'sine'
+      pipeResLfo.frequency.value = 0.018
+      const pipeResLfoGain = trackNode(ctx.createGain())
+      pipeResLfoGain.gain.value = 85
+      pipeResLfo.connect(pipeResLfoGain)
+      pipeResLfoGain.connect(pipeResFilter.frequency)
+      pipeResLfo.start(now)
 
       noiseSource.start(now)
     }
 
     // -------------------------------------------------------------------------
-    // Layer 3 — Subtle Dark Metallic Overtones (Slow Evolving Tension)
+    // Layer 3 — Unsettling Dissonant Tonal Bed (Slow Psychological Dread)
+    // Tritone & minor-second dark overtones breathing independently in midrange.
     // -------------------------------------------------------------------------
-    const overtoneSpecs = [
-      { freq: 155.56, baseGain: 0.022, lfoFreq: 0.019, lfoDepth: 0.015, pan: 0.24 },  // Eb3 dark tension
-      { freq: 219.4, baseGain: 0.013, lfoFreq: 0.013, lfoDepth: 0.009, pan: -0.26 },  // Detuned A3 bulkhead overtone
+    const dissonantSpecs = [
+      { freq: 207.65, baseGain: 0.036, lfoFreq: 0.017, lfoDepth: 0.022, pan: 0.30 },   // G#3 dark tritone against D
+      { freq: 293.15, baseGain: 0.024, lfoFreq: 0.013, lfoDepth: 0.016, pan: -0.28 },  // Flat D4 hollow tension
+      { freq: 310.70, baseGain: 0.020, lfoFreq: 0.011, lfoDepth: 0.014, pan: 0.16 },   // Eb4 minor-second cluster
     ]
-    for (let i = 0; i < overtoneSpecs.length; i += 1) {
-      const spec = overtoneSpecs[i]
+    for (let i = 0; i < dissonantSpecs.length; i += 1) {
+      const spec = dissonantSpecs[i]
       const osc = trackSource(ctx.createOscillator())
       osc.type = 'sine'
       osc.frequency.value = spec.freq
@@ -912,7 +1104,7 @@ export class StartScreenAmbienceController {
       const toneFilter = trackNode(ctx.createBiquadFilter())
       toneFilter.type = 'bandpass'
       toneFilter.frequency.value = spec.freq
-      toneFilter.Q.value = 2.2
+      toneFilter.Q.value = 2.4
 
       const toneGain = trackNode(ctx.createGain())
       toneGain.gain.value = spec.baseGain
@@ -941,6 +1133,8 @@ export class StartScreenAmbienceController {
 
     return {
       mixBus,
+      eventBus,
+      reverbSendBus,
       fadeGain,
       settingsGain,
       nodes,
@@ -949,154 +1143,672 @@ export class StartScreenAmbienceController {
   }
 
   // ---------------------------------------------------------------------------
-  // Layer 4 — Sparse Distant Atmospheric Events
+  // Irregular Event Scheduling (Channel A: Industrial, Channel B: Psychological)
   // ---------------------------------------------------------------------------
 
-  _scheduleNextSparseEvent(isInitial = false) {
-    this._clearSparseEventTimer()
-    if (
-      typeof window === 'undefined' ||
-      this._state !== 'running' ||
-      !this._wantActive ||
-      this._isTabHidden ||
-      !this._graph ||
-      computeEffectiveGain(this._audioSettings) <= 0.0001
-    ) {
-      return
+  _scheduleAllEventChannels(isInitial = false) {
+    this._scheduleNextIndustrialEvent(isInitial)
+    this._scheduleNextPsychEvent(isInitial)
+  }
+
+  _canScheduleEvents() {
+    return Boolean(
+      typeof window !== 'undefined' &&
+        this._state === 'running' &&
+        this._wantActive &&
+        !this._isTabHidden &&
+        this._graph &&
+        computeEffectiveGain(this._audioSettings) > 0.0001
+    )
+  }
+
+  _countActiveEventsForChannel(channel) {
+    let count = 0
+    for (const handle of this._activeTransientEvents) {
+      if (handle.channel === channel) count += 1
     }
+    return count
+  }
 
-    const minMs = isInitial ? FIRST_EVENT_DELAY_MIN_MS : NEXT_EVENT_DELAY_MIN_MS
-    const maxMs = isInitial ? FIRST_EVENT_DELAY_MAX_MS : NEXT_EVENT_DELAY_MAX_MS
-    const delayMs = Math.round(minMs + Math.random() * (maxMs - minMs))
+  _scheduleNextIndustrialEvent(isInitial = false) {
+    if (this._industrialEventTimerId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this._industrialEventTimerId)
+    }
+    this._industrialEventTimerId = null
+    if (!this._canScheduleEvents()) return
 
-    this._sparseEventTimerId = window.setTimeout(() => {
-      this._sparseEventTimerId = null
-      this._triggerSparseAtmosphericEvent()
-      this._scheduleNextSparseEvent(false)
+    const minMs = isInitial ? INDUSTRIAL_FIRST_DELAY_MIN_MS : INDUSTRIAL_NEXT_DELAY_MIN_MS
+    const maxMs = isInitial ? INDUSTRIAL_FIRST_DELAY_MAX_MS : INDUSTRIAL_NEXT_DELAY_MAX_MS
+    const delayMs = Math.round(randomBetween(minMs, maxMs))
+
+    this._industrialEventTimerId = window.setTimeout(() => {
+      this._industrialEventTimerId = null
+      this._triggerIndustrialHorrorEvent()
+      this._scheduleNextIndustrialEvent(false)
     }, delayMs)
   }
 
-  _triggerSparseAtmosphericEvent() {
-    if (
-      this._state !== 'running' ||
-      !this._wantActive ||
-      this._isTabHidden ||
-      !this._graph?.mixBus ||
-      !this._ctx ||
-      this._ctx.state !== 'running' ||
-      computeEffectiveGain(this._audioSettings) <= 0.0001
-    ) {
-      return
+  _scheduleNextPsychEvent(isInitial = false) {
+    if (this._psychEventTimerId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this._psychEventTimerId)
     }
+    this._psychEventTimerId = null
+    if (!this._canScheduleEvents()) return
 
-    // Never stack more than 1 sparse event at a time
-    if (this._activeTransientEvents.size >= 1) return
+    const minMs = isInitial ? PSYCH_FIRST_DELAY_MIN_MS : PSYCH_NEXT_DELAY_MIN_MS
+    const maxMs = isInitial ? PSYCH_FIRST_DELAY_MAX_MS : PSYCH_NEXT_DELAY_MAX_MS
+    const delayMs = Math.round(randomBetween(minMs, maxMs))
 
+    this._psychEventTimerId = window.setTimeout(() => {
+      this._psychEventTimerId = null
+      this._triggerPsychologicalHorrorTexture()
+      this._scheduleNextPsychEvent(false)
+    }, delayMs)
+  }
+
+  _createEventHandle(channel, panValue = null) {
     const ctx = this._ctx
-    const now = ctx.currentTime || 0
-    const variant = this._eventVariantIndex % 2
-    this._eventVariantIndex += 1
-
     const nodes = []
     const sources = []
+
     const envGain = ctx.createGain()
     envGain.gain.value = 0
     nodes.push(envGain)
 
-    let outputNode = envGain
     if (typeof ctx.createStereoPanner === 'function') {
       const panner = ctx.createStereoPanner()
-      panner.pan.value = (Math.random() * 0.8 - 0.4)
+      panner.pan.value =
+        panValue !== null ? Math.max(-0.85, Math.min(0.85, panValue)) : randomBetween(-0.65, 0.65)
       envGain.connect(panner)
-      panner.connect(this._graph.mixBus)
+      panner.connect(this._graph.eventBus)
       nodes.push(panner)
-      outputNode = panner
     } else {
-      envGain.connect(this._graph.mixBus)
+      envGain.connect(this._graph.eventBus)
     }
 
-    let durationSec
-
-    if (variant === 0) {
-      // Distant subterranean structural metallic groan (very quiet, long envelope)
-      const attackSec = 3.2 + Math.random() * 1.2
-      const releaseSec = 4.6 + Math.random() * 1.8
-      durationSec = attackSec + releaseSec
-      const startFreq = 64 + Math.random() * 18
-      const endFreq = startFreq - (4 + Math.random() * 4.5)
-
-      const osc = ctx.createOscillator()
-      osc.type = 'triangle'
-      osc.frequency.setValueAtTime(startFreq, now)
-      osc.frequency.linearRampToValueAtTime(endFreq, now + durationSec)
-
-      const filter = ctx.createBiquadFilter()
-      filter.type = 'bandpass'
-      filter.frequency.setValueAtTime(145 + Math.random() * 45, now)
-      filter.Q.value = 3.6
-
-      osc.connect(filter)
-      filter.connect(envGain)
-      nodes.push(osc, filter)
-      sources.push(osc)
-
-      envGain.gain.setValueAtTime(0, now)
-      envGain.gain.linearRampToValueAtTime(0.042, now + attackSec)
-      envGain.gain.linearRampToValueAtTime(0, now + durationSec)
-
-      osc.start(now)
-      osc.stop(now + durationSec + 0.05)
-    } else if (this._noiseBuffer && typeof ctx.createBufferSource === 'function') {
-      // Sub-vault pressure shift / distant ventilation surge
-      const attackSec = 2.6 + Math.random() * 1.0
-      const releaseSec = 4.2 + Math.random() * 1.6
-      durationSec = attackSec + releaseSec
-
-      const src = ctx.createBufferSource()
-      src.buffer = this._noiseBuffer
-      src.loop = true
-
-      const filter = ctx.createBiquadFilter()
-      filter.type = 'bandpass'
-      filter.frequency.setValueAtTime(290 + Math.random() * 60, now)
-      filter.frequency.linearRampToValueAtTime(135 + Math.random() * 30, now + durationSec)
-      filter.Q.value = 4.4
-
-      src.connect(filter)
-      filter.connect(envGain)
-      nodes.push(src, filter)
-      sources.push(src)
-
-      envGain.gain.setValueAtTime(0, now)
-      envGain.gain.linearRampToValueAtTime(0.048, now + attackSec)
-      envGain.gain.linearRampToValueAtTime(0, now + durationSec)
-
-      src.start(now)
-      src.stop(now + durationSec + 0.05)
-    } else {
-      try {
-        outputNode.disconnect()
-      } catch {
-        // Ignore
-      }
-      return
-    }
-
-    const handle = {
+    return {
+      channel,
       envGain,
       nodes,
       sources,
       cleanupTimerId: null,
     }
-    this._activeTransientEvents.add(handle)
+  }
 
+  _registerEventHandle(handle, durationSec) {
+    this._activeTransientEvents.add(handle)
     if (typeof window !== 'undefined') {
       handle.cleanupTimerId = window.setTimeout(() => {
         handle.cleanupTimerId = null
         this._disposeTransientEventHandle(handle)
-      }, Math.ceil((durationSec + 0.15) * 1000))
+      }, Math.ceil((durationSec + 0.25) * 1000))
     }
   }
+
+  // ---------------------------------------------------------------------------
+  // Channel A — Distant Industrial Horror Events (5 Distinct Procedural Recipes)
+  // ---------------------------------------------------------------------------
+
+  _triggerIndustrialHorrorEvent(forcedType = null) {
+    if (
+      !this._canScheduleEvents() ||
+      !this._graph?.eventBus ||
+      !this._ctx ||
+      this._ctx.state !== 'running'
+    ) {
+      return null
+    }
+    if (
+      this._activeTransientEvents.size >= MAX_CONCURRENT_EVENTS_TOTAL ||
+      this._countActiveEventsForChannel('industrial') >= MAX_CONCURRENT_EVENTS_PER_CHANNEL
+    ) {
+      return null
+    }
+
+    const eventType =
+      forcedType && INDUSTRIAL_EVENT_TYPES.includes(forcedType)
+        ? forcedType
+        : pickNonRepeating(INDUSTRIAL_EVENT_TYPES, this._lastIndustrialType)
+    this._lastIndustrialType = eventType
+
+    // Natural distance & intensity variation so not every event sounds equally loud
+    const intensity = randomBetween(0.58, 1.0)
+    const ctx = this._ctx
+    const now = ctx.currentTime || 0
+    const handle = this._createEventHandle('industrial')
+    let durationSec
+
+    if (eventType === 'metallic_knock') {
+      // Irregular distant metallic knocks / heavy corridor impacts (1 to 3 strikes)
+      const hitCount = Math.random() < 0.45 ? 1 : Math.random() < 0.7 ? 2 : 3
+      const baseFreq = randomBetween(240, 420)
+      const partialRatios = [1.0, 1.87, 2.94, 4.35]
+      let cursor = now
+      let maxEnd = now + 1.2
+
+      setParamAt(handle.envGain.gain, 1.0, now)
+
+      for (let h = 0; h < hitCount; h += 1) {
+        const hitStart = cursor
+        const hitAmp = (h === 0 ? 1.0 : randomBetween(0.48, 0.85)) * intensity
+        const ringSec = randomBetween(0.65, 1.35)
+
+        // Metallic modal partials (strong midrange presence for laptop speakers)
+        for (let p = 0; p < partialRatios.length; p += 1) {
+          const osc = ctx.createOscillator()
+          osc.type = p === 0 ? 'triangle' : 'sine'
+          osc.frequency.value = baseFreq * partialRatios[p] * randomBetween(0.97, 1.03)
+
+          const partGain = ctx.createGain()
+          const peak = (0.14 / (p + 1)) * hitAmp
+          setParamAt(partGain.gain, 0.0001, hitStart)
+          rampParamLinear(partGain.gain, peak, hitStart + 0.007)
+          rampParamExp(partGain.gain, 0.0001, hitStart + ringSec / (1 + p * 0.35))
+          setParamAt(partGain.gain, 0, hitStart + ringSec + 0.02)
+
+          osc.connect(partGain)
+          partGain.connect(handle.envGain)
+          osc.start(hitStart)
+          osc.stop(hitStart + ringSec + 0.05)
+          handle.nodes.push(osc, partGain)
+          handle.sources.push(osc)
+        }
+
+        // Crisp metallic strike transient burst
+        if (this._noiseBuffer && typeof ctx.createBufferSource === 'function') {
+          const strikeSrc = ctx.createBufferSource()
+          strikeSrc.buffer = this._noiseBuffer
+          strikeSrc.loop = false
+
+          const strikeFilter = ctx.createBiquadFilter()
+          strikeFilter.type = 'bandpass'
+          strikeFilter.frequency.value = randomBetween(850, 1650)
+          strikeFilter.Q.value = 2.4
+
+          const strikeGain = ctx.createGain()
+          setParamAt(strikeGain.gain, 0.0001, hitStart)
+          rampParamLinear(strikeGain.gain, 0.22 * hitAmp, hitStart + 0.005)
+          rampParamExp(strikeGain.gain, 0.0001, hitStart + 0.14)
+          setParamAt(strikeGain.gain, 0, hitStart + 0.16)
+
+          strikeSrc.connect(strikeFilter)
+          strikeFilter.connect(strikeGain)
+          strikeGain.connect(handle.envGain)
+          strikeSrc.start(hitStart)
+          strikeSrc.stop(hitStart + 0.18)
+          handle.nodes.push(strikeSrc, strikeFilter, strikeGain)
+          handle.sources.push(strikeSrc)
+        }
+
+        maxEnd = Math.max(maxEnd, hitStart + ringSec + 0.1)
+        cursor += randomBetween(0.28, 0.72)
+      }
+
+      durationSec = Math.max(1.4, maxEnd - now)
+    } else if (eventType === 'metal_scrape') {
+      // Slow metal scraping & rusty structural creaking
+      const attackSec = randomBetween(0.7, 1.35)
+      const holdSec = randomBetween(0.9, 1.8)
+      const releaseSec = randomBetween(1.6, 2.7)
+      durationSec = attackSec + holdSec + releaseSec
+
+      // Stick-slip creak oscillator with slow uneven FM wobble
+      const creakOsc = ctx.createOscillator()
+      creakOsc.type = 'sawtooth'
+      const startPitch = randomBetween(118, 195)
+      const endPitch = startPitch * randomBetween(0.72, 0.9)
+      setParamAt(creakOsc.frequency, startPitch, now)
+      rampParamLinear(creakOsc.frequency, endPitch, now + durationSec)
+
+      const fmLfo = ctx.createOscillator()
+      fmLfo.type = 'sine'
+      fmLfo.frequency.value = randomBetween(5.2, 10.5)
+      const fmDepth = ctx.createGain()
+      fmDepth.gain.value = randomBetween(10, 22)
+      fmLfo.connect(fmDepth)
+      fmDepth.connect(creakOsc.frequency)
+
+      const creakFilter = ctx.createBiquadFilter()
+      creakFilter.type = 'bandpass'
+      setParamAt(creakFilter.frequency, randomBetween(620, 980), now)
+      rampParamLinear(creakFilter.frequency, randomBetween(360, 560), now + durationSec)
+      creakFilter.Q.value = 6.5
+
+      const creakGain = ctx.createGain()
+      creakGain.gain.value = 0.55
+
+      creakOsc.connect(creakFilter)
+      creakFilter.connect(creakGain)
+      creakGain.connect(handle.envGain)
+      creakOsc.start(now)
+      fmLfo.start(now)
+      creakOsc.stop(now + durationSec + 0.05)
+      fmLfo.stop(now + durationSec + 0.05)
+      handle.nodes.push(creakOsc, fmLfo, fmDepth, creakFilter, creakGain)
+      handle.sources.push(creakOsc, fmLfo)
+
+      // Gritty resonant metal drag texture
+      if (this._noiseBuffer && typeof ctx.createBufferSource === 'function') {
+        const dragSrc = ctx.createBufferSource()
+        dragSrc.buffer = this._noiseBuffer
+        dragSrc.loop = true
+
+        const dragFilter = ctx.createBiquadFilter()
+        dragFilter.type = 'bandpass'
+        setParamAt(dragFilter.frequency, randomBetween(950, 1550), now)
+        rampParamLinear(dragFilter.frequency, randomBetween(580, 920), now + durationSec)
+        dragFilter.Q.value = 11.0
+
+        const dragGain = ctx.createGain()
+        dragGain.gain.value = 0.65
+
+        dragSrc.connect(dragFilter)
+        dragFilter.connect(dragGain)
+        dragGain.connect(handle.envGain)
+        dragSrc.start(now)
+        dragSrc.stop(now + durationSec + 0.05)
+        handle.nodes.push(dragSrc, dragFilter, dragGain)
+        handle.sources.push(dragSrc)
+      }
+
+      const peak = 0.22 * intensity
+      setParamAt(handle.envGain.gain, 0, now)
+      rampParamLinear(handle.envGain.gain, peak, now + attackSec)
+      rampParamLinear(handle.envGain.gain, peak * 0.72, now + attackSec + holdSec)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    } else if (eventType === 'machinery_cycle') {
+      // Distant machinery starting up, straining uneasily, then winding down & stopping
+      const spinUpSec = randomBetween(1.4, 2.2)
+      const strainSec = randomBetween(1.8, 2.8)
+      const spinDownSec = randomBetween(2.0, 3.0)
+      durationSec = spinUpSec + strainSec + spinDownSec
+
+      const baseHz = randomBetween(62, 86)
+      const motorOsc1 = ctx.createOscillator()
+      motorOsc1.type = 'sawtooth'
+      setParamAt(motorOsc1.frequency, baseHz * 0.65, now)
+      rampParamLinear(motorOsc1.frequency, baseHz, now + spinUpSec)
+      rampParamLinear(motorOsc1.frequency, baseHz * 0.94, now + spinUpSec + strainSec)
+      rampParamLinear(motorOsc1.frequency, baseHz * 0.48, now + durationSec)
+
+      const motorOsc2 = ctx.createOscillator()
+      motorOsc2.type = 'triangle'
+      setParamAt(motorOsc2.frequency, baseHz * 1.32, now)
+      rampParamLinear(motorOsc2.frequency, baseHz * 2.02, now + spinUpSec)
+      rampParamLinear(motorOsc2.frequency, baseHz * 1.9, now + spinUpSec + strainSec)
+      rampParamLinear(motorOsc2.frequency, baseHz * 0.95, now + durationSec)
+
+      // Strain waver LFO
+      const strainLfo = ctx.createOscillator()
+      strainLfo.type = 'sine'
+      strainLfo.frequency.value = randomBetween(3.5, 6.2)
+      const strainDepth = ctx.createGain()
+      strainDepth.gain.value = 3.2
+      strainLfo.connect(strainDepth)
+      strainDepth.connect(motorOsc1.frequency)
+
+      const motorFilter = ctx.createBiquadFilter()
+      motorFilter.type = 'bandpass'
+      setParamAt(motorFilter.frequency, 260, now)
+      rampParamLinear(motorFilter.frequency, 520, now + spinUpSec)
+      rampParamLinear(motorFilter.frequency, 210, now + durationSec)
+      motorFilter.Q.value = 2.0
+
+      motorOsc1.connect(motorFilter)
+      motorOsc2.connect(motorFilter)
+      motorFilter.connect(handle.envGain)
+
+      motorOsc1.start(now)
+      motorOsc2.start(now)
+      strainLfo.start(now)
+      motorOsc1.stop(now + durationSec + 0.05)
+      motorOsc2.stop(now + durationSec + 0.05)
+      strainLfo.stop(now + durationSec + 0.05)
+      handle.nodes.push(motorOsc1, motorOsc2, strainLfo, strainDepth, motorFilter)
+      handle.sources.push(motorOsc1, motorOsc2, strainLfo)
+
+      // Mechanical belt/gear noise layer
+      if (this._noiseBuffer && typeof ctx.createBufferSource === 'function') {
+        const mechNoise = ctx.createBufferSource()
+        mechNoise.buffer = this._noiseBuffer
+        mechNoise.loop = true
+
+        const mechFilter = ctx.createBiquadFilter()
+        mechFilter.type = 'bandpass'
+        mechFilter.frequency.value = randomBetween(380, 580)
+        mechFilter.Q.value = 3.2
+
+        const mechGain = ctx.createGain()
+        mechGain.gain.value = 0.42
+
+        mechNoise.connect(mechFilter)
+        mechFilter.connect(mechGain)
+        mechGain.connect(handle.envGain)
+        mechNoise.start(now)
+        mechNoise.stop(now + durationSec + 0.05)
+        handle.nodes.push(mechNoise, mechFilter, mechGain)
+        handle.sources.push(mechNoise)
+      }
+
+      const peak = 0.21 * intensity
+      setParamAt(handle.envGain.gain, 0, now)
+      rampParamLinear(handle.envGain.gain, peak, now + spinUpSec)
+      rampParamLinear(handle.envGain.gain, peak * 0.85, now + spinUpSec + strainSec)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    } else if (eventType === 'pipe_resonance') {
+      // Hollow underground pipe & duct pressure surge with dual resonant formants
+      const attackSec = randomBetween(1.1, 1.8)
+      const releaseSec = randomBetween(2.8, 4.4)
+      durationSec = attackSec + releaseSec
+
+      if (this._noiseBuffer && typeof ctx.createBufferSource === 'function') {
+        const src = ctx.createBufferSource()
+        src.buffer = this._noiseBuffer
+        src.loop = true
+
+        const f1 = randomBetween(360, 540)
+        const pipe1 = ctx.createBiquadFilter()
+        pipe1.type = 'bandpass'
+        setParamAt(pipe1.frequency, f1, now)
+        rampParamLinear(pipe1.frequency, f1 * 0.84, now + durationSec)
+        pipe1.Q.value = 13
+
+        const f2 = f1 * randomBetween(1.92, 2.18)
+        const pipe2 = ctx.createBiquadFilter()
+        pipe2.type = 'bandpass'
+        setParamAt(pipe2.frequency, f2, now)
+        rampParamLinear(pipe2.frequency, f2 * 0.86, now + durationSec)
+        pipe2.Q.value = 16
+
+        const p2Gain = ctx.createGain()
+        p2Gain.gain.value = 0.55
+
+        src.connect(pipe1)
+        src.connect(pipe2)
+        pipe1.connect(handle.envGain)
+        pipe2.connect(p2Gain)
+        p2Gain.connect(handle.envGain)
+
+        src.start(now)
+        src.stop(now + durationSec + 0.05)
+        handle.nodes.push(src, pipe1, pipe2, p2Gain)
+        handle.sources.push(src)
+      }
+
+      const peak = 0.24 * intensity
+      setParamAt(handle.envGain.gain, 0, now)
+      rampParamLinear(handle.envGain.gain, peak, now + attackSec)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    } else {
+      // 'structural_groan': Low-mid subterranean concrete/steel stress groan
+      const attackSec = randomBetween(2.4, 3.6)
+      const releaseSec = randomBetween(3.8, 5.4)
+      durationSec = attackSec + releaseSec
+      const startFreq = randomBetween(74, 98)
+      const endFreq = startFreq * randomBetween(0.86, 0.93)
+
+      const osc1 = ctx.createOscillator()
+      osc1.type = 'triangle'
+      setParamAt(osc1.frequency, startFreq, now)
+      rampParamLinear(osc1.frequency, endFreq, now + durationSec)
+
+      const osc2 = ctx.createOscillator()
+      osc2.type = 'sine'
+      setParamAt(osc2.frequency, startFreq * 2.01, now)
+      rampParamLinear(osc2.frequency, endFreq * 1.99, now + durationSec)
+      const osc2Gain = ctx.createGain()
+      osc2Gain.gain.value = 0.45
+
+      const filter = ctx.createBiquadFilter()
+      filter.type = 'bandpass'
+      filter.frequency.value = randomBetween(195, 290)
+      filter.Q.value = 2.4
+
+      osc1.connect(filter)
+      osc2.connect(osc2Gain)
+      osc2Gain.connect(filter)
+      filter.connect(handle.envGain)
+
+      osc1.start(now)
+      osc2.start(now)
+      osc1.stop(now + durationSec + 0.05)
+      osc2.stop(now + durationSec + 0.05)
+      handle.nodes.push(osc1, osc2, osc2Gain, filter)
+      handle.sources.push(osc1, osc2)
+
+      const peak = 0.22 * intensity
+      setParamAt(handle.envGain.gain, 0, now)
+      rampParamLinear(handle.envGain.gain, peak, now + attackSec)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    }
+
+    this._registerEventHandle(handle, durationSec)
+    return eventType
+  }
+
+  // ---------------------------------------------------------------------------
+  // Channel B — Psychological Horror Textures (4 Distinct Procedural Recipes)
+  // ---------------------------------------------------------------------------
+
+  _triggerPsychologicalHorrorTexture(forcedType = null) {
+    if (
+      !this._canScheduleEvents() ||
+      !this._graph?.eventBus ||
+      !this._ctx ||
+      this._ctx.state !== 'running'
+    ) {
+      return null
+    }
+    if (
+      this._activeTransientEvents.size >= MAX_CONCURRENT_EVENTS_TOTAL ||
+      this._countActiveEventsForChannel('psych') >= MAX_CONCURRENT_EVENTS_PER_CHANNEL
+    ) {
+      return null
+    }
+
+    const eventType =
+      forcedType && PSYCH_EVENT_TYPES.includes(forcedType)
+        ? forcedType
+        : pickNonRepeating(PSYCH_EVENT_TYPES, this._lastPsychType)
+    this._lastPsychType = eventType
+
+    const intensity = randomBetween(0.6, 1.0)
+    const ctx = this._ctx
+    const now = ctx.currentTime || 0
+    const handle = this._createEventHandle('psych')
+    let durationSec
+
+    if (eventType === 'reversed_swell') {
+      // Subtle backward-tape atmospheric swell building into sudden eerie cut-off (leaving echo void)
+      const swellSec = randomBetween(3.0, 4.6)
+      const cutoffSec = 0.045
+      durationSec = swellSec + cutoffSec
+
+      const rootFreq = randomBetween(245, 315)
+      const oscA = ctx.createOscillator()
+      oscA.type = 'sine'
+      oscA.frequency.value = rootFreq
+
+      const oscB = ctx.createOscillator()
+      oscB.type = 'triangle'
+      oscB.frequency.value = rootFreq * 1.4142 // Eerie tritone interval
+
+      const swellFilter = ctx.createBiquadFilter()
+      swellFilter.type = 'bandpass'
+      setParamAt(swellFilter.frequency, 420, now)
+      rampParamLinear(swellFilter.frequency, 1550, now + swellSec)
+      swellFilter.Q.value = 2.6
+
+      oscA.connect(swellFilter)
+      oscB.connect(swellFilter)
+      swellFilter.connect(handle.envGain)
+      oscA.start(now)
+      oscB.start(now)
+      oscA.stop(now + durationSec + 0.04)
+      oscB.stop(now + durationSec + 0.04)
+      handle.nodes.push(oscA, oscB, swellFilter)
+      handle.sources.push(oscA, oscB)
+
+      if (this._noiseBuffer && typeof ctx.createBufferSource === 'function') {
+        const airSrc = ctx.createBufferSource()
+        airSrc.buffer = this._noiseBuffer
+        airSrc.loop = true
+
+        const airFilter = ctx.createBiquadFilter()
+        airFilter.type = 'bandpass'
+        setParamAt(airFilter.frequency, 650, now)
+        rampParamLinear(airFilter.frequency, 2100, now + swellSec)
+        airFilter.Q.value = 3.2
+
+        const airGain = ctx.createGain()
+        airGain.gain.value = 0.55
+
+        airSrc.connect(airFilter)
+        airFilter.connect(airGain)
+        airGain.connect(handle.envGain)
+        airSrc.start(now)
+        airSrc.stop(now + durationSec + 0.04)
+        handle.nodes.push(airSrc, airFilter, airGain)
+        handle.sources.push(airSrc)
+      }
+
+      // Concave rising reversed-envelope curve -> crisp click-free drop to 0
+      const peak = 0.21 * intensity
+      setParamAt(handle.envGain.gain, 0.0001, now)
+      rampParamLinear(handle.envGain.gain, peak * 0.14, now + swellSec * 0.5)
+      rampParamExp(handle.envGain.gain, peak, now + swellSec)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    } else if (eventType === 'breath_whisper') {
+      // Distant breath-like / whisper-like nonverbal formant texture (zero intelligible speech)
+      const inhaleSec = randomBetween(0.75, 1.3)
+      const exhaleSec = randomBetween(1.3, 2.2)
+      durationSec = inhaleSec + exhaleSec
+
+      if (this._noiseBuffer && typeof ctx.createBufferSource === 'function') {
+        const breathSrc = ctx.createBufferSource()
+        breathSrc.buffer = this._noiseBuffer
+        breathSrc.loop = true
+
+        // Dual vocal-tract-like formants drifting subtly like a cold distant exhale
+        const formant1 = ctx.createBiquadFilter()
+        formant1.type = 'bandpass'
+        setParamAt(formant1.frequency, randomBetween(580, 740), now)
+        rampParamLinear(formant1.frequency, randomBetween(410, 520), now + durationSec)
+        formant1.Q.value = 6.2
+
+        const formant2 = ctx.createBiquadFilter()
+        formant2.type = 'bandpass'
+        setParamAt(formant2.frequency, randomBetween(1550, 2050), now)
+        rampParamLinear(formant2.frequency, randomBetween(1120, 1480), now + durationSec)
+        formant2.Q.value = 7.4
+
+        const f2Gain = ctx.createGain()
+        f2Gain.gain.value = 0.72
+
+        breathSrc.connect(formant1)
+        breathSrc.connect(formant2)
+        formant1.connect(handle.envGain)
+        formant2.connect(f2Gain)
+        f2Gain.connect(handle.envGain)
+
+        breathSrc.start(now)
+        breathSrc.stop(now + durationSec + 0.05)
+        handle.nodes.push(breathSrc, formant1, formant2, f2Gain)
+        handle.sources.push(breathSrc)
+      }
+
+      const peak = 0.22 * intensity
+      setParamAt(handle.envGain.gain, 0, now)
+      rampParamLinear(handle.envGain.gain, peak, now + inhaleSec)
+      rampParamLinear(handle.envGain.gain, peak * 0.45, now + inhaleSec + exhaleSec * 0.45)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    } else if (eventType === 'dissonant_shimmer') {
+      // Unsettling midrange minor-second beating cluster (ghostly bowed steel)
+      const attackSec = randomBetween(2.0, 3.0)
+      const holdSec = randomBetween(1.0, 1.8)
+      const releaseSec = randomBetween(2.8, 4.0)
+      durationSec = attackSec + holdSec + releaseSec
+
+      const baseNote = Math.random() < 0.5 ? 415.3 : 523.25
+      const osc1 = ctx.createOscillator()
+      osc1.type = 'sine'
+      osc1.frequency.value = baseNote
+
+      const osc2 = ctx.createOscillator()
+      osc2.type = 'triangle'
+      osc2.frequency.value = baseNote * 1.0595 // Minor second dissonance
+
+      const filter = ctx.createBiquadFilter()
+      filter.type = 'bandpass'
+      filter.frequency.value = baseNote * 1.03
+      filter.Q.value = 3.2
+
+      osc1.connect(filter)
+      osc2.connect(filter)
+      filter.connect(handle.envGain)
+
+      osc1.start(now)
+      osc2.start(now)
+      osc1.stop(now + durationSec + 0.05)
+      osc2.stop(now + durationSec + 0.05)
+      handle.nodes.push(osc1, osc2, filter)
+      handle.sources.push(osc1, osc2)
+
+      const peak = 0.135 * intensity
+      setParamAt(handle.envGain.gain, 0, now)
+      rampParamLinear(handle.envGain.gain, peak, now + attackSec)
+      rampParamLinear(handle.envGain.gain, peak * 0.85, now + attackSec + holdSec)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    } else {
+      // 'eerie_glint': Brief ghostly descending harmonic sigh that emerges and vanishes naturally
+      const attackSec = randomBetween(0.7, 1.2)
+      const releaseSec = randomBetween(1.5, 2.4)
+      durationSec = attackSec + releaseSec
+
+      const startHz = randomBetween(620, 940)
+      const endHz = startHz * 0.84 // Descending eerie minor third
+
+      const osc = ctx.createOscillator()
+      osc.type = 'sine'
+      setParamAt(osc.frequency, startHz, now)
+      rampParamLinear(osc.frequency, endHz, now + durationSec)
+
+      const vibrato = ctx.createOscillator()
+      vibrato.type = 'sine'
+      vibrato.frequency.value = randomBetween(4.2, 5.8)
+      const vibratoGain = ctx.createGain()
+      vibratoGain.gain.value = 5.5
+      vibrato.connect(vibratoGain)
+      vibratoGain.connect(osc.frequency)
+
+      const filter = ctx.createBiquadFilter()
+      filter.type = 'bandpass'
+      filter.frequency.value = (startHz + endHz) * 0.5
+      filter.Q.value = 4.5
+
+      osc.connect(filter)
+      filter.connect(handle.envGain)
+
+      osc.start(now)
+      vibrato.start(now)
+      osc.stop(now + durationSec + 0.05)
+      vibrato.stop(now + durationSec + 0.05)
+      handle.nodes.push(osc, vibrato, vibratoGain, filter)
+      handle.sources.push(osc, vibrato)
+
+      const peak = 0.125 * intensity
+      setParamAt(handle.envGain.gain, 0, now)
+      rampParamLinear(handle.envGain.gain, peak, now + attackSec)
+      rampParamLinear(handle.envGain.gain, 0, now + durationSec)
+    }
+
+    this._registerEventHandle(handle, durationSec)
+    return eventType
+  }
+
+  // ---------------------------------------------------------------------------
+  // Transient Event & Graph Cleanup Helpers
+  // ---------------------------------------------------------------------------
 
   _stopAllTransientEvents({ fadeSec = 0 } = {}) {
     if (this._activeTransientEvents.size === 0) return
@@ -1117,9 +1829,7 @@ export class StartScreenAmbienceController {
       ) {
         const now = this._ctx.currentTime || 0
         anchorParam(handle.envGain.gain, now)
-        if (typeof handle.envGain.gain.linearRampToValueAtTime === 'function') {
-          handle.envGain.gain.linearRampToValueAtTime(0, now + fadeSec)
-        }
+        rampParamLinear(handle.envGain.gain, 0, now + fadeSec)
         handle.cleanupTimerId = window.setTimeout(() => {
           handle.cleanupTimerId = null
           this._disposeTransientEventHandle(handle)
@@ -1153,15 +1863,17 @@ export class StartScreenAmbienceController {
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Timers & Teardown Helpers
-  // ---------------------------------------------------------------------------
-
-  _clearSparseEventTimer() {
-    if (this._sparseEventTimerId !== null && typeof window !== 'undefined') {
-      window.clearTimeout(this._sparseEventTimerId)
+  _clearEventTimers() {
+    if (typeof window !== 'undefined') {
+      if (this._industrialEventTimerId !== null) {
+        window.clearTimeout(this._industrialEventTimerId)
+      }
+      if (this._psychEventTimerId !== null) {
+        window.clearTimeout(this._psychEventTimerId)
+      }
     }
-    this._sparseEventTimerId = null
+    this._industrialEventTimerId = null
+    this._psychEventTimerId = null
   }
 
   _clearFadeAndStopTimers() {
@@ -1178,7 +1890,7 @@ export class StartScreenAmbienceController {
   }
 
   _teardownGraphImmediate() {
-    this._clearSparseEventTimer()
+    this._clearEventTimers()
     this._stopAllTransientEvents({ fadeSec: 0 })
 
     const graph = this._graph
