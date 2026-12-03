@@ -1119,6 +1119,10 @@ export function buildCeilingLights(
   // Pre-allocate strictly budgeted pool of shadow-casting downward SpotLights for real fixture shadows
   // Tighter distance & shadow.focus prevent Three.js SpotLightShadow.updateMatrices from expanding the
   // shadow frustum beyond local corridor bays, and shadow.autoUpdate=false caches static corridor depth maps.
+  const initialSpotBudget = resolveOverheadShadowLightBudget({
+    qualityPreset,
+    isSoftwareGl: false,
+  })
   const shadowSpotPool = []
   for (let i = 0; i < 2; i += 1) {
     const spot = new THREE.SpotLight(
@@ -1133,7 +1137,7 @@ export function buildCeilingLights(
     spot.castShadow = true
     if (spot.shadow) {
       spot.shadow.autoUpdate = false
-      spot.shadow.needsUpdate = true
+      spot.shadow.needsUpdate = false
       spot.shadow.focus = OVERHEAD_SPOT_SHADOW_FOCUS
       spot.shadow.mapSize?.set?.(512, 512)
       spot.shadow.bias = -0.0007
@@ -1156,7 +1160,7 @@ export function buildCeilingLights(
     const target = new THREE.Object3D()
     target.name = `maze-ceiling-overhead-spot-target-${i}`
     spot.target = target
-    spot.visible = false
+    spot.visible = i < initialSpotBudget
     lightsGroup.add(spot)
     lightsGroup.add(target)
     shadowSpotPool.push(spot)
@@ -1653,7 +1657,7 @@ export function stepCeilingLights(
     }
     for (let i = 0; i < shadowSpotPool.length; i += 1) {
       const spot = shadowSpotPool[i]
-      spot.visible = false
+      spot.visible = i < spotBudget
       spot.intensity = 0
       spot._lastShadowFixtureIdx = -1
       spot._lastCasterCount = -1
@@ -1865,9 +1869,10 @@ export function stepCeilingLights(
 
   for (let k = 0; k < shadowSpotPool.length; k += 1) {
     const spot = shadowSpotPool[k]
-    const fIdx = k < spotBudget ? chosenIndices[k] : -1
+    const withinBudget = k < spotBudget
+    const fIdx = withinBudget ? chosenIndices[k] : -1
     if (fIdx < 0) {
-      spot.visible = false
+      spot.visible = withinBudget
       spot.intensity = 0
       spot._lastShadowFixtureIdx = -1
       spot._lastCasterCount = -1
@@ -1903,8 +1908,10 @@ export function stepCeilingLights(
     if (f._warmShift > 0.01) {
       spot.color.lerp(_tmpColorFlicker, f._warmShift * 0.75)
     }
-    spot.intensity = baseSpotIntensity * f._liveIntensity * chosenAtten[k]
-    spot.visible = spot.intensity > 0.01
+    const nextIntensity = baseSpotIntensity * f._liveIntensity * chosenAtten[k]
+    const isLit = withinBudget && nextIntensity > 0.01
+    spot.visible = withinBudget
+    spot.intensity = isLit ? nextIntensity : 0
 
     let castersDirty = false
     if (hasCastersList) {
@@ -1939,7 +1946,7 @@ export function stepCeilingLights(
       spot._hadShadowMap = true
     }
 
-    if (spot.visible && spot.shadow) {
+    if (isLit && spot.shadow) {
       const mapMissing = Boolean(spot._hadShadowMap && !spot.shadow.map)
       if (
         !spot._hasValidShadowCache ||
@@ -1955,10 +1962,15 @@ export function stepCeilingLights(
       spot._dirtyWhileHidden = false
       spot._lastShadowFixtureIdx = fIdx
       spot._lastShadowCacheVersion = cacheVersion
-    } else if (fixtureChanged || cacheVersionChanged || castersDirty) {
-      spot._dirtyWhileHidden = true
-      spot._lastShadowFixtureIdx = fIdx
-      spot._lastShadowCacheVersion = cacheVersion
+    } else {
+      if (spot.shadow) {
+        spot.shadow.needsUpdate = false
+      }
+      if (fixtureChanged || cacheVersionChanged || castersDirty) {
+        spot._dirtyWhileHidden = true
+        spot._lastShadowFixtureIdx = fIdx
+        spot._lastShadowCacheVersion = cacheVersion
+      }
     }
   }
 

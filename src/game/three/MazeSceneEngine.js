@@ -899,6 +899,8 @@ export class MazeSceneEngine {
     this.batteryDrainRate = 4.0
     this.batteryRechargeRate = 12.0
     this.spotlight = new THREE.SpotLight(0xfff9e6, 0, 48, Math.PI * 0.31, 0.62, 1.35)
+    this.spotlight.visible = true
+    this.spotlight.intensity = 0
     this.spotlightTarget = new THREE.Object3D()
     this.spotlight.target = this.spotlightTarget
     this.flashlightRig = new THREE.Group()
@@ -1008,14 +1010,32 @@ export class MazeSceneEngine {
     }
   }
 
+  _isFlashlightLit() {
+    return Boolean(
+      this.flashlightActive &&
+        this.battery > 0 &&
+        !this.isGameOver &&
+        !this.hasWon &&
+        this.spotlight &&
+        this.spotlight.intensity > 0
+    )
+  }
+
   invalidateFlashlightShadow(options = {}) {
     if (!this._flashlightShadowCache) return
     this._flashlightShadowCache.dirty = true
     if (options?.resetFirstRender) {
       this._flashlightShadowCache.hasRendered = false
     }
-    if (this.spotlight?.shadow && this.spotlight.castShadow) {
-      this.spotlight.shadow.needsUpdate = true
+    if (this.spotlight?.shadow) {
+      if (
+        this.spotlight.castShadow &&
+        (this._isFlashlightLit() || Boolean(options?.forceNeedsUpdate))
+      ) {
+        this.spotlight.shadow.needsUpdate = true
+      } else {
+        this.spotlight.shadow.needsUpdate = false
+      }
     }
   }
 
@@ -1025,13 +1045,21 @@ export class MazeSceneEngine {
     const target = this.spotlightTarget
     if (!cache || !spot || !spot.shadow) return false
 
+    if (!spot.visible) {
+      spot.visible = true
+    }
+
     const shadow = spot.shadow
     const shadowMapEnabled = this.renderer?.shadowMap
       ? Boolean(this.renderer.shadowMap.enabled)
       : true
-    const isShadowActive = Boolean(spot.visible && spot.castShadow && shadowMapEnabled)
+    const isFlashlightLit = this._isFlashlightLit()
+    const isShadowActive = Boolean(
+      spot.visible && spot.castShadow && shadowMapEnabled && isFlashlightLit
+    )
 
     if (!isShadowActive) {
+      shadow.needsUpdate = false
       cache.wasVisible = false
       return false
     }
@@ -1225,7 +1253,7 @@ export class MazeSceneEngine {
     if (renderer.shadowMap) {
       renderer.shadowMap.enabled =
         !this.isSoftwareGl && this.graphicsConfig?.qualityPreset !== 'performance'
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap
+      renderer.shadowMap.type = THREE.PCFShadowMap
       renderer.shadowMap.needsUpdate = true
     }
     this._syncFlashlightShadowSettings()
@@ -1349,6 +1377,10 @@ export class MazeSceneEngine {
       this.renderer.domElement.parentNode !== this.canvasHost
     ) {
       this.canvasHost.appendChild(this.renderer.domElement)
+    }
+
+    if (this._currentMaze) {
+      this._prewarmFlashlightResources()
     }
 
     return {
@@ -1531,7 +1563,14 @@ export class MazeSceneEngine {
     this._syncCeilingLights(this._devBrightnessOverride ? 1 : null)
     this._updateFlashlightShadowCache()
 
-    if (this.isPaused) {
+    if (
+      this._currentMaze &&
+      this.spotlight?.castShadow &&
+      this.spotlight?.shadow &&
+      !this.spotlight.shadow.map
+    ) {
+      this._prewarmFlashlightResources()
+    } else if (this.isPaused) {
       this.renderFrame()
     }
 
@@ -4901,9 +4940,10 @@ export class MazeSceneEngine {
     this.flashlightActive = false
     this.battery = this.maxBattery
     if (this.spotlight) {
-      this.spotlight.visible = false
+      this.spotlight.visible = true
       this.spotlight.intensity = 0
     }
+    this._updateFlashlightShadowCache()
     this._onFlashlightChange?.(false)
     this.cameraRig?.setShakePitch?.(0)
     this.cameraRig?.setShakeRoll?.(0)
@@ -5089,9 +5129,11 @@ export class MazeSceneEngine {
     this.flashlightActive = !this.flashlightActive
     this._syncFlashlightRig()
     if (this.spotlight) {
-      this.spotlight.visible = this.flashlightActive && this.battery > 0
-      this.spotlight.intensity =
-        this.flashlightActive && this.battery > 0 ? ACTIVE_FLASHLIGHT_INTENSITY : 0
+      const isLit = Boolean(
+        this.flashlightActive && this.battery > 0 && !this.isGameOver && !this.hasWon
+      )
+      this.spotlight.visible = true
+      this.spotlight.intensity = isLit ? ACTIVE_FLASHLIGHT_INTENSITY : 0
     }
     this._updateFlashlightShadowCache()
     this.audioEngine?.onFlashlightToggle(this.flashlightActive)
@@ -5284,10 +5326,13 @@ export class MazeSceneEngine {
       this._onFlashlightChange?.(false)
     }
     if (this.spotlight) {
-      const lit = this.flashlightActive && this.battery > 0 && !this.isGameOver && !this.hasWon
-      this.spotlight.visible = lit
+      const lit = Boolean(
+        this.flashlightActive && this.battery > 0 && !this.isGameOver && !this.hasWon
+      )
+      this.spotlight.visible = true
       this.spotlight.intensity = lit ? ACTIVE_FLASHLIGHT_INTENSITY : 0
     }
+    this._updateFlashlightShadowCache()
     return this.battery
   }
 
@@ -7108,19 +7153,7 @@ export class MazeSceneEngine {
     }
     this._syncCeilingLights(1, { advanceOutage: false })
     this._syncExtractionShaftDarkness(0, { forceRestore: true })
-    if (
-      !this.isSoftwareGl &&
-      this.renderer?.isWebGLRenderer &&
-      typeof this.renderer.compile === 'function' &&
-      this.scene &&
-      this.camera
-    ) {
-      try {
-        this.renderer.compile(this.scene, this.camera)
-      } catch {
-        // Ignore shader pre-compilation errors on headless or mocked WebGL contexts
-      }
-    }
+    this._prewarmFlashlightResources()
 
     if (this._levelTransitionActive) {
       this._syncArrivalCameraPose()
@@ -7452,6 +7485,91 @@ export class MazeSceneEngine {
     } finally {
       this._restoreFogDistanceCulling()
     }
+  }
+
+  _prewarmFlashlightResources() {
+    if (this.isDisposed || !this.scene || !this.camera) {
+      return false
+    }
+
+    this._syncFlashlightRig()
+    const isLit = Boolean(
+      this.flashlightActive && this.battery > 0 && !this.isGameOver && !this.hasWon
+    )
+    if (this.spotlight) {
+      this.spotlight.visible = true
+      this.spotlight.intensity = isLit ? ACTIVE_FLASHLIGHT_INTENSITY : 0
+    }
+
+    this.scene.updateMatrixWorld?.(true)
+
+    if (this.isSoftwareGl || !this.renderer?.isWebGLRenderer) {
+      this._updateFlashlightShadowCache()
+      return false
+    }
+
+    if (typeof this.renderer.compile === 'function') {
+      const playerGroup = this._playerGroup
+      const prevPlayerVisible = playerGroup ? playerGroup.visible : false
+      if (playerGroup) {
+        playerGroup.visible = true
+      }
+      try {
+        this.renderer.compile(this.scene, this.camera)
+      } catch {
+        // Ignore shader pre-compilation errors on headless or mocked WebGL contexts
+      } finally {
+        if (playerGroup) {
+          playerGroup.visible = prevPlayerVisible
+        }
+      }
+    }
+
+    const shadowsEnabled = Boolean(
+      this.renderer.shadowMap?.enabled &&
+        this.spotlight?.castShadow &&
+        this.spotlight?.shadow
+    )
+    if (shadowsEnabled && typeof this.renderer.render === 'function') {
+      const spot = this.spotlight
+      const shadow = spot.shadow
+      const prevIntensity = spot.intensity
+      const prevNeedsUpdate = Boolean(shadow.needsUpdate)
+      spot.visible = true
+      spot.intensity = isLit ? prevIntensity : 0
+      shadow.needsUpdate = true
+      if (this.renderer.shadowMap) {
+        this.renderer.shadowMap.needsUpdate = true
+      }
+      this._applyFogDistanceCulling()
+      try {
+        this.renderer.render(this.scene, this.camera)
+      } catch {
+        // Ignore shadow pre-warm render errors on headless or mocked WebGL contexts
+      } finally {
+        this._restoreFogDistanceCulling()
+        spot.visible = true
+        spot.intensity = isLit ? prevIntensity : 0
+        if (this._flashlightShadowCache) {
+          this._flashlightShadowCache.hadShadowMap = Boolean(shadow.map)
+          this._flashlightShadowCache.hasRendered = Boolean(shadow.map)
+          if (!isLit) {
+            shadow.needsUpdate = false
+            this._flashlightShadowCache.wasVisible = false
+            this._flashlightShadowCache.dirty = true
+          } else {
+            shadow.needsUpdate = prevNeedsUpdate
+            this._flashlightShadowCache.wasVisible = true
+          }
+        } else if (!isLit) {
+          shadow.needsUpdate = false
+        }
+      }
+    } else {
+      this._updateFlashlightShadowCache()
+    }
+
+    return true
   }
 
   _scheduleNextTick(tickFn, renderDurationMs = 0) {
@@ -8225,8 +8343,8 @@ export class MazeSceneEngine {
     }
 
     if (this.spotlight) {
+      this.spotlight.visible = true
       if (this.flashlightActive && this.battery > 0 && !this.isGameOver && !this.hasWon) {
-        this.spotlight.visible = true
         let intensity = ACTIVE_FLASHLIGHT_INTENSITY
         if (this.battery < 25) {
           const flicker = Math.sin(this._elapsedSec * 24) > 0.2 ? 1 : 0.35
@@ -8234,7 +8352,6 @@ export class MazeSceneEngine {
         }
         this.spotlight.intensity = intensity
       } else {
-        this.spotlight.visible = false
         this.spotlight.intensity = 0
       }
     }
