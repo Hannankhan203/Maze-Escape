@@ -137,43 +137,9 @@ export const SETTINGS_SCHEMA = {
           description: 'Invert vertical pitch look for mouse, drag-look, and touch',
           defaultValue: false,
         },
-        {
-          id: 'touchLookSensitivity',
-          type: 'slider',
-          label: 'Touch Look Sensitivity',
-          description: 'Swipe responsiveness on mobile touchscreens',
-          min: 50,
-          max: 300,
-          step: 10,
-          defaultValue: 180,
-          unit: '%',
-        },
       ],
     },
-    {
-      group: 'Touch Pad & Mobile Controls',
-      items: [
-        {
-          id: 'touchControlsMode',
-          type: 'segmented',
-          label: 'Touch D-Pad Display',
-          description: 'Display on-screen movement joystick and sprint button on mobile',
-          options: [
-            { value: 'auto', label: 'Auto (Touch Only)' },
-            { value: 'always', label: 'Always Visible' },
-            { value: 'off', label: 'Disabled' },
-          ],
-          defaultValue: 'auto',
-        },
-        {
-          id: 'touchHaptics',
-          type: 'toggle',
-          label: 'Haptic Feedback',
-          description: 'Tactile device vibration on damage, collision, and ability triggers',
-          defaultValue: true,
-        },
-      ],
-    },
+
     {
       group: 'Key Bindings',
       items: [

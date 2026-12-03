@@ -2,9 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createFullscreenController,
-  detectTouchPrimaryInput,
   requestSafePointerLock,
-  resolveShowTouchControls,
 } from '../../game/three/fullscreenController.js'
 import { createViewportPointerController } from '../../game/three/viewportPointerCapture.js'
 import { MazeSceneEngine } from '../../game/three/MazeSceneEngine.js'
@@ -25,7 +23,6 @@ import {
 import { useContinuousInput } from '../../hooks/useContinuousInput.js'
 import Minimap3D from './Minimap3D.jsx'
 import AudioSubtitlesOverlay from './AudioSubtitlesOverlay.jsx'
-import TouchControls3D from './TouchControls3D.jsx'
 import CenterCrosshair from './CenterCrosshair.jsx'
 import { resolveCrosshairVisibility } from './centerCrosshairState.js'
 import SandboxDiagnosticsModal from '../sandbox/SandboxDiagnosticsModal.jsx'
@@ -200,10 +197,7 @@ function MazeViewport3D({
       engineConfig?.cameraDistancePreset ??
       DEFAULT_THIRD_PERSON_CAMERA_DISTANCE
   )
-  const [isTouchDevice, setIsTouchDevice] = useState(() =>
-    detectTouchPrimaryInput()
-  )
-  const [hasUsedTouchControls, setHasUsedTouchControls] = useState(false)
+
   const [dismissedGateNoticeId, setDismissedGateNoticeId] = useState(null)
   const [dismissedPickupNoticeId, setDismissedPickupNoticeId] = useState(null)
   const minimapRef = useRef(null)
@@ -332,29 +326,7 @@ function MazeViewport3D({
     return Boolean(engineRef.current?.stopAudition?.({ immediate: true }))
   }, [])
 
-  const handleTouchInteract = useCallback(() => {
-    const engine = engineRef.current
-    if (engine) {
-      if (
-        engine.isSpawnSequenceActive?.() ||
-        engine.isExtractionSequenceActive?.() ||
-        engine.isLevelTransitionActive?.() ||
-        engine.isArrivalActive?.()
-      ) {
-        return
-      }
-      engine.unlockAudio()
-      if (
-        engine.hidingSpotManager?.isPlayerHiding?.() ||
-        engine.isPlayerInActiveHidingController?.()
-      ) {
-        engine.handleSecondaryAction()
-      } else {
-        engine.handlePrimaryAction()
-      }
-    }
-    onInteractRef.current?.()
-  }, [])
+
 
   const handleEngineActivateAbility = useCallback((abilityType, meta) => {
     if (
@@ -442,11 +414,6 @@ function MazeViewport3D({
   }, [wayfinderEnabled, isInteractive])
   const {
     inputRef,
-    setTouchMovement,
-    setTouchSprint,
-    setTouchInteract,
-    triggerAbility,
-    resetTouch,
     reset: resetContinuousInput,
   } = useContinuousInput({
     enabled: isInteractive,
@@ -703,17 +670,7 @@ function MazeViewport3D({
     }
   }, [])
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined
-    const syncTouchCapability = () => {
-      setIsTouchDevice(detectTouchPrimaryInput())
-    }
-    syncTouchCapability()
-    window.addEventListener('resize', syncTouchCapability, { passive: true })
-    return () => {
-      window.removeEventListener('resize', syncTouchCapability)
-    }
-  }, [])
+
 
   useEffect(() => {
     const controller = createFullscreenController({
@@ -1095,7 +1052,6 @@ function MazeViewport3D({
       getEngine: () => engineRef.current,
       getLatestProps: () => latestPropsRef.current,
       resolveLookInputConfig,
-      onTouchControlsChange: (usedTouch) => setHasUsedTouchControls(Boolean(usedTouch)),
     })
 
     pointerController.attach()
@@ -1636,47 +1592,9 @@ function MazeViewport3D({
     void fullscreenControllerRef.current?.toggleFullscreen()
   }, [])
 
-  const handleTouchLookDelta = useCallback((dx, dy) => {
-    const props = latestPropsRef.current
-    if (
-      !props.controlsEnabled ||
-      props.hasWon ||
-      props.isGameOver ||
-      props.isArrivalLocked
-    ) {
-      return
-    }
-    const cfg = props.engineConfig || {}
-    const touchLookSens = Number.isFinite(cfg.touchLookSensitivity) && cfg.touchLookSensitivity > 0
-      ? cfg.touchLookSensitivity
-      : 1.8
-    const sensitivity = touchLookSens * 0.0022
-    const { invertY } = resolveLookInputConfig(cfg)
-    engineRef.current?.applyLookDelta(dx, dy, { sensitivity, invertY })
-  }, [])
 
-  const touchControlsMode = engineConfig?.touchControls || 'auto'
 
-  const handleTouchActivity = useCallback((event) => {
-    if (!event?.pointerType || event.pointerType === 'touch' || event.pointerType === 'pen') {
-      setHasUsedTouchControls(true)
-    } else if (touchControlsMode === 'always') {
-      setHasUsedTouchControls(true)
-    }
-  }, [touchControlsMode])
 
-  const showTouchControls = resolveShowTouchControls({
-    touchControlsMode,
-    isInteractive,
-    isFullscreen: fullscreenState.isFullscreen,
-    isTouchDevice,
-    hasUsedTouchControls,
-  })
-  const touchLookSensitivity =
-    Number.isFinite(engineConfig?.touchLookSensitivity) &&
-    engineConfig.touchLookSensitivity > 0
-      ? engineConfig.touchLookSensitivity
-      : 1.8
 
   const hasValidMaze = Boolean(
     maze && Array.isArray(maze.grid) && maze.grid.length > 0
@@ -1812,7 +1730,6 @@ function MazeViewport3D({
       data-reduced-motion={String(Boolean(horrorDirectorConfig?.reducedMotion))}
       data-fullscreen={String(Boolean(fullscreenState.isFullscreen))}
       data-fullscreen-supported={String(Boolean(fullscreenState.supported))}
-      data-touch-controls-visible={String(Boolean(showTouchControls))}
       data-spawn-sequence-active={String(Boolean(isSpawnSequenceActive))}
       data-extraction-sequence-active={String(Boolean(isExtractionSequenceActive))}
       data-arrival-active={String(Boolean(isArrivalLocked))}
@@ -2589,36 +2506,7 @@ function MazeViewport3D({
           </div>
         ) : null}
 
-        {children || showTouchControls ? (
-          <div className="maze-viewport-3d__overlay">
-            {children}
-            {showTouchControls ? (
-              <TouchControls3D
-                key={maze?.id || 'touch-controls'}
-                enabled={isInteractive}
-                mode={touchControlsMode}
-                inventory={inventory}
-                activeEffects={activeEffects}
-                stealthState={stealthState}
-                flashlightActive={flashlightActive}
-                keyBindings={resolvedKeyBindings}
-                lookSensitivity={touchLookSensitivity}
-                hapticsEnabled={Boolean(engineConfig?.touchHaptics)}
-                wayfinderEnabled={wayfinderEnabled}
-                onMoveAxes={setTouchMovement}
-                onLookDelta={handleTouchLookDelta}
-                onSprintChange={setTouchSprint}
-                onInteractChange={setTouchInteract}
-                onTriggerInteract={handleTouchInteract}
-                onToggleFlashlight={handleToggleFlashlight}
-                onActivateAbility={triggerAbility}
-                onTriggerWayfinder={handleTriggerWayfinder}
-                onTouchActivity={handleTouchActivity}
-                onReset={resetTouch}
-              />
-            ) : null}
-          </div>
-        ) : null}
+        {children || null}
           </>
         ) : null}
         {isSandboxMode && (

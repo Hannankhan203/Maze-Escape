@@ -5,7 +5,7 @@ export default function HowToPlayContent() {
       <section className="lv-start-info-section">
         <h3 className="lv-start-info-section__title">Movement &amp; Camera</h3>
         <p className="lv-start-info-section__body">
-          Use <strong>W A S D</strong> or arrow keys to navigate corridors. Move your mouse or use touch look to scan your surroundings. Click the viewport to lock cursor control.
+          Use <strong>W A S D</strong> or arrow keys to navigate corridors. Move your mouse to scan your surroundings. Click the viewport to lock cursor control for smooth 360° turning. Press <strong>C</strong> to toggle between First-Person and Third-Person perspective.
         </p>
       </section>
 
@@ -26,14 +26,14 @@ export default function HowToPlayContent() {
       <section className="lv-start-info-section">
         <h3 className="lv-start-info-section__title">Hiding Spots &amp; Stealth</h3>
         <p className="lv-start-info-section__body">
-          Approach industrial cover and <strong>Left-Click</strong> (or tap <strong>Hide</strong>) to conceal yourself inside <strong>Metal Lockers</strong>, <strong>Elevated Platforms</strong>, <strong>Pipe Crawlspaces</strong>, <strong>Compressor Machinery</strong>, <strong>Wall Alcoves</strong>, <strong>Heavy Curtains</strong>, <strong>Floor Hatches</strong>, or <strong>Storage Racks</strong>. <strong>Right-Click</strong> (or tap <strong>Exit</strong>) to leave cover. Keep your flashlight off while hidden, break enemy line-of-sight before slipping inside, and exit before your concealment limit runs out.
+          Approach industrial cover and press <strong>Left-Click</strong> to conceal yourself inside <strong>Metal Lockers</strong>, <strong>Elevated Platforms</strong>, <strong>Pipe Crawlspaces</strong>, <strong>Compressor Machinery</strong>, <strong>Wall Alcoves</strong>, <strong>Heavy Curtains</strong>, <strong>Floor Hatches</strong>, or <strong>Storage Racks</strong>. Press <strong>Right-Click</strong> to leave cover. Keep your flashlight off while hidden, break enemy line-of-sight before slipping inside, and exit before your concealment limit runs out.
         </p>
       </section>
 
       <section className="lv-start-info-section">
         <h3 className="lv-start-info-section__title">Environment &amp; Hazards</h3>
         <p className="lv-start-info-section__body">
-          Beware of environmental hazards including steam pipes, electrical wires, ceiling collapses, rotten furniture, falling pipes, and floor grates. <strong>Left-Click</strong> to apply repair tape to bursting steam pipes, shut off safe valves, insulate wiring, pick up rubble, grip heavy obstacles, or activate mechanisms; <strong>Right-Click</strong> to place carried objects, release grips, or exit hiding spots.
+          Beware of environmental hazards including steam pipes, electrical wires, ceiling collapses, rotten furniture, falling pipes, and floor grates. Use <strong>Left-Click</strong> to apply repair tape to bursting steam pipes, shut off safe valves, insulate wiring, pick up rubble, grip heavy obstacles, or activate mechanisms; <strong>Right-Click</strong> to place carried objects, release grips, or exit hiding spots.
         </p>
       </section>
 
