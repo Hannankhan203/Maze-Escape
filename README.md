@@ -1,63 +1,543 @@
-# The Abyss
+# THE ABYSS (Maze Escape)
 
-An immersive underground industrial survival horror game built with React and Vite.
+**THE ABYSS** is a desktop 3D atmospheric survival-horror maze escape game built with **React 19**, **Three.js (WebGL)**, **Vite**, the **Web Audio API**, and **Firebase Authentication & Cloud Firestore**.
 
-## Technology Stack
+Trapped inside an abandoned subterranean industrial facility (*Lumen Vault*), you descend level by level through deterministically generated labyrinths. Every floor demands careful resource management, stealth across industrial cover points, physical interaction with environmental hazards, and evasion of autonomous patrol entities to recover the required **Resonance Keycards** and reach the emergency extraction elevator.
 
-- **UI Library:** React 19 (`react`, `react-dom`)
-- **Build Tool & Dev Server:** Vite 8 (`@vitejs/plugin-react`)
-- **Language:** JavaScript (ES Modules, JSX)
-- **Styling:** Plain CSS (`src/styles/global.css`)
-- **Linting:** ESLint 10 (`@eslint/js`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`)
+---
 
-## Prerequisites
+## Table of Contents
 
-- **Node.js** (v18+ or v20+ / v22+ recommended)
-- **npm** (included with Node.js)
+1. [Game Concept & Core Gameplay Loop](#1-game-concept--core-gameplay-loop)
+2. [Current Key Features](#2-current-key-features)
+3. [Progression & Level Structure](#3-progression--level-structure)
+4. [Enemies & AI Threat System](#4-enemies--ai-threat-system)
+5. [Collectibles, Power-Ups & Abilities](#5-collectibles-power-ups--abilities)
+6. [Hiding Mechanics & Stealth System](#6-hiding-mechanics--stealth-system)
+7. [Environmental Hazards & Interactive Objects](#7-environmental-hazards--interactive-objects)
+8. [Lighting, Flashlight, Power Outages & Atmosphere](#8-lighting-flashlight-power-outages--atmosphere)
+9. [Audio Systems & Procedural Horror Soundscape](#9-audio-systems--procedural-horror-soundscape)
+10. [Controls & Keybindings](#10-controls--keybindings)
+11. [Start Screen, Authentication & Guest Sessions](#11-start-screen-authentication--guest-sessions)
+12. [Pause Menu & Account Management](#12-pause-menu--account-management)
+13. [Cloud Save System, Manual Save/Load & Autosave](#13-cloud-save-system-manual-saveload--autosave)
+14. [Settings & Persistence](#14-settings--persistence)
+15. [Developer Sandbox & Diagnostic Tools](#15-developer-sandbox--diagnostic-tools)
+16. [Device Compatibility & Desktop-Only Support](#16-device-compatibility--desktop-only-support)
+17. [Technology Stack](#17-technology-stack)
+18. [Project Architecture & Directory Structure](#18-project-architecture--directory-structure)
+19. [Prerequisites & Local Development Setup](#19-prerequisites--local-development-setup)
+20. [Environment Variables & Configuration](#20-environment-variables--configuration)
+21. [Firebase Setup (Authentication & Cloud Firestore)](#21-firebase-setup-authentication--cloud-firestore)
+22. [Available Scripts & Verification](#22-available-scripts--verification)
+23. [Security & Data Privacy Notes](#23-security--data-privacy-notes)
+24. [Known Limitations & Platform Constraints](#24-known-limitations--platform-constraints)
 
-## Installation
+---
 
-Install project dependencies using npm:
+## 1. Game Concept & Core Gameplay Loop
 
-```bash
-npm install
+Each run places the survivor inside a dark, decaying underground facility where each floor is a procedurally generated 3D maze derived from a deterministic 32-bit seed.
+
+The core survival loop on every level consists of five stages:
+
+1. **Arrival**: Emerge from the broken arrival elevator cab (`ElevatorExitSequence`) into the facility's opening corridor.
+2. **Exploration & Navigation**: Traverse multi-path and dead-end industrial corridors using the rechargeable flashlight, overhead ceiling fixtures, and optional Wayfinder guidance while conserving stamina and battery.
+3. **Evasion, Stealth & Hazard Mitigation**: Evade patrolling enemies (**Wraith**, **Phantom**, and **Revenant**) by breaking line-of-sight, managing footstep and flashlight noise/visibility, hiding inside industrial cover fixtures, clearing collapsed rubble, or neutralizing active hazards with repair tape and shutoff controls.
+4. **Objective Recovery**: Locate and collect all mandatory **Resonance Keycards** scattered across the sector while gathering **Soul Shards**, **Health Capsules**, **Energy Cells**, and tactical abilities.
+5. **Extraction**: Unlock the emergency extraction elevator gate once all required Resonance Keycards are secured, enter the extraction cab (`ElevatorExtractionSequence`), and descend to the next deeper level.
+
+---
+
+## 2. Current Key Features
+
+- **Real-Time 3D WebGL Rendering**: First-person and third-person (`near`, `medium`, `far`) camera perspectives powered by Three.js with physically based materials, normal/roughness procedural textures, volumetric exponential fog (`FogExp2`), and dynamic shadow mapping.
+- **Unbounded Deterministic Level Progression**: Seeded FNV-1a level derivation scaling from an `11×11` grid on Level 1 up to `51×51` on deep facility floors, with progressive corridor braiding, enemy density, hazard variety, and keycard requirements.
+- **Three Distinct Autonomous Enemy Archetypes**: **Wraith**, **Phantom**, and **Revenant** agents with state-driven AI (patrol, investigate, chase, search), vision cones, walking vs. sprinting hearing radii, and spawn-safety exclusion zones.
+- **12 Collectible & Ability Categories**: 4 permanent categories present on every standard level plus 4 randomly rotated from 8 optional passive and manually activated inventory abilities per floor.
+- **8 Interactive Hiding Spot Types**: Context-sensitive concealment inside lockers, elevated platforms, pipe crawlspaces, machinery bays, wall alcoves, industrial curtains, floor hatches, and storage racks—with flashlight exposure and maximum occupancy timers.
+- **10 Environmental Hazard Systems + 12 Prop Archetypes**: Dynamic physical hazards (collapsing ceilings/walls/grates/ducts, falling pipes/tanks/machinery, steam bursts, live electrical wiring) alongside interactive repair tape, shutoff valves, and grabbable/placeable debris.
+- **100% Procedural Web Audio Engine**: Zero external audio asset files—all spatial 3D gameplay cues, footsteps, vocalizations, hazard alarms, Start Screen psychological horror ambience, and Pause Menu claustrophobic ambience are synthesized in real time via a shared `AudioContext`.
+- **Authentication-Gated Launch & Cloud Saves**: Integrated **Firebase Authentication** (Email/Password + Anonymous Guest Mode + Guest-to-Account `linkWithCredential` upgrade) and **Cloud Firestore** (1 dedicated `autosave` slot + 5 named manual slots `slot_1`–`slot_5` per player UID).
+- **Protected Developer Sandbox**: Built-in test suite featuring 6 testing presets, per-item spawn quantities, spatial placement preferences, an interactive 2D **Manual Grid Editor**, live brightness override, and diagnostic overlays.
+
+---
+
+## 3. Progression & Level Structure
+
+Level progression is governed by [`src/game/mechanics/levelProgression.js`](src/game/mechanics/levelProgression.js) and [`src/game/generation/mazeGenerator.js`](src/game/generation/mazeGenerator.js):
+
+- **Unbounded Campaign Levels**: Levels scale continuously from Level 1 upward (`1..∞`) using deterministic per-level seeds derived from the run's 32-bit `baseSeed` via FNV-1a hashing (`getLevelSeed(level, baseSeed)`).
+- **Grid Dimension Scaling**:
+  $$\text{dim}(\text{level}) = 11 + 2 \times \lfloor (\text{level} - 1)^{0.75} \rfloor$$
+  - **Level 1**: `11×11`
+  - **Level 6**: `17×17`
+  - **Level 12**: `23×23`
+  - **Level 25**: `31×31`
+  - **Level 50**: `47×47`
+  - **Level 100+**: Capped at `51×51` odd grid dimensions for frame-budget and memory stability.
+- **Progressive Corridor Braiding**: Level 1 begins as a pure spanning-tree maze (`braidFactor = 0.0`). As depth increases, dead-end braiding asymptotically approaches `0.34` (`halfSaturation = 18`), introducing tactical loops for flanking and escape while preserving claustrophobic dead ends.
+- **Resonance Keycard Scaling**:
+  - **Levels 1–4**: `2` keycards required
+  - **Levels 5–11**: `3` keycards required
+  - **Levels 12–21**: `4` keycards required
+  - **Levels 22–35**: `5` keycards required
+  - **Levels 36+**: `6` keycards required (clamped to available reachable cells)
+- **Scoring & Run Timer**: Completing a level awards a base completion bonus (`250 × level`), a time efficiency bonus against a grid-area par threshold, and `+100` points per collected **Soul Shard**.
+
+---
+
+## 4. Enemies & AI Threat System
+
+Enemy placement and AI parameters are defined in [`src/game/generation/enemyPlacement.js`](src/game/generation/enemyPlacement.js) and [`src/game/three/EnemyAgent.js`](src/game/three/EnemyAgent.js).
+
+### Canonical Enemy Archetypes
+
+| Enemy Type | Role | Patrol / Investigate / Chase Speed | Vision Range & FOV | Hearing Range (Sprint / Walk) | Attack Damage | Progression Availability |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Wraith** (`wraith`) | Balanced hunter with strong sightlines and relentless pursuit | `2.50` / `3.50` / `5.15` m/s | `13.5m` (`117°` cone) | `11.0m` / `4.5m` | `25` | Levels 1+ |
+| **Phantom** (`phantom`) | Fast stalker with wide peripheral sight and acute hearing | `2.85` / `4.20` / `4.75` m/s | `12.5m` (`140.4°` cone) | `15.5m` / `7.8m` | `20` | Levels 1+ |
+| **Revenant** (`revenant`) | Heavy bruiser with crushing melee damage and extended `2.05m` reach | `1.85` / `2.55` / `3.65` m/s | `10.5m` (`99°` cone) | `8.5m` / `3.5m` | `40` | Levels 11+ (or Sandbox) |
+
+### Population & Difficulty Scaling
+
+- **Enemy Count by Tier**:
+  - **Levels 1–5**: `2–5` enemies (Wraith, Phantom)
+  - **Levels 6–10**: `5–7` enemies (Wraith, Phantom)
+  - **Levels 11–15**: `6–9` enemies (Wraith, Phantom, Revenant)
+  - **Levels 16–25**: `8–12` enemies
+  - **Levels 26–50**: `12–17` enemies
+  - **Levels 51+**: `16–24` enemies (hard-capped at `24` entities and `22%` walkable cell occupancy)
+- **Asymptotic Stat Multipliers**: Enemy movement speed (up to `1.28×`), vision distance (`1.22×`), hearing radius (`1.25×`), reaction latency (down to `0.55×`), and attack cooldowns scale smoothly with level depth and the player's selected **Difficulty** setting (`Easy`, `Normal`, `Hard`, `Nightmare`).
+- **Spawn-Safety Exclusion Zone**: Enemies never spawn on the start cell, within a Manhattan distance of `< 3` from the player's spawn, inside the start elevator threshold, or along the direct opening-corridor line-of-sight.
+
+---
+
+## 5. Collectibles, Power-Ups & Abilities
+
+Defined in [`src/game/mechanics/collectiblesConfig.js`](src/game/mechanics/collectiblesConfig.js), the game features **12 collectible categories**. Each standard level spawns all **4 permanent categories** plus **4 optional categories** randomly selected from the 8 optional types (`8` active categories per level).
+
+### Permanent Collectibles (Present on Every Standard Level)
+
+| Collectible | ID | Behavior & Effect |
+| :--- | :--- | :--- |
+| **Resonance Keycard** | `resonance_keycard` | Mandatory progression item required to unlock the level's extraction elevator gate. |
+| **Soul Shards** | `soul_shards` | Collectible score crystals (`+100` score each). Can be pulled toward the player when **Spectral Compass** is active. |
+| **Health Capsule** | `health_capsule` | Automatically consumed on pickup to restore **25%** of maximum health (`+25 HP`). Ignored if health is already full. |
+| **Echo Reveal** | `echo_reveal` | Automatically activates on pickup, illuminating the BFS shortest path to the extraction gate for **4.5 seconds**. |
+
+### Optional Automatic / Passive Collectibles (Activate on Pickup)
+
+| Collectible | ID | Behavior & Effect |
+| :--- | :--- | :--- |
+| **Energy Cell** | `energy_cell` | Immediately restores **30%** of maximum flashlight battery. Ignored if battery is already full. |
+| **Spectral Compass** | `spectral_compass` | Automatically attracts nearby **Soul Shards** toward the player for **6 seconds**. |
+| **Warding Charm** | `warding_charm` | Grants stackable one-hit protection (`wardShieldCharges`) that absorbs the next enemy attack. |
+| **Spirit Lantern** | `spirit_lantern` | Emits warm area illumination around the player and reveals nearby paths within `8` tiles for **8 seconds**. |
+
+### Optional Stored Abilities (Inventory-Activated via Keyboard)
+
+| Ability | ID | Default Key | Behavior & Effect |
+| :--- | :--- | :--- | :--- |
+| **Phantom Veil** | `phantom_veil` | **`Q`** | Cloaks the player from enemy visual and acoustic detection for **4 seconds**. |
+| **Time Fragment** | `time_fragment` | **`T`** | Slows enemies within an `8`-tile radius by **50%** for **5 seconds**. |
+| **Watcher's Eye** | `watchers_eye` | **`R`** | Highlights nearby enemies through walls within a `10`-tile radius for **6 seconds**. |
+| **Echo Pulse** | `echo_pulse` | **`E`** | Releases a concussive shockwave that stuns enemies within a `6`-tile radius for **2 seconds**. |
+
+---
+
+## 6. Hiding Mechanics & Stealth System
+
+Defined in [`src/game/mechanics/hidingConfig.js`](src/game/mechanics/hidingConfig.js), each standard level selects **4 of 8 industrial hiding spot archetypes** and places at least 2 instances of each selected type across valid wall mounts, alcoves, and dead ends.
+
+### The 8 Hiding Spot Archetypes
+
+| Hiding Spot Type | ID | Concealment | Max Occupancy | Structural Profile |
+| :--- | :--- | :--- | :--- | :--- |
+| **Metal Cupboard / Locker** | `metal_cupboard` | `1.00` (Enclosed) | `22s` | Tall ventilated steel locker with louvered door slits. |
+| **Elevated Platform** | `elevated_platform` | `0.94` (Elevated) | `25s` | Overhead industrial catwalk (`+1.88m` eye height) accessed via ladder. |
+| **Pipe Crawlspace** | `pipe_crawlspace` | `0.96` (Crouched) | `20s` | Low service bay (`0.62m` eye height) behind heavy curtains beneath pipe runs. |
+| **Compressor Housing** | `machinery_hiding` | `0.98` (Enclosed) | `18s` | Hollowed industrial turbine bay with maintenance access hatch. |
+| **Wall Alcove** | `wall_alcove` | `0.89` (Recessed) | `26s` | Deep dark structural recess (`2.15m` close-range discovery threshold). |
+| **Heavy Industrial Curtains** | `heavy_industrial_curtains` | `0.90` (Semi-enclosed) | `24s` | Hanging overlapping dark vinyl strip curtains (`1.85m` discovery radius). |
+| **Floor Hatch Pit** | `floor_hatch` | `1.00` (Sub-floor) | `21s` | Sunken sub-floor maintenance pit (`-1.24m` eye height) beneath a hinged grate. |
+| **Storage Racks** | `storage_shelves` | `0.91` (Crouched) | `24s` | Concealed gap behind loaded industrial shelving (`1.95m` discovery radius). |
+
+### Stealth & Exposure Rules
+
+- **Entering & Exiting Cover**: Approach a hiding spot within interaction range (`2.35m`) and press **Left-Click** when prompted to enter cover. Press **Right-Click** at any time to exit.
+- **Line-of-Sight Compromise**: Entering a hiding spot while an enemy already has direct line-of-sight compromises your concealment—the pursuing enemy remembers your entry and will investigate the hiding spot directly.
+- **Flashlight Exposure**: Leaving your flashlight **ON** while hidden leaks a visible beam and builds exposure (`1.15s` grace period), revealing your location to enemies within `6.5m–9.8m`. Press **`L`** to extinguish your flashlight inside cover.
+- **Overstay Penalty**: Remaining inside a hiding spot beyond its maximum duration (`18s–26s`, with a warning during the final `5s`) triggers a loud forced ejection (`12.5m` noise burst and `2.5s` spot cooldown) that alerts nearby patrols.
+
+---
+
+## 7. Environmental Hazards & Interactive Objects
+
+Defined in [`src/game/generation/hazardTypes.js`](src/game/generation/hazardTypes.js), standard campaign levels progressively introduce **10 dynamic hazard categories** (starting with 5 types on Levels 1–5 and adding 1 new type every 5 levels until all 10 are active at Level 26+).
+
+### The 10 Standard Environmental Hazards
+
+1. **Ceiling Collapse** (`ceiling_collapse`): Unstable overhead concrete soffit that cracks and drops pickable/placeable rubble chunks (`Left-Click` to pick up rubble, `Right-Click` to place or drop).
+2. **Rotten Furniture Collapse** (`rotten_furniture_collapse`): Precariously stacked decayed desks and cabinets that topple into the corridor and can be gripped (`Hold Left-Click`) and dragged aside.
+3. **Falling Pipes & Fixtures** (`falling_pipes_fixtures`): Corroded overhead pipe assemblies that shear loose on approach and can be dragged clear after impact.
+4. **Steam Pipe Burst** (`steam_pipe_burst`): High-pressure scalding steam jets that obscure vision and deal continuous thermal damage. Can be permanently sealed by collecting **Repair Tape** rolls (`Left-Click`) and applying tape (`Left-Click`) to the ruptured joint or operating nearby shutoff valves.
+5. **Exposed Electrical Wiring** (`exposed_electrical_wiring`): Arcing high-voltage conduit drops that shock nearby players. Can be insulated with **Repair Tape** or disabled via local breaker panels (`Left-Click`).
+6. **Collapsing Floor Grate** (`collapsing_floor_grate`): Rusted metal trench grating that buckles underfoot into a sub-floor hazard pit.
+7. **Wall Collapse** (`wall_collapse`): Fractured concrete wall bay that violently shears inward into rubble clusters.
+8. **Falling Water Tank** (`falling_water_tank`): Suspended industrial cistern that detaches and floods the corridor zone on impact.
+9. **Falling Suspended Machinery** (`falling_suspended_machinery`): Hoist-mounted heavy machinery block that snaps its chains and blocks passage.
+10. **Ventilation Duct Collapse** (`ventilation_duct_collapse`): Overhead galvanized air trunk that buckles and crashes across the passageway.
+
+### Environmental Props & Safe Decoys
+
+- **12 Environmental Prop Types**: Broken desks (`desk_broken`), broken/overturned chairs (`chair_broken`, `chair_overturned`), upright/overturned filing cabinets (`filing_cabinet`, `filing_cabinet_overturned`), storage lockers (`storage_locker`), storage shelves (`storage_shelf`), industrial barrels (`industrial_barrel`), wooden crates (`wooden_crate`), toolboxes (`toolbox`), electrical panels (`electrical_panel`), and debris piles (`debris_pile`).
+- **Safe Decoy Fixtures**: Structurally intact pipes, ceiling ducts, floor grates, and conduits that share visual motifs with real traps to maintain psychological tension without triggering damage.
+
+---
+
+## 8. Lighting, Flashlight, Power Outages & Atmosphere
+
+- **Tactical Flashlight (`SpotLight`)**:
+  - Toggled via **`L`**. Drains battery at `4.0%/s` while active and recharges automatically at `12.0%/s` while switched off (or `+30%` instantly via **Energy Cells**).
+  - Below `25%` battery, the beam flickers unstable warnings before automatically shutting off at `0%` until recharged above `5%`.
+  - Pre-warmed at scene initialization (`this.spotlight.visible = true` with zeroed off-state intensity and cached shadow maps) so toggling the flashlight ON produces zero shader-recompilation or shadow-allocation frame stutter.
+- **Overhead Corridor Ceiling Fixtures & Rolling Power Outages** ([`src/game/three/buildCeilingLights.js`](src/game/three/buildCeilingLights.js)):
+  - Corridors are lit by industrial fluorescent fixtures distributed across working, flickering, and burned-out states, backed by a budgeted local bounce `PointLight` pool (`4` on High, `2` on Balanced) and downward shadow-casting `SpotLight` (`1` on High).
+  - Facility sectors experience deterministic **rolling power outages** (`createCeilingPowerOutageState`) that plunge corridors into near-total darkness before emergency ballasts re-ignite.
+- **Atmospheric Horror Director** ([`src/game/three/HorrorDirector.js`](src/game/three/HorrorDirector.js)):
+  - Coordinates ambient dread pulses, distant structural groans, localized light flicker, exponential fog density, and optional **Screen Shake** / **Camera Bob** according to the player's **Horror Intensity** setting (`Off`, `Low`, `Medium`, `High`).
+- **Wayfinder Floor Guide**: Pressing **`H`** activates a temporary glowing floor ribbon tracing the shortest route toward the extraction gate.
+
+---
+
+## 9. Audio Systems & Procedural Horror Soundscape
+
+All audio in **THE ABYSS** is procedurally synthesized in real time using the browser's **Web Audio API** over a single shared `AudioContext` ([`src/game/three/sharedAudioContext.js`](src/game/three/sharedAudioContext.js)).
+
+- **Start Screen Psychological Horror Ambience** ([`src/game/three/StartScreenAmbienceController.js`](src/game/three/StartScreenAmbienceController.js)):
+  - Plays exclusively on the desktop Start Screen and its sub-pages (`Load Game`, `Settings`, `How to Play`, `About`, `Developer Sandbox`).
+  - Synthesizes a multi-layered dread soundscape: sub-bass industrial drones, dissonant metallic bowing, unsettling harmonic intervals, ventilation air rush, and distant structural impacts.
+  - Synchronizes a smooth fade-out (`2.2s` standard / `0.25s` with Reduced Motion) during the Start Game transition and tears down completely before gameplay begins.
+- **Pause Menu Claustrophobic Ambience** ([`src/game/three/PauseMenuAmbienceController.js`](src/game/three/PauseMenuAmbienceController.js)):
+  - Activates immediately when gameplay is paused (`P` or `Esc`) and continues across all Pause Menu sub-views (`Save Game`, `Load Game`, `Abilities`, `Settings`, `How to Play`, `About`).
+  - Stops immediately on Resume, Restart, Return to Main Menu, Game Over, Victory, or browser tab hide.
+- **3D Spatial Gameplay Audio Engine** ([`src/game/three/HorrorAudioEngine.js`](src/game/three/HorrorAudioEngine.js), [`src/game/three/audioSynthesis.js`](src/game/three/audioSynthesis.js), [`src/game/three/playerVocalSystem.js`](src/game/three/playerVocalSystem.js)):
+  - Synthesizes directional enemy proximity drones, chase stingers, surface-aware footsteps with corridor slapback echoes, player breathing/heartbeat exertion, hazard collapse/steam/electrical arcs, collectible chimes, and multi-phase elevator machinery.
+  - Supports live volume channels (**Master**, **Ambience**, **SFX**, **Voice**, plus **Global Mute**) and an optional **Audio Subtitles** accessibility overlay ([`src/components/game/AudioSubtitlesOverlay.jsx`](src/components/game/AudioSubtitlesOverlay.jsx)).
+
+---
+
+## 10. Controls & Keybindings
+
+All primary keyboard actions (except fixed system keys **`C`** and **`Esc`**) can be rebound in **Settings → Controls**. Secondary **Arrow Keys** always remain active for movement alongside custom movement bindings.
+
+### Keyboard Controls
+
+| Action | Default Key | Rebindable | Description |
+| :--- | :--- | :--- | :--- |
+| **Move Forward** | **`W`** (or **`Up Arrow`**) | Yes (`moveForward`) | Move forward in the camera's facing direction (1st-person) or world/camera-relative axis. |
+| **Move Backward** | **`S`** (or **`Down Arrow`**) | Yes (`moveBackward`) | Move backward / backpedal. |
+| **Strafe Left** | **`A`** (or **`Left Arrow`**) | Yes (`moveLeft`) | Strafe left. |
+| **Strafe Right** | **`D`** (or **`Right Arrow`**) | Yes (`moveRight`) | Strafe right. |
+| **Sprint** | **`Shift`** (Hold) | Yes (`sprint`) | Increase movement speed (`3.9` → `6.35` m/s); drains stamina (`26/s`) and increases enemy hearing detection radius. |
+| **Toggle Flashlight** | **`L`** | Yes (`flashlight`) | Switch tactical spotlight ON/OFF. |
+| **Wayfinder Guide** | **`H`** | Yes (`wayfinder`) | Project a temporary floor path guide toward the extraction elevator. |
+| **Phantom Veil** | **`Q`** | Yes (`phantomVeil`) | Activate stored Phantom Veil ability (`4s` stealth cloak). |
+| **Time Fragment** | **`T`** | Yes (`timeFragment`) | Activate stored Time Fragment ability (`5s` 50% enemy slow within 8 tiles). |
+| **Watcher's Eye** | **`R`** | Yes (`watchersEye`) | Activate stored Watcher's Eye ability (`6s` enemy wall-reveal within 10 tiles). |
+| **Echo Pulse** | **`E`** | Yes (`echoPulse`) | Activate stored Echo Pulse ability (`2s` enemy shockwave stun within 6 tiles). |
+| **Toggle Camera Mode** | **`C`** | Fixed | Switch between **First-Person** (`firstPerson`) and **Third-Person** (`thirdPerson`) camera modes. |
+| **Cycle 3rd-Person Distance** | **`V`** | Yes (`cycleCameraDistance`) | Cycle third-person follow distance preset (**Near** → **Medium** → **Far**). |
+| **Pause / Resume** | **`P`** or **`Esc`** | Yes (`pause` for `P`; `Esc` fixed) | Open or close the Pause Menu, or return from a menu sub-page. |
+
+### Mouse Controls
+
+| Input | Context | Action |
+| :--- | :--- | :--- |
+| **Mouse Move** | Active 3D Viewport (Pointer Lock) | Rotate camera yaw and pitch (`invertY` and sensitivity configurable in Settings). |
+| **Left-Click** | Hiding Spot / Hazard / Debris / Canvas | Enter hiding spot, pick up repair tape, seal steam/electrical hazard, pick up concrete rubble, or engage pointer lock. |
+| **Hold Left-Click** | Movable Collapsed Debris / Furniture / Pipes | Grip and drag heavy collapsed obstacles clear of the corridor. |
+| **Right-Click** | Hiding Spot / Held Rubble | Exit current hiding spot (`Right-Click`) or place/drop carried concrete rubble. |
+
+---
+
+## 11. Start Screen, Authentication & Guest Sessions
+
+The Start Screen ([`src/components/game/StartScreen.jsx`](src/components/game/StartScreen.jsx)) presents a clean main navigation menu (`Start Game`, `Load Game`, `Settings`, `How to Play`, `About`, plus `Developer Sandbox` when unlocked) paired with an unobtrusive top-right **Account Status Bar** ([`src/components/auth/AccountStatusBar.jsx`](src/components/auth/AccountStatusBar.jsx)).
+
+### Authentication-Gated Game Launch
+
+- **Authenticated Players**: Clicking **Start Game** while signed into an Email/Password account or an active Firebase Guest session launches the game immediately without interruption.
+- **Unauthenticated Players**: Clicking **Start Game** while signed out opens the **Authentication Choice Modal** ([`src/components/auth/AuthModal.jsx`](src/components/auth/AuthModal.jsx)), allowing the player to:
+  1. **Sign In** with an existing Email & Password account.
+  2. **Create Account** with a new Email & Password (minimum 6-character password with confirmation).
+  3. **Continue as Guest** to enter immediately.
+- **Seamless Launch Continuation**: Completing any of the three choices automatically resumes the pending `Start Game` transition without requiring a second click on `Start Game`.
+
+### Firebase Guest Mode vs. Local-Only Guest Fallback
+
+The authentication architecture ([`src/context/AuthContext.jsx`](src/context/AuthContext.jsx)) distinguishes between two guest modes:
+
+1. **Firebase-Backed Guest Session (`signInAsGuest`)**:
+   - Uses **Firebase Anonymous Authentication** (`signInAnonymously`) when Firebase environment variables are configured and reachable.
+   - Assigns a real Firebase UID (`user.isAnonymous === true`), enabling full access to **Cloud Firestore autosaves** and **manual cloud save slots (`slot_1`–`slot_5`)** across browser refreshes on the same device.
+   - Can be upgraded at any time to a permanent Email/Password account via **Upgrade Guest Account** (`linkWithCredential`), which preserves the existing anonymous UID and all existing cloud saves without creating a duplicate account.
+2. **Local-Only Guest Fallback (`continueAsLocalGuest`)**:
+   - Used automatically from the Start Game launch gate when Firebase environment variables are not configured (`!isConfigured`) or when anonymous authentication is unreachable due to a network/service outage.
+   - Allows full local gameplay and `localStorage` settings persistence while clearly displaying **Offline Mode / Local Guest Session** in the UI without falsely claiming cloud saves are active.
+
+---
+
+## 12. Pause Menu & Account Management
+
+Pressing **`P`** or **`Esc`** during gameplay opens the **Pause Menu** ([`src/components/game/PauseScreen.jsx`](src/components/game/PauseScreen.jsx)), which freezes simulation timers, unlocks the mouse cursor, starts the Pause Menu horror ambience, and provides access to:
+
+- **Save Game**: Save the current campaign session to Manual Cloud Slots `1–5`.
+- **Load Game**: Restore the dedicated `Autosave` slot or any occupied Manual Cloud Slot `1–5`.
+- **Abilities**: Inspect collected Resonance Keycards, Soul Shards, active timed effects, and stored inventory abilities with their current keybindings.
+- **Settings**: Modify Audio, Graphics, Controls, and Gameplay settings live (sharing the exact same persistent settings state as the Start Screen).
+- **How to Play** & **About / Credits**: Reference survival mechanics, threat profiles, and system documentation in-game.
+- **Account Status Bar & Modal**: View current account status (`Email Account`, `Guest Session`, or `Local Guest`), **Upgrade Guest Account** (`linkWithCredential`), switch to an existing account, or **Sign Out** with confirmation.
+- **Unsaved-Progress Protection**: Attempting to **Load Game**, return to **Main Menu**, or **Sign Out** while holding unsaved campaign progress triggers a 3-choice protection prompt (**Save Game**, **Continue Without Saving**, or **Cancel**).
+
+---
+
+## 13. Cloud Save System, Manual Save/Load & Autosave
+
+Cloud persistence is implemented in [`src/services/cloudSaveService.js`](src/services/cloudSaveService.js) and [`src/game/engine/autosaveController.js`](src/game/engine/autosaveController.js), backed by **Cloud Firestore** under `/players/{uid}/saves/{slotId}`.
+
+### Slot Architecture
+
+- **1 Dedicated Autosave Slot (`autosave`)**:
+  - Written automatically on level transitions and key progression milestones during standard campaign runs (`autosaveController.js`).
+  - Strictly isolated from manual saves—cannot be manually overwritten or deleted from the Save Game screen.
+- **5 Manual Save Slots (`slot_1` .. `slot_5`)**:
+  - Support custom user labels up to `40` characters (`MAX_SLOT_NAME_LENGTH = 40`).
+  - Prompt for explicit confirmation before overwriting an occupied slot, displaying the existing save's name, level, playtime, score, and timestamp.
+  - Display rich slot metadata cards: **Level**, **Playtime**, **Score**, **Health %**, **Battery %**, **Keycards (`collected/total`)**, and last-saved timestamp.
+- **Full State Reconstruction**:
+  - Every save document (`schemaVersion: 1`) stores a sanitized snapshot of the run (`baseSeed`, `levelSeed`, `currentLevel`, player coordinates and camera angles, health, stamina, battery, flashlight state, score, elapsed playtime, inventory counts, active effects, collected keycard/item IDs, and enemy states) up to a maximum serialized payload of `180 KB`.
+  - Developer Sandbox sessions are explicitly blocked from writing to campaign cloud save slots.
+
+---
+
+## 14. Settings & Persistence
+
+User settings are managed through [`src/utils/persistence.js`](src/utils/persistence.js) (`SETTINGS_SCHEMA_VERSION = 2`) and stored locally in `localStorage` under `the-abyss.settings.v2` (with automatic migration from legacy `lumen-vault.settings.v1` / `maze-escape.settings.v1` keys), alongside `the-abyss.best-progress.v1` for best campaign records.
+
+- **Audio Settings**: Master Volume (`0.8`), Ambience Volume (`0.75`), SFX Volume (`0.85`), Voice Volume (`0.8`), Global Mute (`false`), and Audio Subtitles (`false`).
+- **Graphics Settings**: Quality Preset (`Low`, `Balanced`, `High`), Render Scale (`0.5`–`1.25`), Shadows toggle, Dynamic Corridor Lights toggle, Field of View (`60°`–`100°`, default `75°`), Camera View Mode (`First-Person` / `Third-Person`), Third-Person Distance (`Near`, `Medium`, `Far`), Show FPS Counter, and Reduced Motion.
+- **Control Settings**: Mouse Look Sensitivity (`0.1`–`3.0`), Invert Y-Axis, Touch Control Mode / Deadzone / Gesture Sensitivity (retained in schema for settings compatibility), and full custom Keyboard Keybindings with conflict detection.
+- **Gameplay Settings**: Difficulty (`Easy`, `Normal`, `Hard`, `Nightmare`), Horror Intensity (`Off`, `Low`, `Medium`, `High`), Screen Shake, Camera Bob, Tutorials/Hints, and HUD Preset (`Full`, `Minimal`, `Hidden`).
+
+---
+
+## 15. Developer Sandbox & Diagnostic Tools
+
+The **Developer Sandbox** ([`src/components/sandbox/DeveloperSandboxView.jsx`](src/components/sandbox/DeveloperSandboxView.jsx), [`src/game/sandbox/sandboxConfig.js`](src/game/sandbox/sandboxConfig.js), [`src/game/sandbox/sandboxAccess.js`](src/game/sandbox/sandboxAccess.js)) allows isolated testing of every hazard, enemy, hiding spot, collectible, and environmental system on a fixed `19×19` test floor (`Level 6` complexity baseline).
+
+### Unlocking the Developer Sandbox
+
+1. **Title Multi-Click Unlock (All Builds)**: Click the **`THE ABYSS`** heading on the Start Screen **7 times within 3.5 seconds** to open the **Developer Access Modal**, then enter the developer access code configured via `VITE_DEV_ACCESS_CODE` (defaults to `ABYSS-DEV` when `VITE_DEV_ACCESS_CODE` is unset). Unlock persists in `sessionStorage` (`the_abyss_dev_sandbox_unlocked_v1`) for the active browser tab.
+2. **Non-Production URL Parameters (`npm run dev`)**:
+   - `?devtools=1` — Unlocks the **Developer Sandbox** button on the Start Screen.
+   - `?devtools=1&sandbox=1` — Opens directly into the Developer Sandbox configuration view on load.
+
+### Sandbox Capabilities
+
+- **6 Quick Testing Presets**: *All Enabled*, *Hazards Only*, *Enemies Only*, *Collectibles Only*, *Minimal Clean Room*, and *Performance Stress*.
+- **Granular Per-Item Controls**: Toggle any of the 10 hazards, 3 enemies, 12 collectibles, 8 hiding spot types, or environmental systems individually, set explicit spawn quantities (`0` to per-type maximum), and select placement preferences (`Auto`, `Near Start`, `Corridor`, `Junction`, `Dead End`, `Far From Start`, plus wall-side preferences).
+- **Interactive 2D Manual Grid Editor** ([`src/components/sandbox/ManualGridEditorModal.jsx`](src/components/sandbox/ManualGridEditorModal.jsx)): View the exact generated `19×19` maze layout, click cells to pin manual entity placements (`max 30` manual placements), inspect cell coordinates, and validate structural rules before launching.
+- **In-Game Sandbox Diagnostics**: Includes a live **Full Brightness Override** toggle in the HUD, real-time entity spawn/placement telemetry, one-click jump back to the Manual Grid Editor at a specific cell coordinate, and Pause Menu options for **Restart (Same Seed)**, **Restart (New Seed)**, and **Sandbox Config**.
+
+---
+
+## 16. Device Compatibility & Desktop-Only Support
+
+**THE ABYSS** is strictly a **desktop browser application** requiring a **keyboard and mouse**.
+
+- **Touch Hardware Compatibility Gate** ([`src/utils/deviceSupport.js`](src/utils/deviceSupport.js), [`src/components/gate/TouchUnsupportedScreen.jsx`](src/components/gate/TouchUnsupportedScreen.jsx)):
+  - On startup—and continuously via runtime `touchstart` / `pointerdown` (`pointerType === 'touch'`) listeners—the application checks for touch hardware (`navigator.maxTouchPoints > 0`, `ontouchstart`, coarse pointer media queries, mobile/tablet user agents, and touchscreen laptops / 2-in-1 devices).
+  - When touch-capable hardware is detected, the session latches into the **Touch Unsupported Gate** (`"APP COMING SOON — The Abyss is currently playable only on desktop browsers using a keyboard and mouse"`) and prevents WebGL, Web Audio, and Firebase Auth providers from mounting.
+- **Mobile / Touch Gameplay**: Not currently supported.
+
+---
+
+## 17. Technology Stack
+
+| Layer | Technology | Version (`package.json`) | Purpose |
+| :--- | :--- | :--- | :--- |
+| **UI Framework** | React & React DOM | `^19.3.1` | Component tree, HUD overlays, modals, menus, and state orchestration |
+| **3D Engine** | Three.js | `^0.187.0` | WebGL rendering, PBR materials, lighting, shadow mapping, and spatial math |
+| **Authentication & Cloud DB** | Firebase JS SDK | `^13.4.0` | Firebase Authentication (Email/Password + Anonymous) & Cloud Firestore saves |
+| **Audio Engine** | Web Audio API | Native Browser API | 100% procedural real-time synthesis for gameplay, Start Screen, and Pause Menu |
+| **Build Tool & Bundler** | Vite & `@vitejs/plugin-react` | `^8.3.6` / `^6.1.2` | ES module dev server (`port 3000`), HMR, and production asset bundling |
+| **Linting & Quality** | ESLint & `@eslint/js` | `^10.14.0` / `^10.0.1` | Static analysis for React hooks, browser globals, and ES2020+ modules |
+
+---
+
+## 18. Project Architecture & Directory Structure
+
+```text
+the-abyss/
+├── scripts/
+│   └── run-tests.mjs                 # Node test runner executing all automated suites in src/game/three/
+├── src/
+│   ├── assets/images/                # Start screen & pause menu background imagery
+│   ├── components/
+│   │   ├── auth/                     # AuthModal.jsx, AccountStatusBar.jsx
+│   │   ├── common/                   # Reusable Button, Modal, Slider, ToggleSwitch primitives
+│   │   ├── game/                     # StartScreen, MazeViewport3D, HUD, PauseScreen, Elevator overlays, etc.
+│   │   ├── gate/                     # TouchUnsupportedScreen.jsx (desktop-only hardware gate)
+│   │   ├── sandbox/                  # DeveloperSandboxView, ManualGridEditorModal, DeveloperAccessModal
+│   │   ├── save/                     # SaveLoadView.jsx, UnsavedProgressModal.jsx
+│   │   └── settings/                 # SettingsView.jsx,SettingsModal.jsx
+│   ├── context/
+│   │   ├── AuthContext.jsx           # Firebase Auth + local guest session state provider
+│   │   ├── authContextInstance.js    # React context instance
+│   │   └── useAuth.js                # Custom hook for consuming AuthContext
+│   ├── game/
+│   │   ├── ai/                       # Line-of-sight and navigation helpers
+│   │   ├── engine/                   # autosaveController, collision, frameLoop, runSession, stateSerializer
+│   │   ├── generation/               # mazeGenerator, enemyPlacement, hazardPlacement, hidingSpotPlacement, etc.
+│   │   ├── mechanics/                # levelProgression, collectiblesConfig, hidingConfig, objectives, scoring
+│   │   ├── sandbox/                  # sandboxConfig.js, sandboxAccess.js
+│   │   └── three/                    # MazeSceneEngine, EnemyAgent, PlayerController, HorrorAudioEngine,
+│   │                                 # StartScreenAmbienceController, PauseMenuAmbienceController,
+│   │                                 # buildCeilingLights, buildHazardEntities, buildHidingSpots, test*.js suites
+│   ├── hooks/                        # useContinuousInput, useGameLoop, usePlayerControls, useResponsiveLayout
+│   ├── services/
+│   │   ├── firebase.js               # Safe Firebase App, Auth, and Firestore initialization
+│   │   └── cloudSaveService.js       # Firestore CRUD, payload sanitization, and schema validation
+│   ├── styles/
+│   │   └── index.css                 # Global CSS variables, horror UI theme, responsive desktop layouts
+│   ├── utils/
+│   │   ├── deviceSupport.js          # Touch hardware detection and session lock monitor
+│   │   ├── persistence.js            # localStorage settings v2 & best-progress persistence
+│   │   └── random.js                 # Deterministic PRNG utilities
+│   ├── App.jsx                       # Top-level lifecycle, screen routing, audio ownership, and save coordinator
+│   └── main.jsx                      # React DOM entry point
+├── .env.example                      # Template for optional Developer Sandbox and Firebase environment variables
+├── eslint.config.js                  # ESLint flat config
+├── firebase.json                     # Firebase project rules mapping
+├── firestore.rules                   # Hardened Cloud Firestore security rules (Spark plan compatible)
+├── index.html                        # HTML entry point
+├── package.json                      # Scripts and dependencies
+└── vite.config.js                    # Vite dev/preview server configuration (0.0.0.0:3000)
 ```
 
-## Development Server
+---
 
-Start the local Vite development server:
+## 19. Prerequisites & Local Development Setup
+
+### Prerequisites
+
+- **Node.js**: v20+ recommended (ES Modules support required).
+- **npm**: Included with Node.js.
+- **Desktop Web Browser**: Modern desktop browser with WebGL 2, Web Audio API, and Pointer Lock support (Chrome, Edge, Firefox, or Safari on a non-touch desktop/laptop).
+
+### Installation & Running Locally
+
+1. **Install dependencies**:
+   ```bash
+   npm install
+   ```
+
+2. **(Optional) Configure environment variables**:
+   Copy `.env.example` to `.env.local` (or `.env`) and populate your Firebase project credentials if you want cloud authentication and Firestore saves enabled locally:
+   ```bash
+   cp .env.example .env.local
+   ```
+   *Note: If `.env.local` is omitted or left blank, the game still runs cleanly in **Offline / Local Guest Mode**.*
+
+3. **Start the Vite development server** (runs on `http://localhost:3000`):
+   ```bash
+   npm run dev
+   ```
+
+4. **Build for production**:
+   ```bash
+   npm run build
+   ```
+
+5. **Preview the production build locally** (serves `dist/` on `http://localhost:3000`):
+   ```bash
+   npm run preview
+   ```
+
+---
+
+## 20. Environment Variables & Configuration
+
+All client-side environment variables are prefixed with `VITE_` and defined in [`.env.example`](.env.example). None of these values should ever contain private server-side admin keys.
+
+| Environment Variable | Required | Default / Fallback | Description |
+| :--- | :--- | :--- | :--- |
+| `VITE_DEV_ACCESS_CODE` | Optional | `ABYSS-DEV` (when unset) | Passcode used in the 7-click **Developer Access Modal** on the Start Screen to unlock the Developer Sandbox. |
+| `VITE_FIREBASE_API_KEY` | Required for Cloud Auth/Saves | Disabled (Offline Mode) | Firebase Web App public API key (`apiKey`). |
+| `VITE_FIREBASE_AUTH_DOMAIN` | Required for Cloud Auth/Saves | Disabled (Offline Mode) | Firebase Authentication domain (`<project-id>.firebaseapp.com`). |
+| `VITE_FIREBASE_PROJECT_ID` | Required for Cloud Auth/Saves | Disabled (Offline Mode) | Google Cloud / Firebase project ID (`projectId`). |
+| `VITE_FIREBASE_APP_ID` | Required for Cloud Auth/Saves | Disabled (Offline Mode) | Firebase Web App identifier (`appId`). |
+| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Optional | `undefined` | Optional Firebase Cloud Messaging sender ID (`messagingSenderId`). |
+
+[`src/services/firebase.js`](src/services/firebase.js) validates the four required Firebase keys (`VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`), rejects placeholder strings (such as `your_firebase_api_key`), and sets `isConfigured = false` without throwing runtime errors when Firebase is not configured.
+
+---
+
+## 21. Firebase Setup (Authentication & Cloud Firestore)
+
+**THE ABYSS** uses **only** **Firebase Authentication** and **Cloud Firestore**. It does **not** use Firebase Storage (`VITE_FIREBASE_STORAGE_BUCKET` is intentionally unused) and requires **no paid Blaze plan features**—everything runs within the **Firebase Spark (Free) Plan**.
+
+To enable cloud accounts and saves in your own Firebase project:
+
+1. **Create a Firebase Project** in the Firebase Console and register a **Web App**.
+2. **Enable Authentication Providers**:
+   - Go to **Build → Authentication → Sign-in method**.
+   - Enable **Email/Password**.
+   - Enable **Anonymous** (required for Firebase-backed Guest Mode and seamless Guest-to-Account upgrades).
+3. **Provision Cloud Firestore**:
+   - Go to **Build → Firestore Database** and create a database in production mode.
+4. **Deploy Security Rules**:
+   - Apply the rules in [`firestore.rules`](firestore.rules) (referenced by [`firebase.json`](firebase.json)).
+   - The rules enforce strict per-user path isolation (`/players/{uid}/saves/{slotId}` where `request.auth.uid == uid`), restrict `slotId` to `'autosave'` and `'slot_1'..'slot_5'`, validate field types and payload bounds (`schemaVersion == 1`, `level >= 1`), block direct client deletion of the `'autosave'` document, and perform **zero** extra `get()` or `exists()` database reads.
+
+---
+
+## 22. Available Scripts & Verification
+
+### `package.json` Scripts
+
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Starts the Vite development server at `http://localhost:3000`. |
+| `npm run build` | Bundles the application for production into `dist/`. |
+| `npm run lint` | Runs ESLint across the repository (`eslint .`). |
+| `npm run preview` | Serves the production build from `dist/` at `http://localhost:3000`. |
+
+### Automated Verification Suites
+
+In addition to `npm run lint` and `npm run build`, the project includes **49 automated Node.js verification suites** located in `src/game/three/test*.js` and orchestrated by [`scripts/run-tests.mjs`](scripts/run-tests.mjs):
 
 ```bash
-npm run dev
+node scripts/run-tests.mjs
 ```
 
-The application runs on port `3000` (`http://localhost:3000`).
+These suites perform deterministic source-level and logic-level verification across maze generation, level progression, enemy placement/AI, collectibles, hiding spots, environmental hazards, procedural audio controllers (`StartScreenAmbienceController`, `PauseMenuAmbienceController`, `HorrorAudioEngine`), flashlight activation performance, authentication gating, cloud save serialization, and Firestore security rules structure.
 
-## Build & Verification
+---
 
-Create a production bundle in `dist/`:
+## 23. Security & Data Privacy Notes
 
-```bash
-npm run build
-```
+- **No Hardcoded Secrets**: All environment configuration is read from `import.meta.env.VITE_*` variables; `.env.example` contains only non-secret placeholders.
+- **Strict Tenant Isolation**: Cloud saves are stored under `/players/{uid}/saves/{slotId}`. [`firestore.rules`](firestore.rules) denies all unauthenticated requests and all cross-account reads or writes at the database rule level.
+- **Session-Keyed UI Boundary**: [`src/components/save/SaveLoadView.jsx`](src/components/save/SaveLoadView.jsx) keys its inner panel by the active `userId` and tracks request sequence counters so switching accounts or signing out immediately unmounts stale slot state and discards in-flight responses.
+- **Temporary Credential Handling**: Password inputs in [`src/components/auth/AuthModal.jsx`](src/components/auth/AuthModal.jsx) exist only in ephemeral component state and are immediately cleared on modal close, mode switch, sign-in, account creation, or sign-out.
 
-Run the linter or preview the production build locally:
+---
 
-```bash
-npm run lint
-npm run preview
-```
+## 24. Known Limitations & Platform Constraints
 
-## Manual Browser & Device QA Checklist
-
-Before a public release, verify in real browsers and devices:
-
-- **Desktop (Chrome, Firefox, Safari):**
-  - The 3D WebGL scene initializes without errors and switches cleanly between First-Person and Third-Person camera modes.
-  - Pointer Lock activates on stage click, releases on `ESC`, and causes zero unhandled Promise rejections if rejected.
-  - Fullscreen toggle, Web Audio unlock + Mixer sliders, Scare Director, Reduced Motion (`data-reduced-motion="true"`), and zero DevTools console errors/warnings.
-  - Modals (`Game Paused`, `Settings`, `Maze Escaped`, `Claimed by the Dark`) move focus on open, trap `Tab` / `Shift+Tab`, restore trigger focus on close, and keep Victory/Game Over non-dismissible via `Escape`.
-- **Mobile (`375×667` portrait & `844×390` landscape):**
-  - Left thumb joystick + right touch-look pad + action/ability buttons work smoothly without HUD or minimap overlap/clipping.
-  - Flashlight **Light** button toggles once per tap, does not get stuck if released outside button bounds, and responds to `Enter`/`Space`.
-
+- **Desktop Keyboard & Mouse Only**: Mobile phones, tablets, and touch-capable laptops/2-in-1 hybrids are gated by `TouchUnsupportedScreen` and cannot enter gameplay.
+- **Single-Browser Scope for Anonymous Guest Sessions**: While Firebase Anonymous Guest sessions support cloud saves under their anonymous UID, signing out of an un-upgraded guest session disconnects that anonymous UID from the browser. Players who wish to access their saves across different browsers or after signing out should upgrade their guest session to an Email/Password account (`Upgrade Guest Account`).
+- **Offline / Unconfigured Firebase Environments**: When `VITE_FIREBASE_*` variables are not provided, cloud saves and account sign-in are disabled, and gameplay runs in a single-session Local Guest mode (with user settings and best local progress persisted in `localStorage`).
