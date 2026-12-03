@@ -9,6 +9,7 @@ import StartTransitionOverlay from './components/game/StartTransitionOverlay.jsx
 import VictoryModal from './components/game/VictoryModal.jsx'
 import { resolveVictoryModalViewModel } from './components/game/victoryModalState.js'
 import GameShell from './components/layout/GameShell.jsx'
+import TouchUnsupportedScreen from './components/gate/TouchUnsupportedScreen.jsx'
 import {
   ELEVATOR_TRANSITION_PHASES,
   advanceElevatorTransitionToOpening,
@@ -77,10 +78,35 @@ import {
   resetAllSettings,
   saveAllSettings,
 } from './utils/persistence.js'
+import {
+  isTouchCapableDevice,
+  monitorTouchHardware,
+} from './utils/deviceSupport.js'
 
 const BASE_MOUSE_SENSITIVITY = 0.0022
 
-export default function App({
+export default function App(props) {
+  const [isTouchBlocked, setIsTouchBlocked] = useState(() =>
+    isTouchCapableDevice()
+  )
+
+  useEffect(() => {
+    if (isTouchBlocked) {
+      return undefined
+    }
+    return monitorTouchHardware(() => {
+      setIsTouchBlocked(true)
+    })
+  }, [isTouchBlocked])
+
+  if (isTouchBlocked) {
+    return <TouchUnsupportedScreen />
+  }
+
+  return <DesktopMazeApp {...props} />
+}
+
+function DesktopMazeApp({
   viewportEngineConfig = null,
   onViewportReady = null,
   onGameEvent = null,
