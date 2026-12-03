@@ -2313,8 +2313,12 @@ function DesktopMazeApp({
     }
     return buildGameOverSummary({
       runId: state.runId,
+      currentLevel: state.currentLevel,
       shardsCollected: state.shardsCollected,
       totalShards: state.totalShards,
+      shardBonus: state.shardBonus,
+      nonShardCollectiblesCollected: state.nonShardCollectiblesCollected,
+      collectibleBonus: state.collectibleBonus,
       keysCollected: state.keysCollected,
       totalKeys: state.totalKeys,
       objectivesEnabled: state.objectivesEnabled,
@@ -2325,8 +2329,12 @@ function DesktopMazeApp({
     state.isGameOver,
     state.hasWon,
     state.runId,
+    state.currentLevel,
     state.shardsCollected,
     state.totalShards,
+    state.shardBonus,
+    state.nonShardCollectiblesCollected,
+    state.collectibleBonus,
     state.keysCollected,
     state.totalKeys,
     state.objectivesEnabled,
@@ -2578,30 +2586,59 @@ function DesktopMazeApp({
                 Return to Sandbox
               </Button>
             ) : null}
-            {state.isSandbox ? (
-              <Button
-                variant="ghost"
-                onClick={handleReturnToMainMenu}
-                data-testid="gameover-main-menu-btn"
-              >
-                Main Menu
-              </Button>
-            ) : null}
+            <Button
+              variant="ghost"
+              onClick={handleReturnToMainMenu}
+              data-testid="gameover-main-menu-btn"
+            >
+              Main Menu
+            </Button>
           </div>
         }
       >
         <div className="maze-victory-stats">
-          <div className="maze-victory-stat">
+          <div className="maze-victory-stat" data-testid="gameover-level-reached-card">
+            <span className="maze-victory-stat__label">Level Reached</span>
+            <span
+              className="maze-victory-stat__value"
+              data-testid="gameover-level-reached"
+            >
+              {`Level ${
+                activeGameOverSummary
+                  ? activeGameOverSummary.currentLevel
+                  : Math.max(1, Math.floor(Number(state.currentLevel) || 1))
+              }`}
+            </span>
+          </div>
+          <div className="maze-victory-stat" data-testid="gameover-cumulative-score-card">
+            <span className="maze-victory-stat__label">Cumulative Score</span>
+            <span
+              className="maze-victory-stat__value maze-victory-stat__value--accent"
+              data-testid="gameover-cumulative-score"
+            >
+              {(activeGameOverSummary
+                ? activeGameOverSummary.cumulativeScore
+                : hudScore
+              ).toLocaleString()}
+            </span>
+          </div>
+          <div className="maze-victory-stat" data-testid="gameover-keycards-card">
             <span className="maze-victory-stat__label">Keycards Collected</span>
-            <span className="maze-victory-stat__value">
+            <span
+              className="maze-victory-stat__value"
+              data-testid="gameover-keycards"
+            >
               {activeGameOverSummary
                 ? `${activeGameOverSummary.keysCollected} / ${activeGameOverSummary.totalKeys}`
                 : `${state.keysCollected} / ${state.totalKeys}`}
             </span>
           </div>
-          <div className="maze-victory-stat">
+          <div className="maze-victory-stat" data-testid="gameover-soul-shards-card">
             <span className="maze-victory-stat__label">Soul Shards</span>
-            <span className="maze-victory-stat__value">
+            <span
+              className="maze-victory-stat__value"
+              data-testid="gameover-soul-shards"
+            >
               {activeGameOverSummary
                 ? `${activeGameOverSummary.shardsCollected} / ${activeGameOverSummary.totalShards}`
                 : `${state.shardsCollected} / ${state.totalShards}`}

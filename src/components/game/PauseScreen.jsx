@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import AccountStatusBar from '../auth/AccountStatusBar.jsx'
 import AuthModal from '../auth/AuthModal.jsx'
 import Button from '../common/Button'
@@ -13,7 +13,7 @@ const PAUSE_PAGE_META = {
   'save-game': {
     pageTestId: 'pause-save-game-view',
     title: 'SAVE GAME',
-    subtitle: 'Manual Cloud Save Slots (Slots 1 – 5)',
+    subtitle: 'Manual Cloud Save Slots (Slots 1 – 3)',
     headerBackTestId: 'save-game-header-back-btn',
   },
   'load-game': {
@@ -85,15 +85,39 @@ export default function PauseScreen({
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
   const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in')
   const [isSaveLoadBusy, setIsSaveLoadBusy] = useState(false)
+  const pauseRootRef = useRef(null)
+  const onResumeRef = useRef(onResume)
+
+  useEffect(() => {
+    onResumeRef.current = onResume
+  }, [onResume])
 
   const handleOpenAuthModal = useCallback((mode = 'sign_in') => {
     setAuthModalInitialMode(mode)
     setIsAuthModalOpen(true)
   }, [])
 
+  // Focus #pause-resume-btn when the main Pause Menu view opens or when returning from a subpage
+  useEffect(() => {
+    if (!isOpen || activeView !== 'menu') {
+      return undefined
+    }
+    const rootNode = pauseRootRef.current
+    if (!rootNode) {
+      return undefined
+    }
+    const resumeButton =
+      rootNode.querySelector('#pause-resume-btn') ||
+      rootNode.querySelector('[data-testid="pause-resume-btn"]')
+    if (resumeButton && typeof resumeButton.focus === 'function') {
+      resumeButton.focus()
+    }
+    return undefined
+  }, [isOpen, activeView])
+
   useEffect(() => {
     if (
-      activeView === 'menu' ||
+      !isOpen ||
       isAuthModalOpen ||
       isSaveLoadBusy ||
       typeof window === 'undefined'
@@ -113,14 +137,32 @@ export default function PauseScreen({
       ) {
         return
       }
-      setActiveView('menu')
+
+      // Scoped child-dialog safeguard: if a child dialog/overlay inside the Pause Menu is active,
+      // let that dialog handle Escape rather than changing subviews or resuming gameplay.
+      const rootNode = pauseRootRef.current
+      if (
+        rootNode &&
+        rootNode.querySelector(
+          '[role="dialog"], [data-auth-overlay="true"], [data-save-load-overlay="true"]'
+        )
+      ) {
+        return
+      }
+
+      event.preventDefault?.()
+      if (activeView !== 'menu') {
+        setActiveView('menu')
+        return
+      }
+      onResumeRef.current?.()
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [activeView, isAuthModalOpen, isSaveLoadBusy])
+  }, [isOpen, activeView, isAuthModalOpen, isSaveLoadBusy])
 
   if (!isOpen) return null
 
@@ -130,8 +172,10 @@ export default function PauseScreen({
 
   return (
     <div
+      ref={pauseRootRef}
       className={[
         'lv-start-screen',
+        'lv-start-screen--pause',
         isSubView ? 'lv-start-screen--page' : '',
       ]
         .filter(Boolean)
@@ -248,6 +292,7 @@ export default function PauseScreen({
           <div
             className={[
               'lv-start-actions',
+              'lv-start-actions--pause',
               isSandbox ? 'lv-start-actions--sandbox' : '',
             ]
               .filter(Boolean)
@@ -352,6 +397,7 @@ export default function PauseScreen({
               </Button>
             ) : null}
             <Button
+              id="pause-resume-btn"
               variant="primary"
               size="lg"
               fullWidth

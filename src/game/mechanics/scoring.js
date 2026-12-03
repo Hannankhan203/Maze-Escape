@@ -733,8 +733,28 @@ export function buildGameOverSummary(params = {}) {
   )
   const totalShards = Math.max(0, Math.round(Number(params?.totalShards) || 0))
 
+  const rawLevel = Number(
+    params?.currentLevel ?? params?.level ?? params?.maze?.level
+  )
+  const currentLevel =
+    Number.isFinite(rawLevel) && rawLevel >= 1 ? Math.floor(rawLevel) : 1
+
+  const cumulativeScore = resolveAuthoritativeHudScore({
+    state: {
+      ...params,
+      hasWon: false,
+      objectivesEnabled,
+      keysCollected,
+      totalKeys,
+      shardsCollected,
+      totalShards,
+    },
+  })
+
   return {
     runId: params?.runId ?? null,
+    currentLevel,
+    cumulativeScore,
     keysCollected,
     totalKeys,
     shardsCollected,
