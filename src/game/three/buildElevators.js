@@ -771,6 +771,99 @@ function addThresholdCollar(parent, innerHalf, outerHalf, topY, thickness, mater
 }
 
 /**
+ * Builds a grooved elevator sheave mesh pre-oriented so its rotational axle
+ * aligns directly with local +X (meaning `mesh.rotation.x = spinAngle` rotates
+ * smoothly around its true wheel axle with zero Euler precession wobble).
+ */
+function createGroovedSheaveAssembly({
+  outerRadius,
+  width,
+  sheaveMat,
+  hubMat,
+  name,
+}) {
+  const sheaveGroup = new THREE.Group()
+  sheaveGroup.name = name
+
+  const grooveDepth = Math.min(outerRadius * 0.16, 0.028)
+  const flangeW = Math.max(0.014, width * 0.22)
+  const coreW = Math.max(0.02, width - flangeW * 2)
+  const innerRadius = Math.max(0.03, outerRadius - grooveDepth)
+
+  // Recessed central rope groove barrel (geometry pre-rotated onto local X axle)
+  const coreGeo = new THREE.CylinderGeometry(innerRadius, innerRadius, coreW, 18)
+  coreGeo.rotateZ(Math.PI / 2)
+  const coreMesh = makeMesh(coreGeo, sheaveMat, `${name}-groove`)
+  sheaveGroup.add(coreMesh)
+
+  // Twin beveled outer retaining flanges flanking the rope groove
+  for (const s of [-1, 1]) {
+    const flangeGeo = new THREE.CylinderGeometry(
+      outerRadius,
+      innerRadius + grooveDepth * 0.35,
+      flangeW,
+      18
+    )
+    if (s < 0) {
+      flangeGeo.rotateZ(-Math.PI / 2)
+    } else {
+      flangeGeo.rotateZ(Math.PI / 2)
+    }
+    const flangeMesh = makeMesh(flangeGeo, sheaveMat, `${name}-flange-${s < 0 ? 'l' : 'r'}`)
+    flangeMesh.position.x = s * (coreW * 0.5 + flangeW * 0.5)
+    sheaveGroup.add(flangeMesh)
+  }
+
+  // Central axle hub & spoked visual rib so rotation is clearly legible
+  const hubGeo = new THREE.CylinderGeometry(outerRadius * 0.28, outerRadius * 0.28, width + 0.026, 12)
+  hubGeo.rotateZ(Math.PI / 2)
+  const hubMesh = makeMesh(hubGeo, hubMat, `${name}-hub`)
+  sheaveGroup.add(hubMesh)
+
+  const spokeBar = makeMesh(
+    new THREE.BoxGeometry(width + 0.008, outerRadius * 1.48, outerRadius * 0.18),
+    hubMat,
+    `${name}-spoke`
+  )
+  sheaveGroup.add(spokeBar)
+
+  return sheaveGroup
+}
+
+/**
+ * Adds a forged clevis & thimble rope hitch socket on an elevator crosshead beam.
+ */
+function addCrossheadRopeHitch(parent, { x, y, z, width = 0.075, bracketMat, pinMat, name }) {
+  const hitchGroup = new THREE.Group()
+  hitchGroup.name = name
+  hitchGroup.position.set(x, y, z)
+
+  const body = makeMesh(
+    new THREE.BoxGeometry(width, 0.09, 0.068),
+    bracketMat,
+    `${name}-socket`
+  )
+  hitchGroup.add(body)
+
+  const collar = makeMesh(
+    new THREE.CylinderGeometry(0.024, 0.032, 0.07, 10),
+    pinMat,
+    `${name}-thimble`
+  )
+  collar.position.y = 0.065
+  hitchGroup.add(collar)
+
+  const pinGeo = new THREE.CylinderGeometry(0.013, 0.013, width + 0.026, 8)
+  pinGeo.rotateZ(Math.PI / 2)
+  const pin = makeMesh(pinGeo, pinMat, `${name}-clevis-pin`)
+  pin.position.y = -0.015
+  hitchGroup.add(pin)
+
+  parent.add(hitchGroup)
+  return hitchGroup
+}
+
+/**
  * Builds the abandoned, broken industrial starting elevator platform anchored
  * at `(worldPos.x, 0, worldPos.z)` with a movable car cabin assembly (`cabinGroup`)
  * capable of descending smoothly down `maze-start-elevator-shaft` to `y = 0`.
@@ -863,7 +956,7 @@ export function createBrokenStartElevator(
     metalness: 0.15,
   })
 
-  // 1. Stationary shaft pit, sub-floor steel joists, threshold landing collar & ramps
+  // 1. Stationary shaft pit, sub-floor steel joists, shallow sump/drain details, landing collar & ramps
   const pitPan = makeMesh(
     new THREE.BoxGeometry(2.96, 0.016, 2.96),
     darkIronMat,
@@ -874,12 +967,44 @@ export function createBrokenStartElevator(
 
   for (let j = -1; j <= 1; j += 1) {
     const joist = makeMesh(
-      new THREE.BoxGeometry(2.86, 0.028, 0.09),
+      new THREE.BoxGeometry(2.86, 0.006, 0.09),
       rustAccentMat,
       `start-elevator-subjoist-${j + 1}`
     )
-    joist.position.set(0, 0.022, j * 0.88)
+    joist.position.set(0, 0.019, j * 0.88)
     group.add(joist)
+  }
+
+  // Safe shallow pit sump drain channel & corner drain grate visible beneath broken deck grate (<= 0.022m)
+  const startSumpChannel = makeMesh(
+    new THREE.BoxGeometry(0.42, 0.004, 2.52),
+    darkIronMat,
+    'start-elevator-pit-sump-channel'
+  )
+  startSumpChannel.position.set(1.02, 0.018, 0)
+  group.add(startSumpChannel)
+
+  for (let g = 0; g < 4; g += 1) {
+    const grateBar = makeMesh(
+      new THREE.BoxGeometry(0.36, 0.005, 0.028),
+      rustAccentMat,
+      `start-elevator-pit-grate-bar-${g}`
+    )
+    grateBar.position.set(1.04, 0.019, 0.56 + g * 0.16)
+    group.add(grateBar)
+  }
+
+  // Low-profile stationary pit buffer base pads tucked strictly on closed perimeter corners (<= 0.048m)
+  if (!localSides.rear) {
+    for (const sx of [-1, 1]) {
+      const pitPad = makeMesh(
+        new THREE.BoxGeometry(0.14, 0.028, 0.14),
+        darkIronMat,
+        `start-elevator-pit-buffer-pad-${sx < 0 ? 'l' : 'r'}`
+      )
+      pitPad.position.set(sx * 0.62, 0.03, 1.37)
+      group.add(pitPad)
+    }
   }
 
   addThresholdCollar(
@@ -1205,22 +1330,39 @@ export function createBrokenStartElevator(
     crossheadGroup.add(sideHeader)
   }
 
-  const sheaveWheel = makeMesh(
-    new THREE.CylinderGeometry(0.22, 0.22, 0.08, 16),
-    cabRustAccentMat,
-    'start-elevator-sheave-wheel'
-  )
-  sheaveWheel.rotation.z = Math.PI / 2
+  const sheaveWheel = createGroovedSheaveAssembly({
+    outerRadius: 0.22,
+    width: 0.085,
+    sheaveMat: cabRustAccentMat,
+    hubMat: cabDarkIronMat,
+    name: 'start-elevator-sheave-wheel',
+  })
   sheaveWheel.position.set(0.18, -0.02, 0.08)
   crossheadGroup.add(sheaveWheel)
 
-  const sheaveBracket = makeMesh(
-    new THREE.BoxGeometry(0.24, 0.24, 0.28),
-    cabDarkIronMat,
-    'start-elevator-sheave-housing'
-  )
-  sheaveBracket.position.set(0.18, 0.02, 0.08)
-  crossheadGroup.add(sheaveBracket)
+  // Open-yoke U-bracket cheeks straddling the grooved sheave without intersecting its wheel
+  for (const s of [-1, 1]) {
+    const cheek = makeMesh(
+      new THREE.BoxGeometry(0.032, 0.24, 0.28),
+      cabDarkIronMat,
+      `start-elevator-sheave-housing-${s < 0 ? 'l' : 'r'}`
+    )
+    cheek.position.set(0.18 + s * 0.072, 0.01, 0.08)
+    crossheadGroup.add(cheek)
+  }
+
+  // Twin forged crosshead rope hitch clevis/thimble lugs aligned with hoist cables (x = ±0.34, z = -0.18)
+  for (let i = 0; i < 2; i += 1) {
+    const hx = i === 0 ? -0.34 : 0.34
+    addCrossheadRopeHitch(crossheadGroup, {
+      x: hx,
+      y: 0.04,
+      z: -0.18,
+      bracketMat: cabDarkIronMat,
+      pinMat: cabRustAccentMat,
+      name: `start-elevator-crosshead-hitch-${i}`,
+    })
+  }
 
   const saggingRoofGrate = makeMesh(
     new THREE.BoxGeometry(0.68, 0.03, 0.68),
@@ -1273,7 +1415,7 @@ export function createBrokenStartElevator(
 
   group.add(cabinGroup)
 
-  // Dynamic tension hoist cables connecting cab crosshead to upper shaft pulley frame (y = 14.9m)
+  // Dynamic tension hoist cables connecting crosshead hitch thimbles to upper shaft sheave front tangents (y = 14.9m, z = -0.18)
   const tensionCables = []
   for (let i = 0; i < 2; i += 1) {
     const cx = i === 0 ? -0.34 : 0.34
@@ -1283,7 +1425,7 @@ export function createBrokenStartElevator(
       `start-elevator-hoist-cable-${i}`
     )
     tensionCable.scale.set(1, 0.24, 1)
-    tensionCable.position.set(cx, 2.58, -0.18)
+    tensionCable.position.set(cx, 2.64, -0.18)
     group.add(tensionCable)
     tensionCables.push(tensionCable)
   }
@@ -1316,7 +1458,7 @@ export function createBrokenStartElevator(
     sheaveWheel,
     tensionCables,
     cableHeadAnchorY: 14.9,
-    cableAnchorOffsetY: 2.58,
+    cableAnchorOffsetY: 2.64,
     startStage: 'idle',
     elevatorY: 0,
     vibrationY: 0,
@@ -1359,7 +1501,7 @@ export function setStartElevatorSequenceState(startGroup, state = {}) {
   updateTensionCableSpan(
     ud.tensionCables,
     totalY,
-    ud.cableAnchorOffsetY ?? 2.58,
+    ud.cableAnchorOffsetY ?? 2.64,
     ud.cableHeadAnchorY ?? 14.9,
     0,
     0,
@@ -1432,7 +1574,7 @@ export function updateStartElevator(startGroup, delta = 0.016, elapsedSec = 0) {
   updateTensionCableSpan(
     ud.tensionCables,
     totalY,
-    ud.cableAnchorOffsetY ?? 2.58,
+    ud.cableAnchorOffsetY ?? 2.64,
     ud.cableHeadAnchorY ?? 14.9,
     cableJitter,
     elapsedSec,
@@ -2009,14 +2151,25 @@ export function createExtractionElevator(
     opacity: 0.72,
   })
 
-  // 1. Stationary Corridor Landing Frame, Threshold Collar, Ramps, Outer Columns & Control Console
+  // 1. Stationary Corridor Landing Frame, Safe Pit Sump, Buffers, Outer Columns & Control Console
   const subChassis = makeMesh(
-    new THREE.BoxGeometry(2.96, 0.026, 2.96),
+    new THREE.BoxGeometry(2.96, 0.022, 2.96),
     darkTrimMat,
     'extraction-elevator-subchassis'
   )
-  subChassis.position.y = 0.013
+  subChassis.position.y = 0.011
   group.add(subChassis)
+
+  // Low-profile pit drainage grid ribs tucked strictly below deck bottom (<= 0.023m)
+  for (const px of [-0.62, 0.62]) {
+    const pitRib = makeMesh(
+      new THREE.BoxGeometry(0.14, 0.004, 2.52),
+      frameSteelMat,
+      `extraction-elevator-pit-rib-${px < 0 ? 'l' : 'r'}`
+    )
+    pitRib.position.set(px, 0.021, 0)
+    group.add(pitRib)
+  }
 
   addThresholdCollar(
     group,
@@ -2056,13 +2209,18 @@ export function createExtractionElevator(
     }
   }
 
+  // Respect open rear doorway: place buffers along closed rear wall, or tuck inside corner columns when rear is open
   for (let s = -1; s <= 1; s += 2) {
     const bufferCyl = makeMesh(
       new THREE.CylinderGeometry(0.06, 0.07, 0.18, 10),
       darkTrimMat,
       `extraction-elevator-buffer-${s < 0 ? 'left' : 'right'}`
     )
-    bufferCyl.position.set(s * 1.46, 0.09, 1.44)
+    if (!localSides.rear) {
+      bufferCyl.position.set(s * 1.46, 0.09, 1.44)
+    } else {
+      bufferCyl.position.set(s * 1.49, 0.09, 1.49)
+    }
     group.add(bufferCyl)
   }
 
@@ -2243,19 +2401,53 @@ export function createExtractionElevator(
   }
   group.add(beaconGlowGroup)
 
-  addDroopingCable(
-    group,
-    [
-      new THREE.Vector3(1.5, 2.48, 1.38),
-      new THREE.Vector3(1.42, 1.54, 1.48),
-      new THREE.Vector3(1.36, 0.72, 1.34),
-      new THREE.Vector3(1.48, 0.12, 1.44),
-    ],
-    0.024,
-    14,
-    cableMat,
-    'extraction-elevator-traveler-cable'
-  )
+  // Respect localSides corridor clearance for traveler cable loop (never drape through open doorways)
+  const rearRightClosed = !localSides.rear || !localSides.right
+  const rearLeftClosed = !localSides.rear || !localSides.left
+  if (rearRightClosed) {
+    addDroopingCable(
+      group,
+      [
+        new THREE.Vector3(1.51, 2.52, 1.46),
+        new THREE.Vector3(1.5, 1.56, 1.5),
+        new THREE.Vector3(1.48, 0.78, 1.46),
+        new THREE.Vector3(1.54, 0.14, 1.52),
+      ],
+      0.022,
+      14,
+      cableMat,
+      'extraction-elevator-traveler-cable'
+    )
+  } else if (rearLeftClosed) {
+    addDroopingCable(
+      group,
+      [
+        new THREE.Vector3(-1.51, 2.52, 1.46),
+        new THREE.Vector3(-1.5, 1.56, 1.5),
+        new THREE.Vector3(-1.48, 0.78, 1.46),
+        new THREE.Vector3(-1.54, 0.14, 1.52),
+      ],
+      0.022,
+      14,
+      cableMat,
+      'extraction-elevator-traveler-cable'
+    )
+  } else {
+    // 4-open-neighbor braided layout: hug tightly inside corner H-column above floor sill
+    addDroopingCable(
+      group,
+      [
+        new THREE.Vector3(1.56, 2.54, 1.56),
+        new THREE.Vector3(1.57, 1.72, 1.57),
+        new THREE.Vector3(1.56, 0.92, 1.56),
+        new THREE.Vector3(1.58, 0.18, 1.58),
+      ],
+      0.02,
+      12,
+      cableMat,
+      'extraction-elevator-traveler-cable'
+    )
+  }
 
   // 2. Movable Industrial Extraction Cabin Assembly (<= ±1.33m XZ, rises smoothly inside ±1.54m shaft)
   const cabinGroup = new THREE.Group()
@@ -2346,26 +2538,39 @@ export function createExtractionElevator(
   cabRoofBeaconBar.position.set(0, 2.58, -1.18)
   cabinGroup.add(cabRoofBeaconBar)
 
-  // Overhead winch assembly + dual grooved sheaves riding on cab crosshead
+  // Overhead winch assembly + dual grooved deflection sheaves + rope hitches riding on cab crosshead
+  // Beams straddle z = 0.04 so hoist cables seat cleanly into front tangent (z = 0.04) of z = 0.17 sheaves
   const winchCrossbar = makeMesh(
-    new THREE.BoxGeometry(1.12, 0.14, 0.26),
+    new THREE.BoxGeometry(1.12, 0.14, 0.18),
     cabFrameSteelMat,
     'extraction-elevator-winch-mount'
   )
-  winchCrossbar.position.set(0, 2.61, 0)
+  winchCrossbar.position.set(0, 2.61, 0.18)
   cabinGroup.add(winchCrossbar)
 
   const sheaves = []
   for (let s = -1; s <= 1; s += 2) {
-    const sheave = makeMesh(
-      new THREE.CylinderGeometry(0.13, 0.13, 0.07, 14),
-      cabDarkTrimMat,
-      `extraction-elevator-sheave-${s < 0 ? 'left' : 'right'}`
-    )
-    sheave.rotation.z = Math.PI / 2
-    sheave.position.set(s * 0.34, 2.62, 0)
+    const sx = s * 0.34
+    const sheave = createGroovedSheaveAssembly({
+      outerRadius: 0.13,
+      width: 0.075,
+      sheaveMat: cabDarkTrimMat,
+      hubMat: cabFrameSteelMat,
+      name: `extraction-elevator-sheave-${s < 0 ? 'left' : 'right'}`,
+    })
+    sheave.position.set(sx, 2.64, 0.17)
     cabinGroup.add(sheave)
     sheaves.push(sheave)
+
+    addCrossheadRopeHitch(cabinGroup, {
+      x: sx,
+      y: 2.64,
+      z: 0.04,
+      width: 0.068,
+      bracketMat: cabFrameSteelMat,
+      pinMat: cabDarkTrimMat,
+      name: `extraction-elevator-rope-hitch-${s < 0 ? 'left' : 'right'}`,
+    })
   }
 
   // Inner moving cabin walls & grab rails on closed sides
@@ -2501,7 +2706,7 @@ export function createExtractionElevator(
   cabinGroup.add(lockBarGroup)
   group.add(cabinGroup)
 
-  // Live Vertical Tension Hoist Cables anchored from cab sheaves up to shaft traction machine (y = 17.8m)
+  // Live Vertical Tension Hoist Cables anchored from cab rope hitches up to shaft traction drive sheave front tangents (y = 17.8m, z = 0.04)
   const tensionCables = []
   for (let i = 0; i < 2; i += 1) {
     const cx = i === 0 ? -0.34 : 0.34
@@ -2511,7 +2716,7 @@ export function createExtractionElevator(
       `extraction-elevator-hoist-cable-${i}`
     )
     tensionCable.scale.set(1, 0.24, 1)
-    tensionCable.position.set(cx, 2.58, 0.04)
+    tensionCable.position.set(cx, 2.64, 0.04)
     group.add(tensionCable)
     tensionCables.push(tensionCable)
   }
@@ -2538,7 +2743,7 @@ export function createExtractionElevator(
     sheaves,
     tensionCables,
     cableHeadAnchorY: 17.8,
-    cableAnchorOffsetY: 2.62,
+    cableAnchorOffsetY: 2.64,
     localSides,
     yaw: layout.yaw,
     deckTopY: ELEVATOR_DECK_TOP_Y,

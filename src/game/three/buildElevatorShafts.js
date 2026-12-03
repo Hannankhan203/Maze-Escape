@@ -20,7 +20,11 @@ import {
   countKeptFaces,
 } from './geometryOptimization.js'
 import { getMazeSurfaceTextureSet } from './mazeSurfaceTextures.js'
-import { markSharedResource } from './sharedResources.js'
+import {
+  markSharedResource,
+  registerSharedPoolClearer,
+  registerTextureAnisotropySyncer,
+} from './sharedResources.js'
 import {
   ELEVATOR_SHAFT_CONFIG,
   ELEVATOR_SHAFT_PALETTE,
@@ -62,6 +66,182 @@ function createRng(seedInput) {
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v))
 }
+
+const SHAFT_PLAQUE_LABELS = ['B-04', 'B-03', 'B-02', 'B-01']
+const STENCIL_GLYPHS_5X7 = {
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  0: ['01110', '10011', '10101', '10101', '11001', '10001', '01110'],
+  1: ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  2: ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  3: ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  4: ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+}
+
+const shaftPlaqueAtlasPool = new Map()
+const createdShaftTextures = new Set()
+let sharedUnitCwRopeGeo = null
+
+function getSharedUnitCwRopeGeo() {
+  if (!sharedUnitCwRopeGeo) {
+    sharedUnitCwRopeGeo = new THREE.CylinderGeometry(0.013, 0.013, 1.0, 6)
+    markSharedResource(sharedUnitCwRopeGeo)
+  }
+  return sharedUnitCwRopeGeo
+}
+
+function getShaftPlaqueAtlasTexture(variant = 'exit') {
+  const key = variant === 'start' ? 'start' : 'exit'
+  const existing = shaftPlaqueAtlasPool.get(key)
+  if (existing && createdShaftTextures.has(existing)) {
+    return existing
+  }
+
+  const width = 256
+  const bandH = 64
+  const height = bandH * SHAFT_PLAQUE_LABELS.length
+  const data = new Uint8Array(width * height * 4)
+  const isStart = key === 'start'
+
+  // Deterministic stencil plate + crisp 5x7 industrial glyphs (row 0 = bottom so v = 1 is top)
+  const bgR = isStart ? 56 : 38
+  const bgG = isStart ? 46 : 48
+  const bgB = isStart ? 42 : 62
+  const fgR = isStart ? 186 : 216
+  const fgG = isStart ? 166 : 222
+  const fgB = isStart ? 132 : 212
+  const borderR = isStart ? 94 : 112
+  const borderG = isStart ? 66 : 124
+  const borderB = isStart ? 52 : 140
+
+  for (let b = 0; b < SHAFT_PLAQUE_LABELS.length; b += 1) {
+    const label = SHAFT_PLAQUE_LABELS[b]
+    // Band b maps into v ∈ [b/4 .. (b+1)/4]
+    const yStart = b * bandH
+    const rng = createRng(`plaque-${key}-${label}`)
+
+    for (let ly = 0; ly < bandH; ly += 1) {
+      // Invert gy so ly = bandH - 1 is top of label
+      const py = yStart + (bandH - 1 - ly)
+      const isBorder = ly < 5 || ly >= bandH - 5
+      for (let lx = 0; lx < width; lx += 1) {
+        const idx = (py * width + lx) * 4
+        const borderX = lx < 6 || lx >= width - 6
+        const grime = (rng() - 0.5) * (isStart ? 26 : 12)
+        let r = isBorder || borderX ? borderR : bgR
+        let g = isBorder || borderX ? borderG : bgG
+        let bCol = isBorder || borderX ? borderB : bgB
+
+        if (isStart && rng() < 0.14) {
+          r += 24
+          g += 8
+        }
+        data[idx] = clamp(Math.round(r + grime), 0, 255)
+        data[idx + 1] = clamp(Math.round(g + grime), 0, 255)
+        data[idx + 2] = clamp(Math.round(bCol + grime), 0, 255)
+        data[idx + 3] = 255
+      }
+    }
+
+    // 4 stamped corner rivets
+    const rivetPts = [
+      [14, 11],
+      [width - 15, 11],
+      [14, bandH - 12],
+      [width - 15, bandH - 12],
+    ]
+    for (let rp = 0; rp < rivetPts.length; rp += 1) {
+      const [rx0, ry0] = rivetPts[rp]
+      for (let dy = -3; dy <= 3; dy += 1) {
+        for (let dx = -3; dx <= 3; dx += 1) {
+          if (dx * dx + dy * dy > 9) continue
+          const py = yStart + (bandH - 1 - (ry0 + dy))
+          const idx = (py * width + (rx0 + dx)) * 4
+          data[idx] = borderR + 28
+          data[idx + 1] = borderG + 28
+          data[idx + 2] = borderB + 28
+        }
+      }
+    }
+
+    // Render 4 crisp glyphs centered cleanly inside plaque band
+    const scaleX = 7
+    const scaleY = 6
+    const glyphW = 5 * scaleX
+    const gapX = 12
+    const totalW = label.length * glyphW + (label.length - 1) * gapX
+    const startX = Math.floor((width - totalW) * 0.5)
+    const startY = Math.floor((bandH - 7 * scaleY) * 0.5)
+
+    for (let c = 0; c < label.length; c += 1) {
+      const glyph = STENCIL_GLYPHS_5X7[label[c]]
+      if (!glyph) continue
+      const gx0 = startX + c * (glyphW + gapX)
+      for (let gy = 0; gy < 7; gy += 1) {
+        const rowBits = glyph[gy]
+        for (let gx = 0; gx < 5; gx += 1) {
+          if (rowBits[gx] !== '1') continue
+          for (let sy = 0; sy < scaleY; sy += 1) {
+            const ly = startY + gy * scaleY + sy
+            const py = yStart + (bandH - 1 - ly)
+            for (let sx = 0; sx < scaleX; sx += 1) {
+              const lx = gx0 + gx * scaleX + sx
+              if (isStart && rng() < 0.09) continue
+              const idx = (py * width + lx) * 4
+              data[idx] = fgR
+              data[idx + 1] = fgG
+              data[idx + 2] = fgB
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, width, height, THREE.RGBAFormat)
+  tex.wrapS = THREE.ClampToEdgeWrapping
+  tex.wrapT = THREE.ClampToEdgeWrapping
+  tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.magFilter = THREE.LinearFilter
+  tex.generateMipmaps = true
+  tex.anisotropy = 4
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.userData = { ...(tex.userData || {}), qualityPreset: 'high' }
+  tex.needsUpdate = true
+  markSharedResource(tex)
+  createdShaftTextures.add(tex)
+  shaftPlaqueAtlasPool.set(key, tex)
+  return tex
+}
+
+export function disposeElevatorShaftPools() {
+  for (const tex of createdShaftTextures) {
+    tex?.dispose?.()
+  }
+  createdShaftTextures.clear()
+  shaftPlaqueAtlasPool.clear()
+  if (sharedUnitCwRopeGeo) {
+    sharedUnitCwRopeGeo.dispose()
+    sharedUnitCwRopeGeo = null
+  }
+}
+
+registerSharedPoolClearer(disposeElevatorShaftPools)
+registerTextureAnisotropySyncer((updaterOrMaxAniso) => {
+  if (typeof updaterOrMaxAniso === 'function') {
+    for (const tex of createdShaftTextures) {
+      updaterOrMaxAniso(tex)
+    }
+    return
+  }
+  const target = Math.max(1, Math.min(8, Math.floor(Number(updaterOrMaxAniso) || 1)))
+  for (const tex of createdShaftTextures) {
+    if (tex && tex.anisotropy !== target) {
+      tex.anisotropy = target
+      tex.needsUpdate = true
+    }
+  }
+})
 
 /**
  * Authoritative toggle check for `ENVIRONMENTAL_OBJECT_TYPES.ELEVATOR_SHAFTS`.
@@ -494,11 +674,87 @@ function mergePreparedGeometries(geos) {
 }
 
 /**
- * Adds a vertical T-section elevator guide rail + rail foot flange + wall tie brackets
- * divided into vertical segments for crisp vertex-color & bounding-box granularity.
+ * Adds a grooved sheave wheel (barrel groove + twin retaining flanges + axle hub)
+ * to `parts` with baked vertex color depth attenuation. Axle aligns along X unless `tiltZ` applied.
+ */
+function appendGroovedShaftSheave(
+  parts,
+  {
+    cx,
+    cy,
+    cz,
+    radius,
+    width = 0.12,
+    tiltZ = 0,
+    fadeStartY,
+    fadeEndY,
+    rgb = [0.88, 0.9, 0.94],
+    segments = 16,
+  }
+) {
+  const grooveDepth = Math.min(radius * 0.14, 0.028)
+  const flangeW = Math.max(0.016, width * 0.22)
+  const coreW = Math.max(0.024, width - flangeW * 2)
+  const innerR = Math.max(0.04, radius - grooveDepth)
+
+  const placePart = (geo, localX = 0) => {
+    geo.rotateZ(Math.PI / 2)
+    if (localX !== 0) {
+      geo.translate(localX, 0, 0)
+    }
+    if (tiltZ !== 0) {
+      geo.rotateZ(tiltZ)
+    }
+    geo.translate(cx, cy, cz)
+    parts.push(applyVerticalVertexColorAttenuation(geo, fadeStartY, fadeEndY, rgb))
+  }
+
+  placePart(new THREE.CylinderGeometry(innerR, innerR, coreW, segments), 0)
+  for (const s of [-1, 1]) {
+    const fl = new THREE.CylinderGeometry(radius, radius, flangeW, segments)
+    placePart(fl, s * (coreW * 0.5 + flangeW * 0.5))
+  }
+  placePart(
+    new THREE.CylinderGeometry(radius * 0.28, radius * 0.28, width + 0.05, Math.max(8, Math.floor(segments * 0.65))),
+    0
+  )
+}
+
+/**
+ * Adds a curved wire-rope wrap half-arc sitting snugly inside a grooved X-axle sheave.
+ */
+function appendSheaveRopeWrap(
+  parts,
+  {
+    cx,
+    cy,
+    cz,
+    grooveRadius,
+    ropeRadius = 0.016,
+    thetaStart = 0,
+    thetaLength = Math.PI,
+    fadeStartY,
+    fadeEndY,
+    rgb = [0.92, 0.94, 0.96],
+  }
+) {
+  const arc = new THREE.TorusGeometry(grooveRadius, ropeRadius, 6, 14, thetaLength)
+  arc.rotateY(Math.PI / 2)
+  if (thetaStart !== 0) {
+    arc.rotateX(thetaStart)
+  }
+  arc.translate(cx, cy, cz)
+  parts.push(applyVerticalVertexColorAttenuation(arc, fadeStartY, fadeEndY, rgb))
+}
+
+/**
+ * Adds a vertical T-section elevator guide rail + rail foot flange + flush wall anchor plates,
+ * bolted rail clips, knee-brace gussets, bolted splice fishplates, lubricated wear tracks,
+ * and deterministic localized wear without gaps or outer-wall penetration.
  */
 function appendGuideRail({
   boxes,
+  detailBoxes = null,
   x,
   z,
   wallX,
@@ -512,9 +768,18 @@ function appendGuideRail({
   brokenBracketShift = 0,
   tintRail = [0.92, 0.94, 0.96],
   tintBracket = [0.8, 0.82, 0.85],
+  tintWear = [0.46, 0.48, 0.52],
+  rng = null,
   bracketPositionsOut = null,
 }) {
   const segLen = 2.4
+  const detailTarget = detailBoxes || boxes
+  const wallFaceDist = Math.abs(wallX - x)
+  const plateThickness = 0.024
+  const plateInnerX = wallX + inwardDirX * plateThickness
+  const baseBackX = x - inwardDirX * 0.0525
+
+  const jointYs = []
   for (let y0 = yMin; y0 < yMax - 0.05; y0 += segLen) {
     const y1 = Math.min(yMax, y0 + segLen)
     const segH = y1 - y0
@@ -522,7 +787,7 @@ function appendGuideRail({
     const vis = computeShaftDepthVisibility(cy, fadeStartY, fadeEndY, 0.06)
     const s = 0.25 + 0.75 * vis
 
-    // Rail backing base plate
+    // Rail backing base plate (spans [±1.4275 .. ±1.4725])
     boxes.push({
       cx: x - inwardDirX * 0.03,
       cy,
@@ -536,12 +801,12 @@ function appendGuideRail({
       cullFaces: FACE_TOP | FACE_BOT,
     })
 
-    // T-section machined guide blade extending inward toward elevator frame
+    // T-section machined guide blade (spans [±1.3495 .. ±1.4275])
     boxes.push({
-      cx: x + inwardDirX * 0.032,
+      cx: x + inwardDirX * 0.0315,
       cy,
       cz: z,
-      sx: 0.085,
+      sx: 0.078,
       sy: segH,
       sz: 0.042,
       r: tintRail[0] * 1.04 * s,
@@ -549,6 +814,76 @@ function appendGuideRail({
       b: tintRail[2] * 1.05 * s,
       cullFaces: FACE_TOP | FACE_BOT,
     })
+
+    // Subtle lubricated wear track strictly abutting inward nose [±1.3460 .. ±1.3495] (zero overlap)
+    detailTarget.push({
+      cx: x + inwardDirX * 0.0723,
+      cy,
+      cz: z,
+      sx: 0.0035,
+      sy: segH,
+      sz: 0.024,
+      r: tintWear[0] * s,
+      g: tintWear[1] * s,
+      b: tintWear[2] * s,
+      cullFaces: FACE_TOP | FACE_BOT,
+    })
+
+    if (y1 < yMax - 0.18) {
+      jointYs.push(y1)
+    }
+  }
+
+  // Rail splice fishplates & bolted splice joints at every 2.4m rail segment seam
+  for (let j = 0; j < jointYs.length; j += 1) {
+    const jy = jointYs[j]
+    const vis = computeShaftDepthVisibility(jy, fadeStartY, fadeEndY, 0.06)
+    const s = 0.26 + 0.74 * vis
+
+    // Rear splice fishplate cleanly behind rail baseplate ([±1.4725 .. ±1.514])
+    const rearGap = Math.max(0.018, Math.abs(plateInnerX - baseBackX))
+    detailTarget.push({
+      cx: (plateInnerX + baseBackX) * 0.5,
+      cy: jy,
+      cz: z,
+      sx: rearGap,
+      sy: 0.28,
+      sz: 0.156,
+      r: tintBracket[0] * 0.92 * s,
+      g: tintBracket[1] * 0.92 * s,
+      b: tintBracket[2] * 0.94 * s,
+    })
+
+    // Flanking fishplate clamp bars on rail foot edges (z = ±0.052, strictly clear of blade & 1.41 guide shoe)
+    for (const sz of [-1, 1]) {
+      detailTarget.push({
+        cx: x - inwardDirX * 0.006,
+        cy: jy,
+        cz: z + sz * 0.082,
+        sx: 0.038,
+        sy: 0.26,
+        sz: 0.024,
+        r: tintBracket[0] * s,
+        g: tintBracket[1] * s,
+        b: tintBracket[2] * s,
+      })
+
+      // 2 splice hex bolts per side (4 per joint; start shaft deterministically drops/darkens worn nuts)
+      for (const dy of [-0.075, 0.075]) {
+        if (brokenBracketShift !== 0 && rng && rng() < 0.22) continue
+        detailTarget.push({
+          cx: x + inwardDirX * 0.004,
+          cy: jy + dy,
+          cz: z + sz * 0.098,
+          sx: 0.02,
+          sy: 0.024,
+          sz: 0.014,
+          r: tintBracket[0] * 1.12 * s,
+          g: tintBracket[1] * 1.1 * s,
+          b: tintBracket[2] * 1.08 * s,
+        })
+      }
+    }
   }
 
   let bIdx = 0
@@ -557,34 +892,95 @@ function appendGuideRail({
     if (skipBracketIndices && skipBracketIndices.has(bIdx)) continue
     const vis = computeShaftDepthVisibility(by, fadeStartY, fadeEndY, 0.06)
     const s = 0.28 + 0.72 * vis
-    const bridgeW = Math.max(0.06, Math.abs(wallX - x))
-    const bridgeCx = (wallX + x) * 0.5
+    const scuffMod = rng ? 0.92 + rng() * 0.14 : 1.0
     const rzTilt = brokenBracketShift && bIdx % 2 === 1 ? brokenBracketShift : 0
 
+    // Flush wall anchor backing plate strictly on shaft interior face ([1.516..1.540], ZERO outer wall penetration)
     boxes.push({
-      cx: bridgeCx,
+      cx: wallX + inwardDirX * (plateThickness * 0.5),
       cy: by,
       cz: z,
-      sx: bridgeW,
-      sy: 0.09,
-      sz: 0.2,
-      rz: rzTilt,
-      r: tintBracket[0] * s,
-      g: tintBracket[1] * s,
-      b: tintBracket[2] * s,
+      sx: plateThickness,
+      sy: 0.26,
+      sz: 0.3,
+      r: tintBracket[0] * 0.88 * scuffMod * s,
+      g: tintBracket[1] * 0.88 * scuffMod * s,
+      b: tintBracket[2] * 0.9 * scuffMod * s,
     })
-    // Wall anchor gusset plate
+
+    // 4 concrete anchor bolt heads seated flush on the backing plate corners
+    for (const dy of [-0.09, 0.09]) {
+      for (const dz of [-0.11, 0.11]) {
+        if (brokenBracketShift !== 0 && rng && rng() < 0.15) continue
+        detailTarget.push({
+          cx: plateInnerX + inwardDirX * 0.008,
+          cy: by + dy,
+          cz: z + dz,
+          sx: 0.016,
+          sy: 0.026,
+          sz: 0.026,
+          r: tintBracket[0] * 1.1 * s,
+          g: tintBracket[1] * 1.08 * s,
+          b: tintBracket[2] * 1.08 * s,
+        })
+      }
+    }
+
+    // Wall standoff bracket spanning cleanly from backing plate inner face to rail base back
+    const standoffSpan = Math.max(0.036, wallFaceDist - 0.0525 - plateThickness)
+    const standoffCx = (plateInnerX + baseBackX) * 0.5
     boxes.push({
-      cx: wallX - inwardDirX * 0.015,
+      cx: standoffCx,
       cy: by,
       cz: z,
-      sx: 0.04,
-      sy: 0.24,
-      sz: 0.28,
-      r: tintBracket[0] * 0.9 * s,
-      g: tintBracket[1] * 0.9 * s,
-      b: tintBracket[2] * 0.9 * s,
+      sx: standoffSpan,
+      sy: 0.095,
+      sz: 0.21,
+      rz: rzTilt * 0.65,
+      r: tintBracket[0] * scuffMod * s,
+      g: tintBracket[1] * scuffMod * s,
+      b: tintBracket[2] * scuffMod * s,
     })
+
+    // Lower stiffening gusset web beneath bracket arm
+    detailTarget.push({
+      cx: standoffCx - inwardDirX * (standoffSpan * 0.15),
+      cy: by - 0.082,
+      cz: z,
+      sx: Math.max(0.028, standoffSpan * 0.72),
+      sy: 0.07,
+      sz: 0.036,
+      r: tintBracket[0] * 0.86 * s,
+      g: tintBracket[1] * 0.86 * s,
+      b: tintBracket[2] * 0.88 * s,
+    })
+
+    // Twin forged guide-rail retaining clips & clamp bolts locking rail foot to bracket (strictly clear of ±1.41 guide shoe)
+    for (const sz of [-1, 1]) {
+      detailTarget.push({
+        cx: x - inwardDirX * 0.012,
+        cy: by,
+        cz: z + sz * 0.088,
+        sx: 0.034,
+        sy: 0.072,
+        sz: 0.044,
+        rz: rzTilt,
+        r: tintBracket[0] * 1.04 * s,
+        g: tintBracket[1] * 1.04 * s,
+        b: tintBracket[2] * 1.06 * s,
+      })
+      detailTarget.push({
+        cx: x + inwardDirX * 0.01,
+        cy: by,
+        cz: z + sz * 0.088,
+        sx: 0.014,
+        sy: 0.026,
+        sz: 0.026,
+        r: tintBracket[0] * 1.15 * s,
+        g: tintBracket[1] * 1.15 * s,
+        b: tintBracket[2] * 1.15 * s,
+      })
+    }
 
     if (bracketPositionsOut) {
       bracketPositionsOut.push(by)
@@ -1461,6 +1857,7 @@ function appendShaftConcreteWeathering({
   ledgeHeights,
   railBracketYsLeft = [],
   railBracketYsRight = [],
+  extraClearRects = null,
 }) {
   const isStart = kind === 'start'
   const rng = createRng(`${kind}-shaft-detail-${cutout.row}-${cutout.col}-${worldSeed ?? 0}`)
@@ -1489,7 +1886,7 @@ function appendShaftConcreteWeathering({
     return { cx: d, cy: yCenter, cz: uCenter, sx: thickness, sy, sz: uSpan, cullFaces: FACE_POS_X }
   }
 
-  // Helper: check exclusions against beams, ledges, corners, rails, counterweight, conduits, junction boxes
+  // Helper: check exclusions against beams, ledges, corners, rails, counterweight, conduits, junction boxes, landings, ladder
   const isClearOnWall = (wallKey, u0, u1, y0, y1) => {
     if (u0 < -1.32 || u1 > 1.32) return false
     if (y0 < yBottom + 0.14 || y1 > yTop - 1.1) return false
@@ -1515,6 +1912,15 @@ function appendShaftConcreteWeathering({
     // Start severed junction boxes (W: z=-0.92 -> u=+0.92, y=4.85; E: z=0.88 -> u=+0.88, y=7.15)
     if (isStart && wallKey === 'W' && u1 > 0.68 && u0 < 1.18 && y1 > 4.5 && y0 < 5.25) return false
     if (isStart && wallKey === 'E' && u1 > 0.62 && u0 < 1.15 && y1 > 6.8 && y0 < 7.55) return false
+
+    if (Array.isArray(extraClearRects)) {
+      for (let i = 0; i < extraClearRects.length; i += 1) {
+        const r = extraClearRects[i]
+        if (r.wallKey === wallKey && u1 > r.u0 && u0 < r.u1 && y1 > r.y0 && y0 < r.y1) {
+          return false
+        }
+      }
+    }
 
     return true
   }
@@ -1542,8 +1948,8 @@ function appendShaftConcreteWeathering({
       const wallKey = wallKeys[wIdx]
       const yOff = isStart ? (rng() - 0.5) * 0.025 : 0
       const seamY = jy + yOff
-      // Split across guide rail / counterweight slots cleanly
-      const segs =
+      // Split across guide rail / counterweight slots & any blind-landing / access-plate clear rects
+      let segs =
         wallKey === 'W' || wallKey === 'E'
           ? [
               [-1.34, -0.22],
@@ -1555,6 +1961,24 @@ function appendShaftConcreteWeathering({
                 [0.46, 1.34],
               ]
             : [[-1.34, 1.34]]
+
+      if (Array.isArray(extraClearRects)) {
+        for (let rIdx = 0; rIdx < extraClearRects.length; rIdx += 1) {
+          const r = extraClearRects[rIdx]
+          if (r.wallKey !== wallKey || seamY + 0.05 <= r.y0 || seamY - 0.04 >= r.y1) continue
+          const clipped = []
+          for (let sIdx = 0; sIdx < segs.length; sIdx += 1) {
+            const [a, b] = segs[sIdx]
+            if (r.u1 <= a || r.u0 >= b) {
+              clipped.push([a, b])
+            } else {
+              if (r.u0 - a > 0.06) clipped.push([a, r.u0])
+              if (b - r.u1 > 0.06) clipped.push([r.u1, b])
+            }
+          }
+          segs = clipped
+        }
+      }
 
       for (let s = 0; s < segs.length; s += 1) {
         const [su0, su1] = segs[s]
@@ -1984,6 +2408,623 @@ function appendShaftConcreteWeathering({
   }
 }
 
+/**
+ * Adds a static elevator overspeed governor + flyweight housing + weighted lower tensioner
+ * along the closed South wall margin (`x = -0.74, z = +1.362`), cleanly clearing the cab
+ * (`z <= 1.325`), counterweight (`x >= -0.43`), South ring beams (`z >= 1.38`), and open
+ * rear corridor passages (`y >= 3.74` when `localSides.rear` is open).
+ */
+function appendGovernorAndTensionerSystem({
+  kind,
+  localSides,
+  steelBoxes,
+  detailBoxes,
+  cableParts,
+  topSheaveY,
+  fadeStartY,
+  fadeEndY,
+  rng,
+  extraClearRects,
+}) {
+  const isStart = kind === 'start'
+  const ropeX0 = -0.8
+  const ropeX1 = -0.68
+  const ropeMidX = -0.74
+  const ropeZ = 1.362
+  const lowerY = localSides.rear ? 3.74 : 1.15
+  const upperVis = computeShaftDepthVisibility(topSheaveY, fadeStartY, fadeEndY, 0.05)
+  const lowerVis = computeShaftDepthVisibility(lowerY, fadeStartY, fadeEndY, 0.05)
+  const uShade = 0.26 + 0.74 * upperVis
+  const lShade = 0.26 + 0.74 * lowerVis
+
+  // 1. Upper Governor Base Channel, Flyweight Assembly & Grooved Governor Sheave (y = topSheaveY)
+  detailBoxes.push(
+    {
+      cx: ropeMidX,
+      cy: topSheaveY - 0.14,
+      cz: 1.44,
+      sx: 0.42,
+      sy: 0.08,
+      sz: 0.22,
+      r: 0.84 * uShade,
+      g: 0.86 * uShade,
+      b: 0.9 * uShade,
+    },
+    {
+      cx: ropeMidX - 0.18,
+      cy: topSheaveY + 0.02,
+      cz: 1.44,
+      sx: 0.08,
+      sy: 0.24,
+      sz: 0.18,
+      r: 0.8 * uShade,
+      g: 0.82 * uShade,
+      b: 0.86 * uShade,
+    }
+  )
+
+  const upperGovSheave = new THREE.CylinderGeometry(0.11, 0.11, 0.048, 12)
+  upperGovSheave.rotateX(Math.PI / 2)
+  upperGovSheave.translate(ropeMidX, topSheaveY, ropeZ)
+  cableParts.push(
+    applyVerticalVertexColorAttenuation(upperGovSheave, fadeStartY, fadeEndY, [0.88, 0.9, 0.94])
+  )
+
+  // 2. Twin Vertical Governor Rope Runs (x = -0.80 & -0.68, z = 1.362)
+  const ropeLen = Math.max(0.6, topSheaveY - lowerY)
+  const ropeCy = lowerY + ropeLen * 0.5
+  for (const rx of [ropeX0, ropeX1]) {
+    const segLen = 3.4
+    for (let y0 = lowerY; y0 < topSheaveY - 0.05; y0 += segLen) {
+      const y1 = Math.min(topSheaveY, y0 + segLen)
+      const seg = new THREE.CylinderGeometry(0.009, 0.009, y1 - y0, 6)
+      seg.translate(rx, (y0 + y1) * 0.5, ropeZ)
+      cableParts.push(
+        applyVerticalVertexColorAttenuation(
+          seg,
+          fadeStartY,
+          fadeEndY,
+          isStart ? [0.84, 0.78, 0.74] : [0.9, 0.93, 0.96]
+        )
+      )
+    }
+  }
+
+  // 3. Lower Weighted Tensioner Sheave, Pivot Arm & Wall Bracket
+  steelBoxes.push(
+    // Wall backing plate + anchor arm reaching cleanly to z = 1.54
+    {
+      cx: ropeMidX,
+      cy: lowerY + 0.06,
+      cz: 1.528,
+      sx: 0.26,
+      sy: 0.24,
+      sz: 0.024,
+      r: 0.86 * lShade,
+      g: 0.88 * lShade,
+      b: 0.9 * lShade,
+    },
+    {
+      cx: ropeMidX,
+      cy: lowerY + 0.04,
+      cz: 1.445,
+      sx: 0.1,
+      sy: 0.075,
+      sz: 0.145,
+      r: 0.88 * lShade,
+      g: 0.9 * lShade,
+      b: 0.92 * lShade,
+    }
+  )
+  detailBoxes.push(
+    // Tensioner lever arm + cast counterweight bob hanging below lower sheave
+    {
+      cx: ropeMidX,
+      cy: lowerY - 0.09,
+      cz: 1.41,
+      sx: 0.24,
+      sy: 0.11,
+      sz: 0.12,
+      rz: isStart ? 0.08 : 0,
+      r: (isStart ? 0.78 : 0.86) * lShade,
+      g: (isStart ? 0.64 : 0.88) * lShade,
+      b: (isStart ? 0.56 : 0.92) * lShade,
+    }
+  )
+
+  const lowerTenSheave = new THREE.CylinderGeometry(0.085, 0.085, 0.046, 12)
+  lowerTenSheave.rotateX(Math.PI / 2)
+  lowerTenSheave.translate(ropeMidX, lowerY, ropeZ)
+  cableParts.push(
+    applyVerticalVertexColorAttenuation(lowerTenSheave, fadeStartY, fadeEndY, [0.86, 0.88, 0.92])
+  )
+
+  // Wall-mounted rope guide brackets spaced vertically up South wall (outside open corridor height)
+  for (let gy = Math.max(4.6, lowerY + 1.6); gy < topSheaveY - 1.0; gy += 3.35) {
+    if (rng() < 0.08 && isStart) continue
+    const gVis = computeShaftDepthVisibility(gy, fadeStartY, fadeEndY, 0.05)
+    const gs = 0.26 + 0.74 * gVis
+    detailBoxes.push({
+      cx: ropeMidX,
+      cy: gy,
+      cz: 1.45,
+      sx: 0.22,
+      sy: 0.048,
+      sz: 0.175,
+      r: 0.86 * gs,
+      g: 0.88 * gs,
+      b: 0.9 * gs,
+    })
+  }
+
+  // Reserve South wall (u = -x -> [-0.88 .. -0.60] -> S wall u ∈ [0.56..0.92])
+  extraClearRects.push({
+    wallKey: 'S',
+    u0: 0.56,
+    u1: 0.92,
+    y0: Math.min(ropeCy, lowerY) - 0.2,
+    y1: topSheaveY + 0.3,
+  })
+}
+
+/**
+ * Adds traveling limit-switch cam track + upper/lower limit switches (W wall x=-1.368, z=-0.34),
+ * recessed service ladder (E wall x=+1.366, z=-0.86), and bolted service inspection plates,
+ * respecting `localSides` open-corridor clearances and cab/rail/beam envelopes.
+ */
+function appendLimitSwitchAndServiceSystems({
+  kind,
+  localSides,
+  topY,
+  steelBoxes,
+  detailBoxes,
+  cableParts,
+  beamHeights,
+  fadeStartY,
+  fadeEndY,
+  extraClearRects,
+}) {
+  const isStart = kind === 'start'
+
+  // A. Limit-Switch Vane Rail & Mechanical Cam Limit Switches on West Wall (x = -1.368, z = -0.34)
+  const lsLowY = localSides.left ? 3.72 : 1.85
+  const lsHighY = isStart ? 11.35 : 15.15
+
+  // Vertical cam vane rail clearing West ring beams (-1.38) and cab (-1.33)
+  for (let y0 = lsLowY; y0 < lsHighY; y0 += 2.8) {
+    const y1 = Math.min(lsHighY, y0 + 2.8)
+    const cy = (y0 + y1) * 0.5
+    const vis = computeShaftDepthVisibility(cy, fadeStartY, fadeEndY, 0.05)
+    const s = 0.26 + 0.74 * vis
+    steelBoxes.push({
+      cx: -1.368,
+      cy,
+      cz: -0.34,
+      sx: 0.022,
+      sy: y1 - y0,
+      sz: 0.036,
+      r: 0.86 * s,
+      g: 0.88 * s,
+      b: 0.92 * s,
+      cullFaces: FACE_TOP | FACE_BOT,
+    })
+  }
+
+  for (const sy of [lsLowY + 0.14, lsHighY - 0.14]) {
+    const vis = computeShaftDepthVisibility(sy, fadeStartY, fadeEndY, 0.05)
+    const s = 0.26 + 0.74 * vis
+    // Cast limit switch housing & roller lever arm
+    detailBoxes.push(
+      {
+        cx: -1.46,
+        cy: sy,
+        cz: -0.35,
+        sx: 0.14,
+        sy: 0.18,
+        sz: 0.11,
+        r: 0.88 * s,
+        g: 0.9 * s,
+        b: 0.94 * s,
+      },
+      {
+        cx: -1.365,
+        cy: sy,
+        cz: -0.39,
+        sx: 0.055,
+        sy: 0.09,
+        sz: 0.028,
+        rx: 0.32,
+        r: 0.95 * s,
+        g: 0.82 * s,
+        b: 0.55 * s,
+      }
+    )
+  }
+
+  // Wall standoff brackets supporting vane rail cleanly to x = -1.54
+  for (let by = Math.max(4.4, lsLowY + 0.9); by < lsHighY; by += 2.95) {
+    const vis = computeShaftDepthVisibility(by, fadeStartY, fadeEndY, 0.05)
+    const s = 0.26 + 0.74 * vis
+    detailBoxes.push({
+      cx: -1.456,
+      cy: by,
+      cz: -0.34,
+      sx: 0.168,
+      sy: 0.044,
+      sz: 0.06,
+      r: 0.84 * s,
+      g: 0.86 * s,
+      b: 0.9 * s,
+    })
+  }
+  extraClearRects.push({ wallKey: 'W', u0: 0.25, u1: 0.45, y0: lsLowY - 0.2, y1: lsHighY + 0.2 })
+
+  // B. Shaft Maintenance Service Ladder on East Wall Front-Right Bay (x = +1.366, z = -0.86)
+  //    Descends to y = 0.35m only when East wall is closed; terminates above soffit (y = 3.64m) when open.
+  const ladderBottomY = localSides.right ? 3.64 : 0.35
+  const ladderTopY = topY - 2.1
+  const ladderZLeft = -1.04
+  const ladderZRight = -0.68
+  const ladderCenterZ = -0.86
+
+  for (const lz of [ladderZLeft, ladderZRight]) {
+    for (let y0 = ladderBottomY; y0 < ladderTopY; y0 += 3.0) {
+      const y1 = Math.min(ladderTopY, y0 + 3.0)
+      const cy = (y0 + y1) * 0.5
+      const vis = computeShaftDepthVisibility(cy, fadeStartY, fadeEndY, 0.05)
+      const s = 0.25 + 0.75 * vis
+      steelBoxes.push({
+        cx: 1.366,
+        cy,
+        cz: lz,
+        sx: 0.028,
+        sy: y1 - y0,
+        sz: 0.036,
+        r: (isStart ? 0.82 : 0.9) * s,
+        g: (isStart ? 0.68 : 0.92) * s,
+        b: (isStart ? 0.6 : 0.96) * s,
+        cullFaces: FACE_TOP | FACE_BOT,
+      })
+    }
+  }
+
+  // Cylindrical ladder rungs every 0.32m (strictly x = +1.366, width 0.34m)
+  for (let ry = ladderBottomY + 0.22; ry < ladderTopY - 0.16; ry += 0.32) {
+    if (beamHeights.some((by) => Math.abs(ry - by) < 0.11)) continue
+    if (isStart && Math.round(ry * 10) % 47 === 0) continue
+    const rungGeo = new THREE.CylinderGeometry(0.011, 0.011, 0.34, 6)
+    rungGeo.rotateX(Math.PI / 2)
+    rungGeo.translate(1.366, ry, ladderCenterZ)
+    cableParts.push(
+      applyVerticalVertexColorAttenuation(
+        rungGeo,
+        fadeStartY,
+        fadeEndY,
+        isStart ? [0.84, 0.7, 0.62] : [0.9, 0.93, 0.96]
+      )
+    )
+  }
+
+  // Wall standoff brackets & concrete anchor pads cleanly bolted into E wall (x = 1.54)
+  for (let sy = ladderBottomY + 0.12; sy < ladderTopY - 0.2; sy += 2.2) {
+    if (sy < 3.6 && localSides.right) continue
+    const vis = computeShaftDepthVisibility(sy, fadeStartY, fadeEndY, 0.05)
+    const s = 0.25 + 0.75 * vis
+    for (const lz of [ladderZLeft, ladderZRight]) {
+      detailBoxes.push(
+        {
+          cx: 1.46,
+          cy: sy,
+          cz: lz,
+          sx: 0.16,
+          sy: 0.044,
+          sz: 0.042,
+          r: 0.84 * s,
+          g: 0.86 * s,
+          b: 0.9 * s,
+        },
+        {
+          cx: 1.53,
+          cy: sy,
+          cz: lz,
+          sx: 0.02,
+          sy: 0.1,
+          sz: 0.09,
+          r: 0.82 * s,
+          g: 0.84 * s,
+          b: 0.88 * s,
+        }
+      )
+    }
+  }
+  extraClearRects.push({
+    wallKey: 'E',
+    u0: -1.12,
+    u1: -0.6,
+    y0: Math.max(4.4, ladderBottomY),
+    y1: ladderTopY,
+  })
+
+  // C. Flush Bolted Service Access Plates on Clear Concrete Bays (never intersecting beams or open corridors)
+  const accessSpecs = isStart
+    ? [
+        { wallKey: 'S', u: -0.92, cy: 6.75 },
+        { wallKey: 'W', u: -0.84, cy: 10.65 },
+      ]
+    : [
+        { wallKey: 'S', u: -0.92, cy: 7.45 },
+        { wallKey: 'W', u: -0.84, cy: 11.15 },
+      ]
+  for (let i = 0; i < accessSpecs.length; i += 1) {
+    const sp = accessSpecs[i]
+    const vis = computeShaftDepthVisibility(sp.cy, fadeStartY, fadeEndY, 0.05)
+    const s = 0.26 + 0.74 * vis
+    const isS = sp.wallKey === 'S'
+    const cx = isS ? -sp.u : -1.528
+    const cz = isS ? 1.528 : -sp.u
+    const sx = isS ? 0.44 : 0.024
+    const sz = isS ? 0.024 : 0.44
+    detailBoxes.push(
+      {
+        cx,
+        cy: sp.cy,
+        cz,
+        sx,
+        sy: 0.58,
+        sz,
+        r: (isStart ? 0.8 : 0.88) * s,
+        g: (isStart ? 0.7 : 0.9) * s,
+        b: (isStart ? 0.64 : 0.94) * s,
+      },
+      {
+        cx: isS ? cx + 0.14 : -1.508,
+        cy: sp.cy,
+        cz: isS ? 1.508 : cz - 0.14,
+        sx: isS ? 0.03 : 0.016,
+        sy: 0.14,
+        sz: isS ? 0.016 : 0.03,
+        r: 0.95 * s,
+        g: 0.95 * s,
+        b: 0.98 * s,
+      }
+    )
+    extraClearRects.push({
+      wallKey: sp.wallKey,
+      u0: sp.u - 0.28,
+      u1: sp.u + 0.28,
+      y0: sp.cy - 0.36,
+      y1: sp.cy + 0.36,
+    })
+  }
+}
+
+/**
+ * Adds sealed non-usable blind hoistway landings along the North (`-Z`) wall
+ * (`z ∈ [-1.54..-1.395]`, strictly clear of cab front `-1.325` and beams/ledges),
+ * plus returns merged `BufferGeometry` for the level ID plaques (`B-04..B-01`).
+ */
+function appendBlindHoistwayLandings({
+  kind,
+  steelBoxes,
+  detailBoxes,
+  fadeStartY,
+  fadeEndY,
+  rng,
+  extraClearRects,
+}) {
+  const isStart = kind === 'start'
+  const specs = isStart
+    ? [
+        { labelIdx: 0, y0: 5.64, y1: 7.38 },
+        { labelIdx: 1, y0: 9.12, y1: 11.42 },
+        { labelIdx: 2, y0: 12.56, y1: 14.86 },
+        { labelIdx: 3, y0: 16.6, y1: 18.86 },
+      ]
+    : [
+        { labelIdx: 0, y0: 6.14, y1: 8.52 },
+        { labelIdx: 1, y0: 9.54, y1: 11.92 },
+        { labelIdx: 2, y0: 12.94, y1: 15.32 },
+        { labelIdx: 3, y0: 16.34, y1: 18.72 },
+      ]
+
+  const plaquePositions = []
+  const plaqueNormals = []
+  const plaqueUvs = []
+  const plaqueColors = []
+  const plaqueIndices = []
+
+  for (let i = 0; i < specs.length; i += 1) {
+    const spec = specs[i]
+    const h = spec.y1 - spec.y0
+    const cy = (spec.y0 + spec.y1) * 0.5
+    const vis = computeShaftDepthVisibility(cy, fadeStartY, fadeEndY, 0.05)
+    const s = 0.26 + 0.74 * vis
+
+    // Protruding steel threshold sill plate anchored flush at z = -1.54 .. -1.41
+    detailBoxes.push({
+      cx: 0,
+      cy: spec.y0 + 0.04,
+      cz: -1.475,
+      sx: 2.02,
+      sy: 0.08,
+      sz: 0.13,
+      r: 0.9 * s,
+      g: 0.91 * s,
+      b: 0.94 * s,
+    })
+
+    // Recessed perimeter door jambs (left/right) & heavy transom lintel header
+    for (const sx of [-0.94, 0.94]) {
+      detailBoxes.push({
+        cx: sx,
+        cy: cy + 0.02,
+        cz: -1.49,
+        sx: 0.12,
+        sy: h - 0.08,
+        sz: 0.1,
+        r: (isStart ? 0.8 : 0.88) * s,
+        g: (isStart ? 0.7 : 0.9) * s,
+        b: (isStart ? 0.64 : 0.94) * s,
+      })
+    }
+    detailBoxes.push({
+      cx: 0,
+      cy: spec.y1 - 0.09,
+      cz: -1.482,
+      sx: 2.02,
+      sy: 0.18,
+      sz: 0.115,
+      r: (isStart ? 0.82 : 0.9) * s,
+      g: (isStart ? 0.72 : 0.92) * s,
+      b: (isStart ? 0.66 : 0.96) * s,
+    })
+
+    // Bi-parting sealed hoistway door leaves seated inside jambs (z = -1.538 .. -1.512)
+    const doorBotY = spec.y0 + 0.08
+    const doorTopY = spec.y1 - 0.18
+    const doorH = doorTopY - doorBotY
+    const doorCy = (doorBotY + doorTopY) * 0.5
+
+    for (const sideSign of [-1, 1]) {
+      const leafWarp = isStart ? (rng() - 0.5) * 0.025 : 0
+      steelBoxes.push({
+        cx: sideSign * 0.442,
+        cy: doorCy,
+        cz: -1.525,
+        sx: 0.87,
+        sy: doorH,
+        sz: 0.026,
+        rz: leafWarp,
+        r: (isStart ? 0.78 : 0.9) * s,
+        g: (isStart ? 0.68 : 0.92) * s,
+        b: (isStart ? 0.62 : 0.96) * s,
+      })
+    }
+
+    // Center astragal seam bar + horizontal reinforcing stiffeners / welded lock bars
+    detailBoxes.push({
+      cx: 0,
+      cy: doorCy,
+      cz: -1.504,
+      sx: 0.05,
+      sy: doorH,
+      sz: 0.016,
+      r: 0.84 * s,
+      g: 0.86 * s,
+      b: 0.88 * s,
+    })
+    for (const frac of [0.22, 0.56, 0.86]) {
+      const by = doorBotY + doorH * frac
+      detailBoxes.push({
+        cx: 0,
+        cy: by,
+        cz: -1.502,
+        sx: 1.74,
+        sy: isStart && frac === 0.56 ? 0.075 : 0.048,
+        sz: 0.018,
+        rz: isStart && frac === 0.56 ? 0.045 : 0,
+        r: (isStart ? 0.84 : 0.86) * s,
+        g: (isStart ? 0.68 : 0.88) * s,
+        b: (isStart ? 0.6 : 0.92) * s,
+      })
+    }
+
+    // Hoistway door mechanical interlock box & roller clutch on upper-right transom corner
+    detailBoxes.push(
+      {
+        cx: 0.66,
+        cy: spec.y1 - 0.22,
+        cz: -1.45,
+        sx: 0.16,
+        sy: 0.14,
+        sz: 0.06,
+        r: 0.92 * s,
+        g: 0.94 * s,
+        b: 0.98 * s,
+      },
+      {
+        cx: 0.54,
+        cy: spec.y1 - 0.22,
+        cz: -1.43,
+        sx: 0.09,
+        sy: 0.036,
+        sz: 0.028,
+        rz: 0.28,
+        r: 0.96 * s,
+        g: 0.84 * s,
+        b: 0.6 * s,
+      }
+    )
+
+    // Perimeter anchor bolts along door jambs
+    for (const sx of [-0.94, 0.94]) {
+      for (const bFrac of [0.18, 0.5, 0.82]) {
+        detailBoxes.push({
+          cx: sx,
+          cy: spec.y0 + h * bFrac,
+          cz: -1.434,
+          sx: 0.026,
+          sy: 0.026,
+          sz: 0.012,
+          r: 1.0 * s,
+          g: 1.0 * s,
+          b: 1.02 * s,
+        })
+      }
+    }
+
+    // Level Identification Plaque Quad (`B-04..B-01`) mounted centered on transom lintel face (z = -1.422, facing +Z)
+    const pqW = 0.42
+    const pqH = 0.115
+    const pqCy = spec.y1 - 0.09
+    const pqZ = -1.422
+    const vBand0 = spec.labelIdx / SHAFT_PLAQUE_LABELS.length
+    const vBand1 = (spec.labelIdx + 1) / SHAFT_PLAQUE_LABELS.length
+    const vPad = 0.006
+    const pShade = 0.28 + 0.72 * computeShaftDepthVisibility(pqCy, fadeStartY, fadeEndY, 0.04)
+
+    const base = plaquePositions.length / 3
+    // CCW quad facing +Z (looking opposite +Z: (-x,-y), (+x,-y), (+x,+y), (-x,+y))
+    plaquePositions.push(
+      -pqW * 0.5, pqCy - pqH * 0.5, pqZ,
+      pqW * 0.5, pqCy - pqH * 0.5, pqZ,
+      pqW * 0.5, pqCy + pqH * 0.5, pqZ,
+      -pqW * 0.5, pqCy + pqH * 0.5, pqZ
+    )
+    for (let k = 0; k < 4; k += 1) {
+      plaqueNormals.push(0, 0, 1)
+      plaqueColors.push(pShade, pShade, pShade)
+    }
+    plaqueUvs.push(
+      0, vBand0 + vPad,
+      1, vBand0 + vPad,
+      1, vBand1 - vPad,
+      0, vBand1 - vPad
+    )
+    plaqueIndices.push(base, base + 1, base + 2, base, base + 2, base + 3)
+
+    extraClearRects.push({
+      wallKey: 'N',
+      u0: -1.08,
+      u1: 1.08,
+      y0: spec.y0 - 0.08,
+      y1: spec.y1 + 0.08,
+    })
+  }
+
+  const plaquesGeo = buildBufferGeoFromArrays(
+    {
+      positions: plaquePositions,
+      normals: plaqueNormals,
+      colors: plaqueUvs.length > 0 ? plaqueColors : [],
+      uvs: plaqueUvs,
+      indices: plaqueIndices,
+    },
+    3
+  )
+  return { plaquesGeo, landingCount: specs.length }
+}
+
 // ---------------------------------------------------------------------------
 // 1. DAMAGED STARTING ELEVATOR SHAFT
 // ---------------------------------------------------------------------------
@@ -2067,8 +3108,13 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
   // D. Vertical Elevator Guide Rails, Rusted Support Beams, Warped Cross-Bracing & Damaged Mechanism
   const railBracketYsLeft = []
   const railBracketYsRight = []
+  const startLocalSides = cutout.localSides || { front: true, rear: false, left: false, right: false }
+  const startClearRects = []
+  const startDetailBoxes = ironBoxes
+
   appendGuideRail({
     boxes: steelBoxes,
+    detailBoxes: startDetailBoxes,
     x: -1.42,
     z: 0,
     wallX: -1.54,
@@ -2082,10 +3128,13 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
     brokenBracketShift: 0.08,
     tintRail: [0.85, 0.72, 0.65],
     tintBracket: [0.78, 0.64, 0.56],
+    tintWear: [0.46, 0.36, 0.3],
+    rng,
     bracketPositionsOut: railBracketYsLeft,
   })
   appendGuideRail({
     boxes: steelBoxes,
+    detailBoxes: startDetailBoxes,
     x: 1.42,
     z: 0,
     wallX: 1.54,
@@ -2099,11 +3148,13 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
     brokenBracketShift: -0.09,
     tintRail: [0.85, 0.72, 0.65],
     tintBracket: [0.78, 0.64, 0.56],
+    tintWear: [0.46, 0.36, 0.3],
+    rng,
     bracketPositionsOut: railBracketYsRight,
   })
 
-  // Rear counterweight guide rails & jammed, tilted counterweight assembly mid-shaft (y = 8.4m)
-  for (const wx of [-0.34, 0.34]) {
+  // Rear counterweight guide rails & detailed jammed/tilted counterweight assembly mid-shaft (y = 8.45m)
+  for (const wx of [-0.4, 0.4]) {
     const cVis = computeShaftDepthVisibility(12.5, fadeStartY, fadeEndY, 0.06)
     steelBoxes.push({
       cx: wx,
@@ -2118,19 +3169,46 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
       cullFaces: FACE_TOP | FACE_BOT,
     })
   }
-  const cwVis = computeShaftDepthVisibility(8.4, fadeStartY, fadeEndY, 0.06)
-  steelBoxes.push({
-    cx: 0.02,
-    cy: 8.45,
-    cz: 1.38,
-    sx: 0.72,
-    sy: 1.38,
-    sz: 0.14,
-    rz: 0.11,
-    r: 0.76 * (0.3 + 0.7 * cwVis),
-    g: 0.62 * (0.3 + 0.7 * cwVis),
-    b: 0.54 * (0.3 + 0.7 * cwVis),
-  })
+  const cwY = 8.45
+  const cwVis = computeShaftDepthVisibility(cwY, fadeStartY, fadeEndY, 0.06)
+  const cwShade = 0.3 + 0.7 * cwVis
+  const cwTilt = 0.095
+  const cosCw = Math.cos(cwTilt)
+  const sinCw = Math.sin(cwTilt)
+  const pushStartCwBox = (lx, ly, lz, sx, sy, sz, rgb, target = ironBoxes) => {
+    target.push({
+      cx: 0.02 + lx * cosCw - ly * sinCw,
+      cy: cwY + lx * sinCw + ly * cosCw,
+      cz: 1.38 + lz,
+      sx,
+      sy,
+      sz,
+      rz: cwTilt,
+      r: rgb[0] * cwShade,
+      g: rgb[1] * cwShade,
+      b: rgb[2] * cwShade,
+    })
+  }
+  // Outer counterweight frame stiles & bolsters
+  for (const sx of [-0.33, 0.33]) {
+    pushStartCwBox(sx, 0, 0, 0.055, 1.48, 0.14, [0.8, 0.66, 0.58], steelBoxes)
+    for (const gy of [-0.68, 0.68]) {
+      pushStartCwBox(sx * 1.12, gy, 0.05, 0.08, 0.12, 0.1, [0.74, 0.6, 0.52], ironBoxes)
+    }
+  }
+  for (const by of [-0.74, 0.74]) {
+    pushStartCwBox(0, by, 0, 0.74, 0.09, 0.16, [0.82, 0.68, 0.6], steelBoxes)
+  }
+  // Stacked counterweight plates (slight rattle gap) + vertical tie rods + top thimble hitches
+  for (let p = -2; p <= 2; p += 1) {
+    pushStartCwBox((p % 2 === 0 ? 0.015 : -0.012), p * 0.24, 0, 0.58, 0.16, 0.13, [0.68, 0.6, 0.56], ironBoxes)
+  }
+  for (const tx of [-0.18, 0.18]) {
+    pushStartCwBox(tx, 0, -0.065, 0.024, 1.46, 0.024, [0.76, 0.64, 0.58], ironBoxes)
+  }
+  for (const hx of [-0.34, 0.34]) {
+    pushStartCwBox(hx * 0.85, 0.84, 0, 0.065, 0.1, 0.08, [0.82, 0.72, 0.64], ironBoxes)
+  }
 
   // Perimeter rusted I-beams at staggered tiers + buckled diagonal cross-bracing
   const beamHeights = [5.5, 8.9, 12.4, 15.9, 19.3]
@@ -2174,28 +3252,92 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
     pushSpanBeamBox(steelBoxes, [x0, y0, z0], [x1, y1, z1], 0.08, 0.08, [0.8 * s, 0.67 * s, 0.6 * s])
   }
 
-  // E. Damaged Overhead Pulley Sheave Brackets, Severed Conduit & Varied-Height Hanging Broken Cables
-  const pulleyMidY = 13.4
+  // E. Aligned Overhead Pulley Sheaves, Twin Bedplate Frame, Severed Conduit & Broken Cables
+  //    Upper grooved sheaves at (±0.34, 14.90, +0.16), r=0.34 -> front groove tangent EXACT at z=-0.18
+  //    matching `createBrokenStartElevator` `tensionCables` (±0.34, z=-0.18, headAnchorY=14.90)!
+  const pulleyMidY = 13.34
   const pmVis = computeShaftDepthVisibility(pulleyMidY, fadeStartY, fadeEndY, 0.05)
   ironBoxes.push(
-    { cx: 0.24, cy: pulleyMidY, cz: 0.64, sx: 0.42, sy: 0.34, sz: 0.36, rz: 0.14, r: 0.8 * pmVis, g: 0.76 * pmVis, b: 0.72 * pmVis }
+    { cx: 0.34, cy: pulleyMidY + 0.14, cz: 0.86, sx: 0.56, sy: 0.18, sz: 0.36, rz: 0.12, r: 0.8 * pmVis, g: 0.76 * pmVis, b: 0.72 * pmVis }
   )
-  const startSheaveLower = new THREE.CylinderGeometry(0.32, 0.32, 0.11, 14)
-  startSheaveLower.rotateZ(Math.PI / 2 + 0.14)
-  startSheaveLower.translate(0.24, pulleyMidY - 0.06, 0.64)
-  tubeParts.push(applyVerticalVertexColorAttenuation(startSheaveLower, fadeStartY, fadeEndY, [0.85, 0.72, 0.66]))
+  appendGroovedShaftSheave(tubeParts, {
+    cx: 0.34,
+    cy: pulleyMidY,
+    cz: 0.78,
+    radius: 0.28,
+    width: 0.11,
+    tiltZ: 0.12,
+    fadeStartY,
+    fadeEndY,
+    rgb: [0.86, 0.74, 0.66],
+    segments: 14,
+  })
 
   const upperHoistY = 14.9
   const uhVis = computeShaftDepthVisibility(upperHoistY, fadeStartY, fadeEndY, 0.05)
-  ironBoxes.push(
-    { cx: 0, cy: upperHoistY, cz: -0.18, sx: 2.94, sy: 0.28, sz: 0.46, r: 0.78 * uhVis, g: 0.75 * uhVis, b: 0.74 * uhVis },
-    { cx: -0.28, cy: upperHoistY + 0.32, cz: -0.18, sx: 0.64, sy: 0.42, sz: 0.56, r: 0.72 * uhVis, g: 0.72 * uhVis, b: 0.74 * uhVis }
-  )
-  for (const sx of [-0.36, 0.36]) {
-    const upperSheave = new THREE.CylinderGeometry(0.36, 0.36, 0.12, 14)
-    upperSheave.rotateZ(Math.PI / 2)
-    upperSheave.translate(sx, upperHoistY - 0.14, -0.18)
-    tubeParts.push(applyVerticalVertexColorAttenuation(upperSheave, fadeStartY, fadeEndY, [0.8, 0.76, 0.74]))
+  // Twin headframe bedplate channels flanking the sheave rope slots (zero cable piercing!)
+  for (const bz of [0.02, 0.3]) {
+    ironBoxes.push({
+      cx: 0,
+      cy: upperHoistY + 0.32,
+      cz: bz,
+      sx: 2.94,
+      sy: 0.22,
+      sz: 0.14,
+      r: 0.78 * uhVis,
+      g: 0.75 * uhVis,
+      b: 0.74 * uhVis,
+    })
+  }
+  for (const px of [-0.46, -0.22, 0.22, 0.46]) {
+    ironBoxes.push({
+      cx: px,
+      cy: upperHoistY + 0.08,
+      cz: 0.16,
+      sx: 0.08,
+      sy: 0.28,
+      sz: 0.42,
+      r: 0.74 * uhVis,
+      g: 0.72 * uhVis,
+      b: 0.72 * uhVis,
+    })
+  }
+  ironBoxes.push({
+    cx: -0.78,
+    cy: upperHoistY + 0.56,
+    cz: 0.16,
+    sx: 0.62,
+    sy: 0.36,
+    sz: 0.48,
+    r: 0.72 * uhVis,
+    g: 0.72 * uhVis,
+    b: 0.74 * uhVis,
+  })
+
+  for (const sx of [-0.34, 0.34]) {
+    appendGroovedShaftSheave(tubeParts, {
+      cx: sx,
+      cy: upperHoistY,
+      cz: 0.16,
+      radius: 0.34,
+      width: 0.12,
+      fadeStartY,
+      fadeEndY,
+      rgb: [0.82, 0.76, 0.74],
+      segments: 16,
+    })
+    appendSheaveRopeWrap(tubeParts, {
+      cx: sx,
+      cy: upperHoistY,
+      cz: 0.16,
+      grooveRadius: 0.326,
+      ropeRadius: 0.017,
+      thetaStart: 0,
+      thetaLength: Math.PI,
+      fadeStartY,
+      fadeEndY,
+      rgb: [0.9, 0.9, 0.92],
+    })
   }
 
   ironBoxes.push(
@@ -2203,21 +3345,57 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
     { cx: 1.48, cy: 7.15, cz: 0.88, sx: 0.12, sy: 0.36, sz: 0.28, rz: 0.08, r: 0.76, g: 0.72, b: 0.68 }
   )
 
+  // Broken cables routed cleanly over upperSheave rear tangents (+0.50) & lower deflector (0.34, 13.34, 0.78 -> rear 1.06), stopping strictly >= 11.7m above max cab
   const brokenCablePaths = [
-    [[0.22, 14.8, -0.18], [0.28, 13.7, 0.08], [0.32, 12.1, 0.28]],
-    [[-0.36, 14.8, -0.18], [-0.44, 13.8, -0.26], [-0.48, 12.6, -0.34]],
+    [[0.34, 14.9, 0.5], [0.34, 13.85, 0.5], [0.34, 13.34, 0.51], [0.38, 12.6, 0.44], [0.42, 11.85, 0.52]],
+    [[-0.34, 14.9, 0.5], [-0.38, 13.85, 0.48], [-0.46, 12.5, 0.56]],
     [[1.46, 11.4, 0.68], [1.41, 8.2, 0.82], [1.39, 4.35, 0.74]],
-    [[0.4, 18.6, 0.16], [0.54, 15.2, 0.26], [0.44, 11.8, 0.18]],
+    [[0.4, 18.6, 0.16], [0.54, 15.2, 0.26], [0.44, 11.8, 0.22]],
     [[-0.24, 16.2, 1.42], [-0.14, 11.4, 1.4], [-0.3, 5.45, 1.39]],
     [[-1.44, 4.85, -0.92], [-1.4, 4.32, -0.84], [-1.41, 3.85, -0.72]],
   ]
   for (let i = 0; i < brokenCablePaths.length; i += 1) {
     const pts = brokenCablePaths[i].map((p) => new THREE.Vector3(p[0], p[1], p[2]))
     const curve = new THREE.CatmullRomCurve3(pts)
-    const radius = i < 4 ? 0.022 : 0.016
+    const radius = i < 4 ? 0.02 : 0.016
     const geo = new THREE.TubeGeometry(curve, i < 4 ? 14 : 10, radius, 6, false)
     tubeParts.push(applyVerticalVertexColorAttenuation(geo, fadeStartY, fadeEndY, [0.92, 0.92, 0.94]))
   }
+
+  // E2. Governor Rope & Tensioner System + Limit-Switch / Service Systems + Blind Hoistway Landings
+  appendGovernorAndTensionerSystem({
+    kind: 'start',
+    localSides: startLocalSides,
+    steelBoxes,
+    detailBoxes: ironBoxes,
+    cableParts: tubeParts,
+    topSheaveY: upperHoistY - 0.08,
+    fadeStartY,
+    fadeEndY,
+    rng,
+    extraClearRects: startClearRects,
+  })
+  appendLimitSwitchAndServiceSystems({
+    kind: 'start',
+    localSides: startLocalSides,
+    topY,
+    steelBoxes,
+    detailBoxes: ironBoxes,
+    cableParts: tubeParts,
+    beamHeights,
+    fadeStartY,
+    fadeEndY,
+    extraClearRects: startClearRects,
+  })
+  const startLandings = appendBlindHoistwayLandings({
+    kind: 'start',
+    steelBoxes,
+    detailBoxes: ironBoxes,
+    fadeStartY,
+    fadeEndY,
+    rng,
+    extraClearRects: startClearRects,
+  })
 
   // F. Procedural Concrete Construction Details & Weathering (isolated deterministic RNG stream)
   const weathering = appendShaftConcreteWeathering({
@@ -2236,6 +3414,7 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
     ledgeHeights,
     railBracketYsLeft,
     railBracketYsRight,
+    extraClearRects: startClearRects,
   })
 
   // Materials
@@ -2355,6 +3534,18 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
     startShaderOpts
   )
 
+  const plaqueMat = applyShaftDepthDarknessShader(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: getShaftPlaqueAtlasTexture('start'),
+      roughness: 0.82,
+      metalness: 0.28,
+      envMapIntensity: 0.14,
+      vertexColors: true,
+    }),
+    startShaderOpts
+  )
+
   const crownMat = new THREE.MeshStandardMaterial({
     color: ELEVATOR_SHAFT_PALETTE.darkCrown,
     roughness: 1.0,
@@ -2443,6 +3634,8 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
 
   addMeshLayer('start-shaft-broken-cables', mergePreparedGeometries(tubeParts), cableMat)
 
+  addMeshLayer('start-shaft-landing-plaques', startLandings.plaquesGeo, plaqueMat)
+
   const crownGeo = buildMergedBoxesWithCulling(crownBoxes, {
     tileUnits: 2.0,
     worldTileUVs: false,
@@ -2460,12 +3653,24 @@ function buildStartElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {}
     railCount: 4,
     beamCount: beamHeights.length,
     brokenCableCount: brokenCablePaths.length,
+    blindLandingCount: startLandings.landingCount,
     rebarCount: rebarParts.length,
     spallCount: weathering.spallCount,
     pourJointCount: weathering.pourJointCount,
     fadeStartY,
     fadeEndY,
-    materials: [concreteMat, spallMat, crackMat, stainMat, rustedSteelMat, darkIronMat, rebarMat, cableMat, crownMat],
+    materials: [
+      concreteMat,
+      spallMat,
+      crackMat,
+      stainMat,
+      rustedSteelMat,
+      darkIronMat,
+      rebarMat,
+      cableMat,
+      plaqueMat,
+      crownMat,
+    ],
   }
 
   return group
@@ -2592,8 +3797,12 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
   // C. Precision Twin Elevator Guide Rails & Counterweight Tracks
   const railBracketYsLeft = []
   const railBracketYsRight = []
+  const exitLocalSides = cutout.localSides || { front: true, rear: false, left: false, right: false }
+  const exitClearRects = []
+
   appendGuideRail({
     boxes: steelBoxes,
+    detailBoxes: darkTrimBoxes,
     x: -1.42,
     z: 0,
     wallX: -1.54,
@@ -2605,10 +3814,13 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     fadeEndY,
     tintRail: [0.96, 0.98, 1.0],
     tintBracket: [0.88, 0.9, 0.94],
+    tintWear: [0.42, 0.46, 0.52],
+    rng,
     bracketPositionsOut: railBracketYsLeft,
   })
   appendGuideRail({
     boxes: steelBoxes,
+    detailBoxes: darkTrimBoxes,
     x: 1.42,
     z: 0,
     wallX: 1.54,
@@ -2620,10 +3832,13 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     fadeEndY,
     tintRail: [0.96, 0.98, 1.0],
     tintBracket: [0.88, 0.9, 0.94],
+    tintWear: [0.42, 0.46, 0.52],
+    rng,
     bracketPositionsOut: railBracketYsRight,
   })
 
-  for (const wx of [-0.36, 0.36]) {
+  // Counterweight rails at x = ±0.40 (strictly clear of ±0.34 hoist ropes and ±0.44 X-braces)
+  for (const wx of [-0.4, 0.4]) {
     for (let y0 = 3.55; y0 < topY - 0.8; y0 += 2.6) {
       const y1 = Math.min(topY - 0.8, y0 + 2.6)
       const sy = y1 - y0
@@ -2645,23 +3860,57 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     }
   }
 
-  const cwBaseY = 15.8
+  // Refined dynamic extraction counterweight assembly (channel frame, guide shoes, stacked plates, tie rods & hitches)
+  const cwBaseY = 14.8
+  for (const sx of [-0.34, 0.34]) {
+    cwDynamicBoxes.push(
+      { cx: sx, cy: 0, cz: 1.37, sx: 0.055, sy: 1.54, sz: 0.14, r: 0.92, g: 0.94, b: 0.96 },
+      { cx: sx * 1.15, cy: 0.74, cz: 1.41, sx: 0.08, sy: 0.13, sz: 0.11, r: 0.95, g: 0.96, b: 0.98 },
+      { cx: sx * 1.15, cy: -0.74, cz: 1.41, sx: 0.08, sy: 0.13, sz: 0.11, r: 0.95, g: 0.96, b: 0.98 }
+    )
+  }
   cwDynamicBoxes.push(
-    { cx: 0, cy: 0, cz: 1.37, sx: 0.68, sy: 1.44, sz: 0.14, r: 0.9, g: 0.92, b: 0.95 },
-    { cx: 0, cy: 0.76, cz: 1.37, sx: 0.74, sy: 0.1, sz: 0.18, r: 0.96, g: 0.96, b: 0.98 },
-    { cx: 0, cy: -0.76, cz: 1.37, sx: 0.74, sy: 0.1, sz: 0.18, r: 0.96, g: 0.96, b: 0.98 }
+    { cx: 0, cy: 0.78, cz: 1.37, sx: 0.78, sy: 0.1, sz: 0.17, r: 0.96, g: 0.96, b: 0.98 },
+    { cx: 0, cy: -0.78, cz: 1.37, sx: 0.78, sy: 0.1, sz: 0.17, r: 0.96, g: 0.96, b: 0.98 }
   )
+  // Stacked filler weight sub-plates with separation gaps + tie rods + forged rope hitch sockets (x = ±0.34)
   for (let w = -2; w <= 2; w += 1) {
     cwDynamicBoxes.push({
       cx: 0,
       cy: w * 0.24,
       cz: 1.37,
       sx: 0.58,
-      sy: 0.15,
-      sz: 0.17,
-      r: 0.8,
-      g: 0.82,
-      b: 0.86,
+      sy: 0.175,
+      sz: 0.145,
+      r: 0.78 + (w % 2 === 0 ? 0.04 : 0),
+      g: 0.8 + (w % 2 === 0 ? 0.04 : 0),
+      b: 0.84 + (w % 2 === 0 ? 0.04 : 0),
+    })
+  }
+  for (const tx of [-0.16, 0.16]) {
+    cwDynamicBoxes.push({
+      cx: tx,
+      cy: 0,
+      cz: 1.3,
+      sx: 0.024,
+      sy: 1.56,
+      sz: 0.024,
+      r: 0.9,
+      g: 0.92,
+      b: 0.95,
+    })
+  }
+  for (const hx of [-0.34, 0.34]) {
+    cwDynamicBoxes.push({
+      cx: hx,
+      cy: 0.87,
+      cz: 1.37,
+      sx: 0.11,
+      sy: 0.1,
+      sz: 0.09,
+      r: 0.94,
+      g: 0.95,
+      b: 0.98,
     })
   }
 
@@ -2705,47 +3954,140 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     pushSpanBeamBox(steelBoxes, [x0, y0, z0], [x1, y1, z1], 0.07, 0.07, [0.88 * s, 0.9 * s, 0.95 * s])
   }
 
-  // E. Hoist Sheave Assemblies, Traction Machine Beams, Counterweight Ropes & Industrial Wiring
+  // E. Mathematically Aligned Hoist Sheave Assemblies, Traction Machine Beams & Rigging
+  //    Drive sheave center (z=+0.46, y=17.80, r=0.42):
+  //      front tangent = +0.04 (EXACT cab tensionCables plane!)
+  //      rear tangent  = +0.88 -> drops straight down to Deflector front tangent (+0.88)
+  //    Deflector sheave center (z=+1.125, y=16.40, r=0.245):
+  //      front tangent = +0.88
+  //      rear tangent  = +1.37 (EXACT counterweight hitch plane!)
   const midDefY = 16.4
   const midDefVis = computeShaftDepthVisibility(midDefY, fadeStartY, fadeEndY, 0.05)
-  darkTrimBoxes.push({
-    cx: 0,
-    cy: midDefY,
-    cz: 0.88,
-    sx: 2.94,
-    sy: 0.22,
-    sz: 0.26,
-    r: 0.9 * midDefVis,
-    g: 0.92 * midDefVis,
-    b: 0.96 * midDefVis,
-  })
+  // Twin deflector bedplate girders straddling z=1.125 (zero rope clipping!)
+  for (const bz of [0.98, 1.27]) {
+    darkTrimBoxes.push({
+      cx: 0,
+      cy: midDefY + 0.24,
+      cz: bz,
+      sx: 2.94,
+      sy: 0.16,
+      sz: 0.11,
+      r: 0.9 * midDefVis,
+      g: 0.92 * midDefVis,
+      b: 0.96 * midDefVis,
+    })
+  }
+  for (const px of [-0.46, -0.22, 0.22, 0.46]) {
+    darkTrimBoxes.push({
+      cx: px,
+      cy: midDefY + 0.08,
+      cz: 1.125,
+      sx: 0.075,
+      sy: 0.22,
+      sz: 0.38,
+      r: 0.88 * midDefVis,
+      g: 0.9 * midDefVis,
+      b: 0.94 * midDefVis,
+    })
+  }
   for (const sx of [-0.34, 0.34]) {
-    const roller = new THREE.CylinderGeometry(0.18, 0.18, 0.08, 12)
-    roller.rotateZ(Math.PI / 2)
-    roller.translate(sx, midDefY, 0.76)
-    cableParts.push(applyVerticalVertexColorAttenuation(roller, fadeStartY, fadeEndY, [0.92, 0.94, 0.96]))
+    appendGroovedShaftSheave(cableParts, {
+      cx: sx,
+      cy: midDefY,
+      cz: 1.125,
+      radius: 0.245,
+      width: 0.11,
+      fadeStartY,
+      fadeEndY,
+      rgb: [0.92, 0.94, 0.96],
+      segments: 14,
+    })
+    appendSheaveRopeWrap(cableParts, {
+      cx: sx,
+      cy: midDefY,
+      cz: 1.125,
+      grooveRadius: 0.233,
+      ropeRadius: 0.015,
+      thetaStart: 0,
+      thetaLength: Math.PI,
+      fadeStartY,
+      fadeEndY,
+      rgb: [0.92, 0.94, 0.96],
+    })
   }
 
   const headY = 17.8
   const headVis = computeShaftDepthVisibility(headY, fadeStartY, fadeEndY, 0.05)
-  darkTrimBoxes.push(
-    { cx: 0, cy: headY, cz: 0.04, sx: 2.96, sy: 0.3, sz: 0.56, r: 0.88 * headVis, g: 0.9 * headVis, b: 0.94 * headVis },
-    { cx: -0.68, cy: headY + 0.38, cz: 0.04, sx: 0.74, sy: 0.44, sz: 0.54, r: 0.82 * headVis, g: 0.85 * headVis, b: 0.9 * headVis }
-  )
-  for (const sx of [-0.34, 0.34]) {
-    const driveSheave = new THREE.CylinderGeometry(0.42, 0.42, 0.12, 16)
-    driveSheave.rotateZ(Math.PI / 2)
-    driveSheave.translate(sx, headY - 0.14, 0.04)
-    cableParts.push(applyVerticalVertexColorAttenuation(driveSheave, fadeStartY, fadeEndY, [0.9, 0.92, 0.96]))
+  // Twin machine bedplate girders flanking z=+0.46 (clear of z=0.04 front cables & z=0.88 rear drop!)
+  for (const bz of [0.24, 0.68]) {
+    darkTrimBoxes.push({
+      cx: 0,
+      cy: headY + 0.44,
+      cz: bz,
+      sx: 2.96,
+      sy: 0.24,
+      sz: 0.16,
+      r: 0.88 * headVis,
+      g: 0.9 * headVis,
+      b: 0.94 * headVis,
+    })
   }
-
-  const cwTravelMinY = 7.0
-  for (const hx of [-0.34, 0.34]) {
-    for (const subOff of [-0.045, 0.045]) {
-      const cwLen = headY - cwTravelMinY
-      const cwRope = new THREE.CylinderGeometry(0.014, 0.014, cwLen, 6)
-      cwRope.translate(hx + subOff * 0.8, cwTravelMinY + cwLen * 0.5, 1.37)
-      cableParts.push(applyVerticalVertexColorAttenuation(cwRope, fadeStartY, fadeEndY, [0.9, 0.92, 0.95]))
+  for (const px of [-0.48, -0.2, 0.2, 0.48]) {
+    darkTrimBoxes.push({
+      cx: px,
+      cy: headY + 0.12,
+      cz: 0.46,
+      sx: 0.09,
+      sy: 0.4,
+      sz: 0.56,
+      r: 0.86 * headVis,
+      g: 0.88 * headVis,
+      b: 0.92 * headVis,
+    })
+  }
+  darkTrimBoxes.push({
+    cx: -0.92,
+    cy: headY + 0.72,
+    cz: 0.46,
+    sx: 0.68,
+    sy: 0.42,
+    sz: 0.52,
+    r: 0.82 * headVis,
+    g: 0.85 * headVis,
+    b: 0.9 * headVis,
+  })
+  for (const sx of [-0.34, 0.34]) {
+    appendGroovedShaftSheave(cableParts, {
+      cx: sx,
+      cy: headY,
+      cz: 0.46,
+      radius: 0.42,
+      width: 0.14,
+      fadeStartY,
+      fadeEndY,
+      rgb: [0.9, 0.92, 0.96],
+      segments: 18,
+    })
+    appendSheaveRopeWrap(cableParts, {
+      cx: sx,
+      cy: headY,
+      cz: 0.46,
+      grooveRadius: 0.406,
+      ropeRadius: 0.017,
+      thetaStart: 0,
+      thetaLength: Math.PI,
+      fadeStartY,
+      fadeEndY,
+      rgb: [0.92, 0.94, 0.96],
+    })
+    // Vertical rope span connecting Drive Sheave rear tangent (y=17.80, z=+0.88) down to Deflector front tangent (y=16.40, z=+0.88)
+    for (const subOff of [-0.036, 0.036]) {
+      const linkLen = headY - midDefY
+      const linkRope = new THREE.CylinderGeometry(0.013, 0.013, linkLen, 6)
+      linkRope.translate(sx + subOff, midDefY + linkLen * 0.5, 0.88)
+      cableParts.push(
+        applyVerticalVertexColorAttenuation(linkRope, fadeStartY, fadeEndY, [0.9, 0.92, 0.95])
+      )
     }
   }
 
@@ -2797,14 +4139,51 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     })
   }
 
+  // Respect open East/Rear corridor passages on lower traveler drop
+  const travelerBotY = exitLocalSides.right && exitLocalSides.rear ? 3.58 : 3.05
   const travelerCurve = new THREE.CatmullRomCurve3([
     new THREE.Vector3(1.42, 16.5, 0.92),
     new THREE.Vector3(1.4, 10.8, 1.12),
     new THREE.Vector3(1.44, 6.2, 1.28),
-    new THREE.Vector3(1.48, 3.05, 1.38),
+    new THREE.Vector3(1.48, travelerBotY, 1.38),
   ])
   const travelerGeo = new THREE.TubeGeometry(travelerCurve, 18, 0.024, 6, false)
   cableParts.push(applyVerticalVertexColorAttenuation(travelerGeo, fadeStartY, fadeEndY, [0.92, 0.94, 0.96]))
+
+  // E2. Governor Rope & Tensioner System + Limit-Switch / Service Systems + Blind Hoistway Landings
+  appendGovernorAndTensionerSystem({
+    kind: 'exit',
+    localSides: exitLocalSides,
+    steelBoxes,
+    detailBoxes: darkTrimBoxes,
+    cableParts,
+    topSheaveY: headY - 0.05,
+    fadeStartY,
+    fadeEndY,
+    rng,
+    extraClearRects: exitClearRects,
+  })
+  appendLimitSwitchAndServiceSystems({
+    kind: 'exit',
+    localSides: exitLocalSides,
+    topY,
+    steelBoxes,
+    detailBoxes: darkTrimBoxes,
+    cableParts,
+    beamHeights: beamTiers,
+    fadeStartY,
+    fadeEndY,
+    extraClearRects: exitClearRects,
+  })
+  const exitLandings = appendBlindHoistwayLandings({
+    kind: 'exit',
+    steelBoxes,
+    detailBoxes: darkTrimBoxes,
+    fadeStartY,
+    fadeEndY,
+    rng,
+    extraClearRects: exitClearRects,
+  })
 
   // F. Procedural Concrete Construction Details & Restrained Industrial Weathering
   const weathering = appendShaftConcreteWeathering({
@@ -2823,6 +4202,7 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     ledgeHeights: collarLedgeHeights,
     railBracketYsLeft,
     railBracketYsRight,
+    extraClearRects: exitClearRects,
   })
 
   const collarStripGeo = buildMergedBoxesWithCulling(
@@ -2958,6 +4338,18 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     exitShaderOpts
   )
 
+  const plaqueMat = applyShaftDepthDarknessShader(
+    new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: getShaftPlaqueAtlasTexture('exit'),
+      roughness: 0.72,
+      metalness: 0.36,
+      envMapIntensity: 0.28,
+      vertexColors: true,
+    }),
+    exitShaderOpts
+  )
+
   const crownMat = new THREE.MeshStandardMaterial({
     color: ELEVATOR_SHAFT_PALETTE.darkCrown,
     roughness: 1.0,
@@ -3050,6 +4442,8 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
   )
   addMeshLayer('exit-shaft-hoist-cables', mergePreparedGeometries(cableParts), cableMat)
 
+  addMeshLayer('exit-shaft-landing-plaques', exitLandings.plaquesGeo, plaqueMat)
+
   const cwMesh = addMeshLayer(
     'exit-shaft-counterweight',
     buildMergedBoxesWithCulling(cwDynamicBoxes, { tileUnits: 1.6, worldTileUVs: false, storeBoxBounds: false }),
@@ -3058,6 +4452,26 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
   )
   if (cwMesh) {
     cwMesh.position.y = cwBaseY
+  }
+
+  // Dynamic counterweight suspension ropes spanning cleanly from Deflector rear tangent (y = 16.40, z = 1.37) down to counterweight hitch sockets (cwY + 0.90)
+  const cwHitchLocalY = 0.9
+  const cwHeadY = midDefY
+  const counterweightCables = []
+  const unitCwRopeGeo = getSharedUnitCwRopeGeo()
+  const initCwHitchY = cwBaseY + cwHitchLocalY
+  const initCwSpan = Math.max(0.18, cwHeadY - initCwHitchY)
+  for (const hx of [-0.34, 0.34]) {
+    for (const subOff of [-0.036, 0.036]) {
+      const ropeMesh = new THREE.Mesh(unitCwRopeGeo, cableMat)
+      ropeMesh.name = `exit-shaft-cw-rope-${hx < 0 ? 'l' : 'r'}-${subOff < 0 ? 'a' : 'b'}`
+      ropeMesh.castShadow = false
+      ropeMesh.receiveShadow = true
+      ropeMesh.position.set(hx + subOff, initCwHitchY + initCwSpan * 0.5, 1.37)
+      ropeMesh.scale.set(1, initCwSpan, 1)
+      group.add(ropeMesh)
+      counterweightCables.push(ropeMesh)
+    }
   }
 
   if (collarStripGeo) {
@@ -3082,6 +4496,7 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     railCount: 4,
     beamCount: beamTiers.length,
     cableCount: 8,
+    blindLandingCount: exitLandings.landingCount,
     spallCount: weathering.spallCount,
     pourJointCount: weathering.pourJointCount,
     fadeStartY,
@@ -3089,7 +4504,23 @@ function buildExitElevatorShaft(cutout, surfaceSet, galvanizedSet, options = {})
     beaconMat,
     counterweightMesh: cwMesh,
     counterweightBaseY: cwBaseY,
-    materials: [concreteMat, spallMat, crackMat, stainMat, steelMat, darkTrimMat, conduitMat, cableMat, beaconMat, crownMat],
+    counterweightHitchLocalY: cwHitchLocalY,
+    counterweightHeadY: cwHeadY,
+    counterweightCables,
+    unitCwRopeGeo,
+    materials: [
+      concreteMat,
+      spallMat,
+      crackMat,
+      stainMat,
+      steelMat,
+      darkTrimMat,
+      conduitMat,
+      cableMat,
+      plaqueMat,
+      beaconMat,
+      crownMat,
+    ],
   }
 
   return group
@@ -3252,7 +4683,20 @@ export function syncExtractionShaftState(
     const dep = clamp(departureProgress || 0, 0, 1)
     const smoothDep = dep * dep * (3 - 2 * dep)
     const offset = reducedMotion ? 0 : -(smoothDep * 8.6)
-    ud.counterweightMesh.position.y = ud.counterweightBaseY + offset
+    const cwY = ud.counterweightBaseY + offset
+    ud.counterweightMesh.position.y = cwY
+
+    if (Array.isArray(ud.counterweightCables) && ud.counterweightCables.length > 0) {
+      const hitchY = cwY + (ud.counterweightHitchLocalY ?? 0.9)
+      const headY = ud.counterweightHeadY ?? 16.4
+      const span = Math.max(0.18, headY - hitchY)
+      for (let i = 0; i < ud.counterweightCables.length; i += 1) {
+        const rope = ud.counterweightCables[i]
+        if (!rope) continue
+        rope.scale.set(1, span, 1)
+        rope.position.y = hitchY + span * 0.5
+      }
+    }
   }
 
   return true
