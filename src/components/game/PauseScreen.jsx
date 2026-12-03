@@ -191,7 +191,16 @@ export default function PauseScreen({
             <p className="lv-start-subtitle">Labyrinth Paused</p>
           </div>
 
-          <div className="lv-start-actions" role="group" aria-label="Pause menu actions">
+          <div
+            className={[
+              'lv-start-actions',
+              isSandbox ? 'lv-start-actions--sandbox' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            role="group"
+            aria-label="Pause menu actions"
+          >
             <Button
               variant="secondary"
               size="lg"
@@ -259,7 +268,7 @@ export default function PauseScreen({
                 Sandbox Config
               </Button>
             ) : null}
-            {isSandbox && typeof onMainMenu === 'function' ? (
+            {typeof onMainMenu === 'function' ? (
               <Button
                 variant="secondary"
                 size="lg"

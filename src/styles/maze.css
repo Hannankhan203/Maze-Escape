@@ -2675,6 +2675,24 @@
   width: 100%;
 }
 
+.lv-start-actions--sandbox {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: 480px;
+}
+
+@media (min-width: 480px) {
+  .lv-start-actions--sandbox {
+    grid-template-columns: 1fr 1fr;
+  }
+  .lv-start-actions--sandbox [data-testid="pause-main-menu-btn"],
+  .lv-start-actions--sandbox [data-testid="pause-resume-btn"] {
+    grid-column: span 2;
+  }
+}
+
 @media (max-height: 720px) {
   .lv-start-screen {
     padding: var(--space-4);

@@ -1769,7 +1769,7 @@ function DesktopMazeApp({
         onReturnToSandbox={
           developerAccess && state.isSandbox ? handleReturnToSandboxConfig : null
         }
-        onMainMenu={state.isSandbox ? handleReturnToMainMenu : null}
+        onMainMenu={handleReturnToMainMenu}
         audioSettings={modalAudioSettings}
         onAudioSettingChange={handleAudioSettingChange}
         controlSettings={modalControlSettings}
