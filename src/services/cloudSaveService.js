@@ -109,6 +109,19 @@ const REQUIRED_METADATA_KEYS = Object.freeze([
   'health',
 ])
 
+const ALLOWED_METADATA_KEYS = Object.freeze([
+  'level',
+  'playtimeMs',
+  'score',
+  'health',
+  'battery',
+  'keysCollected',
+  'totalKeys',
+  'shardsCollected',
+  'totalShards',
+  'levelsCompleted',
+])
+
 const REQUIRED_GAME_STATE_KEYS = Object.freeze([
   'baseSeed',
   'seed',
@@ -1037,11 +1050,11 @@ export function validateCloudSaveDocument(
 
   if (
     !Number.isInteger(documentData.schemaVersion) ||
-    documentData.schemaVersion < 1
+    documentData.schemaVersion !== CLOUD_SAVE_SCHEMA_VERSION
   ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'schemaVersion must be an integer >= 1.'
+      `schemaVersion must be integer ${CLOUD_SAVE_SCHEMA_VERSION}.`
     )
   }
 
@@ -1060,25 +1073,29 @@ export function validateCloudSaveDocument(
   }
 
   const expectedSlotNumber = getSlotNumber(expectedSlotId)
-  if ('slotNumber' in documentData) {
-    if (slotTypeForId === SLOT_TYPES.AUTOSAVE) {
-      if (documentData.slotNumber !== null) {
-        return createFailure(
-          CLOUD_SAVE_ERROR_CODES.SLOT_TYPE_MISMATCH,
-          'Autosave documents must not specify a manual slotNumber.'
-        )
-      }
-    } else if (documentData.slotNumber !== expectedSlotNumber) {
+  if (!('slotNumber' in documentData)) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_SLOT,
+      `Document for slot "${expectedSlotId}" must include slotNumber.`
+    )
+  }
+  if (slotTypeForId === SLOT_TYPES.AUTOSAVE) {
+    if (documentData.slotNumber !== null) {
       return createFailure(
-        CLOUD_SAVE_ERROR_CODES.INVALID_SLOT,
-        `Manual slot "${expectedSlotId}" must have slotNumber ${expectedSlotNumber}.`
+        CLOUD_SAVE_ERROR_CODES.SLOT_TYPE_MISMATCH,
+        'Autosave documents must set slotNumber to null.'
       )
     }
+  } else if (documentData.slotNumber !== expectedSlotNumber) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_SLOT,
+      `Manual slot "${expectedSlotId}" must have slotNumber ${expectedSlotNumber}.`
+    )
   }
 
   if (
     typeof documentData.slotName !== 'string' ||
-    documentData.slotName.length === 0 ||
+    documentData.slotName.trim().length === 0 ||
     documentData.slotName.length > MAX_SLOT_NAME_LENGTH
   ) {
     return createFailure(
@@ -1120,6 +1137,16 @@ export function validateCloudSaveDocument(
       return createFailure(
         CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
         `metadata is missing required field "${REQUIRED_METADATA_KEYS[i]}".`
+      )
+    }
+  }
+
+  const metadataKeys = Object.keys(metadata)
+  for (let i = 0; i < metadataKeys.length; i += 1) {
+    if (!ALLOWED_METADATA_KEYS.includes(metadataKeys[i])) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `metadata contains disallowed field "${metadataKeys[i]}".`
       )
     }
   }
@@ -1288,7 +1315,16 @@ export function buildCloudSaveDocument({
 
   let resolvedCreatedAt
   if (createdAt !== undefined && createdAt !== null) {
-    if (
+    if (useServerTimestamps) {
+      if (isFirestoreTimestampLike(createdAt)) {
+        resolvedCreatedAt = createdAt
+      } else {
+        return createFailure(
+          CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+          'Live Firestore writes require createdAt to be a Firestore Timestamp or omitted for serverTimestamp().'
+        )
+      }
+    } else if (
       (typeof createdAt === 'string' && createdAt.trim().length > 0) ||
       isFirestoreTimestampLike(createdAt)
     ) {
@@ -1655,7 +1691,7 @@ export async function writeAutosave(gameStateInput, options = {}) {
 
 /**
  * 5. Deletes a selected manual cloud save slot ('slot_1' .. 'slot_5').
- * Permitted by firestore.rules (`allow read, delete: if isOwner(uid);`).
+ * Permitted by firestore.rules (`allow delete: if isOwner(uid) && isManualSlotId(slotId);`).
  * Strictly rejects 'autosave' to keep manual save management separate from autosave.
  *
  * @param {string} slotId - Must be 'slot_1' .. 'slot_5'

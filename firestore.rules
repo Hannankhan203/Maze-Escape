@@ -1,77 +1,401 @@
 rules_version = '2';
 
-// The Abyss — Cloud Firestore Security Rules
-// Designed strictly for Firebase Spark Plan (Authentication & Firestore only).
-// Isolates all player data beneath /players/{uid}/saves/{slotId}.
-// Enforces strict UID-based access control, slot isolation, and metadata validation.
+// THE ABYSS — Cloud Firestore Security Rules (Production Hardened)
+// Target plan: Firebase Spark free tier (Authentication + Cloud Firestore only).
+// Zero billable get()/exists() rule lookups.
+//
+// Permitted path surface (default deny-all everywhere else):
+//   /players/{uid}/saves/{slotId}
+//     - get:    authenticated owner + valid slotId ('autosave', 'slot_1'..'slot_5')
+//     - list:   authenticated owner (scoped strictly to /players/{request.auth.uid}/saves)
+//     - create: authenticated owner + valid slotId + strict schema + server timestamps
+//     - update: authenticated owner + valid slotId + strict schema + immutable slot identity + server timestamps
+//     - delete: authenticated owner + manual slotId only ('slot_1'..'slot_5'); autosave deletion denied
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Default deny-all to prevent unintended root-level collection access
+    // Default deny-all for every collection and nested path not explicitly allowed below.
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // Helper: Check if user is authenticated with Firebase Auth
+    // -------------------------------------------------------------------------
+    // Authentication & Ownership Helpers
+    // -------------------------------------------------------------------------
+
     function isAuthenticated() {
-      return request.auth != null && request.auth.uid != null;
+      return request.auth != null
+        && request.auth.uid is string
+        && request.auth.uid.size() > 0
+        && request.auth.uid.size() <= 128;
     }
 
-    // Helper: Check if the authenticated user owns the document path
     function isOwner(uid) {
       return isAuthenticated() && request.auth.uid == uid;
     }
 
-    // Helper: Validate allowed slot IDs (1 autosave + up to 5 manual slots)
-    function isValidSlotId(slotId) {
-      return slotId in ['autosave', 'slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'];
+    // -------------------------------------------------------------------------
+    // Slot Identity Helpers
+    // -------------------------------------------------------------------------
+
+    function isManualSlotId(slotId) {
+      return slotId in ['slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'];
     }
 
-    // Helper: Validate save slot document structure, types, and constraints
+    function isAutosaveSlotId(slotId) {
+      return slotId == 'autosave';
+    }
+
+    function isValidSlotId(slotId) {
+      return isAutosaveSlotId(slotId) || isManualSlotId(slotId);
+    }
+
+    function expectedSlotNumber(slotId) {
+      return slotId == 'slot_1' ? 1
+        : slotId == 'slot_2' ? 2
+        : slotId == 'slot_3' ? 3
+        : slotId == 'slot_4' ? 4
+        : slotId == 'slot_5' ? 5
+        : null;
+    }
+
+    // -------------------------------------------------------------------------
+    // Bounded Primitive & Collection Helpers
+    // -------------------------------------------------------------------------
+
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isOptionalIntInRange(mapVal, key, minVal, maxVal) {
+      return !(key in mapVal) || isIntInRange(mapVal[key], minVal, maxVal);
+    }
+
+    function isBoundedStringList(listVal, maxLen) {
+      return listVal is list
+        && listVal.size() <= maxLen
+        && (
+          listVal.size() == 0
+          || (
+            listVal[0] is string
+            && listVal[0].trim().size() > 0
+            && listVal[0].size() <= 128
+            && listVal[listVal.size() - 1] is string
+            && listVal[listVal.size() - 1].trim().size() > 0
+            && listVal[listVal.size() - 1].size() <= 128
+          )
+        );
+    }
+
+    function isValidPlayerPos(pos) {
+      return pos is map
+        && pos.keys().hasAll(['row', 'col'])
+        && pos.keys().hasOnly(['row', 'col'])
+        && isIntInRange(pos.row, 0, 1000)
+        && isIntInRange(pos.col, 0, 1000);
+    }
+
+    function isValidInventory(inv) {
+      return inv is map
+        && inv.keys().hasOnly([
+          'health_capsule',
+          'soul_shards',
+          'spectral_compass',
+          'phantom_veil',
+          'energy_cell',
+          'warding_charm',
+          'time_fragment',
+          'watchers_eye',
+          'echo_pulse',
+          'spirit_lantern',
+          'echo_reveal'
+        ])
+        && isOptionalIntInRange(inv, 'health_capsule', 0, 9999)
+        && isOptionalIntInRange(inv, 'soul_shards', 0, 9999)
+        && isOptionalIntInRange(inv, 'spectral_compass', 0, 9999)
+        && isOptionalIntInRange(inv, 'phantom_veil', 0, 9999)
+        && isOptionalIntInRange(inv, 'energy_cell', 0, 9999)
+        && isOptionalIntInRange(inv, 'warding_charm', 0, 9999)
+        && isOptionalIntInRange(inv, 'time_fragment', 0, 9999)
+        && isOptionalIntInRange(inv, 'watchers_eye', 0, 9999)
+        && isOptionalIntInRange(inv, 'echo_pulse', 0, 9999)
+        && isOptionalIntInRange(inv, 'spirit_lantern', 0, 9999)
+        && isOptionalIntInRange(inv, 'echo_reveal', 0, 9999);
+    }
+
+    function isValidActiveEffects(fx) {
+      return fx is map
+        && fx.keys().hasOnly([
+          'echoRevealRemainingMs',
+          'phantomVeilRemainingMs',
+          'spectralCompassRemainingMs',
+          'wardingCharmsCount',
+          'timeFragmentRemainingMs',
+          'watchersEyeRemainingMs',
+          'spiritLanternRemainingMs'
+        ])
+        && isOptionalIntInRange(fx, 'echoRevealRemainingMs', 0, 3600000)
+        && isOptionalIntInRange(fx, 'phantomVeilRemainingMs', 0, 3600000)
+        && isOptionalIntInRange(fx, 'spectralCompassRemainingMs', 0, 3600000)
+        && isOptionalIntInRange(fx, 'wardingCharmsCount', 0, 3600000)
+        && isOptionalIntInRange(fx, 'timeFragmentRemainingMs', 0, 3600000)
+        && isOptionalIntInRange(fx, 'watchersEyeRemainingMs', 0, 3600000)
+        && isOptionalIntInRange(fx, 'spiritLanternRemainingMs', 0, 3600000);
+    }
+
+    function isValidMetadata(meta, gs) {
+      return meta is map
+        && meta.keys().hasAll(['level', 'playtimeMs', 'score', 'health'])
+        && meta.keys().hasOnly([
+          'level',
+          'playtimeMs',
+          'score',
+          'health',
+          'battery',
+          'keysCollected',
+          'totalKeys',
+          'shardsCollected',
+          'totalShards',
+          'levelsCompleted'
+        ])
+        && isIntInRange(meta.level, 1, 1000000)
+        && meta.level == gs.currentLevel
+        && isIntInRange(meta.playtimeMs, 0, 3153600000000)
+        && meta.playtimeMs == gs.playtimeMs
+        && isIntInRange(meta.score, 0, 1000000000000)
+        && isIntInRange(meta.health, 0, 100)
+        && isOptionalIntInRange(meta, 'battery', 0, 100)
+        && isOptionalIntInRange(meta, 'keysCollected', 0, 512)
+        && isOptionalIntInRange(meta, 'totalKeys', 0, 512)
+        && isOptionalIntInRange(meta, 'shardsCollected', 0, 10000)
+        && isOptionalIntInRange(meta, 'totalShards', 0, 10000)
+        && isOptionalIntInRange(meta, 'levelsCompleted', 0, 1000000);
+    }
+
+    function isValidGameState(gs) {
+      return gs is map
+        && gs.keys().hasAll([
+          'gameMode',
+          'baseSeed',
+          'seed',
+          'currentLevel',
+          'levelsCompleted',
+          'highestLevelReached',
+          'objectivesEnabled',
+          'playerPos',
+          'lastDirection',
+          'health',
+          'maxHealth',
+          'battery',
+          'maxBattery',
+          'damageTaken',
+          'hitsTaken',
+          'hasWon',
+          'isGameOver',
+          'remainingItemIds',
+          'totalItems',
+          'itemsCollected',
+          'shardsCollected',
+          'totalShards',
+          'shardBonus',
+          'nonShardCollectiblesCollected',
+          'totalNonShardCollectibles',
+          'collectibleBonus',
+          'remainingKeycardIds',
+          'totalKeys',
+          'keysCollected',
+          'isExitLocked',
+          'inventory',
+          'activeEffects',
+          'levelBaseCumulativeScore',
+          'cumulativeScore',
+          'completedLevelScores',
+          'playtimeMs'
+        ])
+        && gs.keys().hasOnly([
+          'gameMode',
+          'baseSeed',
+          'seed',
+          'currentLevel',
+          'levelsCompleted',
+          'highestLevelReached',
+          'objectivesEnabled',
+          'playerPos',
+          'lastDirection',
+          'health',
+          'maxHealth',
+          'battery',
+          'maxBattery',
+          'damageTaken',
+          'hitsTaken',
+          'hasWon',
+          'isGameOver',
+          'remainingItemIds',
+          'totalItems',
+          'itemsCollected',
+          'shardsCollected',
+          'totalShards',
+          'shardBonus',
+          'nonShardCollectiblesCollected',
+          'totalNonShardCollectibles',
+          'collectibleBonus',
+          'remainingKeycardIds',
+          'totalKeys',
+          'keysCollected',
+          'isExitLocked',
+          'inventory',
+          'activeEffects',
+          'levelBaseCumulativeScore',
+          'cumulativeScore',
+          'completedLevelScores',
+          'playtimeMs'
+        ])
+        // Standard campaign only (sandbox saves explicitly blocked)
+        && gs.gameMode == 'standard'
+        // Deterministic seed fields (maze grids excluded by strict key allowlist)
+        && isIntInRange(gs.baseSeed, 1, 4294967295)
+        && (
+          isIntInRange(gs.seed, 0, 4294967295)
+          || (gs.seed is string && gs.seed.trim().size() > 0 && gs.seed.size() <= 128)
+        )
+        // Level progression
+        && isIntInRange(gs.currentLevel, 1, 1000000)
+        && isIntInRange(gs.levelsCompleted, 0, 1000000)
+        && isIntInRange(gs.highestLevelReached, gs.currentLevel, 1000000)
+        && gs.objectivesEnabled is bool
+        // Player spatial state
+        && isValidPlayerPos(gs.playerPos)
+        && gs.lastDirection in ['up', 'down', 'left', 'right']
+        // Vitals (bounded finite numbers; range comparisons also reject NaN/Infinity)
+        && gs.maxHealth is number && gs.maxHealth >= 1 && gs.maxHealth <= 10000
+        && gs.health is number && gs.health >= 0 && gs.health <= gs.maxHealth
+        && gs.maxBattery is number && gs.maxBattery >= 1 && gs.maxBattery <= 10000
+        && gs.battery is number && gs.battery >= 0 && gs.battery <= gs.maxBattery
+        // Combat & completion flags
+        && isIntInRange(gs.damageTaken, 0, 100000000)
+        && isIntInRange(gs.hitsTaken, 0, 100000000)
+        && gs.hasWon is bool
+        && gs.isGameOver is bool
+        // Collectibles & keycards (bounded lists and counters)
+        && isBoundedStringList(gs.remainingItemIds, 512)
+        && isIntInRange(gs.totalItems, 0, 10000)
+        && isIntInRange(gs.itemsCollected, 0, 10000)
+        && isIntInRange(gs.shardsCollected, 0, 10000)
+        && isIntInRange(gs.totalShards, 0, 10000)
+        && isIntInRange(gs.shardBonus, 0, 1000000000)
+        && isIntInRange(gs.nonShardCollectiblesCollected, 0, 10000)
+        && isIntInRange(gs.totalNonShardCollectibles, 0, 10000)
+        && isIntInRange(gs.collectibleBonus, 0, 1000000000)
+        && isBoundedStringList(gs.remainingKeycardIds, 512)
+        && isIntInRange(gs.totalKeys, 0, 512)
+        && isIntInRange(gs.keysCollected, 0, 512)
+        && gs.isExitLocked is bool
+        // Inventory, active effects, scores, and playtime
+        && isValidInventory(gs.inventory)
+        && isValidActiveEffects(gs.activeEffects)
+        && isIntInRange(gs.levelBaseCumulativeScore, 0, 1000000000000)
+        && isIntInRange(gs.cumulativeScore, 0, 1000000000000)
+        && gs.completedLevelScores is map && gs.completedLevelScores.size() <= 200
+        && isIntInRange(gs.playtimeMs, 0, 3153600000000);
+    }
+
+    // -------------------------------------------------------------------------
+    // Root Save Document Validator
+    // -------------------------------------------------------------------------
+
     function isValidSaveDoc(slotId) {
       let data = request.resource.data;
-      let isAutosave = slotId == 'autosave';
-      let expectedSlotType = isAutosave ? 'autosave' : 'manual';
+      let expectedType = isAutosaveSlotId(slotId) ? 'autosave' : 'manual';
 
-      return data.keys().hasAll(['schemaVersion', 'slotId', 'slotType', 'slotName', 'updatedAt', 'metadata', 'gameState'])
-        && data.keys().hasOnly(['schemaVersion', 'slotId', 'slotType', 'slotNumber', 'slotName', 'createdAt', 'updatedAt', 'metadata', 'gameState'])
-        // Schema and slot identity validation
-        && data.schemaVersion is int && data.schemaVersion >= 1
+      return data.keys().hasAll([
+          'schemaVersion',
+          'slotId',
+          'slotType',
+          'slotNumber',
+          'slotName',
+          'createdAt',
+          'updatedAt',
+          'metadata',
+          'gameState'
+        ])
+        && data.keys().hasOnly([
+          'schemaVersion',
+          'slotId',
+          'slotType',
+          'slotNumber',
+          'slotName',
+          'createdAt',
+          'updatedAt',
+          'metadata',
+          'gameState'
+        ])
+        // Schema version and exact slot binding
+        && data.schemaVersion is int && data.schemaVersion == 1
         && data.slotId == slotId
-        && data.slotType == expectedSlotType
-        && (!('slotNumber' in data) || data.slotNumber == null || (data.slotNumber is int && data.slotNumber >= 1 && data.slotNumber <= 5))
-        // Display label constraints
-        && data.slotName is string && data.slotName.size() > 0 && data.slotName.size() <= 64
-        // Timestamps
-        && (data.updatedAt is string || data.updatedAt is timestamp)
-        && (!('createdAt' in data) || data.createdAt is string || data.createdAt is timestamp)
-        // Metadata validation (compact preview for slot selector)
-        && data.metadata is map
-        && data.metadata.keys().hasAll(['level', 'playtimeMs', 'score', 'health'])
-        && data.metadata.level is int && data.metadata.level >= 1
-        && data.metadata.playtimeMs is int && data.metadata.playtimeMs >= 0
-        && data.metadata.score is int && data.metadata.score >= 0
-        && data.metadata.health is int && data.metadata.health >= 0 && data.metadata.health <= 100
-        // Game state payload (bounded map, deterministically regenerable maze excluded)
-        && data.gameState is map
-        && data.gameState.keys().hasAll(['baseSeed', 'seed', 'currentLevel', 'health', 'maxHealth', 'battery', 'maxBattery']);
+        && data.slotType == expectedType
+        && data.slotNumber == expectedSlotNumber(slotId)
+        // Display label constraints (rejects blank / whitespace-only and oversized labels)
+        && data.slotName is string
+        && data.slotName.trim().size() > 0
+        && data.slotName.size() <= 64
+        // Server-enforced timestamps
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        // Strict gameState & metadata contracts
+        && isValidGameState(data.gameState)
+        && isValidMetadata(data.metadata, data.gameState);
     }
 
-    // Player profiles and cloud save slots
+    function isImmutableSlotIdentityPreserved() {
+      return request.resource.data.slotId == resource.data.slotId
+        && request.resource.data.slotType == resource.data.slotType
+        && request.resource.data.slotNumber == resource.data.slotNumber;
+    }
+
+    function isValidUpdatedCreatedAt() {
+      return request.resource.data.createdAt == request.time
+        || (
+          'createdAt' in resource.data
+          && resource.data.createdAt is timestamp
+          && request.resource.data.createdAt == resource.data.createdAt
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
     match /players/{uid} {
-      // User profile document (for settings sync / account metadata)
-      allow read, write: if isOwner(uid);
+      // Unused parent player document: explicitly denied (settings stay local-only).
+      allow read, write: if false;
 
-      // Cloud save slots subcollection
+      // Cloud save slots subcollection: /players/{uid}/saves/{slotId}
       match /saves/{slotId} {
-        // Only the owning player can read or delete their save slots
-        allow read, delete: if isOwner(uid);
+        // Point reads require owner + valid slot ID
+        allow get: if isOwner(uid) && isValidSlotId(slotId);
 
-        // Creates and updates must be authored by owner, target valid slot IDs, and pass schema validation
-        allow create, update: if isOwner(uid)
+        // Listing saves is strictly scoped to the owner's /players/{uid}/saves subcollection
+        allow list: if isOwner(uid);
+
+        // Creating a save requires owner, valid slot ID, strict schema, and server timestamps
+        allow create: if isOwner(uid)
           && isValidSlotId(slotId)
-          && isValidSaveDoc(slotId);
+          && isValidSaveDoc(slotId)
+          && request.resource.data.createdAt == request.time;
+
+        // Updating a save requires owner, valid slot ID, strict schema, immutable slot identity,
+        // server-enforced updatedAt, and server-verified createdAt (preserved or server time)
+        allow update: if isOwner(uid)
+          && isValidSlotId(slotId)
+          && isValidSaveDoc(slotId)
+          && isImmutableSlotIdentityPreserved()
+          && isValidUpdatedCreatedAt();
+
+        // Deletion is strictly restricted to the owner's manual save slots ('slot_1'..'slot_5').
+        // Autosave ('autosave') and arbitrary slot IDs cannot be deleted.
+        allow delete: if isOwner(uid) && isManualSlotId(slotId);
       }
     }
   }

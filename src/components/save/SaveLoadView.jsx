@@ -333,9 +333,6 @@ function SaveLoadSessionPanel({
           slotName: resolvedName,
           playtimeMs: snapshot.playtimeMs,
           score: snapshot.score,
-          ...(existingSlot?.createdAt
-            ? { createdAt: existingSlot.createdAt }
-            : {}),
         })
 
         // Abort safely if component unmounted (e.g. account switched mid-write)
