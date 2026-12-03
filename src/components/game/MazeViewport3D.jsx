@@ -270,10 +270,13 @@ function MazeViewport3D({
     if (!isSandboxMode || typeof window === 'undefined') return undefined
     const handleKeyDown = (e) => {
       if (
-        e.target &&
-        (e.target.tagName === 'INPUT' ||
-          e.target.tagName === 'TEXTAREA' ||
-          e.target.tagName === 'SELECT')
+        (e.target &&
+          (e.target.tagName === 'INPUT' ||
+            e.target.tagName === 'TEXTAREA' ||
+            e.target.tagName === 'SELECT' ||
+            e.target.closest?.('[role="dialog"], [data-auth-overlay="true"]'))) ||
+        (typeof document !== 'undefined' &&
+          Boolean(document.querySelector('[data-auth-overlay="true"]')))
       ) {
         return
       }

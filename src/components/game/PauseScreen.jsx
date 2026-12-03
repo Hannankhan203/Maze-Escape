@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import AccountStatusBar from '../auth/AccountStatusBar.jsx'
+import AuthModal from '../auth/AuthModal.jsx'
 import Button from '../common/Button'
 import SettingsView from '../settings/SettingsView.jsx'
 import AboutContent from './AboutContent.jsx'
@@ -63,9 +65,16 @@ export default function PauseScreen({
   onRestartNewSeed = null,
 }) {
   const [activeView, setActiveView] = useState(initialView)
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
+  const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in')
+
+  const handleOpenAuthModal = useCallback((mode = 'sign_in') => {
+    setAuthModalInitialMode(mode)
+    setIsAuthModalOpen(true)
+  }, [])
 
   useEffect(() => {
-    if (activeView === 'menu' || typeof window === 'undefined') {
+    if (activeView === 'menu' || isAuthModalOpen || typeof window === 'undefined') {
       return undefined
     }
 
@@ -88,7 +97,7 @@ export default function PauseScreen({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [activeView])
+  }, [activeView, isAuthModalOpen])
 
   if (!isOpen) return null
 
@@ -114,6 +123,13 @@ export default function PauseScreen({
       }}
     >
       <div className="lv-start-backdrop" aria-hidden="true" />
+
+      {!isSubView ? (
+        <AccountStatusBar
+          placement="pause"
+          onOpenAuthModal={handleOpenAuthModal}
+        />
+      ) : null}
 
       {pageMeta ? (
         <div className="lv-start-page" data-testid={pageMeta.pageTestId}>
@@ -291,6 +307,12 @@ export default function PauseScreen({
           </div>
         </div>
       )}
+
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+        initialMode={authModalInitialMode}
+      />
     </div>
   )
 }

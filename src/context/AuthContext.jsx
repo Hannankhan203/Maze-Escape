@@ -16,8 +16,25 @@ import { auth, isFirebaseConfigured, firebaseStatus } from '../services/firebase
 import { AuthContext } from './useAuth.js'
 import { validateCredentials, mapAuthError } from './authErrors.js'
 
+function toAuthSnapshot(firebaseUser) {
+  if (!firebaseUser) {
+    return {
+      user: null,
+      userId: null,
+      email: null,
+      isAnonymous: false,
+    }
+  }
+  return {
+    user: firebaseUser,
+    userId: firebaseUser.uid || null,
+    email: firebaseUser.email || null,
+    isAnonymous: Boolean(firebaseUser.isAnonymous),
+  }
+}
+
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null)
+  const [authSession, setAuthSession] = useState(() => toAuthSnapshot(null))
   const [loading, setLoading] = useState(() => Boolean(auth))
   const [authError, setAuthError] = useState(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -39,7 +56,7 @@ export function AuthProvider({ children }) {
       auth,
       (currentUser) => {
         if (!mounted) return
-        setUser(currentUser)
+        setAuthSession(toAuthSnapshot(currentUser))
         setLoading(false)
       },
       (error) => {
@@ -82,6 +99,13 @@ export function AuthProvider({ children }) {
         if (!auth) {
           throw new Error('Firebase Authentication is not configured.')
         }
+        if (auth.currentUser) {
+          throw new Error(
+            auth.currentUser.isAnonymous
+              ? 'You are currently in a guest session. Upgrade your guest account or sign out before signing into another account.'
+              : 'You are already signed in. Sign out first to switch accounts.'
+          )
+        }
         validateCredentials(email, password)
         const userCredential = await signInWithEmailAndPassword(auth, email.trim(), password)
         return userCredential.user
@@ -97,6 +121,13 @@ export function AuthProvider({ children }) {
         if (!auth) {
           throw new Error('Firebase Authentication is not configured.')
         }
+        if (auth.currentUser) {
+          throw new Error(
+            auth.currentUser.isAnonymous
+              ? 'You are currently in a guest session. Use Upgrade Account to convert your guest session instead.'
+              : 'You are already signed in. Sign out before creating another account.'
+          )
+        }
         validateCredentials(email, password)
         const userCredential = await createUserWithEmailAndPassword(auth, email.trim(), password)
         return userCredential.user
@@ -110,6 +141,9 @@ export function AuthProvider({ children }) {
     return withSubmissionLock(async () => {
       if (!auth) {
         throw new Error('Firebase Authentication is not configured.')
+      }
+      if (auth.currentUser) {
+        return auth.currentUser
       }
       const userCredential = await signInAnonymously(auth)
       return userCredential.user
@@ -130,11 +164,25 @@ export function AuthProvider({ children }) {
         validateCredentials(email, password)
         const credential = EmailAuthProvider.credential(email.trim(), password)
 
-        // linkWithCredential links email/password to the existing guest user, preserving their UID
-        // If the email is already in use by another account, Firebase throws auth/credential-already-in-use
-        // without destroying the current anonymous user session.
-        const userCredential = await linkWithCredential(currentUser, credential)
-        return userCredential.user
+        // linkWithCredential links email/password to the existing guest user, preserving their UID.
+        // If the email already belongs to another account, Firebase rejects the link without
+        // destroying or replacing the current anonymous guest session.
+        try {
+          const userCredential = await linkWithCredential(currentUser, credential)
+          setAuthSession(toAuthSnapshot(userCredential.user))
+          return userCredential.user
+        } catch (err) {
+          if (
+            err?.code === 'auth/email-already-in-use' ||
+            err?.code === 'auth/credential-already-in-use'
+          ) {
+            throw new Error(
+              'This email address already belongs to another account. Your active guest session has been preserved.',
+              { cause: err }
+            )
+          }
+          throw err
+        }
       })
     },
     [withSubmissionLock]
@@ -144,22 +192,22 @@ export function AuthProvider({ children }) {
   const signOut = useCallback(async () => {
     return withSubmissionLock(async () => {
       if (!auth) {
-        setUser(null)
+        setAuthSession(toAuthSnapshot(null))
         return
       }
       await firebaseSignOut(auth)
-      setUser(null)
+      setAuthSession(toAuthSnapshot(null))
     })
   }, [withSubmissionLock])
 
   const value = useMemo(
     () => ({
-      user,
-      userId: user?.uid || null,
-      email: user?.email || null,
-      isGuest: Boolean(user?.isAnonymous),
-      isEmailUser: Boolean(user && !user.isAnonymous),
-      isAuthenticated: Boolean(user),
+      user: authSession.user,
+      userId: authSession.userId,
+      email: authSession.email,
+      isGuest: authSession.isAnonymous,
+      isEmailUser: Boolean(authSession.user && !authSession.isAnonymous),
+      isAuthenticated: Boolean(authSession.user),
       loading,
       isConfigured: isFirebaseConfigured,
       status: firebaseStatus,
@@ -173,7 +221,7 @@ export function AuthProvider({ children }) {
       signOut,
     }),
     [
-      user,
+      authSession,
       loading,
       authError,
       isSubmitting,

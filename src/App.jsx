@@ -578,7 +578,10 @@ function DesktopMazeApp({
         tag === 'input' ||
         tag === 'textarea' ||
         tag === 'select' ||
-        event.target?.isContentEditable
+        event.target?.isContentEditable ||
+        event.target?.closest?.('[role="dialog"], [data-auth-overlay="true"]') ||
+        (typeof document !== 'undefined' &&
+          Boolean(document.querySelector('[data-auth-overlay="true"]')))
       ) {
         return
       }

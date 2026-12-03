@@ -7,8 +7,8 @@ import AboutContent from './AboutContent.jsx'
 import HowToPlayContent from './HowToPlayContent.jsx'
 import bgImage from '../../assets/images/start_screen_background_1795627907701.jpg'
 import { authenticateDeveloperCode, isProductionEnvironment } from '../../game/sandbox/sandboxAccess.js'
+import AccountStatusBar from '../auth/AccountStatusBar.jsx'
 import AuthModal from '../auth/AuthModal.jsx'
-import { useAuth } from '../../context/useAuth.js'
 
 const START_PAGE_META = {
   settings: {
@@ -67,9 +67,13 @@ export default function StartScreen({
     return initialView
   })
 
-  const { user, isGuest, isAuthenticated } = useAuth()
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
   const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in')
+
+  const handleOpenAuthModal = useCallback((mode = 'sign_in') => {
+    setAuthModalInitialMode(mode)
+    setIsAuthModalOpen(true)
+  }, [])
 
   // Secret activation gesture state (7 clicks on title)
   const [titleClickCount, setTitleClickCount] = useState(0)
@@ -95,7 +99,7 @@ export default function StartScreen({
     activeView === 'dev-sandbox' && !developerAccess ? 'menu' : activeView
 
   useEffect(() => {
-    if (effectiveView === 'menu' || typeof window === 'undefined') {
+    if (effectiveView === 'menu' || isAuthModalOpen || typeof window === 'undefined') {
       return undefined
     }
 
@@ -118,7 +122,7 @@ export default function StartScreen({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [effectiveView, navigateView])
+  }, [effectiveView, isAuthModalOpen, navigateView])
 
   const handleTitleClick = () => {
     if (developerAccess || isProductionEnvironment()) return
@@ -193,31 +197,10 @@ export default function StartScreen({
       <div className="lv-start-backdrop" aria-hidden="true" />
 
       {!isSubView ? (
-        <button
-          type="button"
-          className="lv-auth-status-chip"
-          onClick={() => {
-            setAuthModalInitialMode(isAuthenticated ? 'profile' : 'sign_in')
-            setIsAuthModalOpen(true)
-          }}
-          data-testid="start-auth-chip"
-          aria-label="Account status"
-        >
-          <span
-            className="lv-auth-badge-dot"
-            style={{
-              backgroundColor: !isAuthenticated ? '#94a3b8' : isGuest ? '#f59e0b' : '#10b981',
-            }}
-            aria-hidden="true"
-          />
-          <span>
-            {!isAuthenticated
-              ? 'Sign In / Account'
-              : isGuest
-                ? 'Guest Session'
-                : user?.email || 'Account'}
-          </span>
-        </button>
+        <AccountStatusBar
+          placement="start"
+          onOpenAuthModal={handleOpenAuthModal}
+        />
       ) : null}
 
       {pageMeta ? (
@@ -317,22 +300,6 @@ export default function StartScreen({
               data-testid="start-settings-btn"
             >
               Settings
-            </Button>
-            <Button
-              variant="secondary"
-              size="lg"
-              fullWidth
-              onClick={() => {
-                setAuthModalInitialMode(isAuthenticated ? 'profile' : 'sign_in')
-                setIsAuthModalOpen(true)
-              }}
-              data-testid="start-account-btn"
-            >
-              {!isAuthenticated
-                ? 'Account & Cloud Saves'
-                : isGuest
-                  ? 'Account: Guest Mode'
-                  : `Account: ${user?.email || 'Active'}`}
             </Button>
             <Button
               variant="secondary"
