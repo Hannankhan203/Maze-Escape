@@ -1,5 +1,16 @@
+
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+
+import './styles/tokens.css'
+import './styles/components.css'
+import './styles/maze.css'
+import './styles/settings.css'
+import './styles/sandbox.css'
+import './styles/auth.css'
+import './styles/saveLoad.css'
+import './styles/global.css'
+
 import TouchUnsupportedScreen from './components/gate/TouchUnsupportedScreen.jsx'
 import {
   isTouchCapableDevice,
@@ -27,10 +38,7 @@ async function bootDesktopApplication() {
   })
 
   try {
-    const [, appModule] = await Promise.all([
-      import('./styles/global.css'),
-      import('./App.jsx'),
-    ])
+    const appModule = await import('./App.jsx')
 
     if (sessionLockedOut || isTouchCapableDevice()) {
       stopMonitoring()
@@ -39,6 +47,7 @@ async function bootDesktopApplication() {
     }
 
     const App = appModule.default
+
     root.render(
       <StrictMode>
         <App />
@@ -46,6 +55,7 @@ async function bootDesktopApplication() {
     )
   } catch (error) {
     if (!sessionLockedOut && !isTouchCapableDevice()) {
+      stopMonitoring()
       throw error
     }
   }
@@ -56,4 +66,3 @@ if (isTouchCapableDevice()) {
 } else {
   void bootDesktopApplication()
 }
-
