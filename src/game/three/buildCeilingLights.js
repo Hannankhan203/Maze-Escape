@@ -1111,7 +1111,7 @@ export function buildCeilingLights(
     )
     pt.name = `maze-ceiling-overhead-point-${i}`
     pt.castShadow = false
-    pt.visible = false
+    pt.visible = true
     lightsGroup.add(pt)
     pointLightPool.push(pt)
   }
@@ -1648,7 +1648,7 @@ export function stepCeilingLights(
 
   if (topK === 0 || (pointLightPool.length === 0 && shadowSpotPool.length === 0)) {
     for (let i = 0; i < pointLightPool.length; i += 1) {
-      pointLightPool[i].visible = false
+      pointLightPool[i].visible = true
       pointLightPool[i].intensity = 0
     }
     for (let i = 0; i < shadowSpotPool.length; i += 1) {
@@ -1735,7 +1735,7 @@ export function stepCeilingLights(
     const pt = pointLightPool[k]
     const fIdx = k < pointBudget ? bestIndices[k] : -1
     if (fIdx < 0) {
-      pt.visible = false
+      pt.visible = true
       pt.intensity = 0
       continue
     }
@@ -1747,8 +1747,9 @@ export function stepCeilingLights(
     if (f._warmShift > 0.01) {
       pt.color.lerp(_tmpColorFlicker, f._warmShift * 0.75)
     }
-    pt.intensity = basePointIntensity * f._liveIntensity * bestAtten[k]
-    pt.visible = pt.intensity > 0.01
+    const nextIntensity = basePointIntensity * f._liveIntensity * bestAtten[k]
+    pt.intensity = nextIntensity > 0.01 ? nextIntensity : 0
+    pt.visible = true
   }
 
   // Select overhead shadow-casting SpotLights using proximity thresholds & hysteresis so

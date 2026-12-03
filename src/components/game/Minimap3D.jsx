@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
   applyMinimapRevealEffects,
   buildMinimapSnapshot,
@@ -132,6 +132,21 @@ function Minimap3D({
       (activeEffects?.spectralCompassRemainingMs || 0) > 0
   )
 
+  const minimapActiveEffects = useMemo(
+    () => ({
+      spiritLanternRemainingMs: resolvedSpiritLantern ? 1 : 0,
+      echoRevealRemainingMs: resolvedEchoReveal ? 1 : 0,
+      watchersEyeRemainingMs: resolvedWatchersEye ? 1 : 0,
+      spectralCompassRemainingMs: resolvedSpectralCompass ? 1 : 0,
+    }),
+    [
+      resolvedSpiritLantern,
+      resolvedEchoReveal,
+      resolvedWatchersEye,
+      resolvedSpectralCompass,
+    ]
+  )
+
   const latestDataRef = useRef({
     maze,
     runKey,
@@ -140,7 +155,7 @@ function Minimap3D({
     items,
     keycards,
     echoPath,
-    activeEffects,
+    activeEffects: minimapActiveEffects,
     hazards,
     enemies,
     objectivesEnabled,
@@ -163,7 +178,7 @@ function Minimap3D({
       items,
       keycards,
       echoPath,
-      activeEffects,
+      activeEffects: minimapActiveEffects,
       hazards,
       enemies,
       objectivesEnabled,
@@ -184,7 +199,7 @@ function Minimap3D({
     items,
     keycards,
     echoPath,
-    activeEffects,
+    minimapActiveEffects,
     hazards,
     enemies,
     objectivesEnabled,
@@ -411,7 +426,8 @@ function Minimap3D({
   )
 
   useEffect(() => {
-    if (liveMotionRef.current.runKey !== runKey) {
+    const isRunChange = liveMotionRef.current.runKey !== runKey
+    if (isRunChange) {
       liveMotionRef.current = {
         runKey,
         cell: playerCell || maze?.start || null,
@@ -423,7 +439,7 @@ function Minimap3D({
     } else if (playerCell) {
       liveMotionRef.current.cell = playerCell
     }
-    drawCanvas(true)
+    drawCanvas(isRunChange)
   }, [
     maze,
     runKey,
@@ -431,7 +447,7 @@ function Minimap3D({
     items,
     keycards,
     echoPath,
-    activeEffects,
+    minimapActiveEffects,
     hazards,
     enemies,
     objectivesEnabled,
@@ -704,5 +720,8 @@ function Minimap3D({
   )
 }
 
-export default Minimap3D
+const MemoizedMinimap3D = memo(Minimap3D)
+MemoizedMinimap3D.displayName = 'Minimap3D'
+
+export default MemoizedMinimap3D
 

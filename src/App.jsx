@@ -83,6 +83,15 @@ import {
   monitorTouchHardware,
 } from './utils/deviceSupport.js'
 
+const ABILITY_TICK_INTERVAL_MS = 200
+const MAX_ABILITY_TICK_DELTA_MS = 250
+
+function clampAbilityTickDeltaMs(rawDeltaMs, maxDeltaMs = MAX_ABILITY_TICK_DELTA_MS) {
+  const safeRaw = Number.isFinite(rawDeltaMs) && rawDeltaMs > 0 ? rawDeltaMs : 0
+  const safeMax = Number.isFinite(maxDeltaMs) && maxDeltaMs > 0 ? maxDeltaMs : MAX_ABILITY_TICK_DELTA_MS
+  return Math.min(safeMax, safeRaw)
+}
+
 const BASE_MOUSE_SENSITIVITY = 0.0022
 
 export default function App(props) {
@@ -511,16 +520,34 @@ function DesktopMazeApp({
       return undefined
     }
     let lastTick = performance.now()
+    const isTabHidden = () =>
+      typeof document !== 'undefined' &&
+      Boolean(document.hidden || document.visibilityState === 'hidden')
+
+    const handleVisibilityChange = () => {
+      lastTick = performance.now()
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
+
     const intervalId = window.setInterval(() => {
       const now = performance.now()
-      const deltaMs = now - lastTick
+      if (isTabHidden()) {
+        lastTick = now
+        return
+      }
+      const deltaMs = clampAbilityTickDeltaMs(now - lastTick)
       lastTick = now
       if (deltaMs > 0) {
         dispatch({ type: 'TICK_ABILITIES', deltaMs })
       }
-    }, 100)
+    }, ABILITY_TICK_INTERVAL_MS)
     return () => {
       window.clearInterval(intervalId)
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      }
     }
   }, [isPlaying, hasTimedAbilities, isAnyModalOpen, isSpawnIntroActive, isExtractionActive])
 

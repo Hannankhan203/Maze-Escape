@@ -781,6 +781,7 @@ export class MazeSceneEngine {
     this._activeEffects = null
     this._handledEchoPulseIds = new Set()
     this._spiritLanternApplied = false
+    this._spiritLanternBlend = 0
     this._spiritLanternLight = null
     this._cullableChunkNodes = []
     this._culledRestoreList = []
@@ -911,7 +912,7 @@ export class MazeSceneEngine {
 
     this._spiritLanternLight = new THREE.PointLight(0xfde68a, 0, 42, 1.3)
     this._spiritLanternLight.name = 'spirit-lantern-light'
-    this._spiritLanternLight.visible = false
+    this._spiritLanternLight.visible = true
     this._spiritLanternLight.castShadow = false
     this.scene.add(this._spiritLanternLight)
 
@@ -2151,7 +2152,7 @@ export class MazeSceneEngine {
     if (this.hasWon) {
       this._activeHorrorEventType = null
       this._activeEffects = null
-      this._syncSpiritLanternLighting()
+      this._syncSpiritLanternLighting(0, { immediate: true })
       this.enemyManager?.clearTemporaryEffects?.()
       this._motionSample.moved = false
       this._motionSample.isSprinting = false
@@ -2172,28 +2173,64 @@ export class MazeSceneEngine {
       activeEffects && typeof activeEffects === 'object'
         ? { ...activeEffects }
         : null
-    this._syncSpiritLanternLighting()
+    this._syncSpiritLanternLighting(0)
   }
 
   getSpiritLanternState() {
+    const remainingMs =
+      !this.isGameOver && !this.hasWon
+        ? this._activeEffects?.spiritLanternRemainingMs || 0
+        : 0
     return {
-      active: Boolean(this._spiritLanternLight?.visible),
+      active: Boolean(!this.isDisposed && remainingMs > 0),
+      lightVisible: Boolean(this._spiritLanternLight?.visible),
       lightIntensity: this._spiritLanternLight?.intensity || 0,
       applied: this._spiritLanternApplied,
+      blend: this._spiritLanternBlend,
       fogDensity: this._environment?.fog?.density ?? null,
     }
   }
 
-  _syncSpiritLanternLighting() {
+  _syncSpiritLanternLighting(deltaSec = 0, options = {}) {
     if (this.isDisposed) return
     const remainingMs =
       !this.isGameOver && !this.hasWon
         ? this._activeEffects?.spiritLanternRemainingMs || 0
         : 0
     const isActive = remainingMs > 0
+    const immediate = Boolean(options?.immediate)
+    const safeDt = Number.isFinite(deltaSec) && deltaSec > 0 ? deltaSec : 0
+    const rampDurationSec = 0.38
+
+    if (immediate) {
+      this._spiritLanternBlend = isActive ? 1 : 0
+    } else if (isActive) {
+      if (this._spiritLanternBlend <= 0) {
+        // Minimal initial glow without popping fog or culling distance on frame 0
+        this._spiritLanternBlend = 0.05
+      }
+      if (safeDt > 0 && this._spiritLanternBlend < 1) {
+        this._spiritLanternBlend = Math.min(
+          1,
+          this._spiritLanternBlend + safeDt / rampDurationSec
+        )
+      }
+    } else if (safeDt > 0 && this._spiritLanternBlend > 0) {
+      this._spiritLanternBlend = Math.max(
+        0,
+        this._spiritLanternBlend - safeDt / rampDurationSec
+      )
+    }
+
+    const blend = Math.max(0, Math.min(1, this._spiritLanternBlend))
+    const ease = blend * blend * (3 - 2 * blend)
 
     if (this._spiritLanternLight) {
-      if (isActive) {
+      // Keep permanently visible so Three.js NUM_POINT_LIGHTS stays constant and never triggers mid-run shader recompilation.
+      if (!this._spiritLanternLight.visible) {
+        this._spiritLanternLight.visible = true
+      }
+      if (blend > 0) {
         this._spiritLanternLight.position.set(
           this._playerWorldPos.x,
           this._playerWorldPos.y + 1.85,
@@ -2202,10 +2239,11 @@ export class MazeSceneEngine {
         const pulse = this.horrorDirector?.reducedMotion
           ? 0
           : Math.sin(this._elapsedSec * 5.2) * 0.45
-        this._spiritLanternLight.visible = true
-        this._spiritLanternLight.intensity = 7.2 + pulse
+        this._spiritLanternLight.intensity = Math.max(
+          isActive ? 0.15 : 0,
+          (7.2 + pulse) * ease
+        )
       } else {
-        this._spiritLanternLight.visible = false
         this._spiritLanternLight.intensity = 0
       }
     }
@@ -2218,29 +2256,30 @@ export class MazeSceneEngine {
     const lights = this._environment?.lights
     const cfg = this._environment?.config
     const fog = this._environment?.fog
-    if (isActive) {
+    if (blend > 0) {
       if (lights && cfg) {
+        const lightsUnderHorror = Boolean(this.horrorDirector?._lightsModified)
         if (lights.ambientLight) {
-          lights.ambientLight.intensity = Math.max(
-            lights.ambientLight.intensity,
-            cfg.ambientIntensity + 0.34
-          )
+          const targetAmbient = cfg.ambientIntensity + 0.34 * ease
+          lights.ambientLight.intensity = lightsUnderHorror
+            ? Math.max(lights.ambientLight.intensity, targetAmbient)
+            : targetAmbient
         }
         if (lights.hemiLight) {
-          lights.hemiLight.intensity = Math.max(
-            lights.hemiLight.intensity,
-            cfg.hemiIntensity + 0.56
-          )
+          const targetHemi = cfg.hemiIntensity + 0.56 * ease
+          lights.hemiLight.intensity = lightsUnderHorror
+            ? Math.max(lights.hemiLight.intensity, targetHemi)
+            : targetHemi
         }
         if (lights.fillLight) {
-          lights.fillLight.intensity = Math.max(
-            lights.fillLight.intensity,
-            (cfg.fillIntensity ?? 0) + 0.38
-          )
+          const targetFill = (cfg.fillIntensity ?? 0) + 0.38 * ease
+          lights.fillLight.intensity = lightsUnderHorror
+            ? Math.max(lights.fillLight.intensity, targetFill)
+            : targetFill
         }
       }
       if (fog?.isFogExp2 && Number.isFinite(cfg?.fogDensity)) {
-        fog.density = cfg.fogDensity * 0.52
+        fog.density = cfg.fogDensity * (1 - 0.48 * ease)
       }
       this._spiritLanternApplied = true
     } else if (this._spiritLanternApplied) {
@@ -4809,7 +4848,7 @@ export class MazeSceneEngine {
       this._playerAnimator?.reset?.()
       this._activeHorrorEventType = null
       this._activeEffects = null
-      this._syncSpiritLanternLighting()
+      this._syncSpiritLanternLighting(0, { immediate: true })
       this.enemyManager?.clearTemporaryEffects?.()
       this.audioEngine?.onGameOver()
       this.horrorDirector?.onGameOver()
@@ -4842,7 +4881,7 @@ export class MazeSceneEngine {
     this._collectedAttractedIds.clear()
     this._activeRejectedContactIds.clear()
     this._frameRejectedContactIds.clear()
-    this._syncSpiritLanternLighting()
+    this._syncSpiritLanternLighting(0, { immediate: true })
     this._soundEvent = null
     this._soundTimer = 0
     this.health = this.maxHealth
@@ -5072,7 +5111,7 @@ export class MazeSceneEngine {
     this.horrorDirector?.setLightEffectsSuppressed?.(nextVal)
     this._applyDevBrightnessState()
     if (!nextVal && prevVal && (this._activeEffects?.spiritLanternRemainingMs || 0) > 0) {
-      this._syncSpiritLanternLighting()
+      this._syncSpiritLanternLighting(0, { immediate: true })
     }
     this._syncCeilingLights(nextVal ? 1 : null)
     if (this._environment) {
@@ -6743,7 +6782,7 @@ export class MazeSceneEngine {
     this._activeEffects = null
     this._deathVocalPlayed = false
     this._handledEchoPulseIds.clear()
-    this._syncSpiritLanternLighting()
+    this._syncSpiritLanternLighting(0, { immediate: true })
     this.isExitLocked = false
     this.clearCollectibles()
     this.clearPlayer()
@@ -7069,6 +7108,19 @@ export class MazeSceneEngine {
     }
     this._syncCeilingLights(1, { advanceOutage: false })
     this._syncExtractionShaftDarkness(0, { forceRestore: true })
+    if (
+      !this.isSoftwareGl &&
+      this.renderer?.isWebGLRenderer &&
+      typeof this.renderer.compile === 'function' &&
+      this.scene &&
+      this.camera
+    ) {
+      try {
+        this.renderer.compile(this.scene, this.camera)
+      } catch {
+        // Ignore shader pre-compilation errors on headless or mocked WebGL contexts
+      }
+    }
 
     if (this._levelTransitionActive) {
       this._syncArrivalCameraPose()
@@ -7288,9 +7340,33 @@ export class MazeSceneEngine {
       return
     }
 
-    const spiritActive = (this._activeEffects?.spiritLanternRemainingMs || 0) > 0
-    const baseDist = fog.density >= 0.02 ? 48 : 60
-    const chunkCullDist = spiritActive ? Math.max(baseDist + 14, 72) : baseDist
+    const cfgFogDensity = Number.isFinite(this._environment?.config?.fogDensity)
+      ? this._environment.config.fogDensity
+      : fog.density
+    const baseDist = cfgFogDensity >= 0.02 ? 48 : 60
+    const lanternBlend = Math.max(0, Math.min(1, this._spiritLanternBlend || 0))
+    const lanternEase = lanternBlend * lanternBlend * (3 - 2 * lanternBlend)
+    const qualityPreset = this.graphicsConfig?.qualityPreset || 'high'
+    let maxExtraDist = 8
+    if (this.isSoftwareGl) {
+      maxExtraDist = 2
+    } else if (qualityPreset === 'performance') {
+      maxExtraDist = 4
+    } else if (qualityPreset === 'balanced') {
+      maxExtraDist = 6
+    }
+    const maxAllowedDist = this.isSoftwareGl
+      ? 62
+      : qualityPreset === 'performance'
+        ? 64
+        : qualityPreset === 'balanced'
+          ? 66
+          : 68
+    const targetActiveDist = Math.min(maxAllowedDist, baseDist + maxExtraDist)
+    const chunkCullDist =
+      lanternEase > 0 && targetActiveDist > baseDist
+        ? baseDist + (targetActiveDist - baseDist) * lanternEase
+        : baseDist
     const chunkCullSq = chunkCullDist * chunkCullDist
     const entityCullDist = chunkCullDist + 4
     const entityCullSq = entityCullDist * entityCullDist
@@ -8381,7 +8457,7 @@ export class MazeSceneEngine {
     }
 
     if (extractionAltY <= 2.2) {
-      this._syncSpiritLanternLighting()
+      this._syncSpiritLanternLighting(safeDelta)
     }
 
     if (this._environment) {
@@ -8603,6 +8679,7 @@ export class MazeSceneEngine {
     }
     this._activeEffects = null
     this._spiritLanternApplied = false
+    this._spiritLanternBlend = 0
     this._handledEchoPulseIds?.clear?.()
 
     if (this.horrorDirector) {

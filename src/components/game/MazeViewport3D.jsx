@@ -1,5 +1,5 @@
 // Primary 3D Maze Viewport component and HUD controller.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createFullscreenController,
   requestSafePointerLock,
@@ -1490,11 +1490,80 @@ function MazeViewport3D({
     engine.setHealth(health)
   }, [health, maxHealth])
 
+  const hasEffectsDisabled = Boolean(isGameOver || hasWon)
+  const isSpiritLanternActive =
+    !hasEffectsDisabled && (activeEffects?.spiritLanternRemainingMs || 0) > 0
+  const isEchoRevealActive =
+    !hasEffectsDisabled && (activeEffects?.echoRevealRemainingMs || 0) > 0
+  const isWatchersEyeActive =
+    !hasEffectsDisabled && (activeEffects?.watchersEyeRemainingMs || 0) > 0
+  const isSpectralCompassActive =
+    !hasEffectsDisabled && (activeEffects?.spectralCompassRemainingMs || 0) > 0
+  const isPhantomVeilActive =
+    !hasEffectsDisabled && (activeEffects?.phantomVeilRemainingMs || 0) > 0
+  const isTimeFragmentActive =
+    !hasEffectsDisabled && (activeEffects?.timeFragmentRemainingMs || 0) > 0
+  const isMagnetActive =
+    !hasEffectsDisabled && (activeEffects?.magnetRemainingMs || 0) > 0
+  const wallPassArmedFlag =
+    !hasEffectsDisabled && Boolean(activeEffects?.wallPassArmed)
+  const wardingCharmsCountValue = hasEffectsDisabled
+    ? 0
+    : activeEffects?.wardingCharmsCount || 0
+
+  const engineActiveEffects = useMemo(
+    () =>
+      hasEffectsDisabled
+        ? null
+        : {
+            spiritLanternRemainingMs: isSpiritLanternActive ? 1 : 0,
+            echoRevealRemainingMs: isEchoRevealActive ? 1 : 0,
+            watchersEyeRemainingMs: isWatchersEyeActive ? 1 : 0,
+            spectralCompassRemainingMs: isSpectralCompassActive ? 1 : 0,
+            phantomVeilRemainingMs: isPhantomVeilActive ? 1 : 0,
+            timeFragmentRemainingMs: isTimeFragmentActive ? 1 : 0,
+            magnetRemainingMs: isMagnetActive ? 1 : 0,
+            wallPassArmed: wallPassArmedFlag,
+            wardingCharmsCount: wardingCharmsCountValue,
+          },
+    [
+      hasEffectsDisabled,
+      isSpiritLanternActive,
+      isEchoRevealActive,
+      isWatchersEyeActive,
+      isSpectralCompassActive,
+      isPhantomVeilActive,
+      isTimeFragmentActive,
+      isMagnetActive,
+      wallPassArmedFlag,
+      wardingCharmsCountValue,
+    ]
+  )
+
+  const minimapActiveEffects = useMemo(
+    () =>
+      hasEffectsDisabled
+        ? null
+        : {
+            spiritLanternRemainingMs: isSpiritLanternActive ? 1 : 0,
+            echoRevealRemainingMs: isEchoRevealActive ? 1 : 0,
+            watchersEyeRemainingMs: isWatchersEyeActive ? 1 : 0,
+            spectralCompassRemainingMs: isSpectralCompassActive ? 1 : 0,
+          },
+    [
+      hasEffectsDisabled,
+      isSpiritLanternActive,
+      isEchoRevealActive,
+      isWatchersEyeActive,
+      isSpectralCompassActive,
+    ]
+  )
+
   useEffect(() => {
     const engine = engineRef.current
     if (!engine) return
-    engine.setActiveEffects?.(isGameOver || hasWon ? null : activeEffects)
-  }, [activeEffects, isGameOver, hasWon])
+    engine.setActiveEffects?.(engineActiveEffects)
+  }, [engineActiveEffects])
 
   useEffect(() => {
     engineRef.current?.setCameraMode(resolvedCameraMode)
@@ -1732,40 +1801,60 @@ function MazeViewport3D({
           text: lastEvent.message,
         }
       : null
-  const resolvedKeyBindings = normalizeKeyBindings(engineConfig?.keyBindings)
-  const manualCollectibleSlots = MANUAL_COLLECTIBLE_TYPES.map((type) => {
-    const config = COLLECTIBLE_CONFIG[type]
-    const bindingId = MANUAL_COLLECTIBLE_KEY_BINDING_IDS[type]
-    const shortcutLabel = bindingId
-      ? formatKeyTokenLabel(resolvedKeyBindings[bindingId])
-      : ''
-    const count = inventory?.[type] || 0
-    const remainingMs =
-      type === COLLECTIBLE_TYPES.PHANTOM_VEIL
-        ? activeEffects?.phantomVeilRemainingMs || 0
-        : type === COLLECTIBLE_TYPES.TIME_FRAGMENT
-          ? activeEffects?.timeFragmentRemainingMs || 0
-          : type === COLLECTIBLE_TYPES.WATCHERS_EYE
-            ? activeEffects?.watchersEyeRemainingMs || 0
-            : 0
-    const isActive = remainingMs > 0
-    const canActivate =
-      isInteractive &&
-      !isSpawnSequenceActive &&
-      !isExtractionSequenceActive &&
-      count > 0 &&
-      !isActive
-    return {
-      type,
-      label: config.label,
-      shortLabel: config.shortLabel,
-      shortcutLabel,
-      count,
-      remainingMs,
-      isActive,
-      canActivate,
-    }
-  })
+  const rawKeyBindings = engineConfig?.keyBindings
+  const resolvedKeyBindings = useMemo(
+    () => normalizeKeyBindings(rawKeyBindings),
+    [rawKeyBindings]
+  )
+  const phantomVeilRemainingMs = activeEffects?.phantomVeilRemainingMs || 0
+  const timeFragmentRemainingMs = activeEffects?.timeFragmentRemainingMs || 0
+  const watchersEyeRemainingMs = activeEffects?.watchersEyeRemainingMs || 0
+  const manualCollectibleSlots = useMemo(
+    () =>
+      MANUAL_COLLECTIBLE_TYPES.map((type) => {
+        const config = COLLECTIBLE_CONFIG[type]
+        const bindingId = MANUAL_COLLECTIBLE_KEY_BINDING_IDS[type]
+        const shortcutLabel = bindingId
+          ? formatKeyTokenLabel(resolvedKeyBindings[bindingId])
+          : ''
+        const count = inventory?.[type] || 0
+        const remainingMs =
+          type === COLLECTIBLE_TYPES.PHANTOM_VEIL
+            ? phantomVeilRemainingMs
+            : type === COLLECTIBLE_TYPES.TIME_FRAGMENT
+              ? timeFragmentRemainingMs
+              : type === COLLECTIBLE_TYPES.WATCHERS_EYE
+                ? watchersEyeRemainingMs
+                : 0
+        const isActive = remainingMs > 0
+        const canActivate =
+          isInteractive &&
+          !isSpawnSequenceActive &&
+          !isExtractionSequenceActive &&
+          count > 0 &&
+          !isActive
+        return {
+          type,
+          label: config.label,
+          shortLabel: config.shortLabel,
+          shortcutLabel,
+          count,
+          remainingMs,
+          isActive,
+          canActivate,
+        }
+      }),
+    [
+      resolvedKeyBindings,
+      inventory,
+      phantomVeilRemainingMs,
+      timeFragmentRemainingMs,
+      watchersEyeRemainingMs,
+      isInteractive,
+      isSpawnSequenceActive,
+      isExtractionSequenceActive,
+    ]
+  )
   const resolvedCurrentLevel = resolveAuthoritativeHudLevel({
     currentLevel,
     maze,
@@ -2399,33 +2488,17 @@ function MazeViewport3D({
                   items={items}
                   keycards={keycards}
                   echoPath={echoPath}
-                  activeEffects={isGameOver || hasWon ? null : activeEffects}
+                  activeEffects={minimapActiveEffects}
                   hazards={maze?.hazards || null}
                   enemies={maze?.enemies || null}
                   objectivesEnabled={objectivesEnabled}
                   isExitLocked={isExitLocked}
                   controlsEnabled={isInteractive}
                   wayfinderEnabled={wayfinderEnabled}
-                  spiritLanternActive={
-                    !isGameOver &&
-                    !hasWon &&
-                    (activeEffects?.spiritLanternRemainingMs || 0) > 0
-                  }
-                  echoRevealActive={
-                    !isGameOver &&
-                    !hasWon &&
-                    (activeEffects?.echoRevealRemainingMs || 0) > 0
-                  }
-                  watchersEyeActive={
-                    !isGameOver &&
-                    !hasWon &&
-                    (activeEffects?.watchersEyeRemainingMs || 0) > 0
-                  }
-                  spectralCompassActive={
-                    !isGameOver &&
-                    !hasWon &&
-                    (activeEffects?.spectralCompassRemainingMs || 0) > 0
-                  }
+                  spiritLanternActive={isSpiritLanternActive}
+                  echoRevealActive={isEchoRevealActive}
+                  watchersEyeActive={isWatchersEyeActive}
+                  spectralCompassActive={isSpectralCompassActive}
                 />
               </div>
 
