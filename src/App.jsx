@@ -92,6 +92,7 @@ import {
   REDUCED_MOTION_FADE_OUT_SEC,
   StartScreenAmbienceController,
 } from './game/three/StartScreenAmbienceController.js'
+import { PauseMenuAmbienceController } from './game/three/PauseMenuAmbienceController.js'
 import {
   getOrCreateSharedAudioContext,
   resumeSharedAudioContext,
@@ -231,6 +232,7 @@ function DesktopMazeApp({
   const latestStateRef = useRef(state)
   const latestAudioSettingsRef = useRef(settings.audio)
   const startAmbienceRef = useRef(null)
+  const pauseAmbienceRef = useRef(null)
   const savedBaselineRef = useRef(null)
   const autosaveControllerRef = useRef(null)
   const autosaveHideTimerRef = useRef(null)
@@ -536,6 +538,12 @@ function DesktopMazeApp({
     updateArrivalState,
   ])
 
+  const isPauseMenuActive =
+    gameLaunchState === 'playing' &&
+    isPauseOpen &&
+    !state.hasWon &&
+    !state.isGameOver &&
+    !isArrivalLocked
   const isMenuModalOpen =
     isPlaying &&
     (isPauseOpen || isSettingsOpen) &&
@@ -554,34 +562,48 @@ function DesktopMazeApp({
       typeof viewportEngineConfig?.audio?.createAudioContext === 'function'
   )
 
-  // Own the start-screen ambience controller strictly inside DesktopMazeApp
-  // (never mounted on TouchUnsupportedScreen, survives StartScreen sub-view remounts, StrictMode-safe)
+  // Own both start-screen and pause-menu ambience controllers strictly inside DesktopMazeApp
+  // (never mounted on TouchUnsupportedScreen, survive screen/sub-view remounts, StrictMode-safe)
   useEffect(() => {
-    const controller = new StartScreenAmbienceController({
+    const startController = new StartScreenAmbienceController({
       audioSettings: {
         muted: Boolean(latestAudioSettingsRef.current?.muted),
         master: latestAudioSettingsRef.current?.master,
         ambience: latestAudioSettingsRef.current?.ambience,
       },
     })
-    startAmbienceRef.current = controller
+    const pauseController = new PauseMenuAmbienceController({
+      audioSettings: {
+        muted: Boolean(latestAudioSettingsRef.current?.muted),
+        master: latestAudioSettingsRef.current?.master,
+        ambience: latestAudioSettingsRef.current?.ambience,
+      },
+    })
+    startAmbienceRef.current = startController
+    pauseAmbienceRef.current = pauseController
 
     return () => {
-      if (startAmbienceRef.current === controller) {
+      if (startAmbienceRef.current === startController) {
         startAmbienceRef.current = null
       }
-      controller.dispose()
+      if (pauseAmbienceRef.current === pauseController) {
+        pauseAmbienceRef.current = null
+      }
+      startController.dispose()
+      pauseController.dispose()
     }
   }, [])
 
-  // Keep start-screen ambience volume and mute state synchronized live with Settings
+  // Keep start-screen and pause-menu ambience volume and mute state synchronized live with Settings
   useEffect(() => {
     latestAudioSettingsRef.current = settings.audio
-    startAmbienceRef.current?.setAudioSettings({
+    const nextAudioSettings = {
       muted: Boolean(settings.audio.muted),
       master: settings.audio.master,
       ambience: settings.audio.ambience,
-    })
+    }
+    startAmbienceRef.current?.setAudioSettings(nextAudioSettings)
+    pauseAmbienceRef.current?.setSettings(nextAudioSettings)
   }, [settings.audio])
 
   // Drive start-screen ambience exclusively from gameLaunchState:
@@ -624,8 +646,23 @@ function DesktopMazeApp({
     effectiveArrivalConfig?.startOverlayMinMs,
   ])
 
-  // Coordinate shared AudioContext suspend/resume during active gameplay pause and tab visibility
-  // (never suspends during 'transitioning' so the start-screen fade-out completes smoothly)
+  // Defensive pause-menu ambience lifecycle synchronized strictly to authoritative isPauseMenuActive
+  useEffect(() => {
+    const controller = pauseAmbienceRef.current
+    if (!controller) return
+
+    if (isPauseMenuActive) {
+      controller.startImmediate()
+    } else {
+      controller.stopImmediate()
+    }
+  }, [isPauseMenuActive])
+
+  // Coordinate shared AudioContext suspend/resume during active gameplay, Pause Menu, and tab visibility:
+  // - Hidden tab: stop pause ambience immediately and suspend shared AudioContext
+  // - Visible Pause Menu: keep shared AudioContext running so pause ambience plays while HorrorAudioEngine stays muted
+  // - Non-pause audioPaused: suspend shared AudioContext only when neither ambience controller is active
+  // - Active unpaused gameplay: keep shared AudioContext running
   useEffect(() => {
     if (hasInjectedAudioContext || gameLaunchState !== 'playing') {
       return undefined
@@ -635,8 +672,25 @@ function DesktopMazeApp({
       const isTabHidden =
         typeof document !== 'undefined' &&
         Boolean(document.hidden || document.visibilityState === 'hidden')
-      if (audioPaused || isTabHidden) {
+      if (isTabHidden) {
+        pauseAmbienceRef.current?.stopImmediate()
         if (!startAmbienceRef.current?.isActiveOrFading()) {
+          void suspendSharedAudioContext()
+        }
+        return
+      }
+
+      if (isPauseMenuActive) {
+        void resumeSharedAudioContext({ createIfMissing: false })
+        pauseAmbienceRef.current?.startImmediate()
+        return
+      }
+
+      if (audioPaused) {
+        if (
+          !startAmbienceRef.current?.isActiveOrFading() &&
+          !pauseAmbienceRef.current?.isActive()
+        ) {
           void suspendSharedAudioContext()
         }
       } else {
@@ -654,7 +708,7 @@ function DesktopMazeApp({
     return () => {
       document.removeEventListener('visibilitychange', syncSharedContextState)
     }
-  }, [hasInjectedAudioContext, gameLaunchState, audioPaused])
+  }, [hasInjectedAudioContext, gameLaunchState, audioPaused, isPauseMenuActive])
 
   const handleViewportReady = useCallback((ctx) => {
     viewportEngineRef.current = ctx?.engine || null
@@ -817,6 +871,9 @@ function DesktopMazeApp({
       if (token && token === pauseKeyToken) {
         event.preventDefault?.()
         if (state.hasWon || state.isGameOver || isArrivalLocked) return
+        if (isPauseOpen) {
+          pauseAmbienceRef.current?.stopImmediate()
+        }
         setIsSettingsOpen(false)
         setIsPauseOpen((prev) => !prev)
       }
@@ -826,7 +883,7 @@ function DesktopMazeApp({
     return () => {
       window.removeEventListener('keydown', handleKeyDown)
     }
-  }, [isPlaying, pauseKeyToken, state.hasWon, state.isGameOver, isArrivalLocked])
+  }, [isPlaying, isPauseOpen, pauseKeyToken, state.hasWon, state.isGameOver, isArrivalLocked])
 
   const effectiveTransitionTimings = useMemo(
     () =>
@@ -1129,6 +1186,7 @@ function DesktopMazeApp({
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL)
     setVictorySummary(null)
     setPendingVictoryActionRunId(null)
+    pauseAmbienceRef.current?.stopImmediate()
     setIsPauseOpen(false)
     setIsSettingsOpen(false)
     setIsDiagnosticsOpen(false)
@@ -1220,6 +1278,7 @@ function DesktopMazeApp({
     }
     setPendingVictoryActionRunId(null)
     setVictorySummary(null)
+    pauseAmbienceRef.current?.stopImmediate()
     setIsPauseOpen(false)
     setIsSettingsOpen(false)
     setIsDiagnosticsOpen(false)
@@ -1322,6 +1381,7 @@ function DesktopMazeApp({
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.REPLAY_LEVEL)
     setVictorySummary(null)
     setPendingVictoryActionRunId(null)
+    pauseAmbienceRef.current?.stopImmediate()
     setIsPauseOpen(false)
     setIsSettingsOpen(false)
     setIsDiagnosticsOpen(false)
@@ -1351,6 +1411,7 @@ function DesktopMazeApp({
     setArrivalEntryPath(ARRIVAL_ENTRY_PATHS.FRESH_GAME)
     setVictorySummary(null)
     setPendingVictoryActionRunId(null)
+    pauseAmbienceRef.current?.stopImmediate()
     setIsPauseOpen(false)
     setIsSettingsOpen(false)
     setIsDiagnosticsOpen(false)
@@ -1404,6 +1465,7 @@ function DesktopMazeApp({
     }
     setPendingVictoryActionRunId(null)
     setVictorySummary(null)
+    pauseAmbienceRef.current?.stopImmediate()
     setIsPauseOpen(false)
     setIsSettingsOpen(false)
     setIsDiagnosticsOpen(false)
@@ -1593,6 +1655,7 @@ function DesktopMazeApp({
       setIsRestoredSession(true)
       setPendingVictoryActionRunId(null)
       setVictorySummary(null)
+      pauseAmbienceRef.current?.stopImmediate()
       setIsPauseOpen(false)
       setIsSettingsOpen(false)
       setIsDiagnosticsOpen(false)
@@ -2403,7 +2466,10 @@ function DesktopMazeApp({
         inventory={state.inventory}
         activeEffects={state.activeEffects}
         keyBindings={settings.controls.keyBindings}
-        onResume={() => setIsPauseOpen(false)}
+        onResume={() => {
+          pauseAmbienceRef.current?.stopImmediate()
+          setIsPauseOpen(false)
+        }}
         onRestart={handleRestartRun}
         isSandbox={Boolean(state.isSandbox)}
         onRestartNewSeed={
