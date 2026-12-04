@@ -4293,6 +4293,34 @@ export class PlayerAnimator {
       ? clamp(cfg.fpLeanScale, 0, 1)
       : 0.35
     const fpLeanFactor = lerp(1, fpLeanScale, this._fpPostureBlend)
+    const hazardActiveBlend = Math.max(
+      rBlend,
+      fBlend,
+      pBlend,
+      srBlend,
+      ewBlend,
+      fgBlend,
+      wcBlend,
+      wtBlend,
+      smBlend,
+      ductBlend
+    )
+    const hidingActiveBlend = Math.max(
+      cbBlend,
+      epBlend,
+      pcBlend,
+      machBlend,
+      fhBlend,
+      ssBlend
+    )
+    const isFirstPersonEmbodied = Boolean(motion?.isFirstPersonEmbodied)
+    const fpHazardCalib = clamp(
+      this._fpPostureBlend *
+        clamp(hazardActiveBlend * 8, 0, 1) *
+        (1 - hidingActiveBlend),
+      0,
+      1
+    )
 
     // --- Pelvis & Thoracic Spine Figure-8 Kinematics ---
     const pelvisShiftX =
@@ -5028,6 +5056,42 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, fhAnkleR, stanceW)
     }
 
+    // --- First-Person Embodied Hazard Lower-Body Posture Calibration ---
+    // Strictly gated to first-person embodied hazard interactions (zero effect on
+    // third-person, hiding transitions, or ordinary idle/walk/sprint locomotion).
+    // Prevents extreme third-person forward pelvic surge (-0.05..-0.25m) and deep
+    // pelvic fold from driving the torso/collar through the first-person camera plane,
+    // while preserving recognizable crouching, bracing, and grounded flat-sole contact.
+    if (fpHazardCalib > 1e-4) {
+      const hazardCrouch = Math.max(
+        rCrouch,
+        fCrouch,
+        pCrouch,
+        srCrouch,
+        ewCrouch,
+        fgCrouch,
+        wcCrouch,
+        wtCrouch,
+        smCrouch,
+        ductCrouch
+      )
+      if (effPelvisShiftZ < 0) {
+        const fpCounterbalanceZ = 0.045 * hazardCrouch
+        effPelvisShiftZ = lerp(effPelvisShiftZ, fpCounterbalanceZ, fpHazardCalib)
+      }
+      if (effPelvisX < 0) {
+        const calPelvisX = Math.max(-0.14, effPelvisX * 0.55)
+        effPelvisX = lerp(effPelvisX, calPelvisX, fpHazardCalib)
+      }
+      if (hazardCrouch > 1e-4) {
+        const ankleSyncW = clamp(fpHazardCalib * hazardCrouch, 0, 1)
+        const calAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.68, 0.94)
+        const calAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.68, 0.94)
+        effLeftAnkleX = lerp(effLeftAnkleX, calAnkleL, ankleSyncW)
+        effRightAnkleX = lerp(effRightAnkleX, calAnkleR, ankleSyncW)
+      }
+    }
+
     // --- Grounding & Pelvis Height ---
     const leftBootMinY = computeBootMinRelY(
       effPelvisX,
@@ -5335,7 +5399,9 @@ export class PlayerAnimator {
     const fgLeftBoltPress = Math.max(0, fgBoltWave) * fgBolt
     const fgRightBoltPress = Math.max(0, -fgBoltWave) * fgBolt
     const fgSeatArc = Math.sin(clamp(fgSeat, 0, 1) * Math.PI)
-    const fgFpLiftPitch = isFirstPersonView ? 0.24 * fgBlend : 0
+    const fgFpLiftPitch = isFirstPersonView
+      ? lerp(0.24, -0.04, fpHazardCalib) * fgBlend
+      : 0
 
     const fgLeftShoulderX =
       lerp(0.3, 1.18, fgReach) +
@@ -5354,7 +5420,7 @@ export class PlayerAnimator {
       0.06 * fgSeatArc -
       0.1 * fgLeftBoltPress +
       0.18 * fgRelease +
-      (isFirstPersonView ? 0.38 * fgBlend : 0)
+      (isFirstPersonView ? lerp(0.38, 0.14, fpHazardCalib) * fgBlend : 0)
     const fgLeftElbowYaw = 0.14 + 0.05 * fgSeat
     const fgLeftWristX =
       lerp(0.0, -0.26, fgReach) - 0.16 * fgSeat - 0.22 * fgLeftBoltPress + 0.14 * fgRelease
@@ -5377,14 +5443,16 @@ export class PlayerAnimator {
       0.06 * fgSeatArc -
       0.1 * fgRightBoltPress +
       0.18 * fgRelease +
-      (isFirstPersonView ? 0.38 * fgBlend : 0)
+      (isFirstPersonView ? lerp(0.38, 0.14, fpHazardCalib) * fgBlend : 0)
     const fgRightElbowYaw = 0.14 + 0.05 * fgSeat
     const fgRightWristX =
       lerp(0.0, -0.26, fgReach) - 0.16 * fgSeat - 0.22 * fgRightBoltPress + 0.14 * fgRelease
     const fgRightWristZ = -0.16 - 0.06 * fgRightBoltPress
 
     // --- Fallen Wall Masonry Two-Handed Grip, Heavy Lift, Wall-Margin Stow & Sweep Arm Targets ---
-    const wcFpLiftPitch = isFirstPersonView ? 0.16 * wcBlend : 0
+    const wcFpLiftPitch = isFirstPersonView
+      ? lerp(0.16, 0.02, fpHazardCalib) * wcBlend
+      : 0
     const wcLeftShoulderX =
       lerp(0.32, 1.06, wcReach) -
       0.34 * wcLift +
@@ -5401,7 +5469,7 @@ export class PlayerAnimator {
       0.74 * wcLift +
       0.12 * wcGrip -
       0.14 * wcRelease +
-      (isFirstPersonView ? 0.26 * wcBlend : 0)
+      (isFirstPersonView ? lerp(0.26, 0.12, fpHazardCalib) * wcBlend : 0)
     const wcLeftElbowYaw = 0.18 + 0.08 * wcGrip
     const wcLeftWristX =
       lerp(0, -0.24, wcReach) + 0.34 * wcLift - 0.12 * wcGrip + 0.14 * wcRelease
@@ -5423,14 +5491,16 @@ export class PlayerAnimator {
       0.74 * wcLift +
       0.12 * wcGrip -
       0.14 * wcRelease +
-      (isFirstPersonView ? 0.26 * wcBlend : 0)
+      (isFirstPersonView ? lerp(0.26, 0.12, fpHazardCalib) * wcBlend : 0)
     const wcRightElbowYaw = 0.18 + 0.08 * wcGrip
     const wcRightWristX =
       lerp(0, -0.24, wcReach) + 0.34 * wcLift - 0.12 * wcGrip + 0.14 * wcRelease
     const wcRightWristZ = -0.24 - 0.08 * wcGrip
 
     // --- Fallen Water Tank Two-Handed Bracing, Heave & Bracket Sweep Arm Targets ---
-    const wtFpLiftPitch = isFirstPersonView ? 0.14 * wtBlend : 0
+    const wtFpLiftPitch = isFirstPersonView
+      ? lerp(0.14, 0.0, fpHazardCalib) * wtBlend
+      : 0
     const wtLeftShoulderX =
       lerp(0.36, 1.18, wtReach) +
       0.16 * wtHeave +
@@ -5447,7 +5517,7 @@ export class PlayerAnimator {
       0.42 * wtHeave +
       0.14 * wtGrip -
       0.16 * wtRelease +
-      (isFirstPersonView ? 0.24 * wtBlend : 0)
+      (isFirstPersonView ? lerp(0.24, 0.1, fpHazardCalib) * wtBlend : 0)
     const wtLeftElbowYaw = 0.22 + 0.08 * wtGrip
     const wtLeftWristX =
       lerp(0, -0.36, wtReach) - 0.18 * wtHeave - 0.1 * wtGrip + 0.16 * wtRelease
@@ -5469,14 +5539,16 @@ export class PlayerAnimator {
       0.42 * wtHeave +
       0.14 * wtGrip -
       0.16 * wtRelease +
-      (isFirstPersonView ? 0.24 * wtBlend : 0)
+      (isFirstPersonView ? lerp(0.24, 0.1, fpHazardCalib) * wtBlend : 0)
     const wtRightElbowYaw = 0.22 + 0.08 * wtGrip
     const wtRightWristX =
       lerp(0, -0.36, wtReach) - 0.18 * wtHeave - 0.1 * wtGrip + 0.16 * wtRelease
     const wtRightWristZ = -0.28 - 0.08 * wtGrip
 
     // --- Fallen Suspended Machinery Low Skid-Rail / Cast-Iron Rib Grip Arm Targets ---
-    const smFpLiftPitch = isFirstPersonView ? 0.22 * smBlend : 0
+    const smFpLiftPitch = isFirstPersonView
+      ? lerp(0.22, -0.02, fpHazardCalib) * smBlend
+      : 0
     const smLeftShoulderX =
       lerp(0.36, 1.12, smReach) +
       0.08 * smHeave +
@@ -5493,7 +5565,7 @@ export class PlayerAnimator {
       0.2 * smHeave +
       0.08 * smGrip -
       0.14 * smRelease +
-      (isFirstPersonView ? 0.22 * smBlend : 0)
+      (isFirstPersonView ? lerp(0.22, 0.1, fpHazardCalib) * smBlend : 0)
     const smLeftElbowYaw = 0.18 + 0.06 * smGrip
     const smLeftWristX =
       lerp(0, -0.26, smReach) - 0.1 * smHeave - 0.08 * smGrip + 0.14 * smRelease
@@ -5515,7 +5587,7 @@ export class PlayerAnimator {
       0.18 * smHeave +
       0.08 * smGrip -
       0.14 * smRelease +
-      (isFirstPersonView ? 0.2 * smBlend : 0)
+      (isFirstPersonView ? lerp(0.2, 0.08, fpHazardCalib) * smBlend : 0)
     const smRightElbowYaw = 0.16 + 0.06 * smGrip
     const smRightWristX =
       lerp(0, -0.24, smReach) - 0.1 * smHeave - 0.08 * smGrip + 0.14 * smRelease
@@ -5525,7 +5597,9 @@ export class PlayerAnimator {
     const ductFpLiftPitch = isFirstPersonView ? -0.04 * ductBlend : 0
     const ductLeadLeft = ductTurnSign >= 0 ? 1 : -1
     const ductLeadRight = -ductLeadLeft
-    const ductTorsoComp = 1.24 * ductCrouch + 0.16 * ductHeave + 0.08 * ductEffort
+    const ductTorsoComp =
+      (1.24 * ductCrouch + 0.16 * ductHeave + 0.08 * ductEffort) *
+      lerp(1, 0.42, fpHazardCalib)
     const ductLeftShoulderX =
       lerp(0.4, ductTorsoComp + 0.3, ductReach) +
       0.06 * ductLeadLeft * ductGrip -
@@ -5912,16 +5986,22 @@ export class PlayerAnimator {
     const restRightShoulderY = Number.isFinite(restPose?.rightShoulderY)
       ? restPose.rightShoulderY
       : 0.36
+    // Keep hazard shoulder pivots seated in their anatomical jacket sockets during
+    // first-person embodied presentation; preserve legacy FP_INTERACTION_ARMS offsets
+    // strictly for the five hiding-transition channels.
+    const fpHazardSocketTranslate = isFirstPersonView && !isFirstPersonEmbodied
     const fpArmLiftY = isFirstPersonView
-      ? 0.02 * fBlend +
-        0.07 * pBlend +
-        0.08 * srBlend +
-        0.07 * ewBlend +
-        0.06 * fgBlend +
-        0.06 * wcBlend +
-        0.07 * wtBlend +
-        0.08 * smBlend +
-        0.01 * ductBlend +
+      ? (fpHazardSocketTranslate
+          ? 0.02 * fBlend +
+            0.07 * pBlend +
+            0.08 * srBlend +
+            0.07 * ewBlend +
+            0.06 * fgBlend +
+            0.06 * wcBlend +
+            0.07 * wtBlend +
+            0.08 * smBlend +
+            0.01 * ductBlend
+          : 0) +
         0.05 * epBlend * epReach +
         0.04 * pcBlend * Math.max(pcReach, pcSweep) +
         0.04 * machBlend * machRightReach +
@@ -5929,15 +6009,17 @@ export class PlayerAnimator {
         0.04 * ssBlend * Math.max(ssReach, ssSweep, ssBrace)
       : 0
     const fpArmForwardZ = isFirstPersonView
-      ? -0.1 * fBlend -
-        0.14 * pBlend -
-        0.14 * srBlend -
-        0.14 * ewBlend -
-        0.16 * fgBlend -
-        0.15 * wcBlend -
-        0.14 * wtBlend -
-        0.16 * smBlend -
-        0.04 * ductBlend -
+      ? (fpHazardSocketTranslate
+          ? -0.1 * fBlend -
+            0.14 * pBlend -
+            0.14 * srBlend -
+            0.14 * ewBlend -
+            0.16 * fgBlend -
+            0.15 * wcBlend -
+            0.14 * wtBlend -
+            0.16 * smBlend -
+            0.04 * ductBlend
+          : 0) -
         0.14 * epBlend * epReach -
         0.14 * pcBlend * Math.max(pcReach, pcSweep) -
         0.12 * machBlend * machRightReach -
@@ -6613,6 +6695,14 @@ export class PlayerAnimator {
       effSpineLean = lerp(effSpineLean, ssSpineLean, ssBlend)
       effSpineTwist = lerp(effSpineTwist, ssSpineTwist, ssBlend)
       effSpineRoll = lerp(effSpineRoll, ssSpineRoll, ssBlend)
+    }
+
+    if (fpHazardCalib > 1e-4 && effSpineLean < 0) {
+      // Calibrate extreme forward hazard spine pitch in first-person embodied mode so
+      // crouching, bracing, and lifting stay distinct without folding the collar/chest
+      // into the camera near plane.
+      const calSpineLean = Math.max(-0.28, effSpineLean * 0.54)
+      effSpineLean = lerp(effSpineLean, calSpineLean, fpHazardCalib)
     }
 
     const activeBlend = Math.max(

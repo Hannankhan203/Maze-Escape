@@ -186,6 +186,14 @@ const CAMERA_TRANSITION_TP_SHOW_DISTANCE = 0.40
 const CAMERA_TRANSITION_SETTLE_FALLBACK_SEC = 0.15
 const FP_EMBODIED_BODY_REAR_OFFSET = 0.075
 const FP_EMBODIED_SETTLE_MAX_DISTANCE = 0.14
+const FP_HAZARD_HEAD_TO_EYE_Y = 0.166
+const FP_HAZARD_COLLAR_TO_EYE_Y = 0.166
+const FP_HAZARD_MIN_TORSO_CLEARANCE = 0.186
+const FP_HAZARD_MAX_EXTRA_REAR_Z = 0.065
+const FP_HAZARD_REAR_WALL_RADIUS = 0.24
+const FP_HAZARD_CLEARANCE_RELEASE_RATE = 14.0
+const FP_HAZARD_CLEARANCE_TRACK_RATE = 22.0
+const FP_HAZARD_CLEARANCE_GUARD_RATE = 32.0
 const FP_STATIONARY_YAW_DEADZONE_RAD = (40 * Math.PI) / 180
 const FP_STATIONARY_MAX_YAW_LAG_RAD = (68 * Math.PI) / 180
 const FP_STATIONARY_CATCHUP_RATE = 7.5
@@ -489,6 +497,25 @@ export class MazeSceneEngine {
       postTransitionElapsed: 0,
     }
     this._cameraEyeWorldScratch = new THREE.Vector3()
+    this._fpClearanceHeadScratch = new THREE.Vector3()
+    this._fpClearanceCollarScratch = new THREE.Vector3()
+    this._fpClearanceCollarRearScratch = new THREE.Vector3()
+    this._fpClearanceChestScratch = new THREE.Vector3()
+    this._fpClearanceShoulderLScratch = new THREE.Vector3()
+    this._fpClearanceShoulderRScratch = new THREE.Vector3()
+    this._fpClearanceProbes = [
+      this._fpClearanceHeadScratch,
+      this._fpClearanceCollarScratch,
+      this._fpClearanceCollarRearScratch,
+      this._fpClearanceChestScratch,
+      this._fpClearanceShoulderLScratch,
+      this._fpClearanceShoulderRScratch,
+    ]
+    this._fpHazardClearance = {
+      active: false,
+      eyeOffsetY: 0,
+      rearCompZ: 0,
+    }
     this._environment = null
     this._devBrightnessOverride = false
     this._savedLightingState = null
@@ -3409,6 +3436,289 @@ export class MazeSceneEngine {
     )
   }
 
+  isAnyHazardInteractionActive() {
+    return Boolean(
+      this.rubbleController?.isActive?.() ||
+        this.furnitureController?.isActive?.() ||
+        this.pipesController?.isActive?.() ||
+        this.steamRepairController?.isActive?.() ||
+        this.electricalWiringController?.isActive?.() ||
+        this.floorGrateController?.isActive?.() ||
+        this.wallCollapseController?.isActive?.() ||
+        this.waterTankController?.isActive?.() ||
+        this.suspendedMachineryController?.isActive?.() ||
+        this.ventilationDuctController?.isActive?.()
+    )
+  }
+
+  _getHazardFirstPersonEyeOffsetY() {
+    return (
+      (this.furnitureController?.getFirstPersonEyeOffsetY?.() || 0) +
+      (this.pipesController?.getFirstPersonEyeOffsetY?.() || 0) +
+      (this.floorGrateController?.getFirstPersonEyeOffsetY?.() || 0) +
+      (this.wallCollapseController?.getFirstPersonEyeOffsetY?.() || 0) +
+      (this.waterTankController?.getFirstPersonEyeOffsetY?.() || 0) +
+      (this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0) +
+      (this.ventilationDuctController?.getFirstPersonEyeOffsetY?.() || 0)
+    )
+  }
+
+  _resetFirstPersonHazardClearance(options = {}) {
+    if (this._fpHazardClearance) {
+      this._fpHazardClearance.active = false
+      this._fpHazardClearance.eyeOffsetY = 0
+      this._fpHazardClearance.rearCompZ = 0
+    }
+    if (options?.restorePivot !== false) {
+      const rig = this._playerGroup?.userData?.rig
+      if (rig?.presentationPivot?.position) {
+        rig.presentationPivot.position.z =
+          this._playerPresentationModeApplied === PLAYER_PRESENTATION_MODES.FP_EMBODIED
+            ? FP_EMBODIED_BODY_REAR_OFFSET
+            : 0
+      }
+    }
+  }
+
+  _syncFirstPersonHazardClearance(delta = 0) {
+    const state = this._fpHazardClearance
+    if (!state || this.isDisposed || !this._playerGroup || !this.cameraRig) {
+      return false
+    }
+    const rig = this._playerGroup.userData?.rig
+    const spinePivot = rig?.spinePivot || rig?.upperBodyPivot
+    const headPivot = rig?.headPivot
+    const presentationPivot = rig?.presentationPivot
+    const isFpEmbodiedNow = Boolean(
+      this.cameraRig.getMode?.() === CAMERA_MODES.FIRST_PERSON &&
+        !this._getEffectiveThirdPersonPresentation() &&
+        this._playerPresentationModeApplied === PLAYER_PRESENTATION_MODES.FP_EMBODIED &&
+        this._playerGroup.visible &&
+        !this._fpEmbodiedAwaitingSettle &&
+        !this.isPlayerInActiveHidingController() &&
+        !this.hidingSpotManager?.isPlayerHiding?.() &&
+        spinePivot &&
+        headPivot &&
+        presentationPivot?.position
+    )
+
+    if (!isFpEmbodiedNow) {
+      if (
+        state.active ||
+        Math.abs(state.rearCompZ) > 1e-6 ||
+        Math.abs(state.eyeOffsetY) > 1e-6
+      ) {
+        this._resetFirstPersonHazardClearance({ restorePivot: true })
+        if (
+          this.cameraRig.getMode?.() === CAMERA_MODES.THIRD_PERSON &&
+          this._playerWorldPos
+        ) {
+          this.cameraRig.setPlayerPosition(
+            this._playerWorldPos.x,
+            this._playerWorldPos.y,
+            this._playerWorldPos.z
+          )
+        }
+      }
+      return false
+    }
+
+    const safeDt = Number.isFinite(delta) && delta > 0 ? delta : 0
+    const px = this._playerWorldPos?.x ?? 0
+    const py = this._playerWorldPos?.y ?? 0
+    const pz = this._playerWorldPos?.z ?? 0
+    const hazardActive = this.isAnyHazardInteractionActive()
+
+    if (!hazardActive) {
+      const hasResidual =
+        state.active ||
+        Math.abs(state.rearCompZ) > 1e-5 ||
+        Math.abs(state.eyeOffsetY) > 1e-5
+      if (!hasResidual) {
+        return false
+      }
+      state.active = false
+      const releaseAlpha =
+        safeDt > 0 ? 1 - Math.exp(-FP_HAZARD_CLEARANCE_RELEASE_RATE * safeDt) : 1
+      state.rearCompZ += (0 - state.rearCompZ) * releaseAlpha
+      state.eyeOffsetY += (0 - state.eyeOffsetY) * releaseAlpha
+      if (Math.abs(state.rearCompZ) < 1e-4) state.rearCompZ = 0
+      if (Math.abs(state.eyeOffsetY) < 1e-4) state.eyeOffsetY = 0
+      presentationPivot.position.z = FP_EMBODIED_BODY_REAR_OFFSET + state.rearCompZ
+      this.cameraRig.setPlayerPosition(px, py + state.eyeOffsetY, pz)
+      return true
+    }
+
+    // Measure the live animated rig at the canonical embodied rear offset first so
+    // world-space clearance checks never suffer feedback drift.
+    presentationPivot.position.z = FP_EMBODIED_BODY_REAR_OFFSET
+    this._playerGroup.updateMatrixWorld(true)
+
+    const headWorld = headPivot.getWorldPosition(this._fpClearanceHeadScratch)
+    const collarWorld = this._fpClearanceCollarScratch
+      .set(0, 0.524, -0.075)
+      .applyMatrix4(spinePivot.matrixWorld)
+    const collarRearWorld = this._fpClearanceCollarRearScratch
+      .set(0, 0.575, 0.055)
+      .applyMatrix4(spinePivot.matrixWorld)
+    this._fpClearanceChestScratch
+      .set(0, 0.4, -0.145)
+      .applyMatrix4(spinePivot.matrixWorld)
+    this._fpClearanceShoulderLScratch
+      .set(-0.14, 0.505, -0.025)
+      .applyMatrix4(spinePivot.matrixWorld)
+    this._fpClearanceShoulderRScratch
+      .set(0.14, 0.505, -0.025)
+      .applyMatrix4(spinePivot.matrixWorld)
+
+    const look = this.cameraRig.getLookDirection?.()
+    const lookYaw = Number.isFinite(look?.yaw) ? look.yaw : 0
+    const baseEyeHeight = Number.isFinite(this.cameraRig.config?.eyeHeight)
+      ? this.cameraRig.config.eyeHeight
+      : 1.65
+    const fpForwardOffset = Number.isFinite(
+      this.cameraRig.config?.firstPersonForwardOffset
+    )
+      ? this.cameraRig.config.firstPersonForwardOffset
+      : 0.095
+    const camFwdX = -Math.sin(lookYaw)
+    const camFwdZ = -Math.cos(lookYaw)
+    const camX = px + camFwdX * fpForwardOffset
+    const camZ = pz + camFwdZ * fpForwardOffset
+    const maxEyeWorldY = py + baseEyeHeight
+
+    const bodyYaw = Number.isFinite(this._playerGroup.rotation?.y)
+      ? this._playerGroup.rotation.y
+      : lookYaw
+    const backX = Math.sin(bodyYaw)
+    const backZ = Math.cos(bodyYaw)
+
+    const rawEyeOffsetY = this._getHazardFirstPersonEyeOffsetY()
+    const requestedCamY = Math.min(maxEyeWorldY, maxEyeWorldY + rawEyeOffsetY)
+    const rigMinEyeY = Math.max(
+      headWorld.y + FP_HAZARD_HEAD_TO_EYE_Y,
+      collarWorld.y + FP_HAZARD_COLLAR_TO_EYE_Y,
+      collarRearWorld.y + FP_HAZARD_COLLAR_TO_EYE_Y
+    )
+    let targetCamY = Math.min(maxEyeWorldY, Math.max(requestedCamY, rigMinEyeY))
+
+    // Account for CameraRig's upward vertical smoothing lag (firstPersonMaxVerticalLag)
+    // so rapid stand-up phases never allow rising collar/chest geometry to outrun the camera.
+    const prevCamY = Number.isFinite(this.cameraRig.camera?.position?.y)
+      ? this.cameraRig.camera.position.y
+      : targetCamY
+    const fpVertSmooth = Number.isFinite(
+      this.cameraRig.config?.firstPersonVerticalSmoothing
+    )
+      ? this.cameraRig.config.firstPersonVerticalSmoothing
+      : 24
+    const fpMaxVertLag = Number.isFinite(
+      this.cameraRig.config?.firstPersonMaxVerticalLag
+    )
+      ? this.cameraRig.config.firstPersonMaxVerticalLag
+      : 0.035
+    let evalCamY = targetCamY
+    if (safeDt > 0 && targetCamY > prevCamY) {
+      const vertAlpha = 1 - Math.exp(-fpVertSmooth * safeDt)
+      const smoothY = prevCamY + (targetCamY - prevCamY) * vertAlpha
+      evalCamY = Math.max(smoothY, targetCamY - fpMaxVertLag)
+    }
+
+    const minClear = FP_HAZARD_MIN_TORSO_CLEARANCE
+    const minClearSq = minClear * minClear
+    const probes = this._fpClearanceProbes
+    let requiredRearZ = 0
+    for (let i = 0; i < probes.length; i += 1) {
+      const p = probes[i]
+      const vx = p.x - camX
+      const vy = p.y - evalCamY
+      const vz = p.z - camZ
+      const dSq = vx * vx + vy * vy + vz * vz
+      if (dSq < minClearSq) {
+        const b = vx * backX + vz * backZ
+        const disc = Math.max(0, b * b - (dSq - minClearSq))
+        const sNeed = -b + Math.sqrt(disc)
+        if (sNeed > requiredRearZ) {
+          requiredRearZ = sNeed
+        }
+      }
+    }
+
+    let targetRearZ = Math.max(
+      0,
+      Math.min(FP_HAZARD_MAX_EXTRA_REAR_Z, requiredRearZ)
+    )
+    if (
+      targetRearZ > 1e-4 &&
+      typeof this.cameraRig._sweepClearFraction === 'function'
+    ) {
+      const totalRearZ = FP_EMBODIED_BODY_REAR_OFFSET + targetRearZ
+      const clearFrac = this.cameraRig._sweepClearFraction(
+        px,
+        pz,
+        px + backX * totalRearZ,
+        pz + backZ * totalRearZ,
+        FP_HAZARD_REAR_WALL_RADIUS
+      )
+      const maxAllowedExtra = Math.max(
+        0,
+        totalRearZ * clearFrac - FP_EMBODIED_BODY_REAR_OFFSET
+      )
+      targetRearZ = Math.min(targetRearZ, maxAllowedExtra)
+    }
+
+    // If a rear wall, rising stand-up lag, or transient TP->FP posture blend still leaves
+    // any upper-torso probe inside minClear, apply bounded vertical lift strictly within
+    // the 1.65m eye-height ceiling (and compensate for CameraRig upward lag).
+    const upwardLag = Math.max(0, targetCamY - evalCamY)
+    for (let i = 0; i < probes.length; i += 1) {
+      const p = probes[i]
+      const dx = p.x + backX * targetRearZ - camX
+      const dz = p.z + backZ * targetRearZ - camZ
+      const horizSq = dx * dx + dz * dz
+      if (horizSq < minClearSq) {
+        const minSafeY = p.y + Math.sqrt(minClearSq - horizSq) + upwardLag
+        if (minSafeY > targetCamY) {
+          targetCamY = Math.min(maxEyeWorldY, minSafeY)
+        }
+      }
+    }
+
+    const targetEyeOffsetY = Math.min(0, targetCamY - maxEyeWorldY)
+    if (!state.active || safeDt <= 0) {
+      state.active = true
+      state.rearCompZ = targetRearZ
+      state.eyeOffsetY = targetEyeOffsetY
+    } else {
+      const rearRate =
+        targetRearZ >= state.rearCompZ
+          ? FP_HAZARD_CLEARANCE_GUARD_RATE
+          : FP_HAZARD_CLEARANCE_RELEASE_RATE
+      const rearAlpha = 1 - Math.exp(-rearRate * safeDt)
+      state.rearCompZ += (targetRearZ - state.rearCompZ) * rearAlpha
+      if (targetRearZ > state.rearCompZ + 0.004) {
+        state.rearCompZ = targetRearZ - 0.004
+      }
+
+      const eyeRate =
+        targetEyeOffsetY >= state.eyeOffsetY
+          ? FP_HAZARD_CLEARANCE_GUARD_RATE
+          : FP_HAZARD_CLEARANCE_TRACK_RATE
+      const eyeAlpha = 1 - Math.exp(-eyeRate * safeDt)
+      state.eyeOffsetY += (targetEyeOffsetY - state.eyeOffsetY) * eyeAlpha
+      if (targetEyeOffsetY > state.eyeOffsetY + 0.004) {
+        state.eyeOffsetY = targetEyeOffsetY - 0.004
+      }
+    }
+
+    presentationPivot.position.z = FP_EMBODIED_BODY_REAR_OFFSET + state.rearCompZ
+    if (state.rearCompZ > 1e-5) {
+      this._playerGroup.updateMatrixWorld(true)
+    }
+    this.cameraRig.setPlayerPosition(px, py + state.eyeOffsetY, pz)
+    return true
+  }
+
   _wasPlayerSpottedEnteringHiding(targetSpot = null) {
     if ((this._activeEffects?.phantomVeilRemainingMs || 0) > 0) {
       return false
@@ -4717,9 +5027,7 @@ export class MazeSceneEngine {
         !this._levelTransitionActive &&
         !this.hidingSpotManager?.isPlayerHiding?.() &&
         !this.isPlayerInActiveHidingController() &&
-        !this.furnitureController?.isHandling?.() &&
-        !this.pipesController?.isHandling?.() &&
-        !this.rubbleController?.isActive?.()
+        !this.isAnyHazardInteractionActive()
     )
   }
 
@@ -5009,11 +5317,17 @@ export class MazeSceneEngine {
     const isFull = normalized === PLAYER_PRESENTATION_MODES.FULL
     const isEmbodied = normalized === PLAYER_PRESENTATION_MODES.FP_EMBODIED
 
+    if (!isEmbodied) {
+      this._resetFirstPersonHazardClearance({ restorePivot: false })
+    }
+
     if (rig.presentationPivot?.position) {
       rig.presentationPivot.position.set(
         0,
         0,
-        isEmbodied ? FP_EMBODIED_BODY_REAR_OFFSET : 0
+        isEmbodied
+          ? FP_EMBODIED_BODY_REAR_OFFSET + (this._fpHazardClearance?.rearCompZ || 0)
+          : 0
       )
     }
 
@@ -5069,17 +5383,7 @@ export class MazeSceneEngine {
       !effectiveThirdPersonPresentation &&
       !blockedByCover &&
       Boolean(
-        this.rubbleController?.isActive?.() ||
-          this.furnitureController?.isActive?.() ||
-          this.pipesController?.isActive?.() ||
-          this.steamRepairController?.isActive?.() ||
-          this.electricalWiringController?.isActive?.() ||
-          this.floorGrateController?.isActive?.() ||
-          this.wallCollapseController?.isActive?.() ||
-          this.waterTankController?.isActive?.() ||
-          this.suspendedMachineryController?.isActive?.() ||
-          this.ventilationDuctController?.isActive?.() ||
-          this.elevatedPlatformController?.isTransitioning?.() ||
+        this.elevatedPlatformController?.isTransitioning?.() ||
           this.pipeCrawlspaceController?.isTransitioning?.() ||
           this.machineryController?.isTransitioning?.() ||
           this.floorHatchController?.isTransitioning?.() ||
@@ -5142,7 +5446,7 @@ export class MazeSceneEngine {
       this._fpEmbodiedAwaitingSettle = false
       this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FP_EMBODIED)
       this._playerGroup.visible = true
-      if (enteringEmbodied) {
+      if (enteringEmbodied || this.isAnyHazardInteractionActive()) {
         this._resetFirstPersonBodyFollowState()
         this._syncFirstPersonLookMotionSample()
       }
@@ -5300,6 +5604,7 @@ export class MazeSceneEngine {
   clearPlayer() {
     this._clearCameraVisibilityHandoff()
     this._resetFirstPersonBodyFollowState()
+    this._resetFirstPersonHazardClearance({ restorePivot: false })
     this._playerPresentationModeApplied = null
     if (this._playerAnimator) {
       this._playerAnimator.setPlayerGroup(null)
@@ -6135,25 +6440,16 @@ export class MazeSceneEngine {
 
   setCameraMode(mode, options = {}) {
     if (this.isDisposed || !this.cameraRig) return null
-    if (
-      this._playerWorldPos &&
-      (this.floorGrateController?.isActive?.() ||
-        this.wallCollapseController?.isActive?.() ||
-        this.waterTankController?.isActive?.() ||
-        this.suspendedMachineryController?.isActive?.() ||
-        this.ventilationDuctController?.isActive?.())
-    ) {
+    if (this._playerWorldPos && this.isAnyHazardInteractionActive()) {
       const targetMode =
         mode === CAMERA_MODES.FIRST_PERSON || mode === CAMERA_MODES.THIRD_PERSON
           ? mode
           : this.cameraRig.getMode()
       const fpEyeOffset =
         targetMode === CAMERA_MODES.FIRST_PERSON
-          ? (this.floorGrateController?.getFirstPersonEyeOffsetY?.() || 0) +
-            (this.wallCollapseController?.getFirstPersonEyeOffsetY?.() || 0) +
-            (this.waterTankController?.getFirstPersonEyeOffsetY?.() || 0) +
-            (this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0) +
-            (this.ventilationDuctController?.getFirstPersonEyeOffsetY?.() || 0)
+          ? this._fpHazardClearance?.active
+            ? this._fpHazardClearance.eyeOffsetY
+            : this._getHazardFirstPersonEyeOffsetY()
           : 0
       this.cameraRig.setPlayerPosition(
         this._playerWorldPos.x,
@@ -6164,6 +6460,9 @@ export class MazeSceneEngine {
     const prevMode = this.cameraRig.getMode()
     const nextMode = this.cameraRig.setMode(mode, options)
     if (prevMode !== nextMode) {
+      if (nextMode === CAMERA_MODES.THIRD_PERSON) {
+        this._resetFirstPersonHazardClearance({ restorePivot: true })
+      }
       this._resetFirstPersonBodyFollowState({
         alignBodyToCamera: nextMode === CAMERA_MODES.THIRD_PERSON,
       })
@@ -6628,13 +6927,9 @@ export class MazeSceneEngine {
       if (this.cameraRig) {
         const fpEyeOffset =
           this.cameraRig.getMode?.() === CAMERA_MODES.FIRST_PERSON
-            ? (this.furnitureController?.getFirstPersonEyeOffsetY?.() || 0) +
-              (this.pipesController?.getFirstPersonEyeOffsetY?.() || 0) +
-              (this.floorGrateController?.getFirstPersonEyeOffsetY?.() || 0) +
-              (this.wallCollapseController?.getFirstPersonEyeOffsetY?.() || 0) +
-              (this.waterTankController?.getFirstPersonEyeOffsetY?.() || 0) +
-              (this.suspendedMachineryController?.getFirstPersonEyeOffsetY?.() || 0) +
-              (this.ventilationDuctController?.getFirstPersonEyeOffsetY?.() || 0)
+            ? this._fpHazardClearance?.active
+              ? this._fpHazardClearance.eyeOffsetY
+              : this._getHazardFirstPersonEyeOffsetY()
             : 0
         this.cameraRig.setPlayerPosition(x, nextY + fpEyeOffset, z)
       }
@@ -8773,7 +9068,9 @@ export class MazeSceneEngine {
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       this._motionSample.isFirstPersonEmbodied = Boolean(
         this._motionSample.isFirstPerson &&
-          !this._getEffectiveThirdPersonPresentation()
+          !this._getEffectiveThirdPersonPresentation() &&
+          !this.isPlayerInActiveHidingController() &&
+          !this.hidingSpotManager?.isPlayerHiding?.()
       )
       if (!this._fpBodyFollowSteppedThisFrame) {
         this._stepFirstPersonBodyFollow(safeDelta, Boolean(this._motionSample.moved))
@@ -8783,6 +9080,7 @@ export class MazeSceneEngine {
       if (this._playerAnimator) {
         this._playerAnimator.update(safeDelta, this._motionSample)
       }
+      this._syncFirstPersonHazardClearance(safeDelta)
       if (this.rubbleController) {
         this.rubbleController.syncCarriedMeshToHands()
       }
@@ -9348,6 +9646,14 @@ export class MazeSceneEngine {
     this.clearPlayer()
     this._cameraVisibilityHandoff = null
     this._cameraEyeWorldScratch = null
+    this._fpClearanceHeadScratch = null
+    this._fpClearanceCollarScratch = null
+    this._fpClearanceCollarRearScratch = null
+    this._fpClearanceChestScratch = null
+    this._fpClearanceShoulderLScratch = null
+    this._fpClearanceShoulderRScratch = null
+    this._fpClearanceProbes = null
+    this._fpHazardClearance = null
     this._playerPresentationModeApplied = null
     this._fpEmbodiedAwaitingSettle = false
     this._fpBodyFollowSteppedThisFrame = false
