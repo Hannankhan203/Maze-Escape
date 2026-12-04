@@ -248,7 +248,7 @@ export default function StartScreen({
       if (
         typeof document !== 'undefined' &&
         document.querySelector(
-          '[role="dialog"], [data-auth-overlay="true"], [data-save-load-overlay="true"]'
+          '[role="dialog"], [role="alertdialog"], [data-auth-overlay="true"], [data-save-load-overlay="true"]'
         )
       ) {
         return

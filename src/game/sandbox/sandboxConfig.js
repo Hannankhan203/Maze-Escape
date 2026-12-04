@@ -430,6 +430,59 @@ export const PLACEMENT_PREFERENCES = Object.freeze([
 ])
 
 const VALID_PLACEMENT_PREFERENCE_SET = new Set(PLACEMENT_PREFERENCES.map((p) => p.id))
+const VALID_PLACEMENT_MODE_SET = new Set(Object.values(PLACEMENT_MODES))
+export const MAX_SANDBOX_SEED = 2147483647
+
+function isPlainObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+export function validateSandboxSeedInput(rawSeed) {
+  if (rawSeed === null || rawSeed === undefined) {
+    return { valid: true, empty: true, seed: null, error: null }
+  }
+  if (typeof rawSeed === 'string') {
+    const trimmed = rawSeed.trim()
+    if (trimmed === '') {
+      return { valid: true, empty: true, seed: null, error: null }
+    }
+    if (!/^\d+$/.test(trimmed)) {
+      return {
+        valid: false,
+        empty: false,
+        seed: null,
+        error: `Invalid seed "${rawSeed}". Enter a positive integer between 1 and ${MAX_SANDBOX_SEED}, or clear for Auto.`,
+      }
+    }
+    const num = Number(trimmed)
+    if (!Number.isSafeInteger(num) || num < 1 || num > MAX_SANDBOX_SEED) {
+      return {
+        valid: false,
+        empty: false,
+        seed: null,
+        error: `Invalid seed "${rawSeed}". Enter a positive integer between 1 and ${MAX_SANDBOX_SEED}, or clear for Auto.`,
+      }
+    }
+    return { valid: true, empty: false, seed: num, error: null }
+  }
+  if (typeof rawSeed === 'number') {
+    if (!Number.isInteger(rawSeed) || rawSeed < 1 || rawSeed > MAX_SANDBOX_SEED) {
+      return {
+        valid: false,
+        empty: false,
+        seed: null,
+        error: `Invalid seed "${String(rawSeed)}". Enter a positive integer between 1 and ${MAX_SANDBOX_SEED}, or null for Auto.`,
+      }
+    }
+    return { valid: true, empty: false, seed: rawSeed, error: null }
+  }
+  return {
+    valid: false,
+    empty: false,
+    seed: null,
+    error: `Invalid seed value. Expected a positive integer between 1 and ${MAX_SANDBOX_SEED}, or null for Auto.`,
+  }
+}
 
 export function isItemQuantityEligible(categoryId, itemId) {
   if (categoryId === SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS) {
@@ -790,22 +843,21 @@ export function clearManualPlacements(config, categoryId, itemId) {
 
 export function setSandboxSeed(config, seed) {
   const { config: base, notices } = normalizeSandboxConfig(config)
-  let nextSeed = null
-  if (seed !== null && seed !== undefined && String(seed).trim() !== '') {
-    const parsed = Number(seed)
-    if (Number.isInteger(parsed) && parsed > 0) {
-      nextSeed = Math.floor(parsed)
-    } else {
-      return {
-        config: base,
-        notices: ['Ignored invalid seed; expected a positive integer.'],
-      }
+  const seedCheck = validateSandboxSeedInput(seed)
+  if (!seedCheck.valid) {
+    return {
+      valid: false,
+      error: seedCheck.error,
+      config: base,
+      notices: [seedCheck.error],
     }
   }
   return {
+    valid: true,
+    error: null,
     config: {
       ...base,
-      seed: nextSeed,
+      seed: seedCheck.seed,
       customModified: true,
     },
     notices,
@@ -923,9 +975,9 @@ export function normalizeSandboxConfig(rawConfig, options = {}) {
 
   let seed = null
   if (source.seed !== null && source.seed !== undefined && source.seed !== '') {
-    const numSeed = Number(source.seed)
-    if (Number.isInteger(numSeed) && numSeed > 0) {
-      seed = numSeed
+    const seedCheck = validateSandboxSeedInput(source.seed)
+    if (seedCheck.valid && !seedCheck.empty) {
+      seed = seedCheck.seed
     }
   }
 
@@ -1861,6 +1913,18 @@ export function applySandboxPreset(config, presetId) {
 }
 
 /**
+ * Builds a sensible, deterministic download filename for exported sandbox JSON configs.
+ */
+export function getSandboxExportFilename(config) {
+  const { config: normalized } = normalizeSandboxConfig(config)
+  const seedPart =
+    Number.isInteger(normalized.seed) && normalized.seed > 0
+      ? `seed-${normalized.seed}`
+      : 'auto-seed'
+  return `the-abyss-sandbox-config-${seedPart}.json`
+}
+
+/**
  * Exports sandbox configuration as pretty-printed versioned JSON string.
  */
 export function exportSandboxConfigJson(config) {
@@ -1882,21 +1946,27 @@ export function exportSandboxConfigJson(config) {
 }
 
 /**
- * Imports sandbox configuration from a JSON string with strict schema validation
- * and preserves `existingConfig` safely if the import payload is invalid.
+ * Imports sandbox configuration from a JSON string with strict schema, entity,
+ * field-type, range, seed, and coordinate validation. Preserves `existingConfig`
+ * untouched whenever validation fails.
  */
 export function importSandboxConfigJson(jsonString, existingConfig = null) {
   const preservedConfig = existingConfig
     ? normalizeSandboxConfig(existingConfig).config
     : createDefaultSandboxConfig()
-  const fail = (errorMsg, noticeMsg) => ({
-    success: false,
-    imported: false,
-    error: errorMsg,
-    errors: [errorMsg],
-    config: preservedConfig,
-    notices: [noticeMsg],
-  })
+  const fail = (errorList, noticeMsg) => {
+    const normalizedErrors = Array.isArray(errorList)
+      ? Array.from(new Set(errorList.filter(Boolean)))
+      : [String(errorList || 'Invalid Sandbox JSON configuration.')]
+    return {
+      success: false,
+      imported: false,
+      error: normalizedErrors[0] || 'Invalid Sandbox JSON configuration.',
+      errors: normalizedErrors,
+      config: preservedConfig,
+      notices: [noticeMsg],
+    }
+  }
 
   const notices = []
   if (typeof jsonString !== 'string' || !jsonString.trim()) {
@@ -1916,14 +1986,18 @@ export function importSandboxConfigJson(jsonString, existingConfig = null) {
     )
   }
 
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     return fail(
       'Invalid sandbox schema: root payload must be a JSON object.',
       'Rejected invalid schema root; preserved previous configuration.'
     )
   }
 
-  if (parsed.app !== undefined && parsed.app !== 'The Abyss' && parsed.app !== 'Maze Escape') {
+  if (
+    parsed.app !== undefined &&
+    parsed.app !== 'The Abyss' &&
+    parsed.app !== 'Maze Escape'
+  ) {
     return fail(
       `Unsupported application signature '${String(parsed.app)}'. Expected 'The Abyss' or 'Maze Escape'.`,
       'Rejected mismatched application payload; preserved previous configuration.'
@@ -1932,47 +2006,423 @@ export function importSandboxConfigJson(jsonString, existingConfig = null) {
 
   if (
     parsed.schemaVersion !== undefined &&
-    (!Number.isInteger(parsed.schemaVersion) || parsed.schemaVersion > SANDBOX_CONFIG_VERSION)
+    (!Number.isInteger(parsed.schemaVersion) ||
+      parsed.schemaVersion < 1 ||
+      parsed.schemaVersion > SANDBOX_CONFIG_VERSION)
   ) {
     return fail(
-      `Unsupported sandbox schemaVersion '${String(parsed.schemaVersion)}'.`,
+      `Unsupported sandbox schemaVersion '${String(parsed.schemaVersion)}'. Supported version: ${SANDBOX_CONFIG_VERSION}.`,
       'Rejected unsupported schema version; preserved previous configuration.'
     )
   }
 
-  const candidateConfig =
-    parsed.config && typeof parsed.config === 'object' && !Array.isArray(parsed.config)
-      ? parsed.config
-      : parsed
-
-  const validCategoryKeys = new Set(Object.values(SANDBOX_CATEGORY_IDS))
-  const rawCats = candidateConfig?.categories
-  const hasKnownCategory =
-    rawCats &&
-    typeof rawCats === 'object' &&
-    !Array.isArray(rawCats) &&
-    Object.keys(rawCats).some((k) => validCategoryKeys.has(k))
-
-  if (!hasKnownCategory) {
+  if (parsed.config !== undefined && !isPlainObject(parsed.config)) {
     return fail(
-      'Invalid sandbox schema: missing recognizable sandbox categories.',
-      'Rejected unrecognized configuration object; preserved previous configuration.'
+      "Invalid sandbox schema: 'config' property must be a JSON object.",
+      'Rejected malformed config wrapper; preserved previous configuration.'
     )
+  }
+
+  const hasWrapper = parsed.config !== undefined
+  const candidateConfig = hasWrapper ? parsed.config : parsed
+  const validationErrors = []
+
+  const allowedWrapperKeys = new Set([
+    'app',
+    'schemaVersion',
+    'exportedAt',
+    'config',
+    'summary',
+  ])
+  if (hasWrapper) {
+    for (const rootKey of Object.keys(parsed)) {
+      if (!allowedWrapperKeys.has(rootKey)) {
+        validationErrors.push(`Unsupported root schema property '${rootKey}'.`)
+      }
+    }
+  }
+
+  const allowedConfigKeys = new Set([
+    'version',
+    'mode',
+    'seed',
+    'activePreset',
+    'customModified',
+    'allowPreferenceFallback',
+    'categories',
+    ...(hasWrapper ? [] : ['app', 'schemaVersion', 'exportedAt', 'summary']),
+  ])
+  for (const cfgKey of Object.keys(candidateConfig)) {
+    if (!allowedConfigKeys.has(cfgKey)) {
+      validationErrors.push(`Unsupported configuration property '${cfgKey}'.`)
+    }
   }
 
   if (
     candidateConfig.version !== undefined &&
-    (!Number.isInteger(candidateConfig.version) || candidateConfig.version > SANDBOX_CONFIG_VERSION)
+    (!Number.isInteger(candidateConfig.version) ||
+      candidateConfig.version < 1 ||
+      candidateConfig.version > SANDBOX_CONFIG_VERSION)
   ) {
-    return fail(
-      `Unsupported sandbox config version '${String(candidateConfig.version)}'.`,
-      'Rejected unsupported config version; preserved previous configuration.'
+    validationErrors.push(
+      `Unsupported sandbox config version '${String(candidateConfig.version)}'. Supported version: ${SANDBOX_CONFIG_VERSION}.`
     )
   }
 
+  if (candidateConfig.mode !== undefined && candidateConfig.mode !== 'sandbox') {
+    validationErrors.push(
+      `Unsupported sandbox mode '${String(candidateConfig.mode)}'. Expected 'sandbox'.`
+    )
+  }
+
+  if (candidateConfig.seed !== undefined && candidateConfig.seed !== null) {
+    if (typeof candidateConfig.seed === 'string' && candidateConfig.seed.trim() === '') {
+      validationErrors.push(
+        `Invalid seed "". Expected a positive integer between 1 and ${MAX_SANDBOX_SEED}, or null for Auto.`
+      )
+    } else {
+      const seedCheck = validateSandboxSeedInput(candidateConfig.seed)
+      if (!seedCheck.valid) {
+        validationErrors.push(seedCheck.error)
+      }
+    }
+  }
+
+  if (
+    candidateConfig.allowPreferenceFallback !== undefined &&
+    typeof candidateConfig.allowPreferenceFallback !== 'boolean'
+  ) {
+    validationErrors.push(
+      "Invalid 'allowPreferenceFallback' value: expected boolean."
+    )
+  }
+
+  if (
+    candidateConfig.customModified !== undefined &&
+    typeof candidateConfig.customModified !== 'boolean'
+  ) {
+    validationErrors.push("Invalid 'customModified' value: expected boolean.")
+  }
+
+  if (
+    candidateConfig.activePreset !== undefined &&
+    candidateConfig.activePreset !== null &&
+    (typeof candidateConfig.activePreset !== 'string' ||
+      !candidateConfig.activePreset.trim())
+  ) {
+    validationErrors.push(
+      "Invalid 'activePreset' value: expected non-empty string or null."
+    )
+  }
+
+  const categoryMetaById = new Map(SANDBOX_CATEGORIES.map((cat) => [cat.id, cat]))
+  const rawCats = candidateConfig?.categories
+  if (!isPlainObject(rawCats)) {
+    validationErrors.push(
+      'Invalid sandbox schema: categories must be a JSON object.'
+    )
+  } else {
+    const catKeys = Object.keys(rawCats)
+    if (!catKeys.some((k) => categoryMetaById.has(k))) {
+      validationErrors.push(
+        'Invalid sandbox schema: missing recognizable sandbox categories.'
+      )
+    }
+
+    const allowedItemKeys = new Set([
+      'enabled',
+      'quantity',
+      'placementMode',
+      'placementPreference',
+      'manualPlacements',
+      'customConfig',
+    ])
+
+    for (const catKey of catKeys) {
+      const catMeta = categoryMetaById.get(catKey)
+      if (!catMeta) {
+        validationErrors.push(`Unsupported sandbox category '${catKey}'.`)
+        continue
+      }
+
+      const rawCat = rawCats[catKey]
+      if (!isPlainObject(rawCat)) {
+        validationErrors.push(
+          `Invalid category '${catKey}': expected an object.`
+        )
+        continue
+      }
+
+      if (rawCat.items !== undefined && !isPlainObject(rawCat.items)) {
+        validationErrors.push(
+          `Invalid 'categories.${catKey}.items': expected an object.`
+        )
+        continue
+      }
+
+      const rawItems = rawCat.items !== undefined ? rawCat.items : rawCat
+      const validItemIds = new Set(catMeta.items.map((item) => item.id))
+      const rawItemKeys = Object.keys(rawItems)
+      const isLegacyPositionalEnemies =
+        catKey === SANDBOX_CATEGORY_IDS.ENEMIES &&
+        rawCat.items === undefined &&
+        rawItemKeys.length === catMeta.items.length &&
+        rawItemKeys.every((k, idx) => k === String(idx))
+
+      const entriesToValidate = isLegacyPositionalEnemies
+        ? catMeta.items.map((item, idx) => [item.id, rawItems[String(idx)]])
+        : Object.entries(rawItems)
+
+      for (const [itemKey, rawEntry] of entriesToValidate) {
+        if (!validItemIds.has(itemKey)) {
+          validationErrors.push(
+            `Unsupported entity type '${itemKey}' in category '${catKey}'.`
+          )
+          continue
+        }
+
+        if (typeof rawEntry === 'boolean') {
+          continue
+        }
+
+        if (!isPlainObject(rawEntry)) {
+          validationErrors.push(
+            `Invalid configuration entry for '${catKey}.${itemKey}': expected object or boolean.`
+          )
+          continue
+        }
+
+        for (const propKey of Object.keys(rawEntry)) {
+          if (!allowedItemKeys.has(propKey)) {
+            validationErrors.push(
+              `Unsupported property '${propKey}' on '${catKey}.${itemKey}'.`
+            )
+          }
+        }
+
+        const eligible = isItemQuantityEligible(catKey, itemKey)
+
+        if (rawEntry.enabled !== undefined && typeof rawEntry.enabled !== 'boolean') {
+          validationErrors.push(
+            `Invalid 'enabled' flag for '${itemKey}': expected boolean.`
+          )
+        }
+
+        if (rawEntry.quantity !== undefined && rawEntry.quantity !== null) {
+          if (!eligible) {
+            validationErrors.push(
+              `'${itemKey}' is a fixed architectural/system element and does not accept custom spawn quantities.`
+            )
+          } else {
+            const limits = getItemQuantityLimits(catKey, itemKey)
+            if (!Number.isInteger(rawEntry.quantity)) {
+              validationErrors.push(
+                `Invalid quantity '${String(rawEntry.quantity)}' for '${itemKey}': expected an integer or null.`
+              )
+            } else if (
+              rawEntry.quantity < limits.min ||
+              rawEntry.quantity > limits.max
+            ) {
+              validationErrors.push(
+                `Quantity ${rawEntry.quantity} for '${itemKey}' is out of allowed range (${limits.min}–${limits.max}).`
+              )
+            }
+          }
+        }
+
+        if (rawEntry.placementMode !== undefined) {
+          if (
+            typeof rawEntry.placementMode !== 'string' ||
+            !VALID_PLACEMENT_MODE_SET.has(rawEntry.placementMode)
+          ) {
+            validationErrors.push(
+              `Unsupported placementMode '${String(rawEntry.placementMode)}' for '${itemKey}'.`
+            )
+          } else if (
+            !eligible &&
+            rawEntry.placementMode !== PLACEMENT_MODES.AUTO
+          ) {
+            validationErrors.push(
+              `'${itemKey}' only supports 'auto' placement mode.`
+            )
+          }
+        }
+
+        if (rawEntry.placementPreference !== undefined) {
+          if (typeof rawEntry.placementPreference !== 'string') {
+            validationErrors.push(
+              `Invalid placementPreference for '${itemKey}': expected string.`
+            )
+          } else {
+            const trimmedPref = rawEntry.placementPreference.trim()
+            if (!eligible) {
+              if (trimmedPref !== 'auto') {
+                validationErrors.push(
+                  `'${itemKey}' does not support custom placement preferences.`
+                )
+              }
+            } else {
+              const supportedPrefs = getSupportedPlacementPreferences(
+                catKey,
+                itemKey
+              )
+              if (!supportedPrefs.some((p) => p.id === trimmedPref)) {
+                validationErrors.push(
+                  `Unsupported placementPreference '${trimmedPref}' for '${itemKey}'.`
+                )
+              }
+            }
+          }
+        }
+
+        if (rawEntry.manualPlacements !== undefined) {
+          if (!Array.isArray(rawEntry.manualPlacements)) {
+            validationErrors.push(
+              `Invalid manualPlacements for '${itemKey}': expected an array.`
+            )
+          } else if (!eligible && rawEntry.manualPlacements.length > 0) {
+            validationErrors.push(
+              `'${itemKey}' does not support manual coordinate placements.`
+            )
+          } else {
+            const seenForItem = new Set()
+            for (let idx = 0; idx < rawEntry.manualPlacements.length; idx += 1) {
+              const coord = rawEntry.manualPlacements[idx]
+              if (
+                !isPlainObject(coord) ||
+                !Number.isInteger(coord.row) ||
+                !Number.isInteger(coord.col) ||
+                coord.row < 0 ||
+                coord.col < 0
+              ) {
+                validationErrors.push(
+                  `Invalid manual coordinate at '${itemKey}[${idx}]': row and col must be non-negative integers.`
+                )
+                continue
+              }
+              if (
+                coord.id !== undefined &&
+                coord.id !== null &&
+                (typeof coord.id !== 'string' || !coord.id.trim())
+              ) {
+                validationErrors.push(
+                  `Invalid manual placement id at '${itemKey}[${idx}]': expected non-empty string.`
+                )
+              }
+              const key = `${coord.row},${coord.col}`
+              if (seenForItem.has(key)) {
+                validationErrors.push(
+                  `Duplicate manual coordinate (${coord.row}, ${coord.col}) for '${itemKey}'.`
+                )
+              } else {
+                seenForItem.add(key)
+              }
+            }
+          }
+        }
+
+        if (
+          rawEntry.customConfig !== undefined &&
+          rawEntry.customConfig !== null &&
+          !isPlainObject(rawEntry.customConfig)
+        ) {
+          validationErrors.push(
+            `Invalid customConfig for '${itemKey}': expected an object or null.`
+          )
+        }
+      }
+    }
+  }
+
+  if (validationErrors.length > 0) {
+    return fail(
+      validationErrors,
+      'Rejected invalid JSON configuration; preserved previous configuration.'
+    )
+  }
+
+  // Detect explicit cross-category Keycard Exit Lock conflict before normalization flips it
+  const rawCollectibles =
+    rawCats[SANDBOX_CATEGORY_IDS.COLLECTIBLES]?.items ||
+    rawCats[SANDBOX_CATEGORY_IDS.COLLECTIBLES] ||
+    {}
+  const rawEnv =
+    rawCats[SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS]?.items ||
+    rawCats[SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS] ||
+    {}
+  const rawKeycard = rawCollectibles[KEYCARD_COLLECTIBLE_TYPE]
+  const rawExtraction = rawEnv[ENVIRONMENTAL_OBJECT_TYPES.EXTRACTION_ELEVATOR]
+  const rawExitLock = rawEnv[ENVIRONMENTAL_OBJECT_TYPES.KEYCARD_EXIT_LOCK]
+  const requestedExitLockEnabled =
+    typeof rawExitLock === 'boolean'
+      ? rawExitLock
+      : rawExitLock?.enabled !== undefined
+        ? rawExitLock.enabled
+        : true
   const normalized = normalizeSandboxConfig(candidateConfig)
+  const normalizedExitLockEnabled =
+    normalized.config.categories[SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS].items[
+      ENVIRONMENTAL_OBJECT_TYPES.KEYCARD_EXIT_LOCK
+    ].enabled
+  if (requestedExitLockEnabled && !normalizedExitLockEnabled) {
+    const keycardDisabled =
+      rawKeycard === false ||
+      rawKeycard?.enabled === false ||
+      rawKeycard?.quantity === 0
+    const extractionDisabled =
+      rawExtraction === false || rawExtraction?.enabled === false
+    if (keycardDisabled || extractionDisabled) {
+      return fail(
+        'Keycard Exit Gate Lock requires spawning Resonance Keycards and an enabled Emergency Extraction Elevator.',
+        'Rejected conflicting exit lock configuration; preserved previous configuration.'
+      )
+    }
+  }
+
+  const postValidation = validateSandboxConfig(normalized.config)
+  if (!postValidation.valid) {
+    return fail(
+      postValidation.errors,
+      'Rejected invalid configuration limits; preserved previous configuration.'
+    )
+  }
+
+  // Reject cross-item manual coordinate collisions across active manual placements
+  const claimedCells = new Map()
+  const collisionErrors = []
+  for (const cat of SANDBOX_CATEGORIES) {
+    const catItems = normalized.config.categories?.[cat.id]?.items || {}
+    for (const [itemId, itemEntry] of Object.entries(catItems)) {
+      if (
+        !itemEntry?.enabled ||
+        itemEntry?.quantity === 0 ||
+        !isItemQuantityEligible(cat.id, itemId) ||
+        !Array.isArray(itemEntry.manualPlacements)
+      ) {
+        continue
+      }
+      for (const coord of itemEntry.manualPlacements) {
+        const key = `${coord.row},${coord.col}`
+        const owner = claimedCells.get(key)
+        if (owner) {
+          collisionErrors.push(
+            `Manual placement collision at (${coord.row}, ${coord.col}): '${itemId}' conflicts with '${owner}'.`
+          )
+        } else {
+          claimedCells.set(key, itemId)
+        }
+      }
+    }
+  }
+  if (collisionErrors.length > 0) {
+    return fail(
+      collisionErrors,
+      'Rejected colliding manual coordinates; preserved previous configuration.'
+    )
+  }
+
   notices.push(...normalized.notices)
-  notices.push('Configuration successfully imported.')
+  notices.push('Configuration successfully validated for import.')
 
   return {
     success: true,
@@ -1980,6 +2430,7 @@ export function importSandboxConfigJson(jsonString, existingConfig = null) {
     error: null,
     errors: [],
     config: normalized.config,
+    warnings: postValidation.warnings,
     notices,
   }
 }

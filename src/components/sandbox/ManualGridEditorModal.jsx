@@ -21,11 +21,9 @@ import {
   validateManualPlacementAgainstTopology,
 } from '../../game/sandbox/sandboxTopology.js'
 
-const MAX_UNDO_HISTORY = 50
+import { generateFreshBaseSeed } from '../../game/engine/gameReducer.js'
 
-function createRandomSandboxSeed() {
-  return Math.floor(Math.random() * 900000) + 100000
-}
+const MAX_UNDO_HISTORY = 50
 
 export default function ManualGridEditorModal({
   sandboxConfig = null,
@@ -281,7 +279,7 @@ export default function ManualGridEditorModal({
   }
 
   const handleNewPreviewSeed = () => {
-    const nextSeed = createRandomSandboxSeed()
+    const nextSeed = generateFreshBaseSeed(effectivePreviewSeed)
     const seeded = setSandboxSeed(config, nextSeed)
     let invalidNotice = null
     try {

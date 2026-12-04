@@ -16,7 +16,11 @@ import {
 import {
   SANDBOX_CATEGORIES,
   SANDBOX_CATEGORY_IDS,
+  createDefaultSandboxConfig,
+  importSandboxConfigJson,
   isItemQuantityEligible,
+  normalizeSandboxConfig,
+  validateSandboxConfig,
 } from './sandboxConfig.js'
 import { buildSandboxRuntimePayload } from './sandboxSession.js'
 
@@ -446,5 +450,188 @@ export function validateAllManualPlacementsAgainstTopology(maze, config) {
     invalidKeys,
     invalidCellKeys,
     errors: Array.from(new Set(errors)),
+  }
+}
+
+/**
+ * Validates imported manual placement coordinates against either the exact
+ * deterministic preview maze (when seed is locked) or seed-invariant maze
+ * geometry & bounds (when seed is Auto/null).
+ */
+export function validateImportedSandboxConfigTopology(config) {
+  if (!config?.categories) {
+    return { valid: true, errors: [], invalidPlacements: [] }
+  }
+
+  const hasLockedSeed = Number.isInteger(config.seed) && config.seed > 0
+  if (hasLockedSeed) {
+    if (getActiveManualPlacementCount(config) === 0) {
+      return { valid: true, errors: [], invalidPlacements: [] }
+    }
+    const maze = generateSandboxPreviewMaze(config, config.seed)
+    const topo = validateAllManualPlacementsAgainstTopology(maze, config)
+    return {
+      valid: topo.valid,
+      errors: topo.errors,
+      invalidPlacements: topo.invalidPlacements,
+    }
+  }
+
+  // Seed is Auto (null): validate all seed-invariant topology rules against the
+  // Level-1 Sandbox maze frame (dimensions, outer walls, start cell, safety zone, collisions).
+  const levelCfg = getLevelConfig(DEFAULT_INITIAL_LEVEL, DEFAULT_SANDBOX_PREVIEW_SEED)
+  const rows = Math.max(levelCfg.rows, 21)
+  const cols = Math.max(levelCfg.cols, 21)
+  const startRow = 1
+  const startCol = 1
+  const errors = []
+  const invalidPlacements = []
+  const claimedCells = new Map()
+
+  for (const cat of SANDBOX_CATEGORIES) {
+    const catItems = config.categories?.[cat.id]?.items || {}
+    for (const [itemId, entry] of Object.entries(catItems)) {
+      if (!Array.isArray(entry?.manualPlacements) || entry.manualPlacements.length === 0) {
+        continue
+      }
+      const isActive = Boolean(entry.enabled) && entry.quantity !== 0
+      for (const coord of entry.manualPlacements) {
+        if (!coord || !Number.isInteger(coord.row) || !Number.isInteger(coord.col)) {
+          continue
+        }
+        const { row, col } = coord
+        if (row < 0 || row >= rows || col < 0 || col >= cols) {
+          const msg = formatManualTopologyReason('out_of_bounds', { itemId, row, col })
+          errors.push(msg)
+          invalidPlacements.push({ categoryId: cat.id, itemId, row, col, reason: 'out_of_bounds', message: msg })
+          continue
+        }
+        if (!isActive) continue
+
+        if (row === 0 || row === rows - 1 || col === 0 || col === cols - 1) {
+          const msg = formatManualTopologyReason('wall_cell', { itemId, row, col })
+          errors.push(msg)
+          invalidPlacements.push({ categoryId: cat.id, itemId, row, col, reason: 'wall_cell', message: msg })
+          continue
+        }
+        if (row === startRow && col === startCol) {
+          const msg = formatManualTopologyReason('start_cell', { itemId, row, col })
+          errors.push(msg)
+          invalidPlacements.push({ categoryId: cat.id, itemId, row, col, reason: 'start_cell', message: msg })
+          continue
+        }
+        if (
+          cat.id === SANDBOX_CATEGORY_IDS.ENEMIES &&
+          Math.abs(row - startRow) + Math.abs(col - startCol) < 3
+        ) {
+          const msg = formatManualTopologyReason('start_safety_clearance', { itemId, row, col })
+          errors.push(msg)
+          invalidPlacements.push({ categoryId: cat.id, itemId, row, col, reason: 'start_safety_clearance', message: msg })
+          continue
+        }
+        const cellKey = `${row},${col}`
+        const owner = claimedCells.get(cellKey)
+        if (owner) {
+          const msg = formatManualTopologyReason('entity_collision', {
+            itemId,
+            row,
+            col,
+            occupiedBy: owner,
+          })
+          errors.push(msg)
+          invalidPlacements.push({ categoryId: cat.id, itemId, row, col, reason: 'entity_collision', message: msg })
+          continue
+        }
+        claimedCells.set(cellKey, itemId)
+      }
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors: Array.from(new Set(errors)),
+    invalidPlacements,
+  }
+}
+
+/**
+ * Full end-to-end Sandbox JSON import validator: parses JSON, validates schema,
+ * entity catalog, value limits, cross-category dependencies, and maze topology
+ * before returning an authoritative config ready for confirmation/application.
+ */
+export function validateCompleteImportedSandboxConfig(jsonString, existingConfig = null) {
+  const preservedConfig = existingConfig
+    ? normalizeSandboxConfig(existingConfig).config
+    : createDefaultSandboxConfig()
+
+  const importResult = importSandboxConfigJson(jsonString, preservedConfig)
+  const isSchemaValid = Boolean(
+    importResult?.success || importResult?.imported || importResult?.valid
+  )
+  if (!isSchemaValid) {
+    const errors =
+      Array.isArray(importResult?.errors) && importResult.errors.length > 0
+        ? importResult.errors
+        : [importResult?.error || 'Invalid Sandbox JSON configuration.']
+    return {
+      success: false,
+      imported: false,
+      error: errors[0],
+      errors,
+      config: preservedConfig,
+      warnings: [],
+      notices: importResult?.notices || [],
+    }
+  }
+
+  const configValidation = validateSandboxConfig(importResult.config)
+  if (!configValidation.valid) {
+    return {
+      success: false,
+      imported: false,
+      error: configValidation.errors[0] || 'Invalid Sandbox configuration.',
+      errors: configValidation.errors,
+      config: preservedConfig,
+      warnings: [],
+      notices: ['Rejected invalid configuration; preserved previous configuration.'],
+    }
+  }
+
+  let topologyResult
+  try {
+    topologyResult = validateImportedSandboxConfigTopology(configValidation.config)
+  } catch (err) {
+    const msg = `Failed to validate maze topology for imported configuration: ${err?.message || 'Unknown error'}`
+    return {
+      success: false,
+      imported: false,
+      error: msg,
+      errors: [msg],
+      config: preservedConfig,
+      warnings: [],
+      notices: ['Rejected configuration due to topology validation error; preserved previous configuration.'],
+    }
+  }
+
+  if (!topologyResult.valid) {
+    return {
+      success: false,
+      imported: false,
+      error: topologyResult.errors[0] || 'Imported manual placements conflict with maze topology.',
+      errors: topologyResult.errors,
+      config: preservedConfig,
+      warnings: [],
+      notices: ['Rejected topology-conflicting JSON configuration; preserved previous configuration.'],
+    }
+  }
+
+  return {
+    success: true,
+    imported: true,
+    error: null,
+    errors: [],
+    config: configValidation.config,
+    warnings: configValidation.warnings,
+    notices: importResult.notices,
   }
 }

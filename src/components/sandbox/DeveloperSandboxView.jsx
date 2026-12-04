@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Button from '../common/Button.jsx'
 import ToggleSwitch from '../common/ToggleSwitch.jsx'
 import ManualGridEditorModal from './ManualGridEditorModal.jsx'
@@ -13,8 +13,8 @@ import {
   exportSandboxConfigJson,
   getItemQuantityLimits,
   getSandboxConfigSummary,
+  getSandboxExportFilename,
   getSupportedPlacementPreferences,
-  importSandboxConfigJson,
   isItemQuantityEligible,
   isSandboxItemEnabled,
   resetSandboxConfig,
@@ -25,14 +25,15 @@ import {
   setSandboxSeed,
   toggleSandboxItem,
   validateSandboxConfig,
+  validateSandboxSeedInput,
 } from '../../game/sandbox/sandboxConfig.js'
 import {
   generateSandboxPreviewMaze,
   getActiveManualPlacementCount,
   validateAllManualPlacementsAgainstTopology,
+  validateCompleteImportedSandboxConfig,
 } from '../../game/sandbox/sandboxTopology.js'
-
-const MAX_SANDBOX_SEED = 2147483647
+import { generateFreshBaseSeed } from '../../game/engine/gameReducer.js'
 
 function groupItemsBySubGroup(items = []) {
   const order = []
@@ -49,10 +50,6 @@ function groupItemsBySubGroup(items = []) {
     title,
     items: grouped.get(title),
   }))
-}
-
-function createRandomSandboxSeed() {
-  return Math.floor(Math.random() * 900000) + 100000
 }
 
 export default function DeveloperSandboxView({
@@ -87,8 +84,38 @@ export default function DeveloperSandboxView({
   const [seedValidationError, setSeedValidationError] = useState(null)
   const [showJsonPanel, setShowJsonPanel] = useState(false)
   const [jsonText, setJsonText] = useState('')
+  const [isJsonDirty, setIsJsonDirty] = useState(false)
   const [jsonFeedback, setJsonFeedback] = useState(null)
+  const [pendingImport, setPendingImport] = useState(null)
   const jsonTextareaRef = useRef(null)
+  const fileInputRef = useRef(null)
+
+  useEffect(() => {
+    if (!pendingImport || typeof window === 'undefined') return undefined
+    const handleKeyDown = (event) => {
+      if (
+        !event ||
+        event.defaultPrevented ||
+        event.repeat ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.key !== 'Escape'
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      setPendingImport(null)
+      setJsonFeedback({
+        type: 'info',
+        messages: ['Import cancelled; current Sandbox configuration was preserved.'],
+      })
+    }
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [pendingImport])
 
   const isManualEditorOpen =
     showManualEditor || Boolean(initialShowManualEditor) || Boolean(initialFocusCoord)
@@ -138,7 +165,7 @@ export default function DeveloperSandboxView({
     return list
   }, [validation.warnings, activeManualCount, normalizedConfig.seed])
 
-  const isConfigValid = combinedErrors.length === 0
+  const isConfigValid = combinedErrors.length === 0 && !seedValidationError
 
   const activeCategoryMeta =
     SANDBOX_CATEGORIES.find((cat) => cat.id === activeCategory) ||
@@ -149,13 +176,18 @@ export default function DeveloperSandboxView({
     SANDBOX_GLOBAL_LIMITS.categoryCaps[activeCategoryMeta.id] ??
     SANDBOX_GLOBAL_LIMITS.maxTotalSpawnableEntities
 
-  const commitConfigResult = (result) => {
+  const commitConfigResult = (result, options = {}) => {
     const nextConfig = result?.config || result
     const notices = Array.isArray(result?.notices) ? result.notices : []
     if (!sandboxConfig) {
       setInternalConfig(nextConfig)
     }
     setStatusNotices(notices)
+    setPendingImport(null)
+    if (showJsonPanel && (!isJsonDirty || options.forceSyncJson)) {
+      setJsonText(exportSandboxConfigJson(nextConfig))
+      setIsJsonDirty(false)
+    }
     onChangeConfig?.(nextConfig, notices)
   }
 
@@ -233,6 +265,11 @@ export default function DeveloperSandboxView({
     setSeedDraft(null)
     setSeedValidationError(null)
     setStatusNotices([])
+    setPendingImport(null)
+    if (showJsonPanel) {
+      setJsonText(exportSandboxConfigJson(result.config))
+      setIsJsonDirty(false)
+    }
     if (typeof onResetConfig === 'function') {
       onResetConfig(result.config)
     } else {
@@ -241,29 +278,26 @@ export default function DeveloperSandboxView({
   }
 
   const handleSeedInputChange = (rawVal) => {
-    const trimmed = String(rawVal ?? '').trim()
-    if (trimmed === '') {
+    const seedCheck = validateSandboxSeedInput(rawVal)
+    if (seedCheck.empty) {
       setSeedDraft(null)
       setSeedValidationError(null)
       commitConfigResult(setSandboxSeed(normalizedConfig, null))
       return
     }
     setSeedDraft(rawVal)
-    const num = Number(trimmed)
-    if (!/^\d+$/.test(trimmed) || !Number.isInteger(num) || num < 1 || num > MAX_SANDBOX_SEED) {
-      setSeedValidationError(
-        `Invalid seed "${rawVal}". Enter a positive integer between 1 and ${MAX_SANDBOX_SEED}, or clear for Auto.`
-      )
+    if (!seedCheck.valid) {
+      setSeedValidationError(seedCheck.error)
       return
     }
-    const result = setSandboxSeed(normalizedConfig, num)
+    const result = setSandboxSeed(normalizedConfig, seedCheck.seed)
     setSeedDraft(null)
     setSeedValidationError(null)
     commitConfigResult(result)
   }
 
   const handleRandomizeSeed = () => {
-    const nextSeed = createRandomSandboxSeed()
+    const nextSeed = generateFreshBaseSeed(normalizedConfig.seed)
     setSeedDraft(null)
     setSeedValidationError(null)
     commitConfigResult(setSandboxSeed(normalizedConfig, nextSeed))
@@ -278,8 +312,12 @@ export default function DeveloperSandboxView({
   const handleToggleJsonPanel = () => {
     setShowJsonPanel((prev) => {
       const nextOpen = !prev
-      if (nextOpen && !jsonText.trim()) {
+      if (nextOpen && (!isJsonDirty || !jsonText.trim())) {
         setJsonText(exportSandboxConfigJson(normalizedConfig))
+        setIsJsonDirty(false)
+      }
+      if (!nextOpen) {
+        setPendingImport(null)
       }
       return nextOpen
     })
@@ -289,16 +327,74 @@ export default function DeveloperSandboxView({
   const handleExportConfigJson = () => {
     const exported = exportSandboxConfigJson(normalizedConfig)
     setJsonText(exported)
+    setIsJsonDirty(false)
+    setPendingImport(null)
     setJsonFeedback({
       type: 'success',
-      messages: ['Exported current Sandbox configuration to JSON.'],
+      messages: ['Exported current Sandbox configuration to JSON preview.'],
     })
   }
 
+  const handleDownloadConfigJson = () => {
+    const exported = exportSandboxConfigJson(normalizedConfig)
+    const filename = getSandboxExportFilename(normalizedConfig)
+    if (!isJsonDirty) {
+      setJsonText(exported)
+    }
+
+    try {
+      if (
+        typeof window === 'undefined' ||
+        typeof document === 'undefined' ||
+        typeof Blob === 'undefined' ||
+        typeof URL === 'undefined' ||
+        typeof URL.createObjectURL !== 'function'
+      ) {
+        throw new Error('File download APIs are unavailable in this browser context.')
+      }
+      const blob = new Blob([exported], { type: 'application/json;charset=utf-8' })
+      const objectUrl = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = objectUrl
+      anchor.download = filename
+      anchor.style.display = 'none'
+      document.body.appendChild(anchor)
+      anchor.click()
+      document.body.removeChild(anchor)
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(objectUrl)
+        } catch {
+          // Ignore URL revocation errors
+        }
+      }, 1000)
+
+      setJsonFeedback({
+        type: 'success',
+        messages: [`Downloaded Sandbox configuration as "${filename}".`],
+      })
+    } catch {
+      if (jsonTextareaRef.current) {
+        jsonTextareaRef.current.focus()
+        jsonTextareaRef.current.select()
+      }
+      setJsonFeedback({
+        type: 'warning',
+        messages: [
+          'Automatic file download is unavailable in this browser context. Use "Copy JSON" to copy the exported configuration manually.',
+        ],
+      })
+    }
+  }
+
   const handleCopyJson = async () => {
-    const payload = jsonText.trim() ? jsonText : exportSandboxConfigJson(normalizedConfig)
-    if (!jsonText.trim()) {
+    const payload =
+      isJsonDirty && jsonText.trim()
+        ? jsonText
+        : exportSandboxConfigJson(normalizedConfig)
+    if (!isJsonDirty || !jsonText.trim()) {
       setJsonText(payload)
+      setIsJsonDirty(false)
     }
 
     try {
@@ -330,23 +426,81 @@ export default function DeveloperSandboxView({
     })
   }
 
-  const handleApplyImportedJson = () => {
-    const result = importSandboxConfigJson(jsonText, normalizedConfig)
-    const isValidImport = Boolean(result?.valid || result?.success || result?.imported)
-    if (!isValidImport) {
-      const errorList =
-        Array.isArray(result?.errors) && result.errors.length > 0
-          ? result.errors
-          : [result?.error || 'Invalid Sandbox JSON configuration.']
+  const stageValidatedJsonImport = (rawPayload, sourceLabel) => {
+    const result = validateCompleteImportedSandboxConfig(
+      rawPayload,
+      normalizedConfig
+    )
+    if (!result.success) {
+      setPendingImport(null)
       setJsonFeedback({
         type: 'error',
-        messages: errorList,
+        messages: result.errors,
       })
       return
     }
 
-    const postValidation = validateSandboxConfig(result.config)
+    const incomingSummary = getSandboxConfigSummary(result.config)
+    setPendingImport({
+      sourceLabel,
+      config: result.config,
+      summary: incomingSummary,
+      warnings: Array.isArray(result.warnings) ? result.warnings : [],
+      notices: Array.isArray(result.notices) ? result.notices : [],
+    })
+    setJsonFeedback({
+      type: 'info',
+      messages: [
+        `Validated configuration from ${sourceLabel}. Review the summary below and confirm to apply.`,
+      ],
+    })
+  }
+
+  const handleImportFileChange = async (event) => {
+    const input = event?.target
+    const file = input?.files?.[0] || null
+    if (input) {
+      input.value = ''
+    }
+    if (!file) return
+
+    const MAX_JSON_FILE_BYTES = 2 * 1024 * 1024
+    if (file.size > MAX_JSON_FILE_BYTES) {
+      setPendingImport(null)
+      setJsonFeedback({
+        type: 'error',
+        messages: [
+          `Selected file "${file.name}" exceeds the 2 MB Sandbox configuration size limit.`,
+        ],
+      })
+      return
+    }
+
+    try {
+      const fileText = await file.text()
+      setJsonText(fileText)
+      setIsJsonDirty(true)
+      stageValidatedJsonImport(fileText, `file "${file.name}"`)
+    } catch (err) {
+      setPendingImport(null)
+      setJsonFeedback({
+        type: 'error',
+        messages: [
+          `Failed to read "${file.name}": ${err?.message || 'Unable to read file.'}`,
+        ],
+      })
+    }
+  }
+
+  const handleApplyImportedJson = () => {
+    stageValidatedJsonImport(jsonText, 'JSON payload')
+  }
+
+  const handleConfirmImport = () => {
+    if (!pendingImport?.config) return
+    const postValidation = validateSandboxConfig(pendingImport.config)
     if (!postValidation.valid) {
+      setPendingImport(null)
       setJsonFeedback({
         type: 'error',
         messages: postValidation.errors,
@@ -354,35 +508,48 @@ export default function DeveloperSandboxView({
       return
     }
 
-    setSeedDraft(null)
-    setSeedValidationError(null)
-    commitConfigResult({
-      config: postValidation.config,
-      notices: result.notices,
-    })
-
-    const feedbackMessages = [
-      ...(Array.isArray(result.notices) ? result.notices : []),
+    const appliedNotices = pendingImport.notices
+    const warningList = [
+      ...pendingImport.warnings,
       ...(Array.isArray(postValidation.warnings) ? postValidation.warnings : []),
     ]
+    const uniqueWarnings = Array.from(new Set(warningList))
+    const nextConfig = postValidation.config
+
+    setSeedDraft(null)
+    setSeedValidationError(null)
+    setPendingImport(null)
+    commitConfigResult(
+      {
+        config: nextConfig,
+        notices: appliedNotices,
+      },
+      { forceSyncJson: true }
+    )
+
+    const feedbackMessages = [
+      `Imported and applied configuration (${
+        nextConfig.seed ? `Seed: ${nextConfig.seed}` : 'Seed: Auto'
+      }).`,
+      ...uniqueWarnings,
+    ]
     setJsonFeedback({
-      type: postValidation.warnings.length > 0 ? 'warning' : 'success',
-      messages:
-        feedbackMessages.length > 0
-          ? feedbackMessages
-          : ['Configuration successfully imported and applied.'],
+      type: uniqueWarnings.length > 0 ? 'warning' : 'success',
+      messages: feedbackMessages,
+    })
+  }
+
+  const handleCancelImport = () => {
+    setPendingImport(null)
+    setJsonFeedback({
+      type: 'info',
+      messages: ['Import cancelled; current Sandbox configuration was preserved.'],
     })
   }
 
   const handleStartTest = () => {
     if (!isConfigValid) return
-    const hasConfiguredSeed =
-      Number.isInteger(normalizedConfig.seed) && normalizedConfig.seed > 0
-    const testConfig = {
-      ...normalizedConfig,
-      seed: hasConfiguredSeed ? normalizedConfig.seed : createRandomSandboxSeed(),
-    }
-    onStartTestLevel?.(testConfig)
+    onStartTestLevel?.(normalizedConfig)
   }
 
   const handleApplyPreset = (presetId) => {
@@ -560,11 +727,36 @@ export default function DeveloperSandboxView({
               <Button
                 variant="secondary"
                 size="sm"
+                onClick={handleDownloadConfigJson}
+                data-testid="sandbox-download-json-btn"
+              >
+                Download JSON File
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={handleCopyJson}
                 data-testid="sandbox-copy-json-btn"
               >
                 Copy JSON
               </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => fileInputRef.current?.click()}
+                data-testid="sandbox-import-file-btn"
+              >
+                Import JSON File
+              </Button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="lv-sandbox-file-input"
+                aria-label="Import Sandbox configuration JSON file"
+                onChange={handleImportFileChange}
+                data-testid="sandbox-import-file-input"
+              />
               <Button
                 variant="primary"
                 size="sm"
@@ -575,7 +767,7 @@ export default function DeveloperSandboxView({
               </Button>
             </div>
             <label htmlFor="sandbox-json-textarea" className="lv-sandbox-preset-meta">
-              Sandbox Configuration JSON Payload (Schema v{normalizedConfig.version}):
+              Sandbox Configuration JSON Payload (Schema v{normalizedConfig.version} · Canonical Export / Import):
             </label>
             <textarea
               id="sandbox-json-textarea"
@@ -583,10 +775,97 @@ export default function DeveloperSandboxView({
               className="lv-sandbox-json-textarea"
               aria-label="Sandbox Configuration JSON"
               value={jsonText}
-              onChange={(e) => setJsonText(e.target.value)}
-              placeholder="Paste or export Sandbox configuration JSON here..."
+              onChange={(e) => {
+                setJsonText(e.target.value)
+                setIsJsonDirty(true)
+                if (pendingImport) {
+                  setPendingImport(null)
+                }
+              }}
+              placeholder="Paste, import a .json file, or export Sandbox configuration JSON here..."
               data-testid="sandbox-json-textarea"
             />
+            {pendingImport ? (
+              <div
+                className="lv-sandbox-import-confirm"
+                role="alertdialog"
+                aria-labelledby="sandbox-import-confirm-title"
+                data-testid="sandbox-import-confirm-dialog"
+              >
+                <div className="lv-sandbox-import-confirm__header">
+                  <h3
+                    id="sandbox-import-confirm-title"
+                    className="lv-sandbox-import-confirm__title"
+                  >
+                    Replace Current Sandbox Configuration?
+                  </h3>
+                  <p className="lv-sandbox-import-confirm__copy">
+                    Applying <strong>{pendingImport.sourceLabel}</strong> will replace
+                    your active Sandbox seed, entity settings, and manual coordinates.
+                  </p>
+                </div>
+                <div className="lv-sandbox-import-confirm__stats">
+                  <span>
+                    Seed:{' '}
+                    <strong>
+                      {pendingImport.config.seed
+                        ? `Locked (${pendingImport.config.seed})`
+                        : 'Auto (Random on launch)'}
+                    </strong>
+                  </span>
+                  <span>
+                    Enabled:{' '}
+                    <strong>
+                      {pendingImport.summary.totalEnabled} /{' '}
+                      {pendingImport.summary.totalItems}
+                    </strong>
+                  </span>
+                  <span>
+                    Explicit Spawns:{' '}
+                    <strong>
+                      {pendingImport.summary.totalConfiguredSpawnCount}
+                    </strong>
+                  </span>
+                  <span>
+                    Manual Coordinates:{' '}
+                    <strong>{pendingImport.summary.manualPlacementCount}</strong>
+                  </span>
+                  <span>
+                    Exit Gate:{' '}
+                    <strong>
+                      {pendingImport.summary.objectivesEnabled
+                        ? 'Keycard Locked'
+                        : 'Unlocked'}
+                    </strong>
+                  </span>
+                </div>
+                {pendingImport.warnings.length > 0 ? (
+                  <div className="lv-sandbox-alert lv-sandbox-alert--warning">
+                    {pendingImport.warnings.map((warn, idx) => (
+                      <span key={idx}>{warn}</span>
+                    ))}
+                  </div>
+                ) : null}
+                <div className="lv-sandbox-import-confirm__actions">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleCancelImport}
+                    data-testid="sandbox-import-cancel-btn"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={handleConfirmImport}
+                    data-testid="sandbox-import-confirm-btn"
+                  >
+                    Confirm &amp; Apply
+                  </Button>
+                </div>
+              </div>
+            ) : null}
             {jsonFeedback ? (
               <div
                 className={[
@@ -963,7 +1242,8 @@ export default function DeveloperSandboxView({
             className="lv-sandbox-summary__meta"
             data-testid="sandbox-summary-total"
           >
-            {summary.totalEnabled} / {summary.totalItems} Enabled · Explicit Spawns:{' '}
+            Seed: {normalizedConfig.seed ?? 'Auto'} · {summary.totalEnabled} /{' '}
+            {summary.totalItems} Enabled · Explicit Spawns:{' '}
             {summary.totalConfiguredSpawnCount} / {summary.globalSpawnLimit} · Manual:{' '}
             {summary.manualPlacementCount || 0} · Exit Gate:{' '}
             {summary.objectivesEnabled ? 'Keycard Locked' : 'Unlocked'}

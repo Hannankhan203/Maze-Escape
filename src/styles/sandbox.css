@@ -677,6 +677,74 @@
   flex-wrap: wrap;
 }
 
+.lv-sandbox-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.lv-sandbox-import-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background-color: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: var(--radius-sm);
+}
+
+.lv-sandbox-import-confirm__header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lv-sandbox-import-confirm__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--color-player-hover);
+}
+
+.lv-sandbox-import-confirm__copy {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  line-height: var(--leading-snug);
+}
+
+.lv-sandbox-import-confirm__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  background-color: rgba(5, 8, 15, 0.72);
+  border: 1px solid var(--color-border-stone);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--color-text-secondary);
+}
+
+.lv-sandbox-import-confirm__stats strong {
+  color: var(--color-text-primary);
+}
+
+.lv-sandbox-import-confirm__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 /* ==========================================================================
    Runtime Diagnostics Modal (.lv-diagnostics-*)
    ========================================================================== */
@@ -2034,6 +2102,8 @@
 [data-high-contrast='true'] .lv-sandbox-summary,
 [data-high-contrast='true'] .lv-sandbox-seed-bar,
 [data-high-contrast='true'] .lv-sandbox-json-panel,
+[data-high-contrast='true'] .lv-sandbox-import-confirm,
+[data-high-contrast='true'] .lv-sandbox-import-confirm__stats,
 [data-high-contrast='true'] .lv-manual-sidebar,
 [data-high-contrast='true'] .lv-manual-viewport,
 [data-high-contrast='true'] .lv-manual-cell-inspector,
