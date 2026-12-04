@@ -12128,3 +12128,55 @@ export function placeEnvironmentalPropsWithReport(maze, options = {}) {
     },
   }
 }
+
+const VALID_PROP_TYPE_SET = new Set(Object.values(PROP_TYPES))
+
+/**
+ * Validates whether a manual environmental prop placement at `(row, col)` satisfies
+ * maze topology constraints (walkable corridor, non-start/exit, adjacent wall, and
+ * wall/pilaster/corridor clearance >= 1.90m).
+ */
+export function validateEnvironmentalPropManualPlacement(maze, propType, row, col, options = {}) {
+  const grid = maze?.grid
+  if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0]) || !maze?.start || !maze?.exit) {
+    return { valid: false, reason: 'invalid_maze_structure' }
+  }
+  if (!propType || !VALID_PROP_TYPE_SET.has(propType)) {
+    return { valid: false, reason: 'unsupported_prop_type' }
+  }
+  if (!Number.isInteger(row) || !Number.isInteger(col)) {
+    return { valid: false, reason: 'invalid_manual_coordinates' }
+  }
+  const rows = grid.length
+  const cols = grid[0].length
+  if (row < 0 || row >= rows || col < 0 || col >= cols) {
+    return { valid: false, reason: 'out_of_bounds' }
+  }
+  if ((maze.start.row === row && maze.start.col === col) || (maze.exit.row === row && maze.exit.col === col)) {
+    return { valid: false, reason: 'start_or_exit_cell' }
+  }
+  if (grid[row]?.[col] !== CELL_TYPES.PATH) {
+    return { valid: false, reason: 'wall_cell' }
+  }
+  const wallNeighbors = getValidWallNeighbors(grid, row, col)
+  if (wallNeighbors.length === 0) {
+    return { valid: false, reason: 'no_adjacent_wall' }
+  }
+  const rng = createRng(`${maze.seed ?? 0}-validate-prop-${propType}-${row}-${col}`)
+  const built = tryBuildPropPlacement(
+    grid,
+    row,
+    col,
+    propType,
+    wallNeighbors,
+    rng,
+    Array.isArray(options?.placedProps) ? options.placedProps : [],
+    `validate-prop-${propType}-${row}-${col}`,
+    { usedHostIds: new Set(), allowPairedReanchor: false }
+  )
+  if (!built) {
+    return { valid: false, reason: 'no_valid_wall_clearance' }
+  }
+  return { valid: true, reason: null }
+}
+

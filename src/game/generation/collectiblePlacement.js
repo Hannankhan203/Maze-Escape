@@ -567,6 +567,22 @@ export function placeCollectiblesWithReport(maze, options = {}) {
     }
   }
 
+  if (safeOptions?.reservedManualCells) {
+    const reserved =
+      safeOptions.reservedManualCells instanceof Set
+        ? Array.from(safeOptions.reservedManualCells)
+        : Array.isArray(safeOptions.reservedManualCells)
+          ? safeOptions.reservedManualCells
+          : []
+    for (let i = 0; i < reserved.length; i += 1) {
+      const cell = reserved[i]
+      if (typeof cell === 'string') usedKeys.add(cell)
+      else if (cell && Number.isInteger(cell.row) && Number.isInteger(cell.col)) {
+        usedKeys.add(`${cell.row},${cell.col}`)
+      }
+    }
+  }
+
   for (let i = 0; i < targetTypes.length; i += 1) {
     const type = targetTypes[i]
     const pref = placementPreferences[type] || safeOptions.placementPreference || 'auto'

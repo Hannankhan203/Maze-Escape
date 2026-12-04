@@ -451,11 +451,18 @@ export function generateMaze(options = {}) {
   const manualEnemyPlacements = []
   const manualPropPlacements = []
 
+  const activeManualKeycardCells = []
+  const activeManualCollectibleCells = []
+  const activeManualHidingCells = []
+  const activeManualEnemyCells = []
+  const activeManualPropCells = []
+
   if (sandboxConfig) {
     for (const catId of Object.values(SANDBOX_CATEGORY_IDS)) {
       const catItems = sandboxConfig.categories?.[catId]?.items || {}
       for (const [itemId, entry] of Object.entries(catItems)) {
         if (entry.enabled && Array.isArray(entry.manualPlacements)) {
+          const isActiveQty = entry.quantity !== 0
           for (const p of entry.manualPlacements) {
             if (p && Number.isInteger(p.row) && Number.isInteger(p.col)) {
               const manualPayload = {
@@ -465,20 +472,26 @@ export function generateMaze(options = {}) {
                 ...(p.id ? { id: p.id } : {}),
                 placementPreference: entry.placementPreference || 'manual',
               }
+              const cellKey = `${p.row},${p.col}`
               if (catId === SANDBOX_CATEGORY_IDS.HAZARDS) {
                 manualHazardPlacements.push(manualPayload)
               } else if (catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES) {
                 if (itemId === KEYCARD_COLLECTIBLE_TYPE) {
                   manualKeycardPlacements.push(manualPayload)
+                  if (isActiveQty) activeManualKeycardCells.push(cellKey)
                 } else {
                   manualCollectiblePlacements.push(manualPayload)
+                  if (isActiveQty) activeManualCollectibleCells.push(cellKey)
                 }
               } else if (catId === SANDBOX_CATEGORY_IDS.HIDING_SPOTS) {
                 manualHidingPlacements.push(manualPayload)
+                if (isActiveQty) activeManualHidingCells.push(cellKey)
               } else if (catId === SANDBOX_CATEGORY_IDS.ENEMIES) {
                 manualEnemyPlacements.push(manualPayload)
+                if (isActiveQty) activeManualEnemyCells.push(cellKey)
               } else if (catId === SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS) {
                 manualPropPlacements.push(manualPayload)
+                if (isActiveQty) activeManualPropCells.push(cellKey)
               }
             }
           }
@@ -487,11 +500,36 @@ export function generateMaze(options = {}) {
     }
   }
 
+  const reservedForHazards = [
+    ...activeManualKeycardCells,
+    ...activeManualCollectibleCells,
+    ...activeManualHidingCells,
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ]
+  const reservedForKeycards = [
+    ...activeManualCollectibleCells,
+    ...activeManualHidingCells,
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ]
+  const reservedForCollectibles = [
+    ...activeManualHidingCells,
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ]
+  const reservedForHiding = [
+    ...activeManualEnemyCells,
+    ...activeManualPropCells,
+  ]
+  const reservedForEnemies = [...activeManualPropCells]
+
   const hazardResult = placeHazardsWithReport(baseMaze, {
     ...(safeOptions.hazardOptions || {}),
     ...(hazardConfig ? { hazardConfig } : {}),
     ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
     ...(manualHazardPlacements.length > 0 ? { placements: manualHazardPlacements } : {}),
+    ...(reservedForHazards.length > 0 ? { reservedManualCells: reservedForHazards } : {}),
     ...(!hasExplicitHazardOverride &&
     !sandboxConfig &&
     safeOptions.hazardOptions?.reservedCoexistenceCells === undefined
@@ -506,6 +544,7 @@ export function generateMaze(options = {}) {
       collectibleAllocation,
       ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
       ...(manualKeycardPlacements.length > 0 ? { placements: manualKeycardPlacements } : {}),
+      ...(reservedForKeycards.length > 0 ? { reservedManualCells: reservedForKeycards } : {}),
     }
   )
   const keycards = keycardResult.keycards
@@ -519,6 +558,7 @@ export function generateMaze(options = {}) {
     ...(collectibleConfig ? { collectibleConfig } : {}),
     ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
     ...(manualCollectiblePlacements.length > 0 ? { placements: manualCollectiblePlacements } : {}),
+    ...(reservedForCollectibles.length > 0 ? { reservedManualCells: reservedForCollectibles } : {}),
   })
   const collectibles = {
     items: collectiblesResult.items,
@@ -625,6 +665,7 @@ export function generateMaze(options = {}) {
     ...(hidingConfig ? { hidingConfig } : {}),
     ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
     ...(manualHidingPlacements.length > 0 ? { placements: manualHidingPlacements } : {}),
+    ...(reservedForHiding.length > 0 ? { reservedManualCells: reservedForHiding } : {}),
   })
   const hidingSpots = hidingSpotResult.hidingSpots
   const hidingSpotPlacementReport = hidingSpotResult.report
@@ -652,6 +693,7 @@ export function generateMaze(options = {}) {
     ...(enemyConfig ? { enemyConfig } : {}),
     ...(sandboxConfig ? { placementPreferences, allowFallback } : {}),
     ...(manualEnemyPlacements.length > 0 ? { placements: manualEnemyPlacements } : {}),
+    ...(reservedForEnemies.length > 0 ? { reservedManualCells: reservedForEnemies } : {}),
   })
   const enemies = enemyResult.enemies
   const enemyPlacementReport = enemyResult.report

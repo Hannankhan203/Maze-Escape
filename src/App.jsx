@@ -210,6 +210,7 @@ function DesktopMazeApp({
   const [manualEditorRequest, setManualEditorRequest] = useState({
     open: false,
     focusCoord: null,
+    seed: null,
   })
 
   const [isPauseOpen, setIsPauseOpen] = useState(false)
@@ -1375,7 +1376,7 @@ function DesktopMazeApp({
         overrideConfig || sandboxConfig
       )
       setSandboxConfig(savedConfig)
-      setManualEditorRequest({ open: false, focusCoord: null })
+      setManualEditorRequest({ open: false, focusCoord: null, seed: null })
       setInitialStartView('dev-sandbox')
       syncSandboxUrlParam(true)
 
@@ -1525,9 +1526,17 @@ function DesktopMazeApp({
   const handleOpenManualEditorFromSandbox = useCallback(
     (focusCoord = null) => {
       if (!developerAccess) return
+      const current = latestStateRef.current
+      const activeBaseSeed =
+        current?.baseSeed ??
+        current?.maze?.baseSeed ??
+        current?.seed ??
+        current?.sandboxConfig?.seed ??
+        null
       setManualEditorRequest({
         open: true,
         focusCoord: focusCoord || null,
+        seed: Number.isInteger(activeBaseSeed) && activeBaseSeed > 0 ? activeBaseSeed : null,
       })
       handleReturnToSandboxConfig()
     },
@@ -1536,7 +1545,9 @@ function DesktopMazeApp({
 
   const handleConsumeManualFocus = useCallback(() => {
     setManualEditorRequest((prev) =>
-      prev.open || prev.focusCoord ? { open: false, focusCoord: null } : prev
+      prev.open || prev.focusCoord || prev.seed
+        ? { open: false, focusCoord: null, seed: null }
+        : prev
     )
   }, [])
 
@@ -2542,6 +2553,7 @@ function DesktopMazeApp({
             onSandboxViewChange={handleSandboxViewChange}
             initialShowManualEditor={manualEditorRequest.open}
             initialFocusCoord={manualEditorRequest.focusCoord}
+            initialManualPreviewSeed={manualEditorRequest.seed}
             onConsumeManualFocus={handleConsumeManualFocus}
           />
         )}

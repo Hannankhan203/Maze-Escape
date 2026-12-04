@@ -4204,10 +4204,21 @@ export function placeHazardsWithReport(maze, options = {}) {
   const startKey = `${maze.start.row},${maze.start.col}`
   const exitKey = `${maze.exit.row},${maze.exit.col}`
 
+  const reservedManualKeys = options?.reservedManualCells
+    ? new Set(
+        (options.reservedManualCells instanceof Set
+          ? Array.from(options.reservedManualCells)
+          : Array.isArray(options.reservedManualCells)
+            ? options.reservedManualCells
+            : []
+        ).map((c) => (typeof c === 'string' ? c : `${c.row},${c.col}`))
+      )
+    : null
+
   const candidates = []
   reachInfo.distances.forEach((dist, key) => {
     if (key === startKey || key === exitKey) return
-    if (excludedCells.has(key) || occupiedCells.has(key)) return
+    if (excludedCells.has(key) || occupiedCells.has(key) || reservedManualKeys?.has(key)) return
     const { row, col } = parseKey(key)
     const manhattan = Math.abs(row - maze.start.row) + Math.abs(col - maze.start.col)
     // Avoid immediate start vicinity (both BFS path distance and Manhattan clearance >= 3)

@@ -69,6 +69,7 @@ export default function StartScreen({
   onSandboxViewChange = null,
   initialShowManualEditor = false,
   initialFocusCoord = null,
+  initialManualPreviewSeed = null,
   onConsumeManualFocus = null,
 }) {
   const { isAuthenticated, loading: authLoading } = useAuth()
@@ -393,6 +394,7 @@ export default function StartScreen({
                   onBack={() => navigateView('menu')}
                   initialShowManualEditor={initialShowManualEditor}
                   initialFocusCoord={initialFocusCoord}
+                  initialPreviewSeed={initialManualPreviewSeed}
                   onConsumeInitialFocus={onConsumeManualFocus}
                 />
               ) : (

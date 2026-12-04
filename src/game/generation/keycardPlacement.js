@@ -303,11 +303,22 @@ export function placeKeycardsWithReport(maze, options = {}) {
     achievedCount += 1
   }
 
+  const reservedManualKeys = options?.reservedManualCells
+    ? new Set(
+        (options.reservedManualCells instanceof Set
+          ? Array.from(options.reservedManualCells)
+          : Array.isArray(options.reservedManualCells)
+            ? options.reservedManualCells
+            : []
+        ).map((c) => (typeof c === 'string' ? c : `${c.row},${c.col}`))
+      )
+    : null
+
   const strictValidFar = []
   const strictValidAll = []
 
   reachInfo.distances.forEach((dist, key) => {
-    if (excludedKeys.has(key) || usedKeys.has(key)) return
+    if (excludedKeys.has(key) || usedKeys.has(key) || reservedManualKeys?.has(key)) return
     const { row, col } = parseKey(key)
     if (maze.grid[row]?.[col] !== CELL_TYPES.PATH) return
 

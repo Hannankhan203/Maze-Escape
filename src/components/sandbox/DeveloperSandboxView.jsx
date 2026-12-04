@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import Button from '../common/Button.jsx'
 import ToggleSwitch from '../common/ToggleSwitch.jsx'
 import ManualGridEditorModal from './ManualGridEditorModal.jsx'
@@ -26,6 +26,11 @@ import {
   toggleSandboxItem,
   validateSandboxConfig,
 } from '../../game/sandbox/sandboxConfig.js'
+import {
+  generateSandboxPreviewMaze,
+  getActiveManualPlacementCount,
+  validateAllManualPlacementsAgainstTopology,
+} from '../../game/sandbox/sandboxTopology.js'
 
 const MAX_SANDBOX_SEED = 2147483647
 
@@ -59,6 +64,7 @@ export default function DeveloperSandboxView({
   initialCategory = SANDBOX_CATEGORY_IDS.HAZARDS,
   initialShowManualEditor = false,
   initialFocusCoord = null,
+  initialPreviewSeed = null,
   onConsumeInitialFocus = null,
 }) {
   const [internalConfig, setInternalConfig] = useState(() =>
@@ -92,6 +98,47 @@ export default function DeveloperSandboxView({
   const validation = validateSandboxConfig(effectiveConfig)
   const normalizedConfig = validation.config
   const summary = getSandboxConfigSummary(normalizedConfig)
+
+  const activeManualCount = useMemo(
+    () => getActiveManualPlacementCount(normalizedConfig),
+    [normalizedConfig]
+  )
+
+  const topologyValidation = useMemo(() => {
+    if (
+      activeManualCount === 0 ||
+      !Number.isInteger(normalizedConfig.seed) ||
+      normalizedConfig.seed <= 0
+    ) {
+      return { valid: true, invalidPlacements: [], errors: [] }
+    }
+    try {
+      const maze = generateSandboxPreviewMaze(normalizedConfig, normalizedConfig.seed)
+      return validateAllManualPlacementsAgainstTopology(maze, normalizedConfig)
+    } catch {
+      return { valid: true, invalidPlacements: [], errors: [] }
+    }
+  }, [activeManualCount, normalizedConfig])
+
+  const combinedErrors = useMemo(
+    () => Array.from(new Set([...validation.errors, ...topologyValidation.errors])),
+    [validation.errors, topologyValidation.errors]
+  )
+
+  const combinedWarnings = useMemo(() => {
+    const list = [...validation.warnings]
+    if (
+      activeManualCount > 0 &&
+      (!Number.isInteger(normalizedConfig.seed) || normalizedConfig.seed <= 0)
+    ) {
+      list.push(
+        'Manual placements are configured with Seed set to Auto; a random maze at launch may conflict with wall, corridor, or line-of-sight rules unless you lock a Deterministic Seed.'
+      )
+    }
+    return list
+  }, [validation.warnings, activeManualCount, normalizedConfig.seed])
+
+  const isConfigValid = combinedErrors.length === 0
 
   const activeCategoryMeta =
     SANDBOX_CATEGORIES.find((cat) => cat.id === activeCategory) ||
@@ -328,7 +375,7 @@ export default function DeveloperSandboxView({
   }
 
   const handleStartTest = () => {
-    if (!validation.valid) return
+    if (!isConfigValid) return
     const hasConfiguredSeed =
       Number.isInteger(normalizedConfig.seed) && normalizedConfig.seed > 0
     const testConfig = {
@@ -347,13 +394,14 @@ export default function DeveloperSandboxView({
 
   if (isManualEditorOpen) {
     const focusKey = activeFocusCoord
-      ? `${activeFocusCoord.row ?? 'x'}-${activeFocusCoord.col ?? 'x'}-${activeFocusCoord.itemId || ''}`
-      : 'default'
+      ? `${activeFocusCoord.row ?? 'x'}-${activeFocusCoord.col ?? 'x'}-${activeFocusCoord.itemId || ''}-${initialPreviewSeed ?? 'auto'}`
+      : `default-${initialPreviewSeed ?? 'auto'}`
     return (
       <ManualGridEditorModal
         key={focusKey}
         sandboxConfig={normalizedConfig}
         initialFocusCoord={activeFocusCoord}
+        initialPreviewSeed={initialPreviewSeed}
         onChangeConfig={(nextConfig, notices) =>
           commitConfigResult({
             config: nextConfig,
@@ -877,25 +925,25 @@ export default function DeveloperSandboxView({
         </div>
       ) : null}
 
-      {validation.warnings.length > 0 ? (
+      {combinedWarnings.length > 0 ? (
         <div
           className="lv-sandbox-alert lv-sandbox-alert--warning"
           role="status"
           data-testid="sandbox-validation-warnings"
         >
-          {validation.warnings.map((warning, idx) => (
+          {combinedWarnings.map((warning, idx) => (
             <span key={idx}>{warning}</span>
           ))}
         </div>
       ) : null}
 
-      {validation.errors.length > 0 ? (
+      {combinedErrors.length > 0 ? (
         <div
           className="lv-sandbox-alert lv-sandbox-alert--error"
           role="alert"
           data-testid="sandbox-validation-errors"
         >
-          {validation.errors.map((err, idx) => (
+          {combinedErrors.map((err, idx) => (
             <span key={idx}>{err}</span>
           ))}
         </div>
@@ -971,7 +1019,7 @@ export default function DeveloperSandboxView({
             <Button
               variant="primary"
               size="lg"
-              disabled={!validation.valid}
+              disabled={!isConfigValid}
               onClick={handleStartTest}
               data-testid="sandbox-start-test-btn"
             >

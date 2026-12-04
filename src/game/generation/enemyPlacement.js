@@ -763,6 +763,22 @@ export function placeEnemiesWithReport(maze, options = {}) {
     preferenceStats[normType].achievedCount += 1
   }
 
+  if (options?.reservedManualCells) {
+    const reserved =
+      options.reservedManualCells instanceof Set
+        ? Array.from(options.reservedManualCells)
+        : Array.isArray(options.reservedManualCells)
+          ? options.reservedManualCells
+          : []
+    for (let i = 0; i < reserved.length; i += 1) {
+      const cell = reserved[i]
+      if (typeof cell === 'string') usedKeys.add(cell)
+      else if (cell && Number.isInteger(cell.row) && Number.isInteger(cell.col)) {
+        usedKeys.add(`${cell.row},${cell.col}`)
+      }
+    }
+  }
+
   for (let i = 0; i < roster.length; i += 1) {
     const type = roster[i]
     const pref = options?.placementPreferences?.[type] || options?.placementPreference || 'auto'

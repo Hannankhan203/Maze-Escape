@@ -11,16 +11,17 @@ import {
   setSandboxSeed,
   validateSandboxConfig,
 } from '../../game/sandbox/sandboxConfig.js'
-import { generateMaze } from '../../game/generation/mazeGenerator.js'
 import { CELL_TYPES } from '../../game/generation/mazeConfig.js'
 import {
-  DEFAULT_INITIAL_LEVEL,
-  getLevelConfig,
-  normalizeBaseSeed,
-} from '../../game/mechanics/levelProgression.js'
+  DEFAULT_SANDBOX_PREVIEW_SEED,
+  generateSandboxPreviewMaze,
+  getEnemySafetyZonesForMaze,
+  resolveEffectiveSandboxSeed,
+  validateAllManualPlacementsAgainstTopology,
+  validateManualPlacementAgainstTopology,
+} from '../../game/sandbox/sandboxTopology.js'
 
 const MAX_UNDO_HISTORY = 50
-const DEFAULT_PREVIEW_SEED = 123456
 
 function createRandomSandboxSeed() {
   return Math.floor(Math.random() * 900000) + 100000
@@ -32,12 +33,20 @@ export default function ManualGridEditorModal({
   onStartTestLevel = null,
   onBack = null,
   initialFocusCoord = null,
+  initialPreviewSeed = null,
 }) {
-  const [config, setConfig] = useState(
-    () => sandboxConfig || createDefaultSandboxConfig()
-  )
+  const initialConfig = sandboxConfig || createDefaultSandboxConfig()
+  const initialResolvedSeed =
+    Number.isInteger(initialConfig?.seed) && initialConfig.seed > 0
+      ? initialConfig.seed
+      : Number.isInteger(initialPreviewSeed) && initialPreviewSeed > 0
+        ? initialPreviewSeed
+        : DEFAULT_SANDBOX_PREVIEW_SEED
+
+  const [config, setConfig] = useState(initialConfig)
+  const [previewSeed, setPreviewSeed] = useState(initialResolvedSeed)
   const [history, setHistory] = useState(() => [
-    sandboxConfig || createDefaultSandboxConfig(),
+    { config: initialConfig, previewSeed: initialResolvedSeed },
   ])
   const [historyIndex, setHistoryIndex] = useState(0)
   const [activeCategoryId, setActiveCategoryId] = useState(() => {
@@ -58,11 +67,6 @@ export default function ManualGridEditorModal({
       ? { row: initialFocusCoord.row, col: initialFocusCoord.col }
       : null
   )
-  const [previewSeed, setPreviewSeed] = useState(() =>
-    Number.isInteger(sandboxConfig?.seed) && sandboxConfig.seed > 0
-      ? sandboxConfig.seed
-      : DEFAULT_PREVIEW_SEED
-  )
   const [zoomLevel, setZoomLevel] = useState(1)
   const [feedbackNotice, setFeedbackNotice] = useState(() =>
     Number.isInteger(initialFocusCoord?.row) &&
@@ -80,29 +84,124 @@ export default function ManualGridEditorModal({
     SANDBOX_CATEGORIES.find((cat) => cat.id === activeCategoryId) ||
     SANDBOX_CATEGORIES[0]
 
-  const effectivePreviewSeed =
-    Number.isInteger(config?.seed) && config.seed > 0 ? config.seed : previewSeed
+  const effectivePreviewSeed = resolveEffectiveSandboxSeed(config, previewSeed)
 
-  // Match the exact Level 1 seed derivation, 21x21 grid dimensions, and 0.12
-  // Sandbox braidFactor used by createStartSandboxAction / applyStartSandboxTransition.
   const previewMaze = useMemo(() => {
     try {
-      const normalizedBase = normalizeBaseSeed(
-        Number(effectivePreviewSeed) || DEFAULT_PREVIEW_SEED
-      )
-      const levelConfig = getLevelConfig(DEFAULT_INITIAL_LEVEL, normalizedBase)
-      return generateMaze({
-        seed: levelConfig.seed,
-        baseSeed: levelConfig.baseSeed,
-        level: DEFAULT_INITIAL_LEVEL,
-        sandboxConfig: config,
-      })
+      return generateSandboxPreviewMaze(config, effectivePreviewSeed)
     } catch {
       return null
     }
   }, [config, effectivePreviewSeed])
 
+  const enemySafetyZones = useMemo(
+    () => (previewMaze ? getEnemySafetyZonesForMaze(previewMaze) : null),
+    [previewMaze]
+  )
+
   const validation = useMemo(() => validateSandboxConfig(config), [config])
+
+  const topologyValidation = useMemo(
+    () => validateAllManualPlacementsAgainstTopology(previewMaze, config),
+    [previewMaze, config]
+  )
+
+  const combinedErrors = useMemo(
+    () => Array.from(new Set([...validation.errors, ...topologyValidation.errors])),
+    [validation.errors, topologyValidation.errors]
+  )
+
+  const isEditorValid = combinedErrors.length === 0
+
+  // Gather eligible manual placements for rendering & cell inspector.
+  const placedItemsMap = useMemo(() => {
+    const map = new Map() // "row,col" -> [{ categoryId, itemId, row, col, index, id }]
+    for (const cat of SANDBOX_CATEGORIES) {
+      const itemsMap = config.categories?.[cat.id]?.items || {}
+      for (const [itemId, entry] of Object.entries(itemsMap)) {
+        const isRuntimeEligible =
+          Boolean(entry?.enabled) &&
+          entry?.quantity !== 0 &&
+          isItemQuantityEligible(cat.id, itemId)
+        if (!isRuntimeEligible) continue
+
+        if (Array.isArray(entry.manualPlacements)) {
+          entry.manualPlacements.forEach((p, index) => {
+            if (!p || !Number.isInteger(p.row) || !Number.isInteger(p.col)) return
+            const key = `${p.row},${p.col}`
+            if (!map.has(key)) map.set(key, [])
+            map.get(key).push({
+              categoryId: cat.id,
+              itemId,
+              row: p.row,
+              col: p.col,
+              index,
+              id: p.id || null,
+            })
+          })
+        }
+      }
+    }
+    return map
+  }, [config])
+
+  // Precompute topology restrictions per walkable cell for the active selection/category
+  const restrictedCellMessages = useMemo(() => {
+    const map = new Map()
+    if (!previewMaze?.grid) return map
+
+    const rows = previewMaze.rows ?? previewMaze.grid.length
+    const cols = previewMaze.cols ?? previewMaze.grid[0]?.length ?? 0
+
+    for (let r = 0; r < rows; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (previewMaze.grid[r]?.[c] !== CELL_TYPES.PATH) continue
+        if (previewMaze.start.row === r && previewMaze.start.col === c) continue
+        if (previewMaze.exit.row === r && previewMaze.exit.col === c) continue
+
+        const cellKey = `${r},${c}`
+        if (selectedItemId && isItemQuantityEligible(activeCategoryId, selectedItemId)) {
+          const check = validateManualPlacementAgainstTopology(
+            previewMaze,
+            activeCategoryId,
+            selectedItemId,
+            r,
+            c,
+            {
+              config,
+              occupiedMap: placedItemsMap,
+              enemySafetyZones,
+              ignoreSameItem: true,
+            }
+          )
+          if (!check.valid && check.reason !== 'entity_collision') {
+            map.set(cellKey, check.message || check.reason)
+          }
+        } else if (
+          activeCategoryId === SANDBOX_CATEGORY_IDS.ENEMIES &&
+          enemySafetyZones?.allSafetyExclusions?.has(cellKey)
+        ) {
+          const manhattan =
+            Math.abs(r - previewMaze.start.row) + Math.abs(c - previewMaze.start.col)
+          map.set(
+            cellKey,
+            manhattan < 3
+              ? 'Enemy safety buffer (< 3 tiles from start)'
+              : 'Enemy start doorway / direct line-of-sight exclusion'
+          )
+        }
+      }
+    }
+
+    return map
+  }, [
+    previewMaze,
+    activeCategoryId,
+    selectedItemId,
+    config,
+    placedItemsMap,
+    enemySafetyZones,
+  ])
 
   // Escape-to-close containment: close Manual Grid Editor and return to
   // DeveloperSandboxView without letting StartScreen's global Escape listener
@@ -141,9 +240,13 @@ export default function ManualGridEditorModal({
     }
   }, [onBack])
 
-  const commitConfig = (nextConfig, notices = []) => {
+  const commitConfig = (nextConfig, notices = [], nextSeedValue = previewSeed) => {
+    const resolvedSeed =
+      Number.isInteger(nextConfig?.seed) && nextConfig.seed > 0
+        ? nextConfig.seed
+        : nextSeedValue
     const nextSlice = history.slice(0, historyIndex + 1)
-    nextSlice.push(nextConfig)
+    nextSlice.push({ config: nextConfig, previewSeed: resolvedSeed })
     const bounded =
       nextSlice.length > MAX_UNDO_HISTORY
         ? nextSlice.slice(nextSlice.length - MAX_UNDO_HISTORY)
@@ -151,99 +254,127 @@ export default function ManualGridEditorModal({
     setHistory(bounded)
     setHistoryIndex(bounded.length - 1)
     setConfig(nextConfig)
+    setPreviewSeed(resolvedSeed)
     onChangeConfig?.(nextConfig, notices)
   }
 
   const handleUndo = () => {
     if (historyIndex > 0) {
-      const prev = history[historyIndex - 1]
+      const prevEntry = history[historyIndex - 1]
       setHistoryIndex(historyIndex - 1)
-      setConfig(prev)
-      if (Number.isInteger(prev?.seed) && prev.seed > 0) {
-        setPreviewSeed(prev.seed)
-      }
+      setConfig(prevEntry.config)
+      setPreviewSeed(prevEntry.previewSeed)
       setFeedbackNotice({ type: 'info', message: 'Reverted last placement change.' })
-      onChangeConfig?.(prev, [])
+      onChangeConfig?.(prevEntry.config, [])
     }
   }
 
   const handleRedo = () => {
     if (historyIndex < history.length - 1) {
-      const next = history[historyIndex + 1]
+      const nextEntry = history[historyIndex + 1]
       setHistoryIndex(historyIndex + 1)
-      setConfig(next)
-      if (Number.isInteger(next?.seed) && next.seed > 0) {
-        setPreviewSeed(next.seed)
-      }
+      setConfig(nextEntry.config)
+      setPreviewSeed(nextEntry.previewSeed)
       setFeedbackNotice({ type: 'info', message: 'Reapplied placement change.' })
-      onChangeConfig?.(next, [])
+      onChangeConfig?.(nextEntry.config, [])
     }
   }
 
   const handleNewPreviewSeed = () => {
     const nextSeed = createRandomSandboxSeed()
-    setPreviewSeed(nextSeed)
     const seeded = setSandboxSeed(config, nextSeed)
-    commitConfig(seeded.config, seeded.notices)
+    let invalidNotice = null
+    try {
+      const nextMaze = generateSandboxPreviewMaze(seeded.config, nextSeed)
+      const nextTopology = validateAllManualPlacementsAgainstTopology(nextMaze, seeded.config)
+      if (!nextTopology.valid) {
+        invalidNotice = `Generated seed ${nextSeed}, but ${nextTopology.invalidPlacements.length} existing manual placement(s) conflict with the new maze topology.`
+      }
+    } catch {
+      // Ignore preview generation failure here; main memo handles null gracefully
+    }
+    commitConfig(seeded.config, seeded.notices, nextSeed)
     setFeedbackNotice({
-      type: 'info',
-      message: `Generated and locked new preview seed: ${nextSeed}.`,
+      type: invalidNotice ? 'warning' : 'info',
+      message: invalidNotice || `Generated and locked new preview seed: ${nextSeed}.`,
     })
   }
 
   const handleCellClick = (row, col) => {
     setFocusedCell({ row, col })
-    const grid = previewMaze?.grid
-    if (!grid || grid[row]?.[col] !== CELL_TYPES.PATH) {
-      setFeedbackNotice({
-        type: 'warning',
-        message: `Cell (${row}, ${col}) is a wall — cannot place entities here.`,
-      })
-      return
-    }
-
-    if (
-      (previewMaze.start.row === row && previewMaze.start.col === col) ||
-      (previewMaze.exit.row === row && previewMaze.exit.col === col)
-    ) {
-      setFeedbackNotice({
-        type: 'warning',
-        message: `Cell (${row}, ${col}) is the ${
-          previewMaze.start.row === row && previewMaze.start.col === col
-            ? 'Start'
-            : 'Exit'
-        } cell — entities cannot spawn here.`,
-      })
-      return
-    }
+    const cellKey = `${row},${col}`
+    const placedAtCell = placedItemsMap.get(cellKey) || []
+    const isWall = !previewMaze?.grid || previewMaze.grid[row]?.[col] !== CELL_TYPES.PATH
+    const isStart = Boolean(
+      previewMaze?.start && previewMaze.start.row === row && previewMaze.start.col === col
+    )
+    const isExit = Boolean(
+      previewMaze?.exit && previewMaze.exit.row === row && previewMaze.exit.col === col
+    )
 
     if (!selectedItemId) {
+      if (placedAtCell.length > 0) {
+        const hasInvalid = placedAtCell.some((p) =>
+          topologyValidation.invalidKeys.has(`${p.categoryId}:${p.itemId}:${p.row},${p.col}`)
+        )
+        setFeedbackNotice({
+          type: hasInvalid ? 'warning' : 'info',
+          message: hasInvalid
+            ? `Cell (${row}, ${col}) contains manual placement(s) incompatible with the current maze topology. Inspect or remove below.`
+            : `Inspecting cell (${row}, ${col}). Select an entity from the palette to edit.`,
+        })
+      } else {
+        setFeedbackNotice({
+          type: isWall || isStart || isExit ? 'warning' : 'info',
+          message: isWall
+            ? `Cell (${row}, ${col}) is a wall — cannot place entities here.`
+            : `Inspecting cell (${row}, ${col}). Select an entity from the palette to place one.`,
+        })
+      }
+      return
+    }
+
+    // Allow toggling off an existing placement of the selected item even if a seed
+    // change turned this cell into a wall or invalid coordinate.
+    const hasSelectedAtCell = placedAtCell.some(
+      (p) => p.categoryId === activeCategoryId && p.itemId === selectedItemId
+    )
+    if (hasSelectedAtCell) {
+      const result = removeManualPlacement(config, activeCategoryId, selectedItemId, row, col)
+      commitConfig(result.config, result.notices)
       setFeedbackNotice({
         type: 'info',
-        message: `Inspecting cell (${row}, ${col}). Select an entity from the palette to place one.`,
+        message: `Removed manual ${selectedItemId} placement at (${row}, ${col}).`,
       })
       return
     }
 
-    if (!isItemQuantityEligible(activeCategoryId, selectedItemId)) {
-      setFeedbackNotice({
-        type: 'warning',
-        message: `${selectedItemId} is an architectural layer and does not support manual coordinate placement.`,
-      })
-      return
-    }
-
-    if (activeCategoryId === SANDBOX_CATEGORY_IDS.ENEMIES) {
-      const distToStart =
-        Math.abs(row - previewMaze.start.row) +
-        Math.abs(col - previewMaze.start.col)
-      if (distToStart < 3) {
-        setFeedbackNotice({
-          type: 'error',
-          message: `Cannot place enemy at (${row}, ${col}): violates minimum start safety distance (${distToStart} < 3 tiles).`,
-        })
-        return
+    const check = validateManualPlacementAgainstTopology(
+      previewMaze,
+      activeCategoryId,
+      selectedItemId,
+      row,
+      col,
+      {
+        config,
+        occupiedMap: placedItemsMap,
+        enemySafetyZones,
+        ignoreSameItem: true,
       }
+    )
+
+    if (!check.valid) {
+      const noticeType =
+        check.reason === 'wall_cell' ||
+        check.reason === 'start_cell' ||
+        check.reason === 'exit_cell'
+          ? 'warning'
+          : 'error'
+      setFeedbackNotice({
+        type: noticeType,
+        message: check.message,
+      })
+      return
     }
 
     // If config.seed is null, persist the active preview seed before applying
@@ -261,12 +392,12 @@ export default function ManualGridEditorModal({
       row,
       col
     )
-    commitConfig(result.config, result.notices)
+    commitConfig(result.config, result.notices, effectivePreviewSeed)
     setFeedbackNotice({
       type: result.notices?.length ? 'warning' : 'success',
       message:
         result.notices?.[0] ||
-        `Updated manual placement for ${selectedItemId} at (${row}, ${col}).`,
+        `Added manual placement for ${selectedItemId} at (${row}, ${col}).`,
     })
   }
 
@@ -306,49 +437,15 @@ export default function ManualGridEditorModal({
   }
 
   const handleLaunchFromManualEditor = () => {
-    if (!validation.valid) return
+    if (!isEditorValid) return
     let launchConfig = config
     if (!Number.isInteger(launchConfig?.seed) || launchConfig.seed <= 0) {
       const seeded = setSandboxSeed(launchConfig, effectivePreviewSeed)
       launchConfig = seeded.config
-      commitConfig(launchConfig, seeded.notices)
+      commitConfig(launchConfig, seeded.notices, effectivePreviewSeed)
     }
     onStartTestLevel?.(launchConfig)
   }
-
-  // Gather eligible manual placements for rendering & cell inspector.
-  // Only include placements for items that are enabled and have non-zero quantity
-  // so the preview grid never shows placements that runtime generation would ignore.
-  const placedItemsMap = useMemo(() => {
-    const map = new Map() // "row,col" -> [{ categoryId, itemId, row, col, index, id }]
-    for (const cat of SANDBOX_CATEGORIES) {
-      const itemsMap = config.categories?.[cat.id]?.items || {}
-      for (const [itemId, entry] of Object.entries(itemsMap)) {
-        const isRuntimeEligible =
-          Boolean(entry?.enabled) &&
-          entry?.quantity !== 0 &&
-          isItemQuantityEligible(cat.id, itemId)
-        if (!isRuntimeEligible) continue
-
-        if (Array.isArray(entry.manualPlacements)) {
-          entry.manualPlacements.forEach((p, index) => {
-            if (!p || !Number.isInteger(p.row) || !Number.isInteger(p.col)) return
-            const key = `${p.row},${p.col}`
-            if (!map.has(key)) map.set(key, [])
-            map.get(key).push({
-              categoryId: cat.id,
-              itemId,
-              row: p.row,
-              col: p.col,
-              index,
-              id: p.id || null,
-            })
-          })
-        }
-      }
-    }
-    return map
-  }, [config])
 
   const focusedCellPlacements = focusedCell
     ? placedItemsMap.get(`${focusedCell.row},${focusedCell.col}`) || []
@@ -561,32 +658,53 @@ export default function ManualGridEditorModal({
                   No manual placements at this coordinate.
                 </div>
               ) : (
-                focusedCellPlacements.map((p) => (
-                  <div
-                    key={`${p.categoryId}-${p.itemId}-${p.row}-${p.col}-${p.index}`}
-                    className="lv-manual-placement-row"
-                  >
-                    <span className="lv-manual-placement-row__label">
-                      {p.itemId} ({p.categoryId})
-                    </span>
-                    <button
-                      type="button"
-                      className="lv-manual-remove-btn"
-                      aria-label={`Remove ${p.itemId} at row ${p.row}, column ${p.col}`}
-                      data-testid={`manual-remove-${p.categoryId}-${p.itemId}-${p.index}`}
-                      onClick={() =>
-                        handleRemoveSinglePlacement(
-                          p.categoryId,
-                          p.itemId,
-                          p.row,
-                          p.col
-                        )
-                      }
+                focusedCellPlacements.map((p) => {
+                  const invalidEntry = topologyValidation.invalidPlacements.find(
+                    (inv) =>
+                      inv.categoryId === p.categoryId &&
+                      inv.itemId === p.itemId &&
+                      inv.row === p.row &&
+                      inv.col === p.col
+                  )
+                  return (
+                    <div
+                      key={`${p.categoryId}-${p.itemId}-${p.row}-${p.col}-${p.index}`}
+                      className={[
+                        'lv-manual-placement-row',
+                        invalidEntry ? 'lv-manual-placement-row--invalid' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
                     >
-                      Remove
-                    </button>
-                  </div>
-                ))
+                      <div className="lv-manual-placement-row__info">
+                        <span className="lv-manual-placement-row__label">
+                          {p.itemId} ({p.categoryId})
+                        </span>
+                        {invalidEntry ? (
+                          <span className="lv-manual-placement-row__error">
+                            Invalid: {invalidEntry.message}
+                          </span>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        className="lv-manual-remove-btn"
+                        aria-label={`Remove ${p.itemId} at row ${p.row}, column ${p.col}`}
+                        data-testid={`manual-remove-${p.categoryId}-${p.itemId}-${p.index}`}
+                        onClick={() =>
+                          handleRemoveSinglePlacement(
+                            p.categoryId,
+                            p.itemId,
+                            p.row,
+                            p.col
+                          )
+                        }
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )
+                })
               )}
             </div>
           ) : null}
@@ -595,21 +713,22 @@ export default function ManualGridEditorModal({
           <div
             className={[
               'lv-manual-validation-panel',
-              validation.valid
+              isEditorValid
                 ? 'lv-manual-validation-panel--valid'
                 : 'lv-manual-validation-panel--invalid',
             ].join(' ')}
+            data-testid="manual-validation-panel"
           >
             <div className="lv-manual-validation-panel__status">
-              {validation.valid ? 'STATUS: VALID' : 'STATUS: BLOCKED'}
+              {isEditorValid ? 'STATUS: VALID' : 'STATUS: BLOCKED'}
             </div>
-            {validation.errors.map((err, i) => (
-              <div key={i} className="lv-manual-validation-panel__error">
+            {combinedErrors.map((err, i) => (
+              <div key={`err-${i}`} className="lv-manual-validation-panel__error">
                 • {err}
               </div>
             ))}
             {validation.warnings.map((warn, i) => (
-              <div key={i} className="lv-manual-validation-panel__warning">
+              <div key={`warn-${i}`} className="lv-manual-validation-panel__warning">
                 • {warn}
               </div>
             ))}
@@ -621,7 +740,7 @@ export default function ManualGridEditorModal({
           <div className="lv-manual-toolbar">
             <span className="lv-manual-toolbar__hint">
               {selectedItemId
-                ? `Click or press Enter/Space on walkable cells to place: ${selectedItemId}`
+                ? `Click or press Enter/Space on valid walkable cells to place: ${selectedItemId}`
                 : 'Select an entity from the palette to begin manual placement'}
             </span>
             <div className="lv-manual-zoom-controls">
@@ -673,6 +792,14 @@ export default function ManualGridEditorModal({
               <span className="lv-manual-legend__swatch lv-manual-legend__swatch--placed" />
               Manual Spawn
             </span>
+            <span className="lv-manual-legend__item">
+              <span className="lv-manual-legend__swatch lv-manual-legend__swatch--restricted" />
+              Restricted
+            </span>
+            <span className="lv-manual-legend__item">
+              <span className="lv-manual-legend__swatch lv-manual-legend__swatch--invalid" />
+              Topology Conflict
+            </span>
           </div>
 
           {feedbackNotice ? (
@@ -708,19 +835,18 @@ export default function ManualGridEditorModal({
                     const cellKey = `${r},${c}`
                     const placedList = placedItemsMap.get(cellKey) || []
                     const isWall = cell === CELL_TYPES.WALL
-                    const isFocused =
-                      Boolean(
-                        focusedCell &&
-                          focusedCell.row === r &&
-                          focusedCell.col === c
-                      )
-                    const isEnemyBufferRestricted =
-                      activeCategoryId === SANDBOX_CATEGORY_IDS.ENEMIES &&
-                      !isWall &&
-                      !isStart &&
-                      Math.abs(r - previewMaze.start.row) +
-                        Math.abs(c - previewMaze.start.col) <
-                        3
+                    const isFocused = Boolean(
+                      focusedCell &&
+                        focusedCell.row === r &&
+                        focusedCell.col === c
+                    )
+                    const restrictionMsg = restrictedCellMessages.get(cellKey) || null
+                    const isCellRestricted = Boolean(
+                      restrictionMsg && !isWall && !isStart && !isExit
+                    )
+                    const hasInvalidPlacement =
+                      placedList.length > 0 &&
+                      topologyValidation.invalidCellKeys.has(cellKey)
 
                     const stateDesc = isStart
                       ? 'Start Elevator'
@@ -728,11 +854,13 @@ export default function ManualGridEditorModal({
                         ? 'Exit Gate'
                         : isWall
                           ? 'Solid Wall'
-                          : isEnemyBufferRestricted
-                            ? 'Walkable Corridor (Enemy safety buffer < 3 tiles)'
+                          : isCellRestricted
+                            ? `Restricted (${restrictionMsg})`
                             : 'Walkable Corridor'
                     const placedDesc = placedList.length
-                      ? `, Placed: ${placedList.map((p) => p.itemId).join(', ')}`
+                      ? `, Placed: ${placedList.map((p) => p.itemId).join(', ')}${
+                          hasInvalidPlacement ? ' (Topology conflict)' : ''
+                        }`
                       : ''
                     const cellAriaLabel = `Row ${r}, Column ${c}: ${stateDesc}${placedDesc}`
 
@@ -744,7 +872,8 @@ export default function ManualGridEditorModal({
                       isStart ? 'lv-manual-grid-cell--start' : '',
                       isExit ? 'lv-manual-grid-cell--exit' : '',
                       placedList.length > 0 ? 'lv-manual-grid-cell--placed' : '',
-                      isEnemyBufferRestricted && placedList.length === 0
+                      hasInvalidPlacement ? 'lv-manual-grid-cell--invalid' : '',
+                      isCellRestricted && placedList.length === 0
                         ? 'lv-manual-grid-cell--restricted'
                         : '',
                       isFocused ? 'lv-manual-grid-cell--focused' : '',
@@ -765,14 +894,14 @@ export default function ManualGridEditorModal({
                             ? ' [START]'
                             : isExit
                               ? ' [EXIT]'
-                              : isEnemyBufferRestricted
-                                ? ' [ENEMY SAFETY BUFFER < 3]'
+                              : isCellRestricted
+                                ? ` [RESTRICTED: ${restrictionMsg}]`
                                 : ''
                         }${
                           placedList.length
                             ? ` · ${placedList.map((p) => p.itemId).join(', ')}`
                             : ''
-                        }`}
+                        }${hasInvalidPlacement ? ' [TOPOLOGY CONFLICT]' : ''}`}
                         style={{
                           width: `${cellPixelSize}px`,
                           height: `${cellPixelSize}px`,
@@ -780,13 +909,16 @@ export default function ManualGridEditorModal({
                         data-cell-row={r}
                         data-cell-col={c}
                         data-focused={isFocused ? 'true' : undefined}
+                        data-invalid-placement={hasInvalidPlacement ? 'true' : undefined}
                       >
                         {isStart
                           ? 'S'
                           : isExit
                             ? 'E'
                             : placedList.length > 0
-                              ? placedList.length
+                              ? hasInvalidPlacement
+                                ? '!'
+                                : placedList.length
                               : ''}
                       </button>
                     )
@@ -817,7 +949,7 @@ export default function ManualGridEditorModal({
             <Button
               variant="primary"
               size="lg"
-              disabled={!validation.valid}
+              disabled={!isEditorValid}
               onClick={handleLaunchFromManualEditor}
               data-testid="manual-editor-start-test-btn"
             >

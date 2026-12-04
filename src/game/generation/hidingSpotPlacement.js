@@ -345,6 +345,70 @@ function spotsOverlapInWorld(candidate, existingSpots, pad = 0.12) {
 }
 
 /**
+ * Validates whether a manual hiding spot placement at `(row, col)` satisfies
+ * all maze topology constraints (walkable path, start/exit and adjacent buffers,
+ * adjacent wall availability, wall span, and >= 1.92m corridor clearance).
+ */
+export function validateHidingSpotManualPlacement(maze, spotType, row, col, options = {}) {
+  const grid = maze?.grid
+  if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0]) || !maze?.start || !maze?.exit) {
+    return { valid: false, reason: 'invalid_maze_structure' }
+  }
+  if (!isValidHidingSpotType(spotType)) {
+    return { valid: false, reason: 'unsupported_hiding_spot_type' }
+  }
+  if (!Number.isInteger(row) || !Number.isInteger(col)) {
+    return { valid: false, reason: 'invalid_manual_coordinates' }
+  }
+  const rows = grid.length
+  const cols = grid[0].length
+  if (row < 0 || row >= rows || col < 0 || col >= cols) {
+    return { valid: false, reason: 'out_of_bounds' }
+  }
+  if ((maze.start.row === row && maze.start.col === col) || (maze.exit.row === row && maze.exit.col === col)) {
+    return { valid: false, reason: 'start_or_exit_cell' }
+  }
+  if (grid[row]?.[col] !== CELL_TYPES.PATH) {
+    return { valid: false, reason: 'wall_cell' }
+  }
+  const distToStart = Math.abs(row - maze.start.row) + Math.abs(col - maze.start.col)
+  const distToExit = Math.abs(row - maze.exit.row) + Math.abs(col - maze.exit.col)
+  if (distToStart <= 1 || distToExit <= 1) {
+    return { valid: false, reason: 'start_or_exit_buffer' }
+  }
+
+  const wallInfos = getAdjacentWallInfos(grid, row, col)
+  if (wallInfos.length === 0) {
+    return { valid: false, reason: 'no_adjacent_wall' }
+  }
+
+  const existingHazards = Array.isArray(options?.hazards)
+    ? options.hazards
+    : Array.isArray(maze.hazards)
+      ? maze.hazards
+      : []
+
+  let hadHazardConflict = null
+  for (let i = 0; i < wallInfos.length; i += 1) {
+    const built = evaluateWallPlacement(spotType, grid, row, col, wallInfos[i], null, maze)
+    if (!built) continue
+    if (existingHazards.length > 0) {
+      const hazardConflict = findHazardConflictForHidingSpot(built, existingHazards, maze)
+      if (hazardConflict.conflict) {
+        hadHazardConflict = hazardConflict.reason || 'hazard_coexistence_conflict'
+        continue
+      }
+    }
+    return { valid: true, reason: null }
+  }
+
+  return {
+    valid: false,
+    reason: hadHazardConflict || 'mount_resolution_failed',
+  }
+}
+
+/**
  * Deterministically places level-selected hiding-spot types and quantities
  * throughout walkable maze cells without overlapping start, exit, hazards,
  * enemies, keycards, or collectibles, and while keeping every corridor navigable.
@@ -886,6 +950,22 @@ export function placeHidingSpotsWithReport(maze, options = {}) {
       }
     }
     prefStats[req.type].achievedCount += 1
+  }
+
+  if (options?.reservedManualCells) {
+    const reserved =
+      options.reservedManualCells instanceof Set
+        ? Array.from(options.reservedManualCells)
+        : Array.isArray(options.reservedManualCells)
+          ? options.reservedManualCells
+          : []
+    for (let i = 0; i < reserved.length; i += 1) {
+      const cell = reserved[i]
+      if (typeof cell === 'string') usedCells.add(cell)
+      else if (cell && Number.isInteger(cell.row) && Number.isInteger(cell.col)) {
+        usedCells.add(`${cell.row},${cell.col}`)
+      }
+    }
   }
 
   // Wave-ordered placement guarantees every selected type receives its
