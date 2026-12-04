@@ -186,11 +186,21 @@ const CAMERA_TRANSITION_TP_SHOW_DISTANCE = 0.40
 const CAMERA_TRANSITION_SETTLE_FALLBACK_SEC = 0.15
 const FP_EMBODIED_BODY_REAR_OFFSET = 0.075
 const FP_EMBODIED_SETTLE_MAX_DISTANCE = 0.14
+const FP_STATIONARY_YAW_DEADZONE_RAD = (40 * Math.PI) / 180
+const FP_STATIONARY_MAX_YAW_LAG_RAD = (68 * Math.PI) / 180
+const FP_STATIONARY_CATCHUP_RATE = 7.5
+const FP_MOVEMENT_YAW_RECONCILE_RATE = 14.0
+const FP_STATIONARY_ALIGN_EPSILON = 0.008
 const PLAYER_PRESENTATION_MODES = Object.freeze({
   FULL: 'full',
   FP_EMBODIED: 'fp_embodied',
   FP_INTERACTION_ARMS: 'fp_interaction_arms',
 })
+
+function normalizeAngleSigned(angle) {
+  if (!Number.isFinite(angle)) return 0
+  return Math.atan2(Math.sin(angle), Math.cos(angle))
+}
 
 function deriveCardinalDirection(dRow, dCol, dirX, dirZ) {
   if (dRow !== 0 || dCol !== 0) {
@@ -466,6 +476,12 @@ export class MazeSceneEngine {
     this._playerGroup = null
     this._playerPresentationModeApplied = null
     this._fpEmbodiedAwaitingSettle = false
+    this._fpBodyFollowSteppedThisFrame = false
+    this._fpBodyFollow = {
+      catchingUp: false,
+      yawDelta: 0,
+      pitch: 0,
+    }
     this._cameraVisibilityHandoff = {
       active: false,
       fromMode: null,
@@ -547,6 +563,8 @@ export class MazeSceneEngine {
       storageShelves: null,
       isFirstPerson: false,
       isFirstPersonEmbodied: false,
+      fpLookYawDelta: 0,
+      fpLookPitch: 0,
     }
     this._playerFrameVelocity = { x: 0, z: 0 }
     this._playerAnimator = new PlayerAnimator(null, this.config.animation)
@@ -4655,6 +4673,165 @@ export class MazeSceneEngine {
     return { handled: false, action: null, reason: 'not_active' }
   }
 
+  _resetFirstPersonBodyFollowState(options = {}) {
+    if (this._fpBodyFollow) {
+      this._fpBodyFollow.catchingUp = false
+      this._fpBodyFollow.yawDelta = 0
+      this._fpBodyFollow.pitch = 0
+    }
+    if (this._motionSample) {
+      this._motionSample.fpLookYawDelta = 0
+      this._motionSample.fpLookPitch = 0
+    }
+    if (
+      options?.alignBodyToCamera &&
+      this._playerGroup &&
+      this.cameraRig &&
+      !this.cameraRig.isFreeLookActive?.() &&
+      !this.isPlayerInActiveHidingController() &&
+      !this.isExtractionSequenceActive()
+    ) {
+      const lookYaw = this.cameraRig.getLookDirection?.()?.yaw
+      if (Number.isFinite(lookYaw)) {
+        this._playerGroup.rotation.y = normalizeAngleSigned(lookYaw)
+      }
+    }
+  }
+
+  _isOrdinaryFirstPersonEmbodiedActive() {
+    return Boolean(
+      !this.isDisposed &&
+        this._playerGroup &&
+        this.cameraRig &&
+        this.cameraRig.getMode?.() === CAMERA_MODES.FIRST_PERSON &&
+        !this._getEffectiveThirdPersonPresentation() &&
+        this._playerPresentationModeApplied === PLAYER_PRESENTATION_MODES.FP_EMBODIED &&
+        this._playerGroup.visible &&
+        !this._fpEmbodiedAwaitingSettle &&
+        !this.cameraRig.isFreeLookActive?.() &&
+        !this.cameraRig.isTransitioning?.() &&
+        !this.isSpawnSequenceActive() &&
+        !this.isExtractionSequenceActive() &&
+        !this._hasCompletedExtractionThisRun &&
+        !this._arrivalActive &&
+        !this._levelTransitionActive &&
+        !this.hidingSpotManager?.isPlayerHiding?.() &&
+        !this.isPlayerInActiveHidingController() &&
+        !this.furnitureController?.isHandling?.() &&
+        !this.pipesController?.isHandling?.() &&
+        !this.rubbleController?.isActive?.()
+    )
+  }
+
+  _syncFirstPersonLookMotionSample() {
+    if (!this._motionSample) return
+    if (!this._isOrdinaryFirstPersonEmbodiedActive()) {
+      if (this._fpBodyFollow) {
+        this._fpBodyFollow.catchingUp = false
+        this._fpBodyFollow.yawDelta = 0
+        this._fpBodyFollow.pitch = 0
+      }
+      this._motionSample.fpLookYawDelta = 0
+      this._motionSample.fpLookPitch = 0
+      return
+    }
+    const look = this.cameraRig.getLookDirection?.()
+    const lookYaw = Number.isFinite(look?.yaw) ? look.yaw : 0
+    const lookPitch = Number.isFinite(look?.pitch) ? look.pitch : 0
+    const bodyYaw = Number.isFinite(this._playerGroup?.rotation?.y)
+      ? this._playerGroup.rotation.y
+      : lookYaw
+    const yawDelta = normalizeAngleSigned(lookYaw - bodyYaw)
+    if (this._fpBodyFollow) {
+      this._fpBodyFollow.yawDelta = yawDelta
+      this._fpBodyFollow.pitch = lookPitch
+    }
+    this._motionSample.fpLookYawDelta = yawDelta
+    this._motionSample.fpLookPitch = lookPitch
+  }
+
+  _stepFirstPersonBodyFollow(delta = 0, isMoving = false) {
+    this._fpBodyFollowSteppedThisFrame = true
+    if (!this._isOrdinaryFirstPersonEmbodiedActive()) {
+      this._resetFirstPersonBodyFollowState()
+      return false
+    }
+
+    const safeDt = Number.isFinite(delta) && delta > 0 ? delta : 0
+    const look = this.cameraRig.getLookDirection?.()
+    const lookYaw = Number.isFinite(look?.yaw) ? look.yaw : 0
+    const lookPitch = Number.isFinite(look?.pitch) ? look.pitch : 0
+    let bodyYaw = Number.isFinite(this._playerGroup.rotation.y)
+      ? normalizeAngleSigned(this._playerGroup.rotation.y)
+      : normalizeAngleSigned(lookYaw)
+    let yawDelta = normalizeAngleSigned(lookYaw - bodyYaw)
+
+    const configuredDeadzone = Number.isFinite(
+      this.config?.fpStationaryYawDeadzoneRad
+    )
+      ? Math.max(0.1, Math.min(Math.PI * 0.45, this.config.fpStationaryYawDeadzoneRad))
+      : FP_STATIONARY_YAW_DEADZONE_RAD
+
+    if (isMoving) {
+      if (this._fpBodyFollow) {
+        this._fpBodyFollow.catchingUp = false
+      }
+      if (Math.abs(yawDelta) <= FP_STATIONARY_ALIGN_EPSILON) {
+        bodyYaw = normalizeAngleSigned(lookYaw)
+        yawDelta = 0
+      } else if (safeDt > 0) {
+        const reconcileAlpha = 1 - Math.exp(-FP_MOVEMENT_YAW_RECONCILE_RATE * safeDt)
+        bodyYaw = normalizeAngleSigned(bodyYaw + yawDelta * reconcileAlpha)
+        yawDelta = normalizeAngleSigned(lookYaw - bodyYaw)
+        if (Math.abs(yawDelta) <= FP_STATIONARY_ALIGN_EPSILON) {
+          bodyYaw = normalizeAngleSigned(lookYaw)
+          yawDelta = 0
+        }
+      }
+      this._playerGroup.rotation.y = bodyYaw
+    } else {
+      if (Math.abs(yawDelta) > configuredDeadzone && this._fpBodyFollow) {
+        this._fpBodyFollow.catchingUp = true
+      }
+
+      if (this._fpBodyFollow?.catchingUp) {
+        if (Math.abs(yawDelta) <= FP_STATIONARY_ALIGN_EPSILON) {
+          bodyYaw = normalizeAngleSigned(lookYaw)
+          yawDelta = 0
+          this._fpBodyFollow.catchingUp = false
+        } else if (safeDt > 0) {
+          const catchUpAlpha = 1 - Math.exp(-FP_STATIONARY_CATCHUP_RATE * safeDt)
+          bodyYaw = normalizeAngleSigned(bodyYaw + yawDelta * catchUpAlpha)
+          yawDelta = normalizeAngleSigned(lookYaw - bodyYaw)
+          // Prevent extreme fast-turn lag beyond anatomical torso/shoulder twist range
+          const maxLag = Math.max(configuredDeadzone + 0.12, FP_STATIONARY_MAX_YAW_LAG_RAD)
+          if (Math.abs(yawDelta) > maxLag) {
+            bodyYaw = normalizeAngleSigned(
+              lookYaw - Math.sign(yawDelta) * maxLag
+            )
+            yawDelta = normalizeAngleSigned(lookYaw - bodyYaw)
+          }
+          if (Math.abs(yawDelta) <= FP_STATIONARY_ALIGN_EPSILON) {
+            bodyYaw = normalizeAngleSigned(lookYaw)
+            yawDelta = 0
+            this._fpBodyFollow.catchingUp = false
+          }
+        }
+        this._playerGroup.rotation.y = bodyYaw
+      }
+    }
+
+    if (this._fpBodyFollow) {
+      this._fpBodyFollow.yawDelta = yawDelta
+      this._fpBodyFollow.pitch = lookPitch
+    }
+    if (this._motionSample) {
+      this._motionSample.fpLookYawDelta = yawDelta
+      this._motionSample.fpLookPitch = lookPitch
+    }
+    return true
+  }
+
   _clearCameraVisibilityHandoff() {
     this._fpEmbodiedAwaitingSettle = false
     if (!this._cameraVisibilityHandoff) return
@@ -4911,6 +5088,7 @@ export class MazeSceneEngine {
 
     if (showFirstPersonInteractionArms) {
       this._fpEmbodiedAwaitingSettle = false
+      this._resetFirstPersonBodyFollowState()
       this._setPlayerPresentationMode(
         PLAYER_PRESENTATION_MODES.FP_INTERACTION_ARMS
       )
@@ -4920,6 +5098,7 @@ export class MazeSceneEngine {
 
     if (effectiveThirdPersonPresentation) {
       this._fpEmbodiedAwaitingSettle = false
+      this._resetFirstPersonBodyFollowState()
       this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
       this._playerGroup.visible = !blockedByCover
       return this._playerGroup.visible
@@ -4952,17 +5131,26 @@ export class MazeSceneEngine {
       )
       if (isAwaitingEyeSettle) {
         this._fpEmbodiedAwaitingSettle = true
+        this._resetFirstPersonBodyFollowState()
         this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
         this._playerGroup.visible = false
         return false
       }
+      const enteringEmbodied =
+        this._playerPresentationModeApplied !==
+          PLAYER_PRESENTATION_MODES.FP_EMBODIED || !this._playerGroup.visible
       this._fpEmbodiedAwaitingSettle = false
       this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FP_EMBODIED)
       this._playerGroup.visible = true
+      if (enteringEmbodied) {
+        this._resetFirstPersonBodyFollowState()
+        this._syncFirstPersonLookMotionSample()
+      }
       return true
     }
 
     this._fpEmbodiedAwaitingSettle = false
+    this._resetFirstPersonBodyFollowState()
     this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
     this._playerGroup.visible = false
     return false
@@ -5111,6 +5299,7 @@ export class MazeSceneEngine {
 
   clearPlayer() {
     this._clearCameraVisibilityHandoff()
+    this._resetFirstPersonBodyFollowState()
     this._playerPresentationModeApplied = null
     if (this._playerAnimator) {
       this._playerAnimator.setPlayerGroup(null)
@@ -5364,6 +5553,7 @@ export class MazeSceneEngine {
       this.cameraRig.snap()
     }
     this._clearCameraVisibilityHandoff()
+    this._resetFirstPersonBodyFollowState()
 
     if (this._playerGroup) {
       positionPlayerAtWorld(
@@ -5973,6 +6163,11 @@ export class MazeSceneEngine {
     }
     const prevMode = this.cameraRig.getMode()
     const nextMode = this.cameraRig.setMode(mode, options)
+    if (prevMode !== nextMode) {
+      this._resetFirstPersonBodyFollowState({
+        alignBodyToCamera: nextMode === CAMERA_MODES.THIRD_PERSON,
+      })
+    }
     this._beginCameraVisibilityHandoff(
       prevMode,
       nextMode,
@@ -6248,8 +6443,9 @@ export class MazeSceneEngine {
       this.cameraRig.setLookDirection(yaw, pitch)
     }
     if (this._playerGroup && Number.isFinite(yaw)) {
-      this._playerGroup.rotation.y = yaw
+      this._playerGroup.rotation.y = normalizeAngleSigned(yaw)
     }
+    this._resetFirstPersonBodyFollowState()
     this._syncFlashlightRig()
     this._updateFlashlightShadowCache()
   }
@@ -6270,10 +6466,43 @@ export class MazeSceneEngine {
       !this.isExtractionSequenceActive() &&
       !this.isPlayerInActiveHidingController()
     ) {
-      const yawOffset = this.isSpawnSequenceActive()
-        ? this._elevatorExitSequence._currentYawOffset || 0
-        : 0
-      this._playerGroup.rotation.y = this.cameraRig.getLookDirection().yaw + yawOffset
+      const look = this.cameraRig.getLookDirection()
+      if (this._isOrdinaryFirstPersonEmbodiedActive()) {
+        const bodyYaw = Number.isFinite(this._playerGroup.rotation.y)
+          ? this._playerGroup.rotation.y
+          : look.yaw
+        const yawDelta = normalizeAngleSigned(look.yaw - bodyYaw)
+        const isActivelyMoving = Boolean(this._motionSample?.moved)
+        if (isActivelyMoving && Math.abs(yawDelta) <= 0.025) {
+          this._playerGroup.rotation.y = normalizeAngleSigned(look.yaw)
+          if (this._fpBodyFollow) {
+            this._fpBodyFollow.catchingUp = false
+            this._fpBodyFollow.yawDelta = 0
+            this._fpBodyFollow.pitch = look.pitch
+          }
+        } else {
+          const configuredDeadzone = Number.isFinite(
+            this.config?.fpStationaryYawDeadzoneRad
+          )
+            ? Math.max(
+                0.1,
+                Math.min(Math.PI * 0.45, this.config.fpStationaryYawDeadzoneRad)
+              )
+            : FP_STATIONARY_YAW_DEADZONE_RAD
+          if (this._fpBodyFollow) {
+            if (!isActivelyMoving && Math.abs(yawDelta) > configuredDeadzone) {
+              this._fpBodyFollow.catchingUp = true
+            }
+            this._fpBodyFollow.yawDelta = yawDelta
+            this._fpBodyFollow.pitch = look.pitch
+          }
+        }
+      } else {
+        const yawOffset = this.isSpawnSequenceActive()
+          ? this._elevatorExitSequence._currentYawOffset || 0
+          : 0
+        this._playerGroup.rotation.y = look.yaw + yawOffset
+      }
     }
     this._syncFlashlightRig()
     this._updateFlashlightShadowCache()
@@ -6524,6 +6753,7 @@ export class MazeSceneEngine {
         this._motionSample.isFirstPerson &&
           !this._getEffectiveThirdPersonPresentation()
       )
+      this._stepFirstPersonBodyFollow(delta, false)
       if (options?.updateAnimation !== false) {
         this._playerAnimator?.update(delta, this._motionSample)
         this.rubbleController?.syncCarriedMeshToHands?.()
@@ -6853,6 +7083,7 @@ export class MazeSceneEngine {
         )
         this.cameraRig.snap()
         this._clearCameraVisibilityHandoff()
+        this._resetFirstPersonBodyFollowState()
         this.syncPlayerVisibility()
       }
       this._syncFlashlightRig()
@@ -6861,8 +7092,14 @@ export class MazeSceneEngine {
         this._playerWorldPos.x = nextX
         this._playerWorldPos.z = nextZ
         if (this._playerGroup && this.cameraRig && !isHandlingFurniture && !isFreeLook) {
-          this._playerGroup.rotation.y = this.cameraRig.getLookDirection().yaw
+          if (this._isOrdinaryFirstPersonEmbodiedActive()) {
+            this._stepFirstPersonBodyFollow(delta, true)
+          } else {
+            this._playerGroup.rotation.y = this.cameraRig.getLookDirection().yaw
+          }
         }
+      } else if (this._isOrdinaryFirstPersonEmbodiedActive()) {
+        this._stepFirstPersonBodyFollow(delta, true)
       }
       this._updatePlayerVerticalGrounding(delta, { forceSync: moved })
     }
@@ -6930,6 +7167,7 @@ export class MazeSceneEngine {
       this._motionSample.isFirstPerson &&
         !this._getEffectiveThirdPersonPresentation()
     )
+    this._syncFirstPersonLookMotionSample()
     if (options?.updateAnimation !== false) {
       this._playerAnimator?.update(delta, this._motionSample)
       this.rubbleController?.syncCarriedMeshToHands?.()
@@ -7932,6 +8170,7 @@ export class MazeSceneEngine {
     this._motionSample.actualSpeed = 0
     this._isSprintingThisTick = false
     this._verticalGroundedThisFrame = false
+    this._fpBodyFollowSteppedThisFrame = false
 
     // Countdown combat timers outside React state updates
     this.damageImmunityTimer = Math.max(0, this.damageImmunityTimer - safeDelta)
@@ -8536,6 +8775,11 @@ export class MazeSceneEngine {
         this._motionSample.isFirstPerson &&
           !this._getEffectiveThirdPersonPresentation()
       )
+      if (!this._fpBodyFollowSteppedThisFrame) {
+        this._stepFirstPersonBodyFollow(safeDelta, Boolean(this._motionSample.moved))
+      } else {
+        this._syncFirstPersonLookMotionSample()
+      }
       if (this._playerAnimator) {
         this._playerAnimator.update(safeDelta, this._motionSample)
       }
@@ -9106,6 +9350,8 @@ export class MazeSceneEngine {
     this._cameraEyeWorldScratch = null
     this._playerPresentationModeApplied = null
     this._fpEmbodiedAwaitingSettle = false
+    this._fpBodyFollowSteppedThisFrame = false
+    this._fpBodyFollow = null
     this.clearEnvironment()
 
     if (this.spotlight) {

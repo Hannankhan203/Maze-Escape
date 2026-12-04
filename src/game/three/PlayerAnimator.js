@@ -258,6 +258,13 @@ export const DEFAULT_PLAYER_ANIM_CONFIG = {
   headCounterPitchFactor: 0.56,
   fpLeanScale: 0.35,
   fpPostureBlendRate: 14.0,
+  fpLookYawTwistFactor: 0.3,
+  fpLookYawMaxTwist: 0.28,
+  fpLookPitchDownScale: 0.032,
+  fpLookPitchUpScale: 0.055,
+  fpLookPitchMin: -0.045,
+  fpLookPitchMax: 0.08,
+  fpLookBlendRate: 12.0,
   stateBlendRate: 11.0,
   stopDampRate: 24.0,
 }
@@ -336,6 +343,8 @@ export class PlayerAnimator {
     this._idleScanPhase = 0
     this._idleMicroPhase = 0
     this._fpPostureBlend = 0
+    this._fpLookYawTwist = 0
+    this._fpLookPitchOffset = 0
 
     // Procedural manual rubble handling animation channels (zero per-frame allocations)
     this._rubbleMode = RUBBLE_ANIM_MODES.NONE
@@ -1329,6 +1338,8 @@ export class PlayerAnimator {
     this._idleScanPhase = 0
     this._idleMicroPhase = 0
     this._fpPostureBlend = 0
+    this._fpLookYawTwist = 0
+    this._fpLookPitchOffset = 0
     this._rubbleMode = RUBBLE_ANIM_MODES.NONE
     this._rubbleProgress = 0
     this._rubbleBlend = 0
@@ -6604,6 +6615,105 @@ export class PlayerAnimator {
       effSpineRoll = lerp(effSpineRoll, ssSpineRoll, ssBlend)
     }
 
+    const activeBlend = Math.max(
+      rBlend,
+      fBlend,
+      pBlend,
+      srBlend,
+      ewBlend,
+      fgBlend,
+      wcBlend,
+      wtBlend,
+      smBlend,
+      ductBlend,
+      cbBlend,
+      epBlend,
+      pcBlend,
+      machBlend,
+      fhBlend,
+      ssBlend
+    )
+
+    // Subtle first-person-only upper-spine look response (horizontal twist within
+    // stationary deadzone + gentle vertical pitch response). Smoothly reconciles
+    // during locomotion and attenuates cleanly to zero for interactions, hiding,
+    // scripted sequences, and third-person gameplay.
+    const isFpLookActive = Boolean(
+      motion?.isFirstPersonEmbodied && activeBlend < 0.999
+    )
+    const rawFpLookYawDelta =
+      isFpLookActive && Number.isFinite(motion?.fpLookYawDelta)
+        ? motion.fpLookYawDelta
+        : 0
+    const rawFpLookPitch =
+      isFpLookActive && Number.isFinite(motion?.fpLookPitch)
+        ? motion.fpLookPitch
+        : 0
+    const yawTwistFactor = Number.isFinite(cfg.fpLookYawTwistFactor)
+      ? cfg.fpLookYawTwistFactor
+      : 0.3
+    const yawMaxTwist = Number.isFinite(cfg.fpLookYawMaxTwist)
+      ? Math.max(0, cfg.fpLookYawMaxTwist)
+      : 0.28
+    const pitchDownScale = Number.isFinite(cfg.fpLookPitchDownScale)
+      ? cfg.fpLookPitchDownScale
+      : 0.032
+    const pitchUpScale = Number.isFinite(cfg.fpLookPitchUpScale)
+      ? cfg.fpLookPitchUpScale
+      : 0.055
+    const pitchMin = Number.isFinite(cfg.fpLookPitchMin)
+      ? cfg.fpLookPitchMin
+      : -0.045
+    const pitchMax = Number.isFinite(cfg.fpLookPitchMax)
+      ? cfg.fpLookPitchMax
+      : 0.08
+
+    const locoLookDamp = 1 - 0.55 * loco
+    const targetFpYawTwist = isFpLookActive
+      ? clamp(rawFpLookYawDelta * yawTwistFactor, -yawMaxTwist, yawMaxTwist) *
+        locoLookDamp
+      : 0
+    const targetFpPitchOffset = isFpLookActive
+      ? clamp(
+          rawFpLookPitch < 0
+            ? rawFpLookPitch * pitchDownScale
+            : rawFpLookPitch * pitchUpScale,
+          pitchMin,
+          pitchMax
+        ) * locoLookDamp
+      : 0
+
+    const fpLookRate = Number.isFinite(cfg.fpLookBlendRate)
+      ? Math.max(0, cfg.fpLookBlendRate)
+      : 12.0
+    if (dt > 0 && fpLookRate > 0) {
+      const fpLookAlpha = 1 - Math.exp(-fpLookRate * dt)
+      this._fpLookYawTwist +=
+        (targetFpYawTwist - this._fpLookYawTwist) * fpLookAlpha
+      this._fpLookPitchOffset +=
+        (targetFpPitchOffset - this._fpLookPitchOffset) * fpLookAlpha
+      if (Math.abs(targetFpYawTwist - this._fpLookYawTwist) < 1e-4) {
+        this._fpLookYawTwist = targetFpYawTwist
+      }
+      if (Math.abs(targetFpPitchOffset - this._fpLookPitchOffset) < 1e-4) {
+        this._fpLookPitchOffset = targetFpPitchOffset
+      }
+    } else {
+      this._fpLookYawTwist = targetFpYawTwist
+      this._fpLookPitchOffset = targetFpPitchOffset
+    }
+
+    if (this._fpPostureBlend <= 1e-4) {
+      this._fpLookYawTwist = 0
+      this._fpLookPitchOffset = 0
+    }
+
+    const fpLookAuthority = clamp(this._fpPostureBlend * (1 - activeBlend), 0, 1)
+    if (fpLookAuthority > 1e-4) {
+      effSpineLean += this._fpLookPitchOffset * fpLookAuthority
+      effSpineTwist += this._fpLookYawTwist * fpLookAuthority
+    }
+
     if (spine) {
       if (spine.position) {
         if (pelvis) {
@@ -6638,24 +6748,6 @@ export class PlayerAnimator {
       wtGazeDown,
       smGazeDown,
       ductGazeDown
-    )
-    const activeBlend = Math.max(
-      rBlend,
-      fBlend,
-      pBlend,
-      srBlend,
-      ewBlend,
-      fgBlend,
-      wcBlend,
-      wtBlend,
-      smBlend,
-      ductBlend,
-      cbBlend,
-      epBlend,
-      pcBlend,
-      machBlend,
-      fhBlend,
-      ssBlend
     )
     const gazeDownNeck =
       -0.18 * activeGazeDown -
