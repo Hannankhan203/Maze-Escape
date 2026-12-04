@@ -11,6 +11,12 @@ rules_version = '2';
 //     - create: authenticated owner + valid slotId + strict schema + server timestamps
 //     - update: authenticated owner + valid slotId + strict schema + immutable slot identity + server timestamps
 //     - delete: authenticated owner + manual slotId only ('slot_1'..'slot_5'); autosave deletion denied
+//   /players/{uid}/settings/{docId} (docId == 'preferences')
+//     - get:    authenticated owner + docId == 'preferences'
+//     - list:   denied
+//     - create: authenticated owner + docId == 'preferences' + strict schema v2 + server timestamps
+//     - update: authenticated owner + docId == 'preferences' + strict schema v2 + immutable createdAt + server updatedAt
+//     - delete: denied
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -364,11 +370,281 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
+    // Per-User Settings Document Validators (/players/{uid}/settings/preferences)
+    // -------------------------------------------------------------------------
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidAudioSettings(audio) {
+      return audio is map
+        && audio.keys().hasAll([
+          'master',
+          'ambience',
+          'effects',
+          'music',
+          'muted',
+          'spatialAudio',
+          'footstepEchoes',
+          'subtitles'
+        ])
+        && audio.keys().hasOnly([
+          'master',
+          'ambience',
+          'effects',
+          'music',
+          'muted',
+          'spatialAudio',
+          'footstepEchoes',
+          'subtitles'
+        ])
+        && isNumberInRange(audio.master, 0.0, 1.0)
+        && isNumberInRange(audio.ambience, 0.0, 1.0)
+        && isNumberInRange(audio.effects, 0.0, 1.0)
+        && isNumberInRange(audio.music, 0.0, 1.0)
+        && audio.muted is bool
+        && audio.spatialAudio is bool
+        && audio.footstepEchoes is bool
+        && audio.subtitles is bool;
+    }
+
+    function isValidKeyBindingToken(token) {
+      return token is string
+        && token.size() >= 1
+        && token.size() <= 16
+        && token.trim() == token
+        && token == token.lower()
+        && !(token in [
+          'c',
+          'escape',
+          'esc',
+          'control',
+          'ctrl',
+          'alt',
+          'altgraph',
+          'meta',
+          'os',
+          'super',
+          'contextmenu',
+          'capslock',
+          'numlock',
+          'scrolllock',
+          'fn',
+          'fnlock',
+          'printscreen',
+          'pause',
+          'dead',
+          'unidentified',
+          'process',
+          'f1',
+          'f3',
+          'f5',
+          'f6',
+          'f7',
+          'f11',
+          'f12',
+          'browserback',
+          'browserforward',
+          'browserrefresh',
+          'browserstop',
+          'browsersearch',
+          'browserfavorites',
+          'browserhome',
+          'audiovolumemute',
+          'audiovolumedown',
+          'audiovolumeup',
+          'mediatracknext',
+          'mediatrackprevious',
+          'mediastop',
+          'mediaplaypause',
+          'wakeup',
+          'sleep',
+          'power'
+        ]);
+    }
+
+    function isValidKeyBindings(kb) {
+      return kb is map
+        && kb.keys().hasAll([
+          'moveForward',
+          'moveBackward',
+          'moveLeft',
+          'moveRight',
+          'sprint',
+          'flashlight',
+          'wayfinder',
+          'phantomVeil',
+          'timeFragment',
+          'watchersEye',
+          'echoPulse',
+          'cycleCameraDistance',
+          'pause'
+        ])
+        && kb.keys().hasOnly([
+          'moveForward',
+          'moveBackward',
+          'moveLeft',
+          'moveRight',
+          'sprint',
+          'flashlight',
+          'wayfinder',
+          'phantomVeil',
+          'timeFragment',
+          'watchersEye',
+          'echoPulse',
+          'cycleCameraDistance',
+          'pause'
+        ])
+        && isValidKeyBindingToken(kb.moveForward)
+        && isValidKeyBindingToken(kb.moveBackward)
+        && isValidKeyBindingToken(kb.moveLeft)
+        && isValidKeyBindingToken(kb.moveRight)
+        && isValidKeyBindingToken(kb.sprint)
+        && isValidKeyBindingToken(kb.flashlight)
+        && isValidKeyBindingToken(kb.wayfinder)
+        && isValidKeyBindingToken(kb.phantomVeil)
+        && isValidKeyBindingToken(kb.timeFragment)
+        && isValidKeyBindingToken(kb.watchersEye)
+        && isValidKeyBindingToken(kb.echoPulse)
+        && isValidKeyBindingToken(kb.cycleCameraDistance)
+        && isValidKeyBindingToken(kb.pause);
+    }
+
+    function isValidControlSettings(controls) {
+      return controls is map
+        && controls.keys().hasAll([
+          'mouseSensitivity',
+          'touchLookSensitivity',
+          'invertY',
+          'touchControls',
+          'touchHaptics',
+          'keyBindings'
+        ])
+        && controls.keys().hasOnly([
+          'mouseSensitivity',
+          'touchLookSensitivity',
+          'invertY',
+          'touchControls',
+          'touchHaptics',
+          'keyBindings'
+        ])
+        && isNumberInRange(controls.mouseSensitivity, 0.0005, 0.01)
+        && isNumberInRange(controls.touchLookSensitivity, 0.5, 5.0)
+        && controls.invertY is bool
+        && controls.touchControls in ['auto', 'always', 'off']
+        && controls.touchHaptics is bool
+        && isValidKeyBindings(controls.keyBindings);
+    }
+
+    function isValidGraphicsSettings(graphics) {
+      return graphics is map
+        && graphics.keys().hasAll([
+          'qualityPreset',
+          'antialias',
+          'volumetricFog',
+          'particlesEnabled',
+          'highContrast'
+        ])
+        && graphics.keys().hasOnly([
+          'qualityPreset',
+          'antialias',
+          'volumetricFog',
+          'particlesEnabled',
+          'highContrast'
+        ])
+        && graphics.qualityPreset in ['performance', 'balanced', 'high']
+        && graphics.antialias is bool
+        && graphics.volumetricFog is bool
+        && graphics.particlesEnabled is bool
+        && graphics.highContrast is bool;
+    }
+
+    function isValidGameplaySettings(gameplay) {
+      return gameplay is map
+        && gameplay.keys().hasAll([
+          'cameraMode',
+          'thirdPersonCameraMode',
+          'fieldOfView',
+          'cameraShake',
+          'scareIntensity',
+          'visualScaresEnabled',
+          'reducedMotion',
+          'wayfinderGuide',
+          'autosaveEnabled'
+        ])
+        && gameplay.keys().hasOnly([
+          'cameraMode',
+          'thirdPersonCameraMode',
+          'fieldOfView',
+          'cameraShake',
+          'scareIntensity',
+          'visualScaresEnabled',
+          'reducedMotion',
+          'wayfinderGuide',
+          'autosaveEnabled'
+        ])
+        && gameplay.cameraMode in ['first-person', 'third-person']
+        && gameplay.thirdPersonCameraMode in ['character-follow', 'free-look']
+        && isIntInRange(gameplay.fieldOfView, 55, 85)
+        && gameplay.fieldOfView % 5 == 0
+        && gameplay.cameraShake is bool
+        && gameplay.scareIntensity in ['off', 'low', 'medium', 'high']
+        && gameplay.visualScaresEnabled is bool
+        && gameplay.reducedMotion is bool
+        && gameplay.wayfinderGuide is bool
+        && gameplay.autosaveEnabled is bool;
+    }
+
+    function isValidSettingsDoc() {
+      let data = request.resource.data;
+
+      return data.keys().hasAll([
+          'schemaVersion',
+          'audio',
+          'controls',
+          'graphics',
+          'gameplay',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'schemaVersion',
+          'audio',
+          'controls',
+          'graphics',
+          'gameplay',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.schemaVersion is int
+        && data.schemaVersion == 2
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time
+        && isValidAudioSettings(data.audio)
+        && isValidControlSettings(data.controls)
+        && isValidGraphicsSettings(data.graphics)
+        && isValidGameplaySettings(data.gameplay);
+    }
+
+    function isImmutableSettingsCreatedAt() {
+      return (
+        'createdAt' in resource.data
+        && resource.data.createdAt is timestamp
+        && request.resource.data.createdAt == resource.data.createdAt
+      ) || (
+        !('createdAt' in resource.data)
+        && request.resource.data.createdAt == request.time
+      );
+    }
+
+    // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
 
     match /players/{uid} {
-      // Unused parent player document: explicitly denied (settings stay local-only).
+      // Unused parent player document: explicitly denied.
       allow read, write: if false;
 
       // Cloud save slots subcollection: /players/{uid}/saves/{slotId}
@@ -396,6 +672,24 @@ service cloud.firestore {
         // Deletion is strictly restricted to the owner's manual save slots ('slot_1'..'slot_5').
         // Autosave ('autosave') and arbitrary slot IDs cannot be deleted.
         allow delete: if isOwner(uid) && isManualSlotId(slotId);
+      }
+
+      // Per-user cloud settings document: /players/{uid}/settings/preferences
+      match /settings/{docId} {
+        allow get: if isOwner(uid) && docId == 'preferences';
+        allow list: if false;
+
+        allow create: if isOwner(uid)
+          && docId == 'preferences'
+          && isValidSettingsDoc()
+          && request.resource.data.createdAt == request.time;
+
+        allow update: if isOwner(uid)
+          && docId == 'preferences'
+          && isValidSettingsDoc()
+          && isImmutableSettingsCreatedAt();
+
+        allow delete: if false;
       }
     }
   }

@@ -5,6 +5,7 @@ import {
   DEFAULT_KEY_BINDINGS,
   DEFAULT_THIRD_PERSON_CAMERA_MODE,
   HORROR_INTENSITY_LEVELS,
+  KEY_BINDING_ACTION_ORDER,
   detectPrefersReducedMotion,
   normalizeGraphicsSettings,
   normalizeHorrorIntensity,
@@ -19,6 +20,7 @@ export const STORAGE_KEYS = {
   LEGACY_PREFERENCES: 'maze-escape:preferences:v1',
   SETTINGS: 'the-abyss:settings:v1',
   LEGACY_SETTINGS: 'maze-escape:settings:v1',
+  SETTINGS_META: 'the-abyss:settings-meta:v1',
 }
 
 export const TOUCH_CONTROL_MODES = ['auto', 'always', 'off']
@@ -563,4 +565,127 @@ export function resetAllSettings(storage) {
     settings: result.settings,
     saved: result.saved,
   }
+}
+
+export function extractCanonicalSettings(settings, fallbackOverrides = null) {
+  const sanitized = sanitizeAllSettings(settings, fallbackOverrides)
+  const orderedKeyBindings = {}
+  for (let i = 0; i < KEY_BINDING_ACTION_ORDER.length; i += 1) {
+    const actionId = KEY_BINDING_ACTION_ORDER[i]
+    orderedKeyBindings[actionId] = sanitized.controls.keyBindings[actionId]
+  }
+
+  return {
+    audio: {
+      master: sanitized.audio.master,
+      ambience: sanitized.audio.ambience,
+      effects: sanitized.audio.effects,
+      music: sanitized.audio.music,
+      muted: sanitized.audio.muted,
+      spatialAudio: sanitized.audio.spatialAudio,
+      footstepEchoes: sanitized.audio.footstepEchoes,
+      subtitles: sanitized.audio.subtitles,
+    },
+    controls: {
+      mouseSensitivity: sanitized.controls.mouseSensitivity,
+      touchLookSensitivity: sanitized.controls.touchLookSensitivity,
+      invertY: sanitized.controls.invertY,
+      touchControls: sanitized.controls.touchControls,
+      touchHaptics: sanitized.controls.touchHaptics,
+      keyBindings: orderedKeyBindings,
+    },
+    graphics: {
+      qualityPreset: sanitized.graphics.qualityPreset,
+      antialias: sanitized.graphics.antialias,
+      volumetricFog: sanitized.graphics.volumetricFog,
+      particlesEnabled: sanitized.graphics.particlesEnabled,
+      highContrast: sanitized.graphics.highContrast,
+    },
+    gameplay: {
+      cameraMode: sanitized.gameplay.cameraMode,
+      thirdPersonCameraMode: sanitized.gameplay.thirdPersonCameraMode,
+      fieldOfView: sanitized.gameplay.fieldOfView,
+      cameraShake: sanitized.gameplay.cameraShake,
+      scareIntensity: sanitized.gameplay.scareIntensity,
+      visualScaresEnabled: sanitized.gameplay.visualScaresEnabled,
+      reducedMotion: sanitized.gameplay.reducedMotion,
+      wayfinderGuide: sanitized.gameplay.wayfinderGuide,
+      autosaveEnabled: sanitized.gameplay.autosaveEnabled,
+    },
+  }
+}
+
+export function serializeCanonicalSettings(settings, fallbackOverrides = null) {
+  return JSON.stringify(extractCanonicalSettings(settings, fallbackOverrides))
+}
+
+export function computeSettingsDigest(settings, fallbackOverrides = null) {
+  return serializeCanonicalSettings(settings, fallbackOverrides)
+}
+
+export function areCanonicalSettingsEqual(a, b) {
+  return computeSettingsDigest(a) === computeSettingsDigest(b)
+}
+
+export function getDefaultSettingsSyncMeta() {
+  return {
+    dirtyGuestEdits: false,
+    lastSyncedUid: null,
+    pendingSyncUid: null,
+    lastSyncedDigest: null,
+    guestSnapshot: null,
+    updatedAtMs: 0,
+  }
+}
+
+function sanitizeOptionalUid(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 128) return null
+  return trimmed
+}
+
+export function sanitizeSettingsSyncMeta(raw) {
+  const defaults = getDefaultSettingsSyncMeta()
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return defaults
+  }
+
+  let guestSnapshot = null
+  if (raw.guestSnapshot && typeof raw.guestSnapshot === 'object' && !Array.isArray(raw.guestSnapshot)) {
+    guestSnapshot = extractCanonicalSettings(raw.guestSnapshot)
+  }
+
+  return {
+    dirtyGuestEdits: Boolean(raw.dirtyGuestEdits),
+    lastSyncedUid: sanitizeOptionalUid(raw.lastSyncedUid),
+    pendingSyncUid: sanitizeOptionalUid(raw.pendingSyncUid),
+    lastSyncedDigest:
+      typeof raw.lastSyncedDigest === 'string' && raw.lastSyncedDigest.trim()
+        ? raw.lastSyncedDigest
+        : null,
+    guestSnapshot,
+    updatedAtMs:
+      typeof raw.updatedAtMs === 'number' && Number.isFinite(raw.updatedAtMs) && raw.updatedAtMs >= 0
+        ? Math.floor(raw.updatedAtMs)
+        : 0,
+  }
+}
+
+export function loadSettingsSyncMeta(storage) {
+  const raw = safeReadJson(STORAGE_KEYS.SETTINGS_META, storage)
+  return sanitizeSettingsSyncMeta(raw)
+}
+
+export function saveSettingsSyncMeta(meta, storage) {
+  const sanitized = sanitizeSettingsSyncMeta(meta)
+  const saved = safeWriteJson(STORAGE_KEYS.SETTINGS_META, sanitized, storage)
+  return {
+    meta: sanitized,
+    saved,
+  }
+}
+
+export function clearSettingsSyncMeta(storage) {
+  return saveSettingsSyncMeta(getDefaultSettingsSyncMeta(), storage)
 }

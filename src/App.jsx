@@ -101,10 +101,12 @@ import {
 } from './game/three/sharedAudioContext.js'
 import { COLLECTIBLE_TYPES } from './game/mechanics/collectiblesConfig.js'
 import { useRunTimer } from './hooks/useRunTimer.js'
+import { useCloudSettingsSync } from './hooks/useCloudSettingsSync.js'
 import { triggerHapticForGameEvent } from './utils/haptics.js'
 import {
   loadAllSettings,
   resetAllSettings,
+  sanitizeAllSettings,
   saveAllSettings,
 } from './utils/persistence.js'
 import {
@@ -183,6 +185,12 @@ function DesktopMazeApp({
   )
   const auth = useAuth()
   const [settings, setSettings] = useState(() => loadAllSettings())
+  const latestSettingsRef = useRef(settings)
+  const { recordUserSettingsChange, retryCloudSync } = useCloudSettingsSync({
+    settings,
+    setSettings,
+    auth,
+  })
   const autosaveEnabled = settings.gameplay.autosaveEnabled !== false
   const [autosaveStatus, setAutosaveStatus] = useState({
     status: AUTOSAVE_STATUS.IDLE,
@@ -278,6 +286,16 @@ function DesktopMazeApp({
   useEffect(() => {
     latestStateRef.current = state
   }, [state])
+
+  useEffect(() => {
+    latestSettingsRef.current = settings
+  }, [settings])
+
+  useEffect(() => {
+    if (isPauseOpen) {
+      retryCloudSync()
+    }
+  }, [isPauseOpen, retryCloudSync])
 
   useEffect(() => {
     gameLaunchStateRef.current = gameLaunchState
@@ -1914,85 +1932,132 @@ function DesktopMazeApp({
     setGameLaunchState((prev) => (prev === 'transitioning' ? 'playing' : prev))
   }, [])
 
-  const handleAudioSettingChange = useCallback((category, value) => {
-    setSettings((prev) => {
-      let patch = { [category]: value }
+  const handleAudioSettingChange = useCallback(
+    (category, value) => {
+      let canonicalKey = category
+      let canonicalValue = value
       if (category === 'masterVolume') {
-        patch = { masterVolume: value, master: value / 100 }
+        canonicalKey = 'master'
+        canonicalValue = value / 100
       } else if (category === 'ambienceVolume') {
-        patch = { ambienceVolume: value, ambience: value / 100 }
+        canonicalKey = 'ambience'
+        canonicalValue = value / 100
       } else if (category === 'effectsVolume') {
-        patch = { effectsVolume: value, effects: value / 100 }
+        canonicalKey = 'effects'
+        canonicalValue = value / 100
       } else if (category === 'musicVolume') {
-        patch = { musicVolume: value, music: value / 100 }
-      } else if (category === 'master') {
-        patch = { master: value, masterVolume: Math.round(value * 100) }
-      } else if (category === 'ambience') {
-        patch = { ambience: value, ambienceVolume: Math.round(value * 100) }
-      } else if (category === 'effects') {
-        patch = { effects: value, effectsVolume: Math.round(value * 100) }
-      } else if (category === 'music') {
-        patch = { music: value, musicVolume: Math.round(value * 100) }
+        canonicalKey = 'music'
+        canonicalValue = value / 100
       }
-      const nextAudio = { ...prev.audio, ...patch }
-      const nextAll = { ...prev, audio: nextAudio }
-      saveAllSettings(nextAll)
-      return nextAll
-    })
-  }, [])
 
-  const handleControlSettingChange = useCallback((key, value) => {
-    setSettings((prev) => {
-      let patch = { [key]: value }
+      const prev = latestSettingsRef.current
+      const canonical = sanitizeAllSettings({
+        ...prev,
+        audio: {
+          ...prev.audio,
+          [canonicalKey]: canonicalValue,
+        },
+      })
+      latestSettingsRef.current = canonical
+      saveAllSettings(canonical)
+      setSettings(canonical)
+      recordUserSettingsChange(canonical, {
+        category: 'audio',
+        key: canonicalKey,
+      })
+    },
+    [recordUserSettingsChange]
+  )
+
+  const handleControlSettingChange = useCallback(
+    (key, value) => {
+      let canonicalKey = key
+      let canonicalValue = value
       if (key === 'mouseSensitivity') {
-        const val =
+        canonicalValue =
           typeof value === 'number' && value > 1
             ? (value / 100) * BASE_MOUSE_SENSITIVITY
             : value
-        patch = { mouseSensitivity: val }
       } else if (key === 'touchLookSensitivity') {
-        const val = typeof value === 'number' && value > 10 ? value / 100 : value
-        patch = { touchLookSensitivity: val }
+        canonicalValue = typeof value === 'number' && value > 10 ? value / 100 : value
       } else if (key === 'touchControlsMode') {
-        patch = { touchControls: value, touchControlsMode: value }
+        canonicalKey = 'touchControls'
       }
-      const nextControls = { ...prev.controls, ...patch }
-      const nextAll = { ...prev, controls: nextControls }
-      saveAllSettings(nextAll)
-      return nextAll
-    })
-  }, [])
 
-  const handleGraphicsSettingChange = useCallback((key, value) => {
-    setSettings((prev) => {
-      const nextGraphics = { ...prev.graphics, [key]: value }
-      const nextAll = { ...prev, graphics: nextGraphics }
-      saveAllSettings(nextAll)
-      return nextAll
-    })
-  }, [])
+      const prev = latestSettingsRef.current
+      const canonical = sanitizeAllSettings({
+        ...prev,
+        controls: {
+          ...prev.controls,
+          [canonicalKey]: canonicalValue,
+        },
+      })
+      latestSettingsRef.current = canonical
+      saveAllSettings(canonical)
+      setSettings(canonical)
+      recordUserSettingsChange(canonical, {
+        category: 'controls',
+        key: canonicalKey,
+      })
+    },
+    [recordUserSettingsChange]
+  )
 
-  const handleGameplaySettingChange = useCallback((key, value) => {
-    setSettings((prev) => {
-      let patch = { [key]: value }
+  const handleGraphicsSettingChange = useCallback(
+    (key, value) => {
+      const prev = latestSettingsRef.current
+      const canonical = sanitizeAllSettings({
+        ...prev,
+        graphics: {
+          ...prev.graphics,
+          [key]: value,
+        },
+      })
+      latestSettingsRef.current = canonical
+      saveAllSettings(canonical)
+      setSettings(canonical)
+      recordUserSettingsChange(canonical, {
+        category: 'graphics',
+        key,
+      })
+    },
+    [recordUserSettingsChange]
+  )
+
+  const handleGameplaySettingChange = useCallback(
+    (key, value) => {
+      let canonicalKey = key
       if (key === 'visualScares') {
-        patch = { visualScares: value, visualScaresEnabled: value }
-      } else if (key === 'visualScaresEnabled') {
-        patch = { visualScares: value, visualScaresEnabled: value }
-      } else if (key === 'scareIntensity') {
-        patch = { scareIntensity: value, intensity: value }
+        canonicalKey = 'visualScaresEnabled'
+      } else if (key === 'intensity') {
+        canonicalKey = 'scareIntensity'
       }
-      const nextGameplay = { ...prev.gameplay, ...patch }
-      const nextAll = { ...prev, gameplay: nextGameplay }
-      saveAllSettings(nextAll)
-      return nextAll
-    })
-  }, [])
+
+      const prev = latestSettingsRef.current
+      const canonical = sanitizeAllSettings({
+        ...prev,
+        gameplay: {
+          ...prev.gameplay,
+          [canonicalKey]: value,
+        },
+      })
+      latestSettingsRef.current = canonical
+      saveAllSettings(canonical)
+      setSettings(canonical)
+      recordUserSettingsChange(canonical, {
+        category: 'gameplay',
+        key: canonicalKey,
+      })
+    },
+    [recordUserSettingsChange]
+  )
 
   const handleRestoreDefaults = useCallback(() => {
     const fresh = resetAllSettings()
+    latestSettingsRef.current = fresh.settings
     setSettings(fresh.settings)
-  }, [])
+    recordUserSettingsChange(fresh.settings, { type: 'reset' })
+  }, [recordUserSettingsChange])
 
   const handlePlayerCellChange = useCallback((cell, meta) => {
     if (levelTransitionRef.current.active || arrivalLockedRef.current) return
@@ -2060,17 +2125,26 @@ function DesktopMazeApp({
   }, [])
 
   const handleToggleCameraMode = useCallback(() => {
-    setSettings((prev) => {
-      const nextMode =
-        prev.gameplay.cameraMode === CAMERA_MODES.FIRST_PERSON
-          ? CAMERA_MODES.THIRD_PERSON
-          : CAMERA_MODES.FIRST_PERSON
-      const nextGameplay = { ...prev.gameplay, cameraMode: nextMode }
-      const nextAll = { ...prev, gameplay: nextGameplay }
-      saveAllSettings(nextAll)
-      return nextAll
+    const prev = latestSettingsRef.current
+    const nextMode =
+      prev.gameplay.cameraMode === CAMERA_MODES.FIRST_PERSON
+        ? CAMERA_MODES.THIRD_PERSON
+        : CAMERA_MODES.FIRST_PERSON
+    const canonical = sanitizeAllSettings({
+      ...prev,
+      gameplay: {
+        ...prev.gameplay,
+        cameraMode: nextMode,
+      },
     })
-  }, [])
+    latestSettingsRef.current = canonical
+    saveAllSettings(canonical)
+    setSettings(canonical)
+    recordUserSettingsChange(canonical, {
+      category: 'gameplay',
+      key: 'cameraMode',
+    })
+  }, [recordUserSettingsChange])
 
   const handleSpawnSequenceChange = useCallback((active, detail) => {
     const nextActive = Boolean(active)
