@@ -149,6 +149,7 @@ export class CameraRig {
     this._transitioning = false
     this._transitionElapsed = 0
     this._transitionDuration = 0.35
+    this._transitionFromMode = null
     this._transitionStartPos = new THREE.Vector3()
     this._transitionStartQuat = new THREE.Quaternion()
     this._mazeGridMeta = {
@@ -182,6 +183,37 @@ export class CameraRig {
 
   getMode() {
     return this._mode
+  }
+
+  isTransitioning() {
+    return Boolean(!this.isDisposed && this._transitioning)
+  }
+
+  getTransitionFromMode() {
+    if (this.isDisposed || !this._transitioning) {
+      return null
+    }
+    return this._transitionFromMode
+  }
+
+  getTransitionProgress() {
+    if (this.isDisposed || !this._transitioning) {
+      return 1
+    }
+    if (!Number.isFinite(this._transitionDuration) || this._transitionDuration <= 0) {
+      return 1
+    }
+    return clamp(this._transitionElapsed / this._transitionDuration, 0, 1)
+  }
+
+  getEyeWorldPosition(target = null) {
+    if (this.isDisposed || !this._playerPos) {
+      return null
+    }
+    if (target && typeof target === 'object') {
+      return this._computeFirstPersonEyePosition(target)
+    }
+    return this._computeFirstPersonEyePosition({ x: 0, y: 0, z: 0 })
   }
 
   getThirdPersonMode() {
@@ -238,11 +270,14 @@ export class CameraRig {
       this._currentFollowDistance = this.config.followDistance
       this._currentShoulderOffset = this.config.shoulderOffset
       this._transitioning = false
+      this._transitionElapsed = 0
+      this._transitionFromMode = null
       this.snap()
       return this._mode
     }
 
     if (nextMode !== this._mode) {
+      const prevMode = this._mode
       if (this.camera && this.camera.position && this.camera.quaternion) {
         this._transitionStartPos.copy(this.camera.position)
         this._transitionStartQuat.copy(this.camera.quaternion)
@@ -256,6 +291,7 @@ export class CameraRig {
       this._currentShoulderOffset = this.config.shoulderOffset
       this._transitioning = true
       this._transitionElapsed = 0
+      this._transitionFromMode = prevMode
     }
 
     return this._mode
@@ -305,6 +341,7 @@ export class CameraRig {
         }
         this._transitioning = true
         this._transitionElapsed = 0
+        this._transitionFromMode = this._mode
       }
     }
 
@@ -314,6 +351,8 @@ export class CameraRig {
 
     if (options?.immediate) {
       this._transitioning = false
+      this._transitionElapsed = 0
+      this._transitionFromMode = null
       this.snap()
     }
 
@@ -1088,6 +1127,57 @@ export class CameraRig {
     return out
   }
 
+  _computeFirstPersonEyePosition(out) {
+    const px = this._playerPos.x
+    const py = this._playerPos.y
+    const pz = this._playerPos.z
+    const hidingPose = this._hidingState?.active ? this._hidingState : null
+    const arrivalPose = this._arrivalCameraOffset?.active
+      ? this._arrivalCameraOffset
+      : null
+    const effectiveEyeHeight =
+      hidingPose && Number.isFinite(hidingPose.eyeHeight)
+        ? hidingPose.eyeHeight
+        : this.config.eyeHeight
+
+    let fpX = px
+    let fpY = hidingPose?.tpInteriorFrontView
+      ? effectiveEyeHeight
+      : py + effectiveEyeHeight
+    let fpZ = pz
+
+    if (arrivalPose) {
+      const backOffset = arrivalPose.backOffset || 0
+      if (backOffset > 1e-4) {
+        const fwdX = -Math.sin(this._yaw)
+        const fwdZ = -Math.cos(this._yaw)
+        const candX = px - fwdX * backOffset
+        const candZ = pz - fwdZ * backOffset
+        const clearFrac = this._maze?.grid
+          ? this._sweepClearFraction(
+              px,
+              pz,
+              candX,
+              candZ,
+              this._getCameraCollisionRadius()
+            )
+          : 1
+        fpX = px + (candX - px) * clearFrac
+        fpZ = pz + (candZ - pz) * clearFrac
+      }
+      fpY += arrivalPose.eyeOffsetY || 0
+    }
+
+    if (typeof out.set === 'function') {
+      out.set(fpX, fpY, fpZ)
+    } else {
+      out.x = fpX
+      out.y = fpY
+      out.z = fpZ
+    }
+    return out
+  }
+
   _computeTargetPose(delta = 0) {
     const px = this._playerPos.x
     const py = this._playerPos.y
@@ -1618,39 +1708,15 @@ export class CameraRig {
       // First-person pose anchored at eye height using YXZ FPS Euler order
       this._currentFollowDistance = effectiveFollowDistance
       this._currentShoulderOffset = this.config.shoulderOffset
-      let fpX = px
-      let fpY = hidingPose?.tpInteriorFrontView
-        ? effectiveEyeHeight
-        : py + effectiveEyeHeight
-      let fpZ = pz
+      this._computeFirstPersonEyePosition(this._targetPos)
       let fpPitch = this._pitch
       if (arrivalPose) {
-        const backOffset = arrivalPose.backOffset || 0
-        if (backOffset > 1e-4) {
-          const fwdX = -Math.sin(this._yaw)
-          const fwdZ = -Math.cos(this._yaw)
-          const candX = px - fwdX * backOffset
-          const candZ = pz - fwdZ * backOffset
-          const clearFrac = this._maze?.grid
-            ? this._sweepClearFraction(
-                px,
-                pz,
-                candX,
-                candZ,
-                this._getCameraCollisionRadius()
-              )
-            : 1
-          fpX = px + (candX - px) * clearFrac
-          fpZ = pz + (candZ - pz) * clearFrac
-        }
-        fpY += arrivalPose.eyeOffsetY || 0
         fpPitch = clamp(
           fpPitch + (arrivalPose.pitchOffset || 0),
           this.config.minPitch,
           this.config.maxPitch
         )
       }
-      this._targetPos.set(fpX, fpY, fpZ)
       this._targetEuler.set(fpPitch, this._yaw, 0, 'YXZ')
       this._targetQuat.setFromEuler(this._targetEuler)
     }
@@ -1665,6 +1731,7 @@ export class CameraRig {
 
       if (t >= 1) {
         this._transitioning = false
+        this._transitionFromMode = null
       }
     }
 
@@ -1688,6 +1755,9 @@ export class CameraRig {
     this._computeTargetPose(options?.immediate ? 0 : dt)
 
     if (options?.immediate) {
+      this._transitioning = false
+      this._transitionElapsed = 0
+      this._transitionFromMode = null
       this.camera.position.copy(this._targetPos)
       this.camera.quaternion.copy(this._targetQuat)
       return
@@ -1838,6 +1908,8 @@ export class CameraRig {
     this._currentFollowDistance = this.config.followDistance
     this._currentShoulderOffset = this.config.shoulderOffset
     this._transitioning = false
+    this._transitionElapsed = 0
+    this._transitionFromMode = null
     this.update(0, { immediate: true })
   }
 
@@ -1860,6 +1932,7 @@ export class CameraRig {
     this._rollAxis = null
     this._lookMatrix = null
     this._up = null
+    this._transitionFromMode = null
     this._transitionStartPos = null
     this._transitionStartQuat = null
 

@@ -181,6 +181,9 @@ const PLAYER_STEP_DOWN_SPEED = 6.0
 const PLAYER_TRAVERSAL_GRAVITY = 24.0
 const PLAYER_MAX_FALL_SPEED = 12.0
 const PLAYER_RAMP_SNAP_DROP = 0.18
+const CAMERA_TRANSITION_FP_HIDE_DISTANCE = 0.42
+const CAMERA_TRANSITION_TP_SHOW_DISTANCE = 0.40
+const CAMERA_TRANSITION_SETTLE_FALLBACK_SEC = 0.15
 
 function deriveCardinalDirection(dRow, dCol, dirX, dirZ) {
   if (dRow !== 0 || dCol !== 0) {
@@ -454,6 +457,14 @@ export class MazeSceneEngine {
     this._activeHorrorEventType = null
     this.isExitLocked = false
     this._playerGroup = null
+    this._playerArmsOnlyApplied = null
+    this._cameraVisibilityHandoff = {
+      active: false,
+      fromMode: null,
+      toMode: null,
+      postTransitionElapsed: 0,
+    }
+    this._cameraEyeWorldScratch = new THREE.Vector3()
     this._environment = null
     this._devBrightnessOverride = false
     this._savedLightingState = null
@@ -3475,6 +3486,7 @@ export class MazeSceneEngine {
       this.cameraRig?.setLookDirection?.(exitRes.outwardYaw, 0)
     }
     this.cameraRig?.update?.(0, { immediate: true })
+    this._clearCameraVisibilityHandoff()
     this.syncPlayerVisibility()
     this._syncFlashlightRig()
     this._updateFlashlightShadowCache()
@@ -3595,6 +3607,8 @@ export class MazeSceneEngine {
       }
       this.cameraRig.snap()
     }
+    this._clearCameraVisibilityHandoff()
+    this.syncPlayerVisibility()
 
     if (this._playerGroup) {
       positionPlayerAtWorld(
@@ -4527,6 +4541,7 @@ export class MazeSceneEngine {
             this.cameraRig.setLookDirection(hidingRes.outwardYaw, 0)
             this.cameraRig.update(0, { immediate: true })
           }
+          this._clearCameraVisibilityHandoff()
           this.syncPlayerVisibility()
           this._syncFlashlightRig()
           this._updateFlashlightShadowCache()
@@ -4621,7 +4636,143 @@ export class MazeSceneEngine {
     return { handled: false, action: null, reason: 'not_active' }
   }
 
+  _clearCameraVisibilityHandoff() {
+    if (!this._cameraVisibilityHandoff) return
+    this._cameraVisibilityHandoff.active = false
+    this._cameraVisibilityHandoff.fromMode = null
+    this._cameraVisibilityHandoff.toMode = null
+    this._cameraVisibilityHandoff.postTransitionElapsed = 0
+  }
+
+  _getCameraToEyeDistance() {
+    if (!this.camera || !this.cameraRig?.getEyeWorldPosition || !this._cameraEyeWorldScratch) {
+      return null
+    }
+    const eyePos = this.cameraRig.getEyeWorldPosition(this._cameraEyeWorldScratch)
+    if (!eyePos) return null
+    const dx = this.camera.position.x - eyePos.x
+    const dy = this.camera.position.y - eyePos.y
+    const dz = this.camera.position.z - eyePos.z
+    const dist = Math.hypot(dx, dy, dz)
+    return Number.isFinite(dist) ? dist : null
+  }
+
+  _isShowingFullPlayerDuringFpHandoff() {
+    const handoff = this._cameraVisibilityHandoff
+    return Boolean(
+      handoff?.active &&
+        handoff.fromMode === CAMERA_MODES.THIRD_PERSON &&
+        handoff.toMode === CAMERA_MODES.FIRST_PERSON &&
+        this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
+    )
+  }
+
+  _isHidingPlayerDuringTpHandoff() {
+    const handoff = this._cameraVisibilityHandoff
+    return Boolean(
+      handoff?.active &&
+        handoff.fromMode === CAMERA_MODES.FIRST_PERSON &&
+        handoff.toMode === CAMERA_MODES.THIRD_PERSON &&
+        this.cameraRig?.getMode?.() === CAMERA_MODES.THIRD_PERSON
+    )
+  }
+
+  _beginCameraVisibilityHandoff(prevMode, nextMode, immediate = false) {
+    if (immediate) {
+      this._clearCameraVisibilityHandoff()
+      return
+    }
+    if (!prevMode || !nextMode || prevMode === nextMode) {
+      return
+    }
+    if (
+      prevMode === CAMERA_MODES.THIRD_PERSON &&
+      nextMode === CAMERA_MODES.FIRST_PERSON
+    ) {
+      const dist = this._getCameraToEyeDistance()
+      if (dist !== null && dist <= CAMERA_TRANSITION_FP_HIDE_DISTANCE) {
+        this._clearCameraVisibilityHandoff()
+        return
+      }
+      this._cameraVisibilityHandoff.active = true
+      this._cameraVisibilityHandoff.fromMode = CAMERA_MODES.THIRD_PERSON
+      this._cameraVisibilityHandoff.toMode = CAMERA_MODES.FIRST_PERSON
+      this._cameraVisibilityHandoff.postTransitionElapsed = 0
+      return
+    }
+    if (
+      prevMode === CAMERA_MODES.FIRST_PERSON &&
+      nextMode === CAMERA_MODES.THIRD_PERSON
+    ) {
+      const dist = this._getCameraToEyeDistance()
+      if (dist !== null && dist >= CAMERA_TRANSITION_TP_SHOW_DISTANCE) {
+        this._clearCameraVisibilityHandoff()
+        return
+      }
+      this._cameraVisibilityHandoff.active = true
+      this._cameraVisibilityHandoff.fromMode = CAMERA_MODES.FIRST_PERSON
+      this._cameraVisibilityHandoff.toMode = CAMERA_MODES.THIRD_PERSON
+      this._cameraVisibilityHandoff.postTransitionElapsed = 0
+      return
+    }
+    this._clearCameraVisibilityHandoff()
+  }
+
+  _stepCameraVisibilityHandoff(delta = 0) {
+    const handoff = this._cameraVisibilityHandoff
+    if (!handoff?.active || !this.cameraRig || this.isDisposed) {
+      return false
+    }
+    const currentMode = this.cameraRig.getMode?.()
+    if (currentMode !== handoff.toMode) {
+      this._clearCameraVisibilityHandoff()
+      this._applyPlayerVisibilityState()
+      return true
+    }
+
+    const safeDt = Number.isFinite(delta) && delta > 0 ? delta : 0
+    const isRigTransitioning = Boolean(this.cameraRig.isTransitioning?.())
+    if (!isRigTransitioning) {
+      handoff.postTransitionElapsed += safeDt
+    } else {
+      handoff.postTransitionElapsed = 0
+    }
+
+    const dist = this._getCameraToEyeDistance()
+    const fallbackElapsed =
+      !isRigTransitioning &&
+      handoff.postTransitionElapsed >= CAMERA_TRANSITION_SETTLE_FALLBACK_SEC
+    const completed =
+      handoff.toMode === CAMERA_MODES.FIRST_PERSON
+        ? (dist !== null && dist <= CAMERA_TRANSITION_FP_HIDE_DISTANCE) ||
+          fallbackElapsed
+        : handoff.toMode === CAMERA_MODES.THIRD_PERSON
+          ? (dist !== null && dist >= CAMERA_TRANSITION_TP_SHOW_DISTANCE) ||
+            fallbackElapsed
+          : true
+
+    if (completed) {
+      this._clearCameraVisibilityHandoff()
+      this.syncPlayerVisibility()
+      return true
+    }
+
+    this._applyPlayerVisibilityState()
+    return false
+  }
+
+  _getEffectiveThirdPersonPresentation() {
+    const isThirdPerson =
+      this.cameraRig?.getMode?.() === CAMERA_MODES.THIRD_PERSON
+    return (
+      (isThirdPerson && !this._isHidingPlayerDuringTpHandoff()) ||
+      this._isShowingFullPlayerDuringFpHandoff()
+    )
+  }
+
   _setPlayerFirstPersonArmsOnlyMode(armsOnly) {
+    const normalized = Boolean(armsOnly)
+    if (this._playerArmsOnlyApplied === normalized) return
     const rig = this._playerGroup?.userData?.rig
     if (!rig) return
     const leftArm = rig.leftShoulderPivot || rig.leftArmPivot
@@ -4638,31 +4789,32 @@ export class MazeSceneEngine {
 
     this._playerGroup.traverse((obj) => {
       if (!obj || !obj.isMesh) return
-      if (!armsOnly) {
+      if (!normalized) {
         obj.visible = true
       } else {
         obj.visible = isArmSubtree(obj)
       }
     })
+    this._playerArmsOnlyApplied = normalized
   }
 
-  syncPlayerVisibility() {
+  _applyPlayerVisibilityState() {
     if (this.isDisposed || !this._playerGroup) {
       return false
     }
-    const isThirdPerson =
-      this.cameraRig?.getMode?.() === CAMERA_MODES.THIRD_PERSON
+    const effectiveThirdPersonPresentation =
+      this._getEffectiveThirdPersonPresentation()
     const activeSpot = this.hidingSpotManager?.isPlayerHiding?.()
       ? this.hidingSpotManager.getActiveSpot()
       : null
     const hiddenBehindSealedDoors =
       this._levelTransitionActive && this._levelTransitionPhase === 'traveling'
     const isMachineryConcealedTP =
-      isThirdPerson &&
+      effectiveThirdPersonPresentation &&
       Boolean(this.machineryController?.isConcealed?.()) &&
       !hiddenBehindSealedDoors
     const isFloorHatchConcealedTP =
-      isThirdPerson &&
+      effectiveThirdPersonPresentation &&
       Boolean(this.floorHatchController?.isConcealed?.()) &&
       !hiddenBehindSealedDoors
     const blockedByCover =
@@ -4671,7 +4823,7 @@ export class MazeSceneEngine {
         !isFloorHatchConcealedTP) ||
       hiddenBehindSealedDoors
     const showFirstPersonInteractionArms =
-      !isThirdPerson &&
+      !effectiveThirdPersonPresentation &&
       !blockedByCover &&
       Boolean(
         this.rubbleController?.isActive?.() ||
@@ -4690,6 +4842,23 @@ export class MazeSceneEngine {
           this.floorHatchController?.isTransitioning?.() ||
           this.storageShelvesController?.isTransitioning?.()
       )
+
+    if (showFirstPersonInteractionArms) {
+      this._setPlayerFirstPersonArmsOnlyMode(true)
+      this._playerGroup.visible = true
+      return true
+    }
+
+    this._setPlayerFirstPersonArmsOnlyMode(false)
+    this._playerGroup.visible = effectiveThirdPersonPresentation && !blockedByCover
+    return this._playerGroup.visible
+  }
+
+  syncPlayerVisibility() {
+    if (this.isDisposed || !this._playerGroup) {
+      return false
+    }
+    const isThirdPerson = this._getEffectiveThirdPersonPresentation()
 
     if (
       this.metalCupboardController?.isConcealed?.() ||
@@ -4823,18 +4992,12 @@ export class MazeSceneEngine {
       }
     }
 
-    if (showFirstPersonInteractionArms) {
-      this._setPlayerFirstPersonArmsOnlyMode(true)
-      this._playerGroup.visible = true
-      return true
-    }
-
-    this._setPlayerFirstPersonArmsOnlyMode(false)
-    this._playerGroup.visible = isThirdPerson && !blockedByCover
-    return this._playerGroup.visible
+    return this._applyPlayerVisibilityState()
   }
 
   clearPlayer() {
+    this._clearCameraVisibilityHandoff()
+    this._playerArmsOnlyApplied = null
     if (this._playerAnimator) {
       this._playerAnimator.setPlayerGroup(null)
     }
@@ -4971,6 +5134,7 @@ export class MazeSceneEngine {
       this.cameraRig?.setLookDirection(this._currentInitialYaw, 0)
     }
     this.cameraRig?.update(0, { immediate: true })
+    this._clearCameraVisibilityHandoff()
     this.rubbleController?.reset?.()
     this.furnitureController?.reset?.()
     this.pipesController?.reset?.()
@@ -5085,6 +5249,7 @@ export class MazeSceneEngine {
       }
       this.cameraRig.snap()
     }
+    this._clearCameraVisibilityHandoff()
 
     if (this._playerGroup) {
       positionPlayerAtWorld(
@@ -5096,6 +5261,7 @@ export class MazeSceneEngine {
       )
     }
 
+    this.syncPlayerVisibility()
     this._syncFlashlightRig()
     this._updateFlashlightShadowCache()
     return true
@@ -5106,13 +5272,12 @@ export class MazeSceneEngine {
       return
     }
 
-    const mode = this.cameraRig?.getMode?.() ?? CAMERA_MODES.FIRST_PERSON
     const look = this.cameraRig?.getLookDirection?.() ?? { yaw: 0, pitch: 0 }
     const activeSpot = this.hidingSpotManager?.isPlayerHiding?.()
       ? this.hidingSpotManager.getActiveSpot()
       : null
 
-    if (mode === CAMERA_MODES.THIRD_PERSON && this.flashlightRig) {
+    if (this._getEffectiveThirdPersonPresentation() && this.flashlightRig) {
       if (this.spotlight.parent !== this.flashlightRig) {
         this.flashlightRig.add(this.spotlight)
       }
@@ -5692,7 +5857,13 @@ export class MazeSceneEngine {
         this._playerWorldPos.z
       )
     }
+    const prevMode = this.cameraRig.getMode()
     const nextMode = this.cameraRig.setMode(mode, options)
+    this._beginCameraVisibilityHandoff(
+      prevMode,
+      nextMode,
+      Boolean(options?.immediate)
+    )
     this.syncPlayerVisibility()
     this._syncFlashlightRig()
     this._updateFlashlightShadowCache()
@@ -5797,7 +5968,12 @@ export class MazeSceneEngine {
         }
       }
     }
+    const prevMode = this.cameraRig.getMode()
     const nextConfig = this.cameraRig.updateConfig(partialConfig)
+    const nextMode = this.cameraRig.getMode()
+    if (nextMode !== prevMode) {
+      this._beginCameraVisibilityHandoff(prevMode, nextMode, false)
+    }
     this.syncPlayerVisibility()
     this._syncFlashlightRig()
     this._updateFlashlightShadowCache()
@@ -5901,6 +6077,8 @@ export class MazeSceneEngine {
       }
       if (options?.immediate) {
         this.cameraRig.snap()
+        this._clearCameraVisibilityHandoff()
+        this.syncPlayerVisibility()
       }
     }
 
@@ -6556,6 +6734,8 @@ export class MazeSceneEngine {
           this._playerWorldPos.z
         )
         this.cameraRig.snap()
+        this._clearCameraVisibilityHandoff()
+        this.syncPlayerVisibility()
       }
       this._syncFlashlightRig()
     } else {
@@ -7133,6 +7313,8 @@ export class MazeSceneEngine {
       visible: isThirdPerson,
       qualityPreset: this.graphicsConfig?.qualityPreset,
     })
+    this._playerArmsOnlyApplied = null
+    this._clearCameraVisibilityHandoff()
     if (this._playerGroup) {
       this.scene.add(this._playerGroup)
     }
@@ -8554,6 +8736,9 @@ export class MazeSceneEngine {
     if (this.cameraRig) {
       this.cameraRig.update(safeDelta)
     }
+    if (this._cameraVisibilityHandoff?.active) {
+      this._stepCameraVisibilityHandoff(safeDelta)
+    }
     if (this.rubbleController?.isActive?.()) {
       this.rubbleController.syncCarriedMeshToHands()
     }
@@ -8787,6 +8972,9 @@ export class MazeSceneEngine {
     }
     this.clearMaze()
     this.clearPlayer()
+    this._cameraVisibilityHandoff = null
+    this._cameraEyeWorldScratch = null
+    this._playerArmsOnlyApplied = null
     this.clearEnvironment()
 
     if (this.spotlight) {
