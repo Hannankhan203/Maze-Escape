@@ -2,38 +2,6 @@
    Maze Escape — Settings Menu (Tactile Stone Slab Theme)
    ========================================================================== */
 
-/* --- Settings Modal Container --- */
-.lv-modal--settings {
-  max-width: 46rem;
-  width: 100%;
-  max-height: calc(100dvh - 2rem);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.lv-modal--settings .lv-modal__header {
-  flex-shrink: 0;
-  padding-bottom: var(--space-3);
-}
-
-.lv-modal--settings .lv-modal__body {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding-top: var(--space-3);
-  padding-right: 0;
-}
-
-.lv-modal--settings .lv-modal__footer {
-  flex-shrink: 0;
-  margin-top: var(--space-4);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--color-border-stone);
-}
-
 /* --- Fixed Category Navigation Tab Bar --- */
 .lv-settings-tabs {
   flex-shrink: 0;
@@ -596,10 +564,6 @@
 
 /* --- Responsive Layout for Mobile & Landscape --- */
 @media (max-width: 640px) {
-  .lv-modal--settings {
-    padding: var(--space-4);
-  }
-
   .lv-settings-tabs {
     display: flex;
     flex-wrap: nowrap;
@@ -670,30 +634,12 @@
 }
 
 @media (max-height: 540px) and (orientation: landscape) {
-  .lv-modal--settings {
-    max-height: calc(100dvh - 1rem);
-    padding: var(--space-4);
-  }
-
-  .lv-modal--settings .lv-modal__header {
-    padding-bottom: var(--space-2);
-  }
-
-  .lv-modal--settings .lv-modal__body {
-    padding-top: var(--space-2);
-  }
-
   .lv-settings-tabs {
     padding-bottom: var(--space-2);
   }
 
   .lv-settings-content {
     padding-top: var(--space-3);
-  }
-
-  .lv-modal--settings .lv-modal__footer {
-    margin-top: var(--space-3);
-    padding-top: var(--space-2);
   }
 }
 

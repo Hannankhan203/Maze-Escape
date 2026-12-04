@@ -399,7 +399,7 @@ the-abyss/
 │   │   ├── layout/                   # GameShell.jsx, ScreenHeader.jsx
 │   │   ├── sandbox/                  # DeveloperSandboxView, ManualGridEditorModal, SandboxDiagnosticsModal
 │   │   ├── save/                     # SaveLoadView.jsx, AutosaveStatusIndicator.jsx
-│   │   └── settings/                 # SettingsView.jsx, SettingsModal.jsx, settingsConfig.js, useSettingsViewController.js
+│   │   └── settings/                 # SettingsView.jsx, settingsConfig.js, useSettingsViewController.js
 │   ├── context/
 │   │   ├── AuthContext.jsx           # Firebase Auth + local guest session state provider
 │   │   ├── authErrors.js             # Authentication error formatting helpers

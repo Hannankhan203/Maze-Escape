@@ -583,10 +583,6 @@ export function generateMaze(options = {}) {
     failures: combinedFailures,
   }
 
-
-
-
-
   const enemySelection = selectEnemiesForLevel({
     level,
     baseSeed,
