@@ -1116,30 +1116,37 @@ export class CeilingRubbleController {
       playerGroup.updateMatrixWorld(true)
     }
 
-    if (isFirstPerson && engine?.cameraRig?.camera) {
-      // First-person camera-safe cradle: keeps slab + hands comfortably visible in lower-forward view
-      // without clipping the camera near plane or obscuring the entire corridor ahead
-      const cam = engine.cameraRig.camera
-      cam.updateMatrixWorld(true)
-      const look = engine.cameraRig.getLookDirection?.() || { yaw, pitch: 0 }
-      const carryPitch = clamp(look.pitch * 0.45, -0.35, 0.28)
-      const forwardDist = 0.62
-      const downOffset = -0.36
-
-      const cosP = Math.cos(carryPitch)
-      const sinP = Math.sin(carryPitch)
-      outPos.set(
-        cam.position.x + fwdX * forwardDist * cosP,
-        cam.position.y + downOffset + sinP * forwardDist * 0.55,
-        cam.position.z + fwdZ * forwardDist * cosP
-      )
-      this._tmpEuler.set(carryPitch * 0.65 + 0.08, yaw, 0, 'YXZ')
-      outQuat.setFromEuler(this._tmpEuler)
-      this._clampCarriedWorldPos(outPos, piece)
-      return
-    }
-
     if (rig?.leftWristPivot && rig?.rightWristPivot) {
+      const carryTiltX = this.state === RUBBLE_CONTROLLER_STATES.CARRYING ? 0.08 : 0.04
+      if (isFirstPerson) {
+        const rigYaw = Number.isFinite(playerGroup?.rotation?.y)
+          ? playerGroup.rotation.y
+          : yaw
+        const rigFwdX = -Math.sin(rigYaw)
+        const rigFwdZ = -Math.cos(rigYaw)
+        // Transform anatomical left/right inner palm grip centers from wrist-local space into world space
+        this._tmpVecA
+          .set(0.016, -0.068, -0.006)
+          .applyMatrix4(rig.leftWristPivot.matrixWorld)
+        this._tmpVecB
+          .set(-0.016, -0.068, -0.006)
+          .applyMatrix4(rig.rightWristPivot.matrixWorld)
+        outPos.copy(this._tmpVecA).add(this._tmpVecB).multiplyScalar(0.5)
+
+        // Seat slab bottom on top of upturned palms/fingers and keep rear face just in front of wrist cuffs/forearms
+        const halfD = Number.isFinite(piece?.halfD) ? piece.halfD : 0.3
+        const halfY = Number.isFinite(piece?.halfY) ? piece.halfY : 0.08
+        const palmForward = Math.max(0.14, halfD - 0.042)
+        outPos.x += rigFwdX * palmForward
+        outPos.y += halfY + 0.006
+        outPos.z += rigFwdZ * palmForward
+
+        this._tmpEuler.set(carryTiltX, rigYaw, 0, 'YXZ')
+        outQuat.setFromEuler(this._tmpEuler)
+        this._clampCarriedWorldPos(outPos, piece)
+        return
+      }
+
       rig.leftWristPivot.getWorldPosition(this._tmpVecA)
       rig.rightWristPivot.getWorldPosition(this._tmpVecB)
       outPos.copy(this._tmpVecA).add(this._tmpVecB).multiplyScalar(0.5)
@@ -1149,7 +1156,6 @@ export class CeilingRubbleController {
       outPos.y -= 0.02
       outPos.z += fwdZ * palmForward
 
-      const carryTiltX = this.state === RUBBLE_CONTROLLER_STATES.CARRYING ? 0.08 : 0.04
       this._tmpEuler.set(carryTiltX, yaw, 0, 'YXZ')
       outQuat.setFromEuler(this._tmpEuler)
       this._clampCarriedWorldPos(outPos, piece)

@@ -6473,6 +6473,10 @@ export class MazeSceneEngine {
       Boolean(options?.immediate)
     )
     this.syncPlayerVisibility()
+    if (prevMode !== nextMode) {
+      this.rubbleController?.syncCarriedMeshToHands?.()
+      this.pipesController?.syncCarriedMeshToHands?.()
+    }
     this._syncFlashlightRig()
     this._updateFlashlightShadowCache()
     return nextMode
@@ -7046,11 +7050,14 @@ export class MazeSceneEngine {
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
       this._motionSample.isFirstPersonEmbodied = Boolean(
         this._motionSample.isFirstPerson &&
-          !this._getEffectiveThirdPersonPresentation()
+          !this._getEffectiveThirdPersonPresentation() &&
+          !this.isPlayerInActiveHidingController() &&
+          !this.hidingSpotManager?.isPlayerHiding?.()
       )
       this._stepFirstPersonBodyFollow(delta, false)
       if (options?.updateAnimation !== false) {
         this._playerAnimator?.update(delta, this._motionSample)
+        this._syncFirstPersonHazardClearance(delta)
         this.rubbleController?.syncCarriedMeshToHands?.()
         this.pipesController?.syncCarriedMeshToHands?.()
       }
@@ -7460,11 +7467,14 @@ export class MazeSceneEngine {
       this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
     this._motionSample.isFirstPersonEmbodied = Boolean(
       this._motionSample.isFirstPerson &&
-        !this._getEffectiveThirdPersonPresentation()
+        !this._getEffectiveThirdPersonPresentation() &&
+        !this.isPlayerInActiveHidingController() &&
+        !this.hidingSpotManager?.isPlayerHiding?.()
     )
     this._syncFirstPersonLookMotionSample()
     if (options?.updateAnimation !== false) {
       this._playerAnimator?.update(delta, this._motionSample)
+      this._syncFirstPersonHazardClearance(delta)
       this.rubbleController?.syncCarriedMeshToHands?.()
       this.pipesController?.syncCarriedMeshToHands?.()
     }

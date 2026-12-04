@@ -1298,6 +1298,34 @@ export class FallingPipesController {
     }
 
     if (rig?.leftWristPivot && rig?.rightWristPivot) {
+      const tiltX = this._state === PIPES_HANDLING_STATES.HANDLING ? 0.06 : 0.03
+      if (isFirstPerson) {
+        const rigYaw = Number.isFinite(playerGroup?.rotation?.y)
+          ? playerGroup.rotation.y
+          : curYaw
+        const rigFwdX = -Math.sin(rigYaw)
+        const rigFwdZ = -Math.cos(rigYaw)
+        const fpCarriedYaw = rigYaw + this._carryYawOffset
+
+        this._tmpVecA
+          .set(0.016, -0.068, -0.006)
+          .applyMatrix4(rig.leftWristPivot.matrixWorld)
+        this._tmpVecB
+          .set(-0.016, -0.068, -0.006)
+          .applyMatrix4(rig.rightWristPivot.matrixWorld)
+        outPos.copy(this._tmpVecA).add(this._tmpVecB).multiplyScalar(0.5)
+
+        const palmOffset = isSmallFixture ? 0.052 : 0.064
+        outPos.x += rigFwdX * palmOffset
+        outPos.y += isSmallFixture ? 0.024 : 0.038
+        outPos.z += rigFwdZ * palmOffset
+
+        this._tmpEuler.set(tiltX * tiltSign, fpCarriedYaw, 0, 'YXZ')
+        outQuat.setFromEuler(this._tmpEuler)
+        this._clampCarriedWorldPos(outPos, hazard)
+        return
+      }
+
       rig.leftWristPivot.getWorldPosition(this._tmpVecA)
       rig.rightWristPivot.getWorldPosition(this._tmpVecB)
       outPos.copy(this._tmpVecA).add(this._tmpVecB).multiplyScalar(0.5)
@@ -1306,11 +1334,6 @@ export class FallingPipesController {
       outPos.y -= 0.02
       outPos.z += fwdZ * palmOffset
 
-      let tiltX = this._state === PIPES_HANDLING_STATES.HANDLING ? 0.06 : 0.03
-      if (isFirstPerson) {
-        const pitch = engine?.cameraRig?.getLookDirection?.()?.pitch || 0
-        tiltX += clamp(pitch * 0.35, -0.22, 0.18)
-      }
       this._tmpEuler.set(tiltX * tiltSign, carriedYaw, 0, 'YXZ')
       outQuat.setFromEuler(this._tmpEuler)
       this._clampCarriedWorldPos(outPos, hazard)
@@ -1418,16 +1441,19 @@ export class FallingPipesController {
         const lowerT = smoothstep01(
           this._stateProgress / Math.max(0.01, relP)
         )
-        this._tmpVecA.set(
+        this._computeHandGripWorldPose(
+          this._tmpVecA,
+          this._tmpQuatA,
+          this._activeHazard
+        )
+        this._tmpVecB.set(
           this._placeTarget.x,
           this._placeTarget.y,
           this._placeTarget.z
         )
-        this._tmpVecB.lerpVectors(this._placeStartWorldPos, this._tmpVecA, lowerT)
-        this._tmpQuatB
-          .copy(this._placeStartWorldQuat)
-          .slerp(this._placeTarget.quat, lowerT)
-        this._applyWorldPoseToPieceMesh(pipeGroup, this._tmpVecB, this._tmpQuatB)
+        this._tmpVecA.lerp(this._tmpVecB, lowerT)
+        this._tmpQuatA.slerp(this._placeTarget.quat, lowerT)
+        this._applyWorldPoseToPieceMesh(pipeGroup, this._tmpVecA, this._tmpQuatA)
         this._updateHandContactPoints(this._activeHazard, this.engine?._playerWorldPos)
       } else {
         this._tmpVecA.set(

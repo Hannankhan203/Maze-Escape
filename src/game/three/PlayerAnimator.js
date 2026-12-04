@@ -5237,26 +5237,35 @@ export class PlayerAnimator {
     const reachVsCarryDenom = rReach + rCarry
     const reachRatio = reachVsCarryDenom > 1e-4 ? rReach / reachVsCarryDenom : 0
 
-    const rubbleShoulderX = lerp(
-      0.46 + carryWalkLoadBob + carryIdleBreath,
-      0.94 + 0.06 * rEffort,
-      reachRatio
-    )
+    const rubbleShoulderX =
+      lerp(
+        0.46 + carryWalkLoadBob + carryIdleBreath,
+        0.94 + 0.06 * rEffort,
+        reachRatio
+      ) +
+      lerp(0.52, 0.24, reachRatio) * fpHazardCalib
     const rubbleShoulderAbduct =
       lerp(0.14 + gripWidthFactor * 0.14, 0.2 + gripWidthFactor * 0.18, reachRatio) +
       this._rubbleReleaseOpen
     const rubbleShoulderYaw = lerp(0.14, 0.18, reachRatio)
-    const rubbleElbowX = lerp(
-      1.24 - carryWalkLoadBob * 0.6,
-      0.44 + 0.08 * rEffort,
-      reachRatio
-    )
+    const rubbleElbowX =
+      lerp(
+        1.24 - carryWalkLoadBob * 0.6,
+        0.44 + 0.08 * rEffort,
+        reachRatio
+      ) +
+      lerp(-0.44, 0.14, reachRatio) * fpHazardCalib
     const rubbleElbowYaw = lerp(
       0.24 - gripWidthFactor * 0.08,
       0.16 - gripWidthFactor * 0.05,
       reachRatio
     )
     const rubbleWristX = lerp(0.18, -0.22, reachRatio)
+    const rubbleWristY = lerp(
+      -0.08,
+      0.48 * (1 - reachRatio) - 0.08 * reachRatio,
+      fpHazardCalib
+    )
     const rubbleWristZ = lerp(0.32, 0.26, reachRatio)
 
     // --- Two-Handed Rotten Furniture Grip & Push/Drag Arm Targets ---
@@ -5269,7 +5278,7 @@ export class PlayerAnimator {
       0.04 * fEffort +
       furnStepPulse +
       furnBreathPulse +
-      (isFirstPersonView ? 0.06 * fBlend : 0)
+      (isFirstPersonView ? lerp(0.06, 0.18, fpHazardCalib) * fBlend : 0)
     const furnShoulderAbduct =
       0.11 + 0.03 * fBrace + this._furnitureReleaseOpen
     const furnShoulderYaw = 0.08 + 0.04 * fBrace
@@ -5277,7 +5286,8 @@ export class PlayerAnimator {
       lerp(0.28, 0.44, fBrace) -
       0.07 * Math.max(0, fPushSign) * fBrace +
       0.09 * Math.max(0, -fPushSign) * fBrace +
-      furnStepPulse * 0.7
+      furnStepPulse * 0.7 +
+      (isFirstPersonView ? 0.14 * fpHazardCalib * fBlend : 0)
     const furnElbowYaw = 0.14
     const furnWristX = -0.4 - 0.08 * fBrace
     const furnWristZ = 0.12
@@ -5294,22 +5304,32 @@ export class PlayerAnimator {
         0.48 + pipeCarryBob + pipeCarryBreath,
         0.94 + 0.06 * pEffort,
         pipeReachRatio
-      ) + (isFirstPersonView ? 0.14 * pCarry : 0)
+      ) +
+      (isFirstPersonView
+        ? lerp(0.14, 0.48, fpHazardCalib) * pCarry + 0.24 * fpHazardCalib * pReach
+        : 0)
     const pipesShoulderAbduct =
       lerp(0.16 + pipeWidthFactor * 0.16, 0.22 + pipeWidthFactor * 0.18, pipeReachRatio) +
       this._pipesReleaseOpen
     const pipesShoulderYaw = lerp(0.12, 0.16, pipeReachRatio)
-    const pipesElbowX = lerp(
-      1.18 - pipeCarryBob * 0.5,
-      0.42 + 0.06 * pEffort,
-      pipeReachRatio
-    )
+    const pipesElbowX =
+      lerp(
+        1.18 - pipeCarryBob * 0.5,
+        0.42 + 0.06 * pEffort,
+        pipeReachRatio
+      ) +
+      lerp(-0.34, 0.14, pipeReachRatio) * fpHazardCalib
     const pipesElbowYaw = lerp(
       0.22 - pipeWidthFactor * 0.06,
       0.15 - pipeWidthFactor * 0.04,
       pipeReachRatio
     )
     const pipesWristX = lerp(0.15, -0.24, pipeReachRatio)
+    const pipesWristY = lerp(
+      -0.08,
+      0.44 * (1 - pipeReachRatio) - 0.08 * pipeReachRatio,
+      fpHazardCalib
+    )
     const pipesWristZ = lerp(0.28, 0.22, pipeReachRatio)
 
     // --- Steam Pipe Burst Tape Repair Arm Targets (Left: Stabilize Pipe at y=1.38m, Right: Tape Wrap/Tension/Smooth) ---
@@ -5399,9 +5419,7 @@ export class PlayerAnimator {
     const fgLeftBoltPress = Math.max(0, fgBoltWave) * fgBolt
     const fgRightBoltPress = Math.max(0, -fgBoltWave) * fgBolt
     const fgSeatArc = Math.sin(clamp(fgSeat, 0, 1) * Math.PI)
-    const fgFpLiftPitch = isFirstPersonView
-      ? lerp(0.24, -0.04, fpHazardCalib) * fgBlend
-      : 0
+    const fgFpLiftPitch = isFirstPersonView ? 0.24 * fgBlend : 0
 
     const fgLeftShoulderX =
       lerp(0.3, 1.18, fgReach) +
@@ -5420,7 +5438,7 @@ export class PlayerAnimator {
       0.06 * fgSeatArc -
       0.1 * fgLeftBoltPress +
       0.18 * fgRelease +
-      (isFirstPersonView ? lerp(0.38, 0.14, fpHazardCalib) * fgBlend : 0)
+      (isFirstPersonView ? lerp(0.38, 0.36, fpHazardCalib) * fgBlend : 0)
     const fgLeftElbowYaw = 0.14 + 0.05 * fgSeat
     const fgLeftWristX =
       lerp(0.0, -0.26, fgReach) - 0.16 * fgSeat - 0.22 * fgLeftBoltPress + 0.14 * fgRelease
@@ -5443,7 +5461,7 @@ export class PlayerAnimator {
       0.06 * fgSeatArc -
       0.1 * fgRightBoltPress +
       0.18 * fgRelease +
-      (isFirstPersonView ? lerp(0.38, 0.14, fpHazardCalib) * fgBlend : 0)
+      (isFirstPersonView ? lerp(0.38, 0.36, fpHazardCalib) * fgBlend : 0)
     const fgRightElbowYaw = 0.14 + 0.05 * fgSeat
     const fgRightWristX =
       lerp(0.0, -0.26, fgReach) - 0.16 * fgSeat - 0.22 * fgRightBoltPress + 0.14 * fgRelease
@@ -5451,7 +5469,7 @@ export class PlayerAnimator {
 
     // --- Fallen Wall Masonry Two-Handed Grip, Heavy Lift, Wall-Margin Stow & Sweep Arm Targets ---
     const wcFpLiftPitch = isFirstPersonView
-      ? lerp(0.16, 0.02, fpHazardCalib) * wcBlend
+      ? lerp(0.16, 0.26, fpHazardCalib) * wcBlend
       : 0
     const wcLeftShoulderX =
       lerp(0.32, 1.06, wcReach) -
@@ -5469,7 +5487,7 @@ export class PlayerAnimator {
       0.74 * wcLift +
       0.12 * wcGrip -
       0.14 * wcRelease +
-      (isFirstPersonView ? lerp(0.26, 0.12, fpHazardCalib) * wcBlend : 0)
+      (isFirstPersonView ? lerp(0.26, 0.34, fpHazardCalib) * wcBlend : 0)
     const wcLeftElbowYaw = 0.18 + 0.08 * wcGrip
     const wcLeftWristX =
       lerp(0, -0.24, wcReach) + 0.34 * wcLift - 0.12 * wcGrip + 0.14 * wcRelease
@@ -5491,16 +5509,14 @@ export class PlayerAnimator {
       0.74 * wcLift +
       0.12 * wcGrip -
       0.14 * wcRelease +
-      (isFirstPersonView ? lerp(0.26, 0.12, fpHazardCalib) * wcBlend : 0)
+      (isFirstPersonView ? lerp(0.26, 0.34, fpHazardCalib) * wcBlend : 0)
     const wcRightElbowYaw = 0.18 + 0.08 * wcGrip
     const wcRightWristX =
       lerp(0, -0.24, wcReach) + 0.34 * wcLift - 0.12 * wcGrip + 0.14 * wcRelease
     const wcRightWristZ = -0.24 - 0.08 * wcGrip
 
     // --- Fallen Water Tank Two-Handed Bracing, Heave & Bracket Sweep Arm Targets ---
-    const wtFpLiftPitch = isFirstPersonView
-      ? lerp(0.14, 0.0, fpHazardCalib) * wtBlend
-      : 0
+    const wtFpLiftPitch = isFirstPersonView ? 0.14 * wtBlend : 0
     const wtLeftShoulderX =
       lerp(0.36, 1.18, wtReach) +
       0.16 * wtHeave +
@@ -5517,7 +5533,7 @@ export class PlayerAnimator {
       0.42 * wtHeave +
       0.14 * wtGrip -
       0.16 * wtRelease +
-      (isFirstPersonView ? lerp(0.24, 0.1, fpHazardCalib) * wtBlend : 0)
+      (isFirstPersonView ? lerp(0.24, 0.22, fpHazardCalib) * wtBlend : 0)
     const wtLeftElbowYaw = 0.22 + 0.08 * wtGrip
     const wtLeftWristX =
       lerp(0, -0.36, wtReach) - 0.18 * wtHeave - 0.1 * wtGrip + 0.16 * wtRelease
@@ -5539,16 +5555,14 @@ export class PlayerAnimator {
       0.42 * wtHeave +
       0.14 * wtGrip -
       0.16 * wtRelease +
-      (isFirstPersonView ? lerp(0.24, 0.1, fpHazardCalib) * wtBlend : 0)
+      (isFirstPersonView ? lerp(0.24, 0.22, fpHazardCalib) * wtBlend : 0)
     const wtRightElbowYaw = 0.22 + 0.08 * wtGrip
     const wtRightWristX =
       lerp(0, -0.36, wtReach) - 0.18 * wtHeave - 0.1 * wtGrip + 0.16 * wtRelease
     const wtRightWristZ = -0.28 - 0.08 * wtGrip
 
     // --- Fallen Suspended Machinery Low Skid-Rail / Cast-Iron Rib Grip Arm Targets ---
-    const smFpLiftPitch = isFirstPersonView
-      ? lerp(0.22, -0.02, fpHazardCalib) * smBlend
-      : 0
+    const smFpLiftPitch = isFirstPersonView ? 0.22 * smBlend : 0
     const smLeftShoulderX =
       lerp(0.36, 1.12, smReach) +
       0.08 * smHeave +
@@ -5565,7 +5579,7 @@ export class PlayerAnimator {
       0.2 * smHeave +
       0.08 * smGrip -
       0.14 * smRelease +
-      (isFirstPersonView ? lerp(0.22, 0.1, fpHazardCalib) * smBlend : 0)
+      (isFirstPersonView ? 0.22 * smBlend : 0)
     const smLeftElbowYaw = 0.18 + 0.06 * smGrip
     const smLeftWristX =
       lerp(0, -0.26, smReach) - 0.1 * smHeave - 0.08 * smGrip + 0.14 * smRelease
@@ -5587,19 +5601,19 @@ export class PlayerAnimator {
       0.18 * smHeave +
       0.08 * smGrip -
       0.14 * smRelease +
-      (isFirstPersonView ? lerp(0.2, 0.08, fpHazardCalib) * smBlend : 0)
+      (isFirstPersonView ? 0.2 * smBlend : 0)
     const smRightElbowYaw = 0.16 + 0.06 * smGrip
     const smRightWristX =
       lerp(0, -0.24, smReach) - 0.1 * smHeave - 0.08 * smGrip + 0.14 * smRelease
     const smRightWristZ = -0.32 - 0.1 * smGrip
 
     // --- Fallen Ventilation Duct Staggered Sheet-Metal Flange Contact Arm Targets ---
-    const ductFpLiftPitch = isFirstPersonView ? -0.04 * ductBlend : 0
+    const ductFpLiftPitch = isFirstPersonView
+      ? lerp(-0.04, -0.22, fpHazardCalib) * ductBlend
+      : 0
     const ductLeadLeft = ductTurnSign >= 0 ? 1 : -1
     const ductLeadRight = -ductLeadLeft
-    const ductTorsoComp =
-      (1.24 * ductCrouch + 0.16 * ductHeave + 0.08 * ductEffort) *
-      lerp(1, 0.42, fpHazardCalib)
+    const ductTorsoComp = 1.24 * ductCrouch + 0.16 * ductHeave + 0.08 * ductEffort
     const ductLeftShoulderX =
       lerp(0.4, ductTorsoComp + 0.3, ductReach) +
       0.06 * ductLeadLeft * ductGrip -
@@ -5616,7 +5630,7 @@ export class PlayerAnimator {
       0.16 * ductHeave +
       0.05 * ductGrip -
       0.12 * ductRelease +
-      (isFirstPersonView ? 0.06 * ductBlend : 0)
+      (isFirstPersonView ? lerp(0.06, 0.22, fpHazardCalib) * ductBlend : 0)
     const ductLeftElbowYaw = 0.18 + 0.06 * ductGrip
     const ductLeftWristX =
       lerp(0, -0.44, ductReach) - 0.12 * ductHeave - 0.08 * ductGrip + 0.16 * ductRelease
@@ -5638,7 +5652,7 @@ export class PlayerAnimator {
       0.16 * ductHeave +
       0.05 * ductGrip -
       0.12 * ductRelease +
-      (isFirstPersonView ? 0.06 * ductBlend : 0)
+      (isFirstPersonView ? lerp(0.06, 0.22, fpHazardCalib) * ductBlend : 0)
     const ductRightElbowYaw = 0.18 + 0.06 * ductGrip
     const ductRightWristX =
       lerp(0, -0.44, ductReach) - 0.12 * ductHeave - 0.08 * ductGrip + 0.16 * ductRelease
@@ -6194,13 +6208,13 @@ export class PlayerAnimator {
       const baseLWristY = (-leftWristLag * 0.035 * loco) || 0
       const baseLWristZ = (wristInwardRoll + idleMicro * 0.008 * idleWeight) || 0
       const rubLWristX = lerp(baseLWristX, rubbleWristX, rArmWeight) || 0
-      const rubLWristY = lerp(baseLWristY, -0.08, rArmWeight) || 0
+      const rubLWristY = lerp(baseLWristY, rubbleWristY, rArmWeight) || 0
       const rubLWristZ = lerp(baseLWristZ, rubbleWristZ, rArmWeight) || 0
       const furnLWristX = lerp(rubLWristX, furnWristX, fArmWeight) || 0
       const furnLWristY = lerp(rubLWristY, -0.06, fArmWeight) || 0
       const furnLWristZ = lerp(rubLWristZ, furnWristZ, fArmWeight) || 0
       const pipesLWristX = lerp(furnLWristX, pipesWristX, pArmWeight) || 0
-      const pipesLWristY = lerp(furnLWristY, -0.08, pArmWeight) || 0
+      const pipesLWristY = lerp(furnLWristY, pipesWristY, pArmWeight) || 0
       const pipesLWristZ = lerp(furnLWristZ, pipesWristZ, pArmWeight) || 0
       const srLWristX = lerp(pipesLWristX, srLeftWristX, srArmWeight) || 0
       const srLWristY = lerp(pipesLWristY, -0.06, srArmWeight) || 0
@@ -6412,13 +6426,13 @@ export class PlayerAnimator {
       const baseRWristY = (rightWristLag * 0.035 * loco) || 0
       const baseRWristZ = (-wristInwardRoll + idleMicro * 0.006 * idleWeight) || 0
       const rubRWristX = lerp(baseRWristX, rubbleWristX, rArmWeight) || 0
-      const rubRWristY = lerp(baseRWristY, 0.08, rArmWeight) || 0
+      const rubRWristY = lerp(baseRWristY, -rubbleWristY, rArmWeight) || 0
       const rubRWristZ = lerp(baseRWristZ, -rubbleWristZ, rArmWeight) || 0
       const furnRWristX = lerp(rubRWristX, furnWristX, fArmWeight) || 0
       const furnRWristY = lerp(rubRWristY, 0.06, fArmWeight) || 0
       const furnRWristZ = lerp(rubRWristZ, -furnWristZ, fArmWeight) || 0
       const pipesRWristX = lerp(furnRWristX, pipesWristX, pArmWeight) || 0
-      const pipesRWristY = lerp(furnRWristY, 0.08, pArmWeight) || 0
+      const pipesRWristY = lerp(furnRWristY, -pipesWristY, pArmWeight) || 0
       const pipesRWristZ = lerp(furnRWristZ, -pipesWristZ, pArmWeight) || 0
       const srRWristX = lerp(pipesRWristX, srRightWristX, srArmWeight) || 0
       const srRWristY = lerp(pipesRWristY, 0.05 * srWrapCos, srArmWeight) || 0
