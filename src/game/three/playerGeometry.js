@@ -2096,6 +2096,30 @@ export function buildTorsoAndBackpackGeometries() {
 
   const collarInnerRings = [
     {
+      y: 0.468,
+      z: 0.002,
+      rx: 0.046,
+      rz: 0.042,
+      backScale: 1.05,
+      tiltX: 0.03,
+      ao: 0.34,
+      colorR: 0.2,
+      colorG: 0.22,
+      colorB: 0.26,
+    },
+    {
+      y: 0.478,
+      z: 0.0015,
+      rx: 0.064,
+      rz: 0.058,
+      backScale: 1.06,
+      tiltX: 0.04,
+      ao: 0.44,
+      colorR: 0.25,
+      colorG: 0.27,
+      colorB: 0.31,
+    },
+    {
       y: 0.49,
       z: 0.001,
       rx: 0.074,
@@ -2137,7 +2161,8 @@ export function buildTorsoAndBackpackGeometries() {
     radialSegments: 18,
     uRepeat: 1.5,
     vRepeat: 0.35,
-    capBottom: false,
+    capBottom: true,
+    capBottomDome: 0.006,
     capTop: false,
   })
   const innerIndex = collarInnerLining.getIndex()
