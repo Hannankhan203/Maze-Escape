@@ -475,11 +475,17 @@ function buildStateFromMaze(maze, seed, eventCounter = 0, config = {}) {
   const sandboxConfig = isSandbox
     ? (config?.sandboxConfig ?? maze?.sandboxConfig ?? null)
     : null
+  const sandboxPayload = isSandbox
+    ? (config?.sandboxPayload?.isSandbox
+        ? config.sandboxPayload
+        : buildSandboxRuntimePayload(sandboxConfig))
+    : null
 
   return {
     gameMode: isSandbox ? GAME_MODES.SANDBOX : GAME_MODES.STANDARD,
     isSandbox,
     sandboxConfig,
+    sandboxPayload,
     currentLevel,
     completedLevel: null,
     completedRunId: null,
@@ -738,6 +744,9 @@ function applyReplayLevelTransition(state, action = {}) {
       sandboxConfig: state.isSandbox
         ? (state.sandboxConfig ?? state.maze?.sandboxConfig ?? null)
         : null,
+      sandboxPayload: state.isSandbox
+        ? (state.sandboxPayload ?? null)
+        : null,
     }
   )
 }
@@ -983,6 +992,7 @@ function applyStartSandboxTransition(state, action = {}) {
     isSandbox: true,
     gameMode: GAME_MODES.SANDBOX,
     sandboxConfig: payload.config,
+    sandboxPayload: payload,
     maxHealth: action?.maxHealth ?? 100,
     maxBattery: action?.maxBattery ?? 100,
     levelBaseCumulativeScore: 0,

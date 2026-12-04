@@ -125,6 +125,11 @@ export class HeavyCurtainsHidingController {
       headScan: 0,
       breathPhase: 0,
       approachMove: 0,
+      curtainSweepRight: 0,
+      curtainSweepLeft: 0,
+      curtainForwardPush: 0,
+      curtainPendulum: 0,
+      curtainCutawayOpacity: 1,
     }
 
     this._updateResult = {
@@ -467,6 +472,7 @@ export class HeavyCurtainsHidingController {
     void immediate
     void reason
     const spot = this._spot
+    const wasActive = this.isActive()
     if (
       this.engine?.hidingSpotManager?.isPlayerHiding?.() &&
       this.engine.hidingSpotManager.getActiveSpot()?.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
@@ -490,6 +496,7 @@ export class HeavyCurtainsHidingController {
     }
 
     this.state = HEAVY_CURTAINS_STATES.IDLE
+    this.exitUrgency = HEAVY_CURTAINS_EXIT_URGENCIES.CAUTIOUS
     this._spot = null
     this._phaseElapsed = 0
     this._phaseDuration = 0
@@ -502,7 +509,7 @@ export class HeavyCurtainsHidingController {
     this._resetAnimPayload()
 
     const engine = this.engine
-    if (engine) {
+    if (wasActive && engine) {
       if (engine._motionSample) {
         engine._motionSample.heavyCurtains = null
         engine._motionSample.moved = false
@@ -511,7 +518,12 @@ export class HeavyCurtainsHidingController {
       engine._playerAnimator?.clearHeavyCurtainsState?.()
       engine._syncHidingSpotColliders?.()
       if (engine.cameraRig) {
-        engine.cameraRig.clearHidingState()
+        if (
+          engine.cameraRig.getHidingState?.()?.spotType ===
+          HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
+        ) {
+          engine.cameraRig.clearHidingState()
+        }
         if (placeAtEntry && spot?.entryAnchor) {
           engine.cameraRig.setPlayerPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
           engine.cameraRig.setLookDirection(this._facingCorridorYaw, 0)
@@ -520,6 +532,7 @@ export class HeavyCurtainsHidingController {
       engine.syncPlayerVisibility?.()
       engine._notifyStealthChange?.(true)
     }
+    return wasActive
   }
 
   handleDamage({ lethal = false } = {}) {
@@ -532,7 +545,7 @@ export class HeavyCurtainsHidingController {
   }
 
   reset() {
-    this.cancel({ immediate: true, reason: 'reset', placeAtEntry: false })
+    return this.cancel({ immediate: true, reason: 'reset', placeAtEntry: false })
   }
 
   dispose() {
@@ -573,18 +586,21 @@ export class HeavyCurtainsHidingController {
     this._animPayload.headScan = 0
     this._animPayload.breathPhase = 0
     this._animPayload.approachMove = 0
+    this._animPayload.curtainSweepRight = 0
+    this._animPayload.curtainSweepLeft = 0
+    this._animPayload.curtainForwardPush = 0
+    this._animPayload.curtainPendulum = 0
+    this._animPayload.curtainCutawayOpacity = 1
   }
 
   getAnimatorPayload() {
     if (!this.isActive()) return null
-    return {
-      ...this._animPayload,
-      curtainSweepRight: this._curtainRight,
-      curtainSweepLeft: this._curtainLeft,
-      curtainForwardPush: this._curtainForward,
-      curtainPendulum: this._curtainPendulum,
-      curtainCutawayOpacity: this._cutawayOpacity,
-    }
+    this._animPayload.curtainSweepRight = this._curtainRight
+    this._animPayload.curtainSweepLeft = this._curtainLeft
+    this._animPayload.curtainForwardPush = this._curtainForward
+    this._animPayload.curtainPendulum = this._curtainPendulum
+    this._animPayload.curtainCutawayOpacity = this._cutawayOpacity
+    return this._animPayload
   }
 
   _syncCameraHidingHeights(progress) {

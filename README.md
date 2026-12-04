@@ -135,7 +135,7 @@ Defined in [`src/game/mechanics/collectiblesConfig.js`](src/game/mechanics/colle
 | :--- | :--- | :--- |
 | **Energy Cell** | `energy_cell` | Immediately restores **30%** of maximum flashlight battery. Ignored if battery is already full. |
 | **Spectral Compass** | `spectral_compass` | Automatically attracts nearby **Soul Shards** toward the player for **6 seconds**. |
-| **Warding Charm** | `warding_charm` | Grants stackable one-hit protection (`wardShieldCharges`) that absorbs the next enemy attack. |
+| **Warding Charm** | `warding_charm` | Grants stackable one-hit protection (`activeEffects.wardingCharmsCount`) that absorbs the next enemy attack. |
 | **Spirit Lantern** | `spirit_lantern` | Emits warm area illumination around the player and reveals nearby paths within `8` tiles for **8 seconds**. |
 
 ### Optional Stored Abilities (Inventory-Activated via Keyboard)

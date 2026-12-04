@@ -436,6 +436,7 @@ export class WallAlcoveHidingController {
     void immediate
     void reason
     const spot = this._spot
+    const wasActive = this.isActive()
     if (
       this.engine?.hidingSpotManager?.isPlayerHiding?.() &&
       this.engine.hidingSpotManager.getActiveSpot()?.type === HIDING_SPOT_TYPES.WALL_ALCOVE
@@ -467,14 +468,16 @@ export class WallAlcoveHidingController {
     this._resetAnimPayload()
 
     const engine = this.engine
-    if (engine) {
+    if (wasActive && engine) {
       if (engine._motionSample) {
         engine._motionSample.wallAlcove = null
       }
       engine._playerAnimator?.clearWallAlcoveState?.()
       engine._syncHidingSpotColliders?.()
       if (engine.cameraRig) {
-        engine.cameraRig.clearHidingState()
+        if (engine.cameraRig.getHidingState?.()?.spotType === HIDING_SPOT_TYPES.WALL_ALCOVE) {
+          engine.cameraRig.clearHidingState()
+        }
         if (placeAtEntry && spot?.entryAnchor) {
           engine.cameraRig.setPlayerPosition(spot.entryAnchor.x, 0, spot.entryAnchor.z)
           engine.cameraRig.setLookDirection(this._facingOutwardYaw, 0)
@@ -483,6 +486,7 @@ export class WallAlcoveHidingController {
       engine.syncPlayerVisibility?.()
       engine._notifyStealthChange?.(true)
     }
+    return wasActive
   }
 
   handleDamage({ lethal = false } = {}) {
@@ -495,7 +499,7 @@ export class WallAlcoveHidingController {
   }
 
   reset() {
-    this.cancel({ immediate: true, reason: 'reset', placeAtEntry: false })
+    return this.cancel({ immediate: true, reason: 'reset', placeAtEntry: false })
   }
 
   dispose() {

@@ -1013,14 +1013,6 @@ export function buildCollectibleItemMesh(itemData = {}) {
     primaryColor = COLLECTIBLE_PALETTE.veilPrimary
   } else if (type === COLLECTIBLE_TYPES.WARDING_CHARM) {
     primaryColor = COLLECTIBLE_PALETTE.wardingPrimary
-  } else if (type === COLLECTIBLE_TYPES.TIME_FRAGMENT) {
-    primaryColor = COLLECTIBLE_PALETTE.timePrimary
-  } else if (type === COLLECTIBLE_TYPES.WATCHERS_EYE) {
-    primaryColor = COLLECTIBLE_PALETTE.watchersPrimary
-  } else if (type === COLLECTIBLE_TYPES.ECHO_PULSE) {
-    primaryColor = COLLECTIBLE_PALETTE.echoPulsePrimary
-  } else if (type === COLLECTIBLE_TYPES.SPIRIT_LANTERN) {
-    primaryColor = COLLECTIBLE_PALETTE.spiritLanternPrimary
   }
 
   const bodyGeo = getPooledGeometry(

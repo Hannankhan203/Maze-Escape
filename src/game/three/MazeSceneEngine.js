@@ -17,6 +17,7 @@ import {
 import {
   buildPropCollisionIndex,
   clearDynamicColliders,
+  getDynamicColliderCount,
   hasUnobstructedPropVisionLineOfSight,
 } from '../world/propCollision.js'
 import { CELL_SIZE, PLAYER_RADIUS, gridToWorld, worldToGrid } from '../world/worldCoords.js'
@@ -7260,7 +7261,7 @@ export class MazeSceneEngine {
         hidingSpots: this.hidingSpotManager?.spots?.size ?? 0,
         collectibles: this.collectibleManager?.items?.size ?? 0,
         keycards: this.collectibleManager?.keycards?.size ?? 0,
-        dynamicColliders: this._propCollisionIndex?.dynamicColliders?.size ?? 0,
+        dynamicColliders: getDynamicColliderCount(this._propCollisionIndex),
         cullableChunks: this._cullableChunkNodes?.length ?? 0,
       },
       rendererInfo,

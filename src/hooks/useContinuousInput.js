@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { COLLECTIBLE_TYPES } from '../game/mechanics/collectiblesConfig.js'
-import { POWERUP_TYPES } from '../game/mechanics/powerups.js'
 import {
   DEFAULT_KEY_BINDINGS,
   normalizeBindingKeyToken,
@@ -226,9 +225,6 @@ export function createContinuousInputController({
 
   function triggerAbility(abilityType, meta) {
     if (
-      abilityType === POWERUP_TYPES.WALL_PASS ||
-      abilityType === POWERUP_TYPES.ECHO_REVEAL ||
-      abilityType === POWERUP_TYPES.COIN_MAGNET ||
       abilityType === COLLECTIBLE_TYPES.PHANTOM_VEIL ||
       abilityType === COLLECTIBLE_TYPES.TIME_FRAGMENT ||
       abilityType === COLLECTIBLE_TYPES.WATCHERS_EYE ||

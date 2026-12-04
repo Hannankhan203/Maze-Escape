@@ -1,6 +1,6 @@
 import { normalizeLevel } from '../mechanics/levelProgression.js'
 import { ELEVATOR_TRANSITION_PHASES } from './elevatorLevelTransition.js'
-import { SPAWN_SEQUENCE_STAGES } from '../three/ElevatorExitSequence.js'
+import { SPAWN_SEQUENCE_STAGES } from './spawnSequenceStages.js'
 
 export const ARRIVAL_SEQUENCE_PHASES = Object.freeze({
   IDLE: 'idle',

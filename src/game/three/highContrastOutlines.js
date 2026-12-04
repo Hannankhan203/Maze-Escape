@@ -1,6 +1,6 @@
 // High-contrast accessibility outline helpers for enemies, collectibles, and interactables
 import * as THREE from 'three'
-import { POWERUP_TYPES } from '../mechanics/powerups.js'
+import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig.js'
 import { HAZARD_TYPES } from '../generation/hazardPlacement.js'
 import { CELL_SIZE, WALL_HEIGHT } from '../world/worldCoords.js'
 import { MAZE_MESH_PALETTE } from './buildMazeMeshes.js'
@@ -556,9 +556,9 @@ export function syncCollectibleHighContrast(mesh, enabled) {
       const puType = mesh.userData.powerUpType || mesh.userData.type
       const matKey = puType ? `collectible:item:${puType}` : 'collectible:pu:wallpass'
       const color =
-        puType === POWERUP_TYPES.ECHO_REVEAL
+        puType === COLLECTIBLE_TYPES.ECHO_REVEAL
           ? HIGH_CONTRAST_COLORS.echoReveal
-          : puType === POWERUP_TYPES.COIN_MAGNET
+          : puType === COLLECTIBLE_TYPES.SPECTRAL_COMPASS
             ? HIGH_CONTRAST_COLORS.coinMagnet
             : Number.isFinite(mesh.userData.accentColor)
               ? mesh.userData.accentColor

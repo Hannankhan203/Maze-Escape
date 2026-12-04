@@ -116,16 +116,15 @@ export function authenticateDeveloperCode(inputCode) {
   if (!normalized) return false
 
   const configuredCode =
-    (typeof import.meta !== 'undefined' &&
-      import.meta.env &&
-      import.meta.env.VITE_DEV_ACCESS_CODE) ||
-    ''
+    typeof import.meta !== 'undefined' &&
+    import.meta.env &&
+    typeof import.meta.env.VITE_DEV_ACCESS_CODE === 'string'
+      ? import.meta.env.VITE_DEV_ACCESS_CODE.trim()
+      : ''
 
-  const validCodes = [configuredCode, DEFAULT_DEV_ACCESS_CODE].filter(
-    Boolean
-  )
+  const expectedCode = configuredCode || DEFAULT_DEV_ACCESS_CODE
 
-  if (validCodes.includes(normalized)) {
+  if (normalized === expectedCode) {
     try {
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.setItem(DEV_UNLOCKED_STORAGE_KEY, 'true')

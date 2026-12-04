@@ -71,13 +71,6 @@ import {
   syncSandboxUrlParam,
 } from './game/sandbox/sandboxAccess.js'
 import {
-  loadSandboxConfig,
-  resetPersistedSandboxConfig,
-  saveSandboxConfig,
-  setSandboxSeed,
-} from './game/sandbox/sandboxConfig.js'
-import { buildSandboxRuntimePayload } from './game/sandbox/sandboxSession.js'
-import {
   buildGameOverSummary,
   calculateRunScore,
   resolveAuthoritativeHudScore,
@@ -208,7 +201,30 @@ function DesktopMazeApp({
   const [initialStartView, setInitialStartView] = useState(() =>
     isSandboxViewRequested() ? 'dev-sandbox' : 'menu'
   )
-  const [sandboxConfig, setSandboxConfig] = useState(() => loadSandboxConfig())
+  const [sandboxConfig, setSandboxConfig] = useState(null)
+  const sandboxConfigModuleRef = useRef(null)
+  const loadSandboxConfigModule = useCallback(async () => {
+    if (sandboxConfigModuleRef.current) {
+      return sandboxConfigModuleRef.current
+    }
+    const mod = await import('./game/sandbox/sandboxConfig.js')
+    sandboxConfigModuleRef.current = mod
+    return mod
+  }, [])
+
+  useEffect(() => {
+    if (!developerAccess) {
+      return undefined
+    }
+    let cancelled = false
+    void loadSandboxConfigModule().then((mod) => {
+      if (cancelled) return
+      setSandboxConfig((prev) => prev || mod.loadSandboxConfig())
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [developerAccess, loadSandboxConfigModule])
   const [manualEditorRequest, setManualEditorRequest] = useState({
     open: false,
     focusCoord: null,
@@ -1348,15 +1364,34 @@ function DesktopMazeApp({
     })
   }, [resetGameplaySessionToStart])
 
-  const handleSandboxConfigChange = useCallback((nextConfig) => {
-    const saved = saveSandboxConfig(nextConfig)
-    setSandboxConfig(saved.config)
-  }, [])
+  const handleSandboxConfigChange = useCallback(
+    (nextConfig) => {
+      const mod = sandboxConfigModuleRef.current
+      if (mod) {
+        const saved = mod.saveSandboxConfig(nextConfig)
+        setSandboxConfig(saved.config)
+        return
+      }
+      setSandboxConfig(nextConfig)
+      void loadSandboxConfigModule().then((loadedMod) => {
+        loadedMod.saveSandboxConfig(nextConfig)
+      })
+    },
+    [loadSandboxConfigModule]
+  )
 
   const handleResetSandboxConfig = useCallback(() => {
-    const reset = resetPersistedSandboxConfig()
-    setSandboxConfig(reset.config)
-  }, [])
+    const mod = sandboxConfigModuleRef.current
+    if (mod) {
+      const reset = mod.resetPersistedSandboxConfig()
+      setSandboxConfig(reset.config)
+      return
+    }
+    void loadSandboxConfigModule().then((loadedMod) => {
+      const reset = loadedMod.resetPersistedSandboxConfig()
+      setSandboxConfig(reset.config)
+    })
+  }, [loadSandboxConfigModule])
 
   const handleSandboxViewChange = useCallback((isOpen) => {
     setInitialStartView(isOpen ? 'dev-sandbox' : 'menu')
@@ -1390,9 +1425,16 @@ function DesktopMazeApp({
       setIsRestoredSession(false)
       getAutosaveController().markSessionBoundary()
 
-      const { config: savedConfig } = saveSandboxConfig(
-        overrideConfig || sandboxConfig
-      )
+      const rawTargetConfig = overrideConfig || sandboxConfig
+      const mod = sandboxConfigModuleRef.current
+      const savedConfig = mod
+        ? mod.saveSandboxConfig(rawTargetConfig).config
+        : rawTargetConfig
+      if (!mod) {
+        void loadSandboxConfigModule().then((loadedMod) => {
+          loadedMod.saveSandboxConfig(rawTargetConfig)
+        })
+      }
       setSandboxConfig(savedConfig)
       setManualEditorRequest({ open: false, focusCoord: null, seed: null })
       setInitialStartView('dev-sandbox')
@@ -1411,6 +1453,7 @@ function DesktopMazeApp({
       developerAccess,
       hasInjectedAudioContext,
       sandboxConfig,
+      loadSandboxConfigModule,
       cancelActiveLevelTransition,
       clearArrivalSafetyTimeout,
       getAutosaveController,
@@ -1474,9 +1517,19 @@ function DesktopMazeApp({
     const freshSeed = generateFreshBaseSeed(current?.baseSeed ?? current?.seed)
     let nextConfig = current?.sandboxConfig || sandboxConfig
     if (nextConfig?.seed !== null && nextConfig?.seed !== undefined) {
-      const seeded = setSandboxSeed(nextConfig, freshSeed)
-      nextConfig = saveSandboxConfig(seeded.config).config
-      setSandboxConfig(nextConfig)
+      const mod = sandboxConfigModuleRef.current
+      if (mod) {
+        const seeded = mod.setSandboxSeed(nextConfig, freshSeed)
+        nextConfig = mod.saveSandboxConfig(seeded.config).config
+        setSandboxConfig(nextConfig)
+      } else {
+        nextConfig = { ...nextConfig, seed: freshSeed }
+        setSandboxConfig(nextConfig)
+        void loadSandboxConfigModule().then((loadedMod) => {
+          const seeded = loadedMod.setSandboxSeed(nextConfig, freshSeed)
+          loadedMod.saveSandboxConfig(seeded.config)
+        })
+      }
     }
 
     dispatch(
@@ -1491,6 +1544,7 @@ function DesktopMazeApp({
   }, [
     developerAccess,
     sandboxConfig,
+    loadSandboxConfigModule,
     cancelActiveLevelTransition,
     clearArrivalSafetyTimeout,
     getAutosaveController,
@@ -2241,8 +2295,14 @@ function DesktopMazeApp({
   )
 
   const activeSandboxPayload = useMemo(
-    () => (state.isSandbox ? buildSandboxRuntimePayload(state.sandboxConfig) : null),
-    [state.isSandbox, state.sandboxConfig]
+    () =>
+      state.isSandbox
+        ? (state.sandboxPayload ||
+            (state.sandboxConfig
+              ? { isSandbox: true, mode: 'sandbox', config: state.sandboxConfig }
+              : null))
+        : null,
+    [state.isSandbox, state.sandboxPayload, state.sandboxConfig]
   )
 
   const engineConfig = useMemo(

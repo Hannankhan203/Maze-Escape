@@ -607,6 +607,7 @@ export class FloorHatchHidingController {
     void reason
     const shouldRestoreToEntry = Boolean(placeAtEntry || restorePosition)
     const spot = this._spot
+    const wasActive = this.isActive()
     if (
       this.engine?.hidingSpotManager?.isPlayerHiding?.() &&
       this.engine.hidingSpotManager.getActiveSpot()?.type ===
@@ -634,6 +635,7 @@ export class FloorHatchHidingController {
     }
 
     this.state = FLOOR_HATCH_STATES.IDLE
+    this.exitUrgency = FLOOR_HATCH_EXIT_URGENCIES.CAUTIOUS
     this._spot = null
     this._phaseElapsed = 0
     this._phaseDuration = 0
@@ -645,7 +647,7 @@ export class FloorHatchHidingController {
     this._resetAnimPayload()
 
     const engine = this.engine
-    if (engine) {
+    if (wasActive && engine) {
       if (engine._motionSample) {
         engine._motionSample.floorHatch = null
         engine._motionSample.moved = false
@@ -654,7 +656,12 @@ export class FloorHatchHidingController {
       engine._playerAnimator?.clearFloorHatchState?.()
       engine._syncHidingSpotColliders?.()
       if (engine.cameraRig) {
-        engine.cameraRig.clearHidingState()
+        if (
+          engine.cameraRig.getHidingState?.()?.spotType ===
+          HIDING_SPOT_TYPES.FLOOR_HATCH
+        ) {
+          engine.cameraRig.clearHidingState()
+        }
         if (shouldRestoreToEntry && spot?.entryAnchor) {
           engine.cameraRig.setPlayerPosition(
             spot.entryAnchor.x,
@@ -669,6 +676,7 @@ export class FloorHatchHidingController {
       engine._updateFlashlightShadowCache?.()
       engine._notifyStealthChange?.(true)
     }
+    return wasActive
   }
 
   handleDamage({ lethal = false } = {}) {
@@ -700,7 +708,7 @@ export class FloorHatchHidingController {
   }
 
   reset() {
-    this.cancel({ immediate: true, reason: 'reset', placeAtEntry: false })
+    return this.cancel({ immediate: true, reason: 'reset', placeAtEntry: false })
   }
 
   dispose() {
