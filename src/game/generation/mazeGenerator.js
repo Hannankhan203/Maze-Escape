@@ -474,7 +474,9 @@ export function generateMaze(options = {}) {
               }
               const cellKey = `${p.row},${p.col}`
               if (catId === SANDBOX_CATEGORY_IDS.HAZARDS) {
-                manualHazardPlacements.push(manualPayload)
+                if (isActiveQty) {
+                  manualHazardPlacements.push(manualPayload)
+                }
               } else if (catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES) {
                 if (itemId === KEYCARD_COLLECTIBLE_TYPE) {
                   manualKeycardPlacements.push(manualPayload)

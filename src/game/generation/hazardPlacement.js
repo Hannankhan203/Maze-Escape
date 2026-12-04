@@ -3934,12 +3934,11 @@ export function placeHazardsWithReport(maze, options = {}) {
         })
         continue
       }
-      if (req.type) {
-        manualRequestedTypes.push(req.type)
-        manualRequestedByType[req.type] = (manualRequestedByType[req.type] || 0) + 1
-      }
-
       if (!Number.isInteger(req.row) || !Number.isInteger(req.col)) {
+        if (req.type) {
+          manualRequestedTypes.push(req.type)
+          manualRequestedByType[req.type] = (manualRequestedByType[req.type] || 0) + 1
+        }
         manualFailures.push({
           slotIndex: i,
           type: req.type || null,
@@ -3952,6 +3951,26 @@ export function placeHazardsWithReport(maze, options = {}) {
           reason: 'invalid_manual_coordinates',
         })
         continue
+      }
+
+      if (req.type && options?.hazardConfig?.perTypeQuantities?.[req.type] === 0) {
+        manualFailures.push({
+          slotIndex: i,
+          type: req.type,
+          row: req.row,
+          col: req.col,
+          manualId: req.id || null,
+          isManual: true,
+          placementOrigin: 'manual',
+          stage: 'manual_validation',
+          reason: 'quantity_zero_conflict',
+        })
+        continue
+      }
+
+      if (req.type) {
+        manualRequestedTypes.push(req.type)
+        manualRequestedByType[req.type] = (manualRequestedByType[req.type] || 0) + 1
       }
 
       const cellKey = `${req.row},${req.col}`

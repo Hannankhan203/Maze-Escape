@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Button from '../common/Button.jsx'
 import {
   SANDBOX_CATEGORIES,
@@ -15,6 +15,7 @@ import { CELL_TYPES } from '../../game/generation/mazeConfig.js'
 import {
   DEFAULT_SANDBOX_PREVIEW_SEED,
   generateSandboxPreviewMaze,
+  getActiveManualPlacementCount,
   getEnemySafetyZonesForMaze,
   resolveEffectiveSandboxSeed,
   validateAllManualPlacementsAgainstTopology,
@@ -201,6 +202,21 @@ export default function ManualGridEditorModal({
     enemySafetyZones,
   ])
 
+  const handleBackToSandbox = useCallback(() => {
+    if (
+      (!Number.isInteger(config?.seed) || config.seed <= 0) &&
+      getActiveManualPlacementCount(config) > 0
+    ) {
+      const seeded = setSandboxSeed(config, effectivePreviewSeed)
+      if (seeded.valid) {
+        setConfig(seeded.config)
+        setPreviewSeed(effectivePreviewSeed)
+        onChangeConfig?.(seeded.config, seeded.notices)
+      }
+    }
+    onBack?.()
+  }, [config, effectivePreviewSeed, onChangeConfig, onBack])
+
   // Escape-to-close containment: close Manual Grid Editor and return to
   // DeveloperSandboxView without letting StartScreen's global Escape listener
   // exit the entire Developer Sandbox back to the Start Screen main menu.
@@ -229,14 +245,14 @@ export default function ManualGridEditorModal({
       event.preventDefault()
       event.stopPropagation()
       event.stopImmediatePropagation?.()
-      onBack()
+      handleBackToSandbox()
     }
 
     window.addEventListener('keydown', handleKeyDown, true)
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true)
     }
-  }, [onBack])
+  }, [onBack, handleBackToSandbox])
 
   const commitConfig = (nextConfig, notices = [], nextSeedValue = previewSeed) => {
     const resolvedSeed =
@@ -936,7 +952,7 @@ export default function ManualGridEditorModal({
               <Button
                 variant="secondary"
                 size="md"
-                onClick={onBack}
+                onClick={handleBackToSandbox}
                 data-testid="manual-editor-back-btn"
               >
                 Back to Sandbox Settings
