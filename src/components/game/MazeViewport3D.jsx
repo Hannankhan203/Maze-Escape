@@ -1198,7 +1198,7 @@ function MazeViewport3D({
       if (engineConfig?.pointerLockEnabled === false) return
       if (
         event.target?.closest?.(
-          '[data-touch-control="true"], [data-viewport-control="true"], button, input, select, textarea, a, .maze-preview-bar, .maze-toolbar'
+          '[data-touch-control="true"], [data-viewport-control="true"], button, input, select, textarea, a'
         )
       ) {
         return

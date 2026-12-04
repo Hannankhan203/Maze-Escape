@@ -463,7 +463,7 @@ the-abyss/
 │   │   ├── common/                   # Button, Modal, StarRating, ToggleSwitch, modalEscape, modalFocus
 │   │   ├── game/                     # StartScreen, MazeViewport3D, PauseScreen, CenterCrosshair, VictoryModal, etc.
 │   │   ├── gate/                     # TouchUnsupportedScreen.jsx (desktop-only hardware gate)
-│   │   ├── layout/                   # GameShell.jsx, ScreenHeader.jsx
+│   │   ├── layout/                   # GameShell.jsx
 │   │   ├── sandbox/                  # DeveloperSandboxView, ManualGridEditorModal, SandboxDiagnosticsModal
 │   │   ├── save/                     # SaveLoadView.jsx, AutosaveStatusIndicator.jsx
 │   │   └── settings/                 # SettingsView.jsx, settingsConfig.js, useSettingsViewController.js

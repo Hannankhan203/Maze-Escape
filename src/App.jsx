@@ -3,7 +3,7 @@ import Button from './components/common/Button.jsx'
 import Modal from './components/common/Modal.jsx'
 import ElevatorTransitionOverlay from './components/game/ElevatorTransitionOverlay.jsx'
 import MazeViewport3D from './components/game/MazeViewport3D.jsx'
-import PauseMenuModal from './components/game/PauseMenuModal.jsx'
+import PauseScreen from './components/game/PauseScreen.jsx'
 import StartScreen from './components/game/StartScreen.jsx'
 import StartTransitionOverlay from './components/game/StartTransitionOverlay.jsx'
 import VictoryModal from './components/game/VictoryModal.jsx'
@@ -2572,7 +2572,7 @@ function DesktopMazeApp({
         reducedMotion={Boolean(horrorConfig.reducedMotion)}
       />
 
-      <PauseMenuModal
+      <PauseScreen
         key={isPauseOpen ? 'open' : 'closed'}
         isOpen={
           isPlaying &&

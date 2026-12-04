@@ -381,7 +381,6 @@ export default function StartScreen({
                   onGameplaySettingChange={onGameplaySettingChange}
                   onRestoreDefaults={onRestoreDefaults}
                   onBack={() => navigateView('menu')}
-                  showHeader={false}
                   showFooterBack={false}
                   isEmbedded={true}
                 />

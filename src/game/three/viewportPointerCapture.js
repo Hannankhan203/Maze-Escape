@@ -9,7 +9,7 @@
  */
 
 const UI_CONTROL_SELECTOR =
-  '[data-touch-control="true"], [data-viewport-control="true"], button, input, select, textarea, a, .maze-preview-bar, .maze-toolbar'
+  '[data-touch-control="true"], [data-viewport-control="true"], button, input, select, textarea, a'
 
 const CLICK_DRAG_THRESHOLD_PX = 6
 

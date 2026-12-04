@@ -761,7 +761,6 @@ export default function SettingsView({
   onGameplaySettingChange = null,
   onRestoreDefaults = null,
   onBack = null,
-  showHeader = false,
   showFooterBack = true,
   isEmbedded = false,
   className = '',
@@ -790,27 +789,6 @@ export default function SettingsView({
         .filter(Boolean)
         .join(' ')}
     >
-      {showHeader ? (
-        <div className="lv-start-settings-header">
-          <div>
-            <h2 className="lv-start-settings-title">SETTINGS</h2>
-            <p className="lv-start-settings-subtitle">
-              Vault Configuration &amp; Sensory Calibration
-            </p>
-          </div>
-          {onBack ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={controller.handleBack}
-              data-testid="settings-header-back-btn"
-            >
-              Back
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
       <SettingsTabs
         activeCategory={controller.activeCategory}
         tabListRef={controller.tabListRef}

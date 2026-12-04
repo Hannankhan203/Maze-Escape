@@ -261,7 +261,6 @@ export default function PauseScreen({
                   onGameplaySettingChange={onGameplaySettingChange}
                   onRestoreDefaults={onRestoreDefaults}
                   onBack={() => setActiveView('menu')}
-                  showHeader={false}
                   showFooterBack={false}
                   isEmbedded={true}
                 />

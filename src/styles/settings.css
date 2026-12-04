@@ -360,15 +360,6 @@
   flex-shrink: 0;
 }
 
-.lv-keybind-listening-banner {
-  padding: var(--space-2) var(--space-3);
-  background-color: rgba(245, 158, 11, 0.12);
-  border: 1px solid var(--color-player);
-  border-radius: var(--radius-sm);
-  font-size: var(--text-xs);
-  color: var(--color-player-hover);
-}
-
 .lv-keybind-sections {
   display: flex;
   flex-direction: column;
@@ -432,23 +423,6 @@
   flex-shrink: 0;
 }
 
-.lv-keybind-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0.15rem 0.45rem;
-  min-width: 22px;
-  min-height: 22px;
-  background-color: var(--color-bg-elevated);
-  border: 1px solid var(--color-border-active);
-  border-radius: var(--radius-xs);
-  font-family: var(--font-mono);
-  font-size: var(--text-2xs);
-  font-weight: 700;
-  color: var(--color-player-hover);
-  box-shadow: 0 1px 2px rgba(6, 9, 14, 0.4);
-}
-
 .lv-keybind-btn {
   display: inline-flex;
   align-items: center;
@@ -480,8 +454,7 @@
   outline-offset: 2px;
 }
 
-.lv-keybind-btn--listening,
-.lv-keybind-btn--confirm {
+.lv-keybind-btn--listening {
   background-color: var(--color-player);
   color: var(--color-text-inverse);
 }
