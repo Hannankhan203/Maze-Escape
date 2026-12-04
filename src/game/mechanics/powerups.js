@@ -1,5 +1,5 @@
 import { CELL_TYPES } from '../generation/mazeConfig.js'
-import { isWithinBounds } from './movement.js'
+import { isWithinBounds } from './gridBounds.js'
 
 export const POWERUP_TYPES = {
   WALL_PASS: 'wall_pass',
@@ -35,8 +35,6 @@ export const POWERUP_CONFIG = {
   },
 }
 
-export const MAGNET_RADIUS = POWERUP_CONFIG[POWERUP_TYPES.COIN_MAGNET].radius
-
 export function createInitialInventory() {
   return {
     [POWERUP_TYPES.WALL_PASS]: 0,
@@ -51,78 +49,6 @@ export function createInitialActiveEffects() {
     echoRevealRemainingMs: 0,
     magnetRemainingMs: 0,
   }
-}
-
-const ORTHOGONAL_DIRS = [
-  { row: -1, col: 0 },
-  { row: 1, col: 0 },
-  { row: 0, col: -1 },
-  { row: 0, col: 1 },
-]
-
-/**
- * Finds coins reachable within `radius` unobstructed walkable steps from `origin`.
- * Uses BFS over PATH cells only so solid walls always block magnet range.
- */
-export function findMagnetizableCoins(grid, origin, coins, radius = MAGNET_RADIUS) {
-  if (
-    !Array.isArray(grid) ||
-    !origin ||
-    !Array.isArray(coins) ||
-    coins.length === 0 ||
-    radius <= 0
-  ) {
-    return []
-  }
-
-  if (
-    !isWithinBounds(grid, origin.row, origin.col) ||
-    grid[origin.row][origin.col] !== CELL_TYPES.PATH
-  ) {
-    return []
-  }
-
-  const coinByKey = new Map()
-  for (let i = 0; i < coins.length; i += 1) {
-    coinByKey.set(`${coins[i].row},${coins[i].col}`, coins[i])
-  }
-
-  const startKey = `${origin.row},${origin.col}`
-  const visited = new Set([startKey])
-  const queue = [{ row: origin.row, col: origin.col, dist: 0 }]
-  let head = 0
-  const matched = []
-
-  if (coinByKey.has(startKey)) {
-    matched.push(coinByKey.get(startKey))
-  }
-
-  while (head < queue.length) {
-    const current = queue[head]
-    head += 1
-
-    if (current.dist >= radius) continue
-
-    for (let i = 0; i < ORTHOGONAL_DIRS.length; i += 1) {
-      const nextRow = current.row + ORTHOGONAL_DIRS[i].row
-      const nextCol = current.col + ORTHOGONAL_DIRS[i].col
-
-      if (!isWithinBounds(grid, nextRow, nextCol)) continue
-      if (grid[nextRow][nextCol] !== CELL_TYPES.PATH) continue
-
-      const nextKey = `${nextRow},${nextCol}`
-      if (visited.has(nextKey)) continue
-
-      visited.add(nextKey)
-      if (coinByKey.has(nextKey)) {
-        matched.push(coinByKey.get(nextKey))
-      }
-
-      queue.push({ row: nextRow, col: nextCol, dist: current.dist + 1 })
-    }
-  }
-
-  return matched
 }
 
 /**

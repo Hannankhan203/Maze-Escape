@@ -2,13 +2,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
-import './styles/tokens.css'
-import './styles/components.css'
-import './styles/maze.css'
-import './styles/settings.css'
-import './styles/sandbox.css'
-import './styles/auth.css'
-import './styles/saveLoad.css'
 import './styles/global.css'
 
 import TouchUnsupportedScreen from './components/gate/TouchUnsupportedScreen.jsx'

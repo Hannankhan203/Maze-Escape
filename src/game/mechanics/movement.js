@@ -1,24 +1,14 @@
 import { CELL_TYPES } from '../generation/mazeConfig.js'
+import { isWithinBounds } from './gridBounds.js'
 import { resolveWallPassStep } from './powerups.js'
+
+export { isWithinBounds }
 
 export const MOVE_DELTAS = {
   up: { row: -1, col: 0 },
   down: { row: 1, col: 0 },
   left: { row: 0, col: -1 },
   right: { row: 0, col: 1 },
-}
-
-export function isWithinBounds(grid, row, col) {
-  return (
-    Array.isArray(grid) &&
-    Number.isInteger(row) &&
-    Number.isInteger(col) &&
-    row >= 0 &&
-    row < grid.length &&
-    Array.isArray(grid[row]) &&
-    col >= 0 &&
-    col < grid[row].length
-  )
 }
 
 export function canMoveTo(grid, row, col) {

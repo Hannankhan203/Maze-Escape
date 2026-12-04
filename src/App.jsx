@@ -1281,6 +1281,55 @@ function DesktopMazeApp({
     dispatch(createReplayLevelAction(current, { guardRunId: true }))
   }, [cancelActiveLevelTransition, clearArrivalSafetyTimeout, getAutosaveController])
 
+  const resetGameplaySessionToStart = useCallback(
+    (
+      current,
+      { startView = 'menu', syncSandboxUrl = false, sandboxUrlOpen = false } = {}
+    ) => {
+      if (current?.runId !== undefined) {
+        completedActionRunIdRef.current = current.runId
+      }
+      cancelActiveLevelTransition()
+      clearArrivalSafetyTimeout()
+      viewportEngineRef.current?.cancelSpawnSequence?.({ forceNotify: false })
+      arrivalEntryPathRef.current = null
+      setArrivalEntryPath(null)
+      if (arrivalStateRef.current.active) {
+        updateArrivalState((prev) => cancelArrivalSequenceState(prev))
+      }
+      setPendingVictoryActionRunId(null)
+      setVictorySummary(null)
+      pauseAmbienceRef.current?.stopImmediate()
+      setIsPauseOpen(false)
+      setIsSettingsOpen(false)
+      setIsDiagnosticsOpen(false)
+      setDevBrightnessOverride(false)
+      setIsExtractionActive(false)
+      setIsSpawnIntroActive(false)
+      setSpawnIntroStage('IDLE')
+      setViewportError(null)
+      setIsMazeReady(false)
+      setInitialStartView(startView)
+      if (syncSandboxUrl) {
+        syncSandboxUrlParam(sandboxUrlOpen)
+      }
+      pendingLevelAutosaveRef.current = null
+      savedBaselineRef.current = null
+      setRestoredRunInitialElapsedMs(0)
+      setIsRestoredSession(false)
+      getAutosaveController().markSessionBoundary()
+      gameLaunchStateRef.current = 'start'
+      setGameLaunchState('start')
+      dispatch(createNewGameAction(current))
+    },
+    [
+      cancelActiveLevelTransition,
+      clearArrivalSafetyTimeout,
+      updateArrivalState,
+      getAutosaveController,
+    ]
+  )
+
   const handleReturnToMainMenu = useCallback(() => {
     const current = latestStateRef.current
     const isTransitionRunning =
@@ -1292,45 +1341,12 @@ function DesktopMazeApp({
     ) {
       return
     }
-    if (current?.runId !== undefined) {
-      completedActionRunIdRef.current = current.runId
-    }
-    cancelActiveLevelTransition()
-    clearArrivalSafetyTimeout()
-    viewportEngineRef.current?.cancelSpawnSequence?.({ forceNotify: false })
-    arrivalEntryPathRef.current = null
-    setArrivalEntryPath(null)
-    if (arrivalStateRef.current.active) {
-      updateArrivalState((prev) => cancelArrivalSequenceState(prev))
-    }
-    setPendingVictoryActionRunId(null)
-    setVictorySummary(null)
-    pauseAmbienceRef.current?.stopImmediate()
-    setIsPauseOpen(false)
-    setIsSettingsOpen(false)
-    setIsDiagnosticsOpen(false)
-    setDevBrightnessOverride(false)
-    setIsExtractionActive(false)
-    setIsSpawnIntroActive(false)
-    setSpawnIntroStage('IDLE')
-    setViewportError(null)
-    setIsMazeReady(false)
-    setInitialStartView('menu')
-    syncSandboxUrlParam(false)
-    pendingLevelAutosaveRef.current = null
-    savedBaselineRef.current = null
-    setRestoredRunInitialElapsedMs(0)
-    setIsRestoredSession(false)
-    getAutosaveController().markSessionBoundary()
-    gameLaunchStateRef.current = 'start'
-    setGameLaunchState('start')
-    dispatch(createNewGameAction(current))
-  }, [
-    cancelActiveLevelTransition,
-    clearArrivalSafetyTimeout,
-    updateArrivalState,
-    getAutosaveController,
-  ])
+    resetGameplaySessionToStart(current, {
+      startView: 'menu',
+      syncSandboxUrl: true,
+      sandboxUrlOpen: false,
+    })
+  }, [resetGameplaySessionToStart])
 
   const handleSandboxConfigChange = useCallback((nextConfig) => {
     const saved = saveSandboxConfig(nextConfig)
@@ -1482,48 +1498,12 @@ function DesktopMazeApp({
 
   const handleReturnToSandboxConfig = useCallback(() => {
     const current = latestStateRef.current
-    if (current?.runId !== undefined) {
-      completedActionRunIdRef.current = current.runId
-    }
-    cancelActiveLevelTransition()
-    clearArrivalSafetyTimeout()
-    viewportEngineRef.current?.cancelSpawnSequence?.({ forceNotify: false })
-    arrivalEntryPathRef.current = null
-    setArrivalEntryPath(null)
-    if (arrivalStateRef.current.active) {
-      updateArrivalState((prev) => cancelArrivalSequenceState(prev))
-    }
-    setPendingVictoryActionRunId(null)
-    setVictorySummary(null)
-    pauseAmbienceRef.current?.stopImmediate()
-    setIsPauseOpen(false)
-    setIsSettingsOpen(false)
-    setIsDiagnosticsOpen(false)
-    setDevBrightnessOverride(false)
-    setIsExtractionActive(false)
-    setIsSpawnIntroActive(false)
-    setSpawnIntroStage('IDLE')
-    setViewportError(null)
-    setIsMazeReady(false)
-    setInitialStartView(developerAccess ? 'dev-sandbox' : 'menu')
-    if (developerAccess) {
-      syncSandboxUrlParam(true)
-    }
-    pendingLevelAutosaveRef.current = null
-    savedBaselineRef.current = null
-    setRestoredRunInitialElapsedMs(0)
-    setIsRestoredSession(false)
-    getAutosaveController().markSessionBoundary()
-    gameLaunchStateRef.current = 'start'
-    setGameLaunchState('start')
-    dispatch(createNewGameAction(current))
-  }, [
-    developerAccess,
-    cancelActiveLevelTransition,
-    clearArrivalSafetyTimeout,
-    updateArrivalState,
-    getAutosaveController,
-  ])
+    resetGameplaySessionToStart(current, {
+      startView: developerAccess ? 'dev-sandbox' : 'menu',
+      syncSandboxUrl: developerAccess,
+      sandboxUrlOpen: true,
+    })
+  }, [developerAccess, resetGameplaySessionToStart])
 
   const handleOpenManualEditorFromSandbox = useCallback(
     (focusCoord = null) => {

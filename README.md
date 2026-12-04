@@ -454,8 +454,6 @@ The **Developer Sandbox** ([`src/components/sandbox/DeveloperSandboxView.jsx`](s
 the-abyss/
 ├── public/
 │   └── favicon.svg                   # Application favicon
-├── scripts/
-│   └── run-tests.mjs                 # Node runner utility for src/game/three/test*.js (when suites are present)
 ├── src/
 │   ├── assets/images/                # Start screen & pause menu background imagery
 │   ├── components/
@@ -590,10 +588,6 @@ To enable cloud accounts and saves in your own Firebase project:
 | `npm run build` | Bundles the application for production into `dist/`. |
 | `npm run lint` | Runs ESLint across the repository (`eslint .`). |
 | `npm run preview` | Serves the production build from `dist/` at `http://localhost:3000`. |
-
-### Automated Test Runner Script
-
-[`scripts/run-tests.mjs`](scripts/run-tests.mjs) is included to run `src/game/three/test*.js` files when test suites are present. In the current repository state, no `test*.js` suites are located under `src/game/three/`, so primary automated checks are `npm run lint` and `npm run build`.
 
 ---
 

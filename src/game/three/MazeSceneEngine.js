@@ -4747,7 +4747,7 @@ export class MazeSceneEngine {
           curtainForwardPush: this.heavyCurtainsController.getCurtainMetrics().forwardPush,
           curtainPendulum: this.heavyCurtainsController.getCurtainMetrics().pendulum,
           curtainCutawayOpacity: targetOpacity,
-          reducedMotion: this.settings?.reducedMotion,
+          reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
         })
       }
     }
