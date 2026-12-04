@@ -1,5 +1,5 @@
 // Primary 3D Maze Viewport component and HUD controller.
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createFullscreenController,
   requestSafePointerLock,
@@ -21,11 +21,13 @@ import {
   MANUAL_COLLECTIBLE_TYPES,
 } from '../../game/mechanics/collectiblesConfig.js'
 import { useContinuousInput } from '../../hooks/useContinuousInput.js'
+import LazyChunkBoundary from '../common/LazyChunkBoundary.jsx'
 import Minimap3D from './Minimap3D.jsx'
 import AudioSubtitlesOverlay from './AudioSubtitlesOverlay.jsx'
 import CenterCrosshair from './CenterCrosshair.jsx'
 import { resolveCrosshairVisibility } from './centerCrosshairState.js'
-import SandboxDiagnosticsModal from '../sandbox/SandboxDiagnosticsModal.jsx'
+
+const SandboxDiagnosticsModal = lazy(() => import('../sandbox/SandboxDiagnosticsModal.jsx'))
 import {
   formatHudLevelAriaLabel,
   formatHudLevelDisplay,
@@ -106,6 +108,7 @@ function MazeViewport3D({
   onRestartNewSeed = null,
   onOpenManualEditor = null,
   onReturnToSandbox = null,
+  topRightSlot = null,
 }) {
   const frameRef = useRef(null)
   const canvasHostRef = useRef(null)
@@ -348,8 +351,7 @@ function MazeViewport3D({
     const engine = engineRef.current
     if (engine) {
       engine.unlockAudio()
-      const nextActive = engine.toggleFlashlight()
-      setFlashlightActive(nextActive)
+      engine.toggleFlashlight()
     }
   }, [])
 
@@ -2503,6 +2505,7 @@ function MazeViewport3D({
                     </svg>
                   )}
                 </button>
+                {topRightSlot}
               </div>
             </div>
 
@@ -2733,38 +2736,47 @@ function MazeViewport3D({
         {children || null}
           </>
         ) : null}
-        {isSandboxMode && (
-          <SandboxDiagnosticsModal
-            isOpen={showDiagnosticsModal}
-            engine={engineInstance}
-            maze={maze}
-            sandboxConfig={sandboxConfig || maze?.sandboxConfig}
-            onClose={() => setShowDiagnosticsModal(false)}
-            onRestartSameSeed={
-              onRestartSameSeed
-                ? () => {
-                    setShowDiagnosticsModal(false)
-                    onRestartSameSeed()
-                  }
-                : null
-            }
-            onRestartNewSeed={
-              onRestartNewSeed
-                ? () => {
-                    setShowDiagnosticsModal(false)
-                    onRestartNewSeed()
-                  }
-                : null
-            }
-            onOpenManualEditor={(coord) => {
-              setShowDiagnosticsModal(false)
-              onOpenManualEditor?.(coord)
-            }}
-            onReturnToSandbox={() => {
-              setShowDiagnosticsModal(false)
-              onReturnToSandbox?.()
-            }}
-          />
+        {isSandboxMode && showDiagnosticsModal && (
+          <LazyChunkBoundary
+            resetKey={showDiagnosticsModal ? 'open' : 'closed'}
+            errorTitle="Unable to load Sandbox Diagnostics."
+            onCancel={() => setShowDiagnosticsModal(false)}
+            cancelLabel="Close"
+          >
+            <Suspense fallback={null}>
+              <SandboxDiagnosticsModal
+                isOpen={showDiagnosticsModal}
+                engine={engineInstance}
+                maze={maze}
+                sandboxConfig={sandboxConfig || maze?.sandboxConfig}
+                onClose={() => setShowDiagnosticsModal(false)}
+                onRestartSameSeed={
+                  onRestartSameSeed
+                    ? () => {
+                        setShowDiagnosticsModal(false)
+                        onRestartSameSeed()
+                      }
+                    : null
+                }
+                onRestartNewSeed={
+                  onRestartNewSeed
+                    ? () => {
+                        setShowDiagnosticsModal(false)
+                        onRestartNewSeed()
+                      }
+                    : null
+                }
+                onOpenManualEditor={(coord) => {
+                  setShowDiagnosticsModal(false)
+                  onOpenManualEditor?.(coord)
+                }}
+                onReturnToSandbox={() => {
+                  setShowDiagnosticsModal(false)
+                  onReturnToSandbox?.()
+                }}
+              />
+            </Suspense>
+          </LazyChunkBoundary>
         )}
       </div>
     </div>

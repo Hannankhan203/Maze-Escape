@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import Button from '../common/Button'
+import LazyChunkBoundary from '../common/LazyChunkBoundary.jsx'
 import Modal from '../common/Modal.jsx'
 import SettingsView from '../settings/SettingsView.jsx'
-import DeveloperSandboxView from '../sandbox/DeveloperSandboxView.jsx'
 import AboutContent from './AboutContent.jsx'
 import HowToPlayContent from './HowToPlayContent.jsx'
+
+const DeveloperSandboxView = lazy(() => import('../sandbox/DeveloperSandboxView.jsx'))
 import bgImage from '../../assets/images/start_screen_background_1795627907701.jpg'
 import { authenticateDeveloperCode, isProductionEnvironment } from '../../game/sandbox/sandboxAccess.js'
 import AccountStatusBar from '../auth/AccountStatusBar.jsx'
@@ -385,17 +387,32 @@ export default function StartScreen({
                   isEmbedded={true}
                 />
               ) : effectiveView === 'dev-sandbox' && developerAccess ? (
-                <DeveloperSandboxView
-                  sandboxConfig={sandboxConfig}
-                  onChangeConfig={onSandboxConfigChange}
-                  onResetConfig={onResetSandboxConfig}
-                  onStartTestLevel={onStartSandboxTest}
-                  onBack={() => navigateView('menu')}
-                  initialShowManualEditor={initialShowManualEditor}
-                  initialFocusCoord={initialFocusCoord}
-                  initialPreviewSeed={initialManualPreviewSeed}
-                  onConsumeInitialFocus={onConsumeManualFocus}
-                />
+                <LazyChunkBoundary
+                  resetKey={effectiveView}
+                  errorTitle="Unable to load Developer Sandbox."
+                  onCancel={() => navigateView('menu')}
+                  cancelLabel="Back to Main Menu"
+                >
+                  <Suspense
+                    fallback={
+                      <div className="lv-sandbox-lazy-status" role="status">
+                        Loading Developer Sandbox...
+                      </div>
+                    }
+                  >
+                    <DeveloperSandboxView
+                      sandboxConfig={sandboxConfig}
+                      onChangeConfig={onSandboxConfigChange}
+                      onResetConfig={onResetSandboxConfig}
+                      onStartTestLevel={onStartSandboxTest}
+                      onBack={() => navigateView('menu')}
+                      initialShowManualEditor={initialShowManualEditor}
+                      initialFocusCoord={initialFocusCoord}
+                      initialPreviewSeed={initialManualPreviewSeed}
+                      onConsumeInitialFocus={onConsumeManualFocus}
+                    />
+                  </Suspense>
+                </LazyChunkBoundary>
               ) : (
                 <div
                   className="lv-start-page__content"

@@ -2565,9 +2565,28 @@ export class MazeSceneEngine {
         }
         this._playerAnimator?.clearVentilationDuctState?.()
       }
+      if (
+        !this.isSoftwareGl &&
+        typeof requestAnimationFrame === 'function' &&
+        this._frameId !== null &&
+        typeof cancelAnimationFrame === 'function'
+      ) {
+        cancelAnimationFrame(this._frameId)
+        this._frameId = null
+      }
     } else if (wasPaused) {
       this._lastTimestamp =
         typeof performance !== 'undefined' ? performance.now() : Date.now()
+      if (
+        this.isRunning &&
+        !this.isDisposed &&
+        !this.isSoftwareGl &&
+        typeof requestAnimationFrame === 'function' &&
+        this._frameId === null &&
+        typeof this._tickFn === 'function'
+      ) {
+        this._frameId = requestAnimationFrame(this._tickFn)
+      }
     }
     this.audioEngine?.setPaused(nextPaused)
     this.horrorDirector?.setPaused(nextPaused)
@@ -8674,7 +8693,11 @@ export class MazeSceneEngine {
         this._motionSample.isSprinting = false
         this._motionSample.actualSpeed = 0
         this._isSprintingThisTick = false
-        this._scheduleNextTick(tick)
+        if (this.isSoftwareGl || typeof requestAnimationFrame !== 'function') {
+          this._scheduleNextTick(tick)
+        } else {
+          this._frameId = null
+        }
         return
       }
 
@@ -8688,8 +8711,12 @@ export class MazeSceneEngine {
       this._scheduleNextTick(tick, Math.max(0, frameEnd - frameStart))
     }
 
+    this._tickFn = tick
+
     if (!this.isSoftwareGl && typeof requestAnimationFrame === 'function') {
-      this._frameId = requestAnimationFrame(tick)
+      if (!this.isPaused) {
+        this._frameId = requestAnimationFrame(tick)
+      }
     } else {
       tick()
     }
@@ -8703,6 +8730,7 @@ export class MazeSceneEngine {
     }
 
     this.isRunning = false
+    this._tickFn = null
 
     if (this._frameId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this._frameId)

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import Button from './components/common/Button.jsx'
+import LazyChunkBoundary from './components/common/LazyChunkBoundary.jsx'
 import Modal from './components/common/Modal.jsx'
 import ElevatorTransitionOverlay from './components/game/ElevatorTransitionOverlay.jsx'
-import MazeViewport3D from './components/game/MazeViewport3D.jsx'
-import PauseScreen from './components/game/PauseScreen.jsx'
 import StartScreen from './components/game/StartScreen.jsx'
 import StartTransitionOverlay from './components/game/StartTransitionOverlay.jsx'
 import VictoryModal from './components/game/VictoryModal.jsx'
+
+const MazeViewport3D = lazy(() => import('./components/game/MazeViewport3D.jsx'))
+const PauseScreen = lazy(() => import('./components/game/PauseScreen.jsx'))
 import { resolveVictoryModalViewModel } from './components/game/victoryModalState.js'
 import GameShell from './components/layout/GameShell.jsx'
 import TouchUnsupportedScreen from './components/gate/TouchUnsupportedScreen.jsx'
@@ -2453,79 +2455,114 @@ function DesktopMazeApp({
                 </div>
               </div>
             ) : (
-              <MazeViewport3D
-                maze={state.maze}
-                currentLevel={state.currentLevel}
-                score={hudScore}
-                cumulativeScore={state.cumulativeScore}
-                runId={state.runId}
-                playerCell={state.playerPos}
-                items={state.items}
-                keycards={state.keycards}
-                keysCollected={state.keysCollected}
-                totalKeys={state.totalKeys}
-                isExitLocked={state.isExitLocked}
-                objectivesEnabled={state.objectivesEnabled}
-                echoPath={state.echoPath}
-                inventory={state.inventory}
-                activeEffects={state.activeEffects}
-                lastEvent={state.lastEvent}
-                hasWon={state.hasWon}
-                controlsEnabled={controlsEnabled}
-                health={state.health}
-                maxHealth={state.maxHealth}
-                battery={state.battery}
-                isGameOver={state.isGameOver}
-                audioPaused={audioPaused}
-                cameraMode={settings.gameplay.cameraMode}
-                thirdPersonCameraMode={settings.gameplay.thirdPersonCameraMode}
-                engineConfig={engineConfig}
-                onPlayerCellChange={handlePlayerCellChange}
-                onCollectItem={handleCollectItem}
-                onCollectKeycard={handleCollectKeycard}
-                onActivateAbility={handleActivateAbility}
-                onPlayerDamage={handlePlayerDamage}
-                onGameOver={handleEngineGameOver}
-                onToggleCameraMode={handleToggleCameraMode}
-                onSpawnSequenceChange={handleSpawnSequenceChange}
-                onExtractionSequenceChange={handleExtractionSequenceChange}
-                onExtractionComplete={handleExtractionComplete}
-                onViewportReady={handleViewportReady}
-                onViewportError={setViewportError}
-                isTransitioning={gameLaunchState === 'transitioning'}
-                isLevelTransitioning={isLevelTransitionActive}
-                levelTransitionPhase={levelTransition.phase}
-                levelTransitionMeta={levelTransitionMeta}
-                onLevelSceneReady={handleLevelSceneReady}
-                isArrivalActive={isArrivalLocked}
-                arrivalPhase={resolvedArrivalPhase}
-                arrivalEntryPath={resolvedArrivalEntryPath}
-                arrivalDoorProgress={resolvedArrivalDoorProgress}
-                reducedMotion={Boolean(horrorConfig.reducedMotion)}
-                sandboxConfig={state.isSandbox ? (state.sandboxConfig || sandboxConfig) : null}
-                canUseDevBrightness={canUseDevBrightness}
-                devBrightnessOverride={activeDevBrightness}
-                onToggleDevBrightness={
-                  canUseDevBrightness ? handleToggleDevBrightness : null
-                }
-                onDiagnosticsOpenChange={
-                  state.isSandbox ? setIsDiagnosticsOpen : null
-                }
-                onRestartSameSeed={
-                  developerAccess && state.isSandbox ? handleRestartSandboxSameSeed : null
-                }
-                onRestartNewSeed={
-                  developerAccess && state.isSandbox ? handleRestartSandboxNewSeed : null
-                }
-                onOpenManualEditor={
-                  developerAccess && state.isSandbox ? handleOpenManualEditorFromSandbox : null
-                }
-                onReturnToSandbox={
-                  developerAccess && state.isSandbox ? handleReturnToSandboxConfig : null
-                }
-              />
+              <LazyChunkBoundary
+                resetKey={state.runId}
+                onError={() => {
+                  gameLaunchStateRef.current = 'playing'
+                  setGameLaunchState('playing')
+                }}
+                fallbackRender={({ error, retry }) => (
+                  <div className="maze-fallback-notice" role="alert">
+                    <span>
+                      Unable to load 3D viewport module:{' '}
+                      {error?.message || 'Chunk request failed.'}
+                    </span>
+                    <div className="maze-fallback-notice__actions">
+                      <Button variant="primary" size="sm" onClick={retry}>
+                        Retry
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={handleReturnToMainMenu}
+                      >
+                        Main Menu
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              >
+                <Suspense fallback={<div className="maze-viewport-3d" aria-busy="true" />}>
+                  <MazeViewport3D
+                    maze={state.maze}
+                    currentLevel={state.currentLevel}
+                    score={hudScore}
+                    cumulativeScore={state.cumulativeScore}
+                    runId={state.runId}
+                    playerCell={state.playerPos}
+                    items={state.items}
+                    keycards={state.keycards}
+                    keysCollected={state.keysCollected}
+                    totalKeys={state.totalKeys}
+                    isExitLocked={state.isExitLocked}
+                    objectivesEnabled={state.objectivesEnabled}
+                    echoPath={state.echoPath}
+                    inventory={state.inventory}
+                    activeEffects={state.activeEffects}
+                    lastEvent={state.lastEvent}
+                    hasWon={state.hasWon}
+                    controlsEnabled={controlsEnabled}
+                    health={state.health}
+                    maxHealth={state.maxHealth}
+                    battery={state.battery}
+                    isGameOver={state.isGameOver}
+                    audioPaused={audioPaused}
+                    cameraMode={settings.gameplay.cameraMode}
+                    thirdPersonCameraMode={settings.gameplay.thirdPersonCameraMode}
+                    engineConfig={engineConfig}
+                    onPlayerCellChange={handlePlayerCellChange}
+                    onCollectItem={handleCollectItem}
+                    onCollectKeycard={handleCollectKeycard}
+                    onActivateAbility={handleActivateAbility}
+                    onPlayerDamage={handlePlayerDamage}
+                    onGameOver={handleEngineGameOver}
+                    onToggleCameraMode={handleToggleCameraMode}
+                    onSpawnSequenceChange={handleSpawnSequenceChange}
+                    onExtractionSequenceChange={handleExtractionSequenceChange}
+                    onExtractionComplete={handleExtractionComplete}
+                    onViewportReady={handleViewportReady}
+                    onViewportError={setViewportError}
+                    isTransitioning={gameLaunchState === 'transitioning'}
+                    isLevelTransitioning={isLevelTransitionActive}
+                    levelTransitionPhase={levelTransition.phase}
+                    levelTransitionMeta={levelTransitionMeta}
+                    onLevelSceneReady={handleLevelSceneReady}
+                    isArrivalActive={isArrivalLocked}
+                    arrivalPhase={resolvedArrivalPhase}
+                    arrivalEntryPath={resolvedArrivalEntryPath}
+                    arrivalDoorProgress={resolvedArrivalDoorProgress}
+                    reducedMotion={Boolean(horrorConfig.reducedMotion)}
+                    sandboxConfig={state.isSandbox ? (state.sandboxConfig || sandboxConfig) : null}
+                    canUseDevBrightness={canUseDevBrightness}
+                    devBrightnessOverride={activeDevBrightness}
+                    onToggleDevBrightness={
+                      canUseDevBrightness ? handleToggleDevBrightness : null
+                    }
+                    onDiagnosticsOpenChange={
+                      state.isSandbox ? setIsDiagnosticsOpen : null
+                    }
+                    onRestartSameSeed={
+                      developerAccess && state.isSandbox ? handleRestartSandboxSameSeed : null
+                    }
+                    onRestartNewSeed={
+                      developerAccess && state.isSandbox ? handleRestartSandboxNewSeed : null
+                    }
+                    onOpenManualEditor={
+                      developerAccess && state.isSandbox ? handleOpenManualEditorFromSandbox : null
+                    }
+                    onReturnToSandbox={
+                      developerAccess && state.isSandbox ? handleReturnToSandboxConfig : null
+                    }
+                    topRightSlot={
+                      !state.isSandbox ? (
+                        <AutosaveStatusIndicator statusState={autosaveStatus} />
+                      ) : null
+                    }
+                  />
+                </Suspense>
+              </LazyChunkBoundary>
             )}
-            {!state.isSandbox ? (
+            {viewportError && !state.isSandbox ? (
               <AutosaveStatusIndicator statusState={autosaveStatus} />
             ) : null}
           </div>
@@ -2572,53 +2609,103 @@ function DesktopMazeApp({
         reducedMotion={Boolean(horrorConfig.reducedMotion)}
       />
 
-      <PauseScreen
-        key={isPauseOpen ? 'open' : 'closed'}
-        isOpen={
-          isPlaying &&
-          isPauseOpen &&
-          !state.hasWon &&
-          !state.isGameOver &&
-          !isArrivalLocked
-        }
-        maze={state.maze}
-        shardsCollected={state.shardsCollected}
-        totalShards={state.totalShards}
-        shardBonus={state.shardBonus}
-        keysCollected={state.keysCollected}
-        totalKeys={state.totalKeys}
-        isExitLocked={state.isExitLocked}
-        objectivesEnabled={state.objectivesEnabled}
-        inventory={state.inventory}
-        activeEffects={state.activeEffects}
-        keyBindings={settings.controls.keyBindings}
-        onResume={() => {
-          pauseAmbienceRef.current?.stopImmediate()
-          setIsPauseOpen(false)
-        }}
-        onRestart={handleRestartRun}
-        isSandbox={Boolean(state.isSandbox)}
-        onRestartNewSeed={
-          developerAccess && state.isSandbox ? handleRestartSandboxNewSeed : null
-        }
-        onReturnToSandbox={
-          developerAccess && state.isSandbox ? handleReturnToSandboxConfig : null
-        }
-        onMainMenu={handleReturnToMainMenu}
-        getSaveSnapshot={getSaveSnapshot}
-        hasUnsavedProgress={hasUnsavedProgress}
-        onManualSaveConfirmed={handleManualSaveConfirmed}
-        onRestoreCloudSave={handleRestoreCloudSave}
-        audioSettings={modalAudioSettings}
-        onAudioSettingChange={handleAudioSettingChange}
-        controlSettings={modalControlSettings}
-        onControlSettingChange={handleControlSettingChange}
-        graphicsSettings={settings.graphics}
-        onGraphicsSettingChange={handleGraphicsSettingChange}
-        gameplaySettings={modalGameplaySettings}
-        onGameplaySettingChange={handleGameplaySettingChange}
-        onRestoreDefaults={handleRestoreDefaults}
-      />
+      {isPlaying ? (
+        <LazyChunkBoundary
+          resetKey={isPauseOpen ? 'open' : 'closed'}
+          fallbackRender={({ retry }) =>
+            isPauseOpen ? (
+              <div
+                className="lv-start-screen lv-start-screen--pause"
+                role="dialog"
+                aria-label="Pause menu fallback"
+              >
+                <div className="lv-start-container">
+                  <div className="lv-start-header">
+                    <h1 className="lv-start-title">GAME PAUSED</h1>
+                    <p className="lv-start-subtitle">
+                      Unable to load pause menu module.
+                    </p>
+                  </div>
+                  <div className="lv-start-actions">
+                    <Button variant="primary" size="lg" fullWidth onClick={retry}>
+                      Retry Pause Menu
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      fullWidth
+                      onClick={handleReturnToMainMenu}
+                    >
+                      Main Menu
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="lg"
+                      fullWidth
+                      onClick={() => {
+                        pauseAmbienceRef.current?.stopImmediate()
+                        setIsPauseOpen(false)
+                      }}
+                    >
+                      Resume
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            ) : null
+          }
+        >
+          <Suspense fallback={null}>
+            <PauseScreen
+              key={isPauseOpen ? 'open' : 'closed'}
+              isOpen={
+                isPlaying &&
+                isPauseOpen &&
+                !state.hasWon &&
+                !state.isGameOver &&
+                !isArrivalLocked
+              }
+              maze={state.maze}
+              shardsCollected={state.shardsCollected}
+              totalShards={state.totalShards}
+              shardBonus={state.shardBonus}
+              keysCollected={state.keysCollected}
+              totalKeys={state.totalKeys}
+              isExitLocked={state.isExitLocked}
+              objectivesEnabled={state.objectivesEnabled}
+              inventory={state.inventory}
+              activeEffects={state.activeEffects}
+              keyBindings={settings.controls.keyBindings}
+              onResume={() => {
+                pauseAmbienceRef.current?.stopImmediate()
+                setIsPauseOpen(false)
+              }}
+              onRestart={handleRestartRun}
+              isSandbox={Boolean(state.isSandbox)}
+              onRestartNewSeed={
+                developerAccess && state.isSandbox ? handleRestartSandboxNewSeed : null
+              }
+              onReturnToSandbox={
+                developerAccess && state.isSandbox ? handleReturnToSandboxConfig : null
+              }
+              onMainMenu={handleReturnToMainMenu}
+              getSaveSnapshot={getSaveSnapshot}
+              hasUnsavedProgress={hasUnsavedProgress}
+              onManualSaveConfirmed={handleManualSaveConfirmed}
+              onRestoreCloudSave={handleRestoreCloudSave}
+              audioSettings={modalAudioSettings}
+              onAudioSettingChange={handleAudioSettingChange}
+              controlSettings={modalControlSettings}
+              onControlSettingChange={handleControlSettingChange}
+              graphicsSettings={settings.graphics}
+              onGraphicsSettingChange={handleGraphicsSettingChange}
+              gameplaySettings={modalGameplaySettings}
+              onGameplaySettingChange={handleGameplaySettingChange}
+              onRestoreDefaults={handleRestoreDefaults}
+            />
+          </Suspense>
+        </LazyChunkBoundary>
+      ) : null}
 
       <VictoryModal
         isOpen={victoryModalViewModel.isOpen}

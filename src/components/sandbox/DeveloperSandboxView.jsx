@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
 import Button from '../common/Button.jsx'
+import LazyChunkBoundary from '../common/LazyChunkBoundary.jsx'
 import ToggleSwitch from '../common/ToggleSwitch.jsx'
-import ManualGridEditorModal from './ManualGridEditorModal.jsx'
+
+const ManualGridEditorModal = lazy(() => import('./ManualGridEditorModal.jsx'))
 import {
   QUANTITY_INELIGIBLE_ENVIRONMENTAL_TYPES,
   SANDBOX_CATEGORIES,
@@ -564,24 +566,43 @@ export default function DeveloperSandboxView({
       ? `${activeFocusCoord.row ?? 'x'}-${activeFocusCoord.col ?? 'x'}-${activeFocusCoord.itemId || ''}-${initialPreviewSeed ?? 'auto'}`
       : `default-${initialPreviewSeed ?? 'auto'}`
     return (
-      <ManualGridEditorModal
-        key={focusKey}
-        sandboxConfig={normalizedConfig}
-        initialFocusCoord={activeFocusCoord}
-        initialPreviewSeed={initialPreviewSeed}
-        onChangeConfig={(nextConfig, notices) =>
-          commitConfigResult({
-            config: nextConfig,
-            notices: Array.isArray(notices) ? notices : [],
-          })
-        }
-        onStartTestLevel={onStartTestLevel}
-        onBack={() => {
+      <LazyChunkBoundary
+        resetKey={focusKey}
+        errorTitle="Unable to load Manual Grid Editor."
+        onCancel={() => {
           setShowManualEditor(false)
           setManualFocusCoord(null)
           onConsumeInitialFocus?.()
         }}
-      />
+        cancelLabel="Back to Sandbox"
+      >
+        <Suspense
+          fallback={
+            <div className="lv-sandbox-lazy-status" role="status">
+              Loading Manual Grid Editor...
+            </div>
+          }
+        >
+          <ManualGridEditorModal
+            key={focusKey}
+            sandboxConfig={normalizedConfig}
+            initialFocusCoord={activeFocusCoord}
+            initialPreviewSeed={initialPreviewSeed}
+            onChangeConfig={(nextConfig, notices) =>
+              commitConfigResult({
+                config: nextConfig,
+                notices: Array.isArray(notices) ? notices : [],
+              })
+            }
+            onStartTestLevel={onStartTestLevel}
+            onBack={() => {
+              setShowManualEditor(false)
+              setManualFocusCoord(null)
+              onConsumeInitialFocus?.()
+            }}
+          />
+        </Suspense>
+      </LazyChunkBoundary>
     )
   }
 

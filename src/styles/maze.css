@@ -254,8 +254,12 @@
   grid-row: 1;
   justify-self: end;
   display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 0.45rem;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .maze-hud-bottom {
@@ -1874,7 +1878,6 @@
   }
   .lv-start-actions--pause [data-testid="pause-resume-btn"],
   .lv-start-actions--pause #pause-resume-btn,
-  .lv-start-actions--sandbox [data-testid="pause-main-menu-btn"],
   .lv-start-actions--sandbox [data-testid="pause-resume-btn"] {
     grid-column: span 2;
   }

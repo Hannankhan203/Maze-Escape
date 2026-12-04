@@ -569,6 +569,16 @@
   color: var(--color-text-primary, #e2e8f0);
 }
 
+.maze-hud-top-right .lv-autosave-hud {
+  position: relative;
+  top: auto;
+  right: auto;
+  z-index: 15;
+  width: fit-content;
+  max-width: min(17rem, 100%);
+  min-width: 0;
+}
+
 .lv-autosave-hud__dot {
   width: 0.5rem;
   height: 0.5rem;
@@ -591,6 +601,7 @@
   letter-spacing: 0.08em;
   text-transform: uppercase;
   line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
 .lv-autosave-hud__detail {
@@ -600,6 +611,19 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (max-width: 860px) {
+  .maze-hud-top-right .lv-autosave-hud {
+    gap: 0.4rem;
+    max-width: min(14rem, 100%);
+    padding: 0.34rem 0.55rem;
+  }
+
+  .maze-hud-top-right .lv-autosave-hud__label,
+  .maze-hud-top-right .lv-autosave-hud__detail {
+    font-size: 0.66rem;
+  }
 }
 
 .lv-autosave-hud--saving {
