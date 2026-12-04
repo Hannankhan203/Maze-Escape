@@ -617,3 +617,38 @@
     flex: 1 1 auto;
   }
 }
+
+/* --- Developer Access Authorization Modal --- */
+.lv-dev-auth-form {
+  gap: var(--space-4, 1rem);
+}
+
+.lv-dev-auth-copy {
+  margin: 0;
+  font-size: var(--text-sm, 0.875rem);
+  color: var(--color-text-secondary, #94a3b8);
+  line-height: var(--leading-normal, 1.5);
+}
+
+.lv-dev-auth-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 0.9375rem;
+  padding-top: 0.625rem;
+  padding-bottom: 0.625rem;
+}
+
+.lv-dev-auth-input:focus-visible {
+  outline: 2px solid var(--color-player, #f59e0b);
+  outline-offset: 2px;
+  border-color: var(--color-player, #f59e0b);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22);
+}
+
+.lv-dev-auth-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-3, 0.75rem);
+  margin-top: var(--space-2, 0.5rem);
+}
+

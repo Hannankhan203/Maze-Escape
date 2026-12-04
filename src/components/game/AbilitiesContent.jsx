@@ -119,13 +119,9 @@ export default function AbilitiesContent({
       type,
       label: name,
       word,
+      shortcutLabel,
       description,
-      statusText:
-        isActive
-          ? formatSeconds(remainingMs)
-          : count > 0
-            ? `x${count}`
-            : shortcutLabel || '0',
+      statusText: isActive ? formatSeconds(remainingMs) : `x${count}`,
       isActive,
       isReady: count > 0 || isActive,
     }
@@ -172,7 +168,7 @@ export default function AbilitiesContent({
       >
         <div className="lv-pause-powerups lv-pause-powerups--detailed">
           {powerUpIndicators.map(
-            ({ type, label, word, description, statusText, isActive, isReady }) => (
+            ({ type, label, word, shortcutLabel, description, statusText, isActive, isReady }) => (
               <div
                 key={type}
                 className={[
@@ -195,7 +191,9 @@ export default function AbilitiesContent({
                   ) : null}
                   <span className="lv-pause-powerup__status">{statusText}</span>
                 </div>
-                <span className="lv-pause-powerup__key">{word}</span>
+                <span className="lv-pause-powerup__key">
+                  {shortcutLabel ? `${word} · ${shortcutLabel}` : word}
+                </span>
               </div>
             )
           )}

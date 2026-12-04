@@ -5,7 +5,7 @@ export default function HowToPlayContent() {
       <section className="lv-start-info-section">
         <h3 className="lv-start-info-section__title">Movement &amp; Camera</h3>
         <p className="lv-start-info-section__body">
-          Use <strong>W A S D</strong> or arrow keys to navigate corridors. Move your mouse to scan your surroundings. Click the viewport to lock cursor control for smooth 360° turning. Press <strong>V</strong> to toggle between First-Person and Third-Person perspective.
+          Use <strong>W A S D</strong> or arrow keys to navigate corridors. Move your mouse to scan your surroundings. Click the viewport to lock cursor control for smooth 360° turning. Press <strong>C</strong> to toggle between First-Person and Third-Person perspective, and press <strong>V</strong> to cycle Third-Person camera distance (Close, Medium, Far).
         </p>
       </section>
 

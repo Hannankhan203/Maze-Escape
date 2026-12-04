@@ -823,15 +823,6 @@ export default function DeveloperSandboxView({
                                 <span
                                   className="lv-sandbox-manual-badge"
                                   data-testid={`sandbox-manual-count-${activeCategoryMeta.id}-${item.id}`}
-                                  style={{
-                                    fontSize: '10px',
-                                    fontFamily: 'var(--font-mono)',
-                                    color: '#fbbf24',
-                                    border: '1px solid rgba(251, 191, 36, 0.35)',
-                                    background: 'rgba(251, 191, 36, 0.1)',
-                                    borderRadius: '4px',
-                                    padding: '1px 5px',
-                                  }}
                                 >
                                   Manual: {manualCount}
                                 </span>

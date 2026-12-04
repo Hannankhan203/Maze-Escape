@@ -727,7 +727,6 @@ function SaveLoadSessionPanel({
   return (
     <div
       className="lv-saveload"
-      data-save-load-overlay="true"
       data-testid={isSaveMode ? 'cloud-save-view' : 'cloud-load-view'}
     >
       {/* Account Status & Manual Refresh Toolbar */}
@@ -1054,6 +1053,7 @@ function SaveLoadSessionPanel({
               className="lv-saveload__confirm"
               role="alertdialog"
               aria-labelledby="overwrite-confirm-title"
+              data-save-load-overlay="true"
               data-testid="saveload-overwrite-confirm"
             >
               <div className="lv-saveload__confirm-header">
@@ -1144,6 +1144,7 @@ function SaveLoadSessionPanel({
               className="lv-saveload__confirm lv-saveload__confirm--danger"
               role="alertdialog"
               aria-labelledby="unsaved-confirm-title"
+              data-save-load-overlay="true"
               data-testid="saveload-unsaved-confirm"
             >
               <div className="lv-saveload__confirm-header">

@@ -244,6 +244,15 @@ export default function StartScreen({
       ) {
         return
       }
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector(
+          '[role="dialog"], [data-auth-overlay="true"], [data-save-load-overlay="true"]'
+        )
+      ) {
+        return
+      }
+      event.preventDefault?.()
       navigateView('menu')
     }
 
@@ -489,16 +498,16 @@ export default function StartScreen({
         subtitle="Facility Override Authorization"
         size="sm"
       >
-        <form onSubmit={handleAuthenticateDevCode} className="lv-dev-auth-form" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <p style={{ fontSize: '0.875rem', color: '#94a3b8', lineHeight: '1.5', margin: 0 }}>
+        <form onSubmit={handleAuthenticateDevCode} className="lv-auth-form lv-dev-auth-form">
+          <p className="lv-dev-auth-copy">
             Enter the facility security authorization code to unlock the Developer Testing Sandbox.
           </p>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.375rem' }}>
-            <label htmlFor="dev-auth-code-input" style={{ fontSize: '0.75rem', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.05em', color: '#cbd5e1' }}>
+          <div className="lv-auth-field">
+            <label htmlFor="dev-auth-code-input" className="lv-auth-label">
               Security Access Code
             </label>
-            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+            <div className="lv-auth-input-wrapper">
               <input
                 id="dev-auth-code-input"
                 type={showDevCode ? 'text' : 'password'}
@@ -507,41 +516,22 @@ export default function StartScreen({
                 placeholder="Enter access code"
                 autoFocus
                 data-testid="dev-auth-code-input"
-                style={{
-                  width: '100vw',
-                  maxWidth: '100%',
-                  background: '#090d16',
-                  border: '1px solid #1e293b',
-                  borderRadius: '6px',
-                  color: '#f8fafc',
-                  padding: '0.625rem 2.75rem 0.625rem 0.75rem',
-                  fontSize: '0.9375rem',
-                  outline: 'none',
-                }}
+                className="lv-auth-input lv-auth-input--with-toggle lv-dev-auth-input"
               />
               <button
                 type="button"
                 onClick={() => setShowDevCode(!showDevCode)}
                 aria-label={showDevCode ? 'Hide password' : 'Show password'}
-                style={{
-                  position: 'absolute',
-                  right: '0.5rem',
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#94a3b8',
-                  cursor: 'pointer',
-                  padding: '0.25rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                }}
+                aria-pressed={showDevCode}
+                className="lv-auth-input-toggle"
               >
                 {showDevCode ? (
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
                     <line x1="1" y1="1" x2="23" y2="23" />
                   </svg>
                 ) : (
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                     <circle cx="12" cy="12" r="3" />
                   </svg>
@@ -551,38 +541,18 @@ export default function StartScreen({
           </div>
 
           {devAccessError ? (
-            <div
-              data-testid="dev-auth-error"
-              style={{
-                background: 'rgba(239, 68, 68, 0.12)',
-                border: '1px solid rgba(239, 68, 68, 0.3)',
-                borderRadius: '6px',
-                color: '#fca5a5',
-                padding: '0.5rem 0.75rem',
-                fontSize: '0.8125rem',
-              }}
-            >
+            <div data-testid="dev-auth-error" className="lv-auth-error" role="alert">
               {devAccessError}
             </div>
           ) : null}
 
           {devAccessSuccess ? (
-            <div
-              data-testid="dev-auth-success"
-              style={{
-                background: 'rgba(34, 197, 94, 0.12)',
-                border: '1px solid rgba(34, 197, 94, 0.3)',
-                borderRadius: '6px',
-                color: '#86efac',
-                padding: '0.5rem 0.75rem',
-                fontSize: '0.8125rem',
-              }}
-            >
+            <div data-testid="dev-auth-success" className="lv-auth-success" role="status">
               {devAccessSuccess}
             </div>
           ) : null}
 
-          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', marginTop: '0.5rem' }}>
+          <div className="lv-dev-auth-actions">
             <Button
               type="button"
               variant="secondary"

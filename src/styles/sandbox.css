@@ -2121,3 +2121,70 @@
   color: #e2e8f0;
 }
 
+/* Semantic badges, logs, and status colors extracted from inline JSX styles */
+.lv-sandbox-manual-badge {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--color-player-hover, #fbbf24);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  background-color: rgba(251, 191, 36, 0.1);
+  border-radius: var(--radius-xs, 4px);
+  padding: 1px 5px;
+}
+
+.lv-diagnostics-log-error,
+.lv-diagnostics-fail-count--nonzero,
+.lv-diagnostics-ent-status--fail {
+  color: var(--color-danger-hover, #f87171);
+}
+
+.lv-diagnostics-log-warning {
+  color: var(--color-player-hover, #fbbf24);
+}
+
+.lv-diagnostics-log-omitted {
+  color: #fca5a5;
+}
+
+.lv-diagnostics-log-excluded,
+.lv-diagnostics-item-meta,
+.lv-diagnostics-fail-count--zero {
+  color: var(--color-text-secondary, #94a3b8);
+}
+
+.lv-diagnostics-log-more {
+  color: var(--color-text-muted, #90a3b5);
+}
+
+.lv-diagnostics-item-meta {
+  font-size: 11px;
+}
+
+.lv-diagnostics-panel-box--spaced {
+  margin-top: var(--space-3, 12px);
+}
+
+.lv-diagnostics-failure-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+}
+
+.lv-diagnostics-ent-status--pass {
+  color: var(--color-exit-glow, #6ee7b7);
+}
+
+[data-high-contrast='true'] .lv-sandbox-manual-badge {
+  background-color: #1e1b08;
+  border-color: var(--color-player-hover, #fbbf24);
+  color: var(--color-player-glow, #fde68a);
+}
+
+[data-high-contrast='true'] .lv-diagnostics-log-excluded,
+[data-high-contrast='true'] .lv-diagnostics-log-more,
+[data-high-contrast='true'] .lv-diagnostics-item-meta,
+[data-high-contrast='true'] .lv-diagnostics-fail-count--zero {
+  color: #e2e8f0;
+}
+

@@ -13,7 +13,7 @@ const PAUSE_PAGE_META = {
   'save-game': {
     pageTestId: 'pause-save-game-view',
     title: 'SAVE GAME',
-    subtitle: 'Manual Cloud Save Slots (Slots 1 – 3)',
+    subtitle: 'Manual Cloud Save Slots (Slots 1 – 5)',
     headerBackTestId: 'save-game-header-back-btn',
   },
   'load-game': {

@@ -59,7 +59,7 @@ export default function TouchUnsupportedScreen() {
 
         <div className="lv-touch-gate__copy">
           <p id="touch-gate-lead" className="lv-touch-gate__lead">
-            Want to explore Lumen Vault? A dedicated app for touch devices is coming
+            Want to explore The Abyss? A dedicated app for touch devices is coming
             soon.
           </p>
           <p id="touch-gate-explanation" className="lv-touch-gate__body">

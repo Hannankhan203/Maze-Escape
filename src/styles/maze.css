@@ -2932,6 +2932,11 @@
   }
 }
 
+[data-reduced-motion='true'] .lv-start-transition__bg {
+  animation: none;
+  opacity: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lv-start-transition__bg {
     animation: none;
@@ -3250,6 +3255,12 @@
   color: #99f6e4;
 }
 
+.maze-center-crosshair-hint__key--valid_target {
+  border-color: rgba(94, 234, 212, 0.5);
+  background-color: rgba(4, 47, 46, 0.85);
+  color: #99f6e4;
+}
+
 .maze-center-crosshair-hint__key--carrying {
   border-color: rgba(110, 231, 183, 0.5);
   background-color: rgba(2, 44, 34, 0.85);
@@ -3272,4 +3283,9 @@
 
 .maze-center-crosshair-hint__text--invalid_placement {
   color: #fecdd3;
+}
+
+[data-high-contrast='true'] .maze-center-crosshair-hint {
+  border-color: rgba(255, 255, 255, 0.65);
+  background-color: rgba(2, 6, 23, 0.96);
 }

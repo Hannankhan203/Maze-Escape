@@ -302,12 +302,12 @@ export default function SandboxDiagnosticsModal({
                 ) : (
                   <ul className="lv-diagnostics-violations-list">
                     {generationSummary.blockingErrors.map((err, i) => (
-                      <li key={`err-${i}`} style={{ color: '#f87171' }}>
+                      <li key={`err-${i}`} className="lv-diagnostics-log-error">
                         [ERROR] {err}
                       </li>
                     ))}
                     {generationSummary.warnings.map((warn, i) => (
-                      <li key={`warn-${i}`} style={{ color: '#fbbf24' }}>
+                      <li key={`warn-${i}`} className="lv-diagnostics-log-warning">
                         [WARNING] {warn}
                       </li>
                     ))}
@@ -324,17 +324,17 @@ export default function SandboxDiagnosticsModal({
                 ) : (
                   <ul className="lv-diagnostics-violations-list">
                     {generationSummary.omittedByConstraints.map((om, i) => (
-                      <li key={`om-${i}`} style={{ color: '#fca5a5' }}>
+                      <li key={`om-${i}`} className="lv-diagnostics-log-omitted">
                         Omitted <code>{om.itemId}</code>: {om.actual}/{om.requested} placed ({om.reasons.join(', ')})
                       </li>
                     ))}
                     {generationSummary.excludedEntities.slice(0, 12).map((ex, i) => (
-                      <li key={`ex-${i}`} style={{ color: '#94a3b8' }}>
+                      <li key={`ex-${i}`} className="lv-diagnostics-log-excluded">
                         Excluded <code>{ex.itemId}</code> ({ex.reason})
                       </li>
                     ))}
                     {generationSummary.excludedEntities.length > 12 && (
-                      <li style={{ color: '#64748b' }}>
+                      <li className="lv-diagnostics-log-more">
                         +{generationSummary.excludedEntities.length - 12} more excluded entries...
                       </li>
                     )}
@@ -343,7 +343,7 @@ export default function SandboxDiagnosticsModal({
               </div>
             </div>
             {failureDiagnostics.length > 0 && (
-              <div className="lv-diagnostics-panel-box" style={{ marginTop: 12 }} data-testid="diagnostics-summary-failures-box">
+              <div className="lv-diagnostics-panel-box lv-diagnostics-panel-box--spaced" data-testid="diagnostics-summary-failures-box">
                 <h3 className="lv-diagnostics-subheading">
                   Failed / Invalid Placements ({failureDiagnostics.length})
                 </h3>
@@ -351,7 +351,7 @@ export default function SandboxDiagnosticsModal({
                   {failureDiagnostics.slice(0, 8).map((f, idx) => (
                     <li
                       key={`sum-fail-${idx}`}
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+                      className="lv-diagnostics-failure-row"
                     >
                       <span>
                         <code>{f.itemId || 'entity'}</code> · {f.reason}
@@ -431,7 +431,7 @@ export default function SandboxDiagnosticsModal({
                       <tr key={`${it.categoryId}:${it.itemId}`} data-testid={`comparison-row-${it.itemId}`}>
                         <td>
                           <code>{it.itemId}</code>
-                          <div style={{ fontSize: '11px', color: '#94a3b8' }}>
+                          <div className="lv-diagnostics-item-meta">
                             {it.label} · {it.categoryLabel}
                           </div>
                         </td>
@@ -439,7 +439,13 @@ export default function SandboxDiagnosticsModal({
                         <td className="num">{it.manual} ({it.manualPlaced} ok)</td>
                         <td className="num">{it.automatic} ({it.automaticPlaced} ok)</td>
                         <td className="num"><strong>{it.actual}</strong></td>
-                        <td className="num" style={{ color: it.failed > 0 ? '#f87171' : '#94a3b8' }}>
+                        <td
+                          className={`num ${
+                            it.failed > 0
+                              ? 'lv-diagnostics-fail-count--nonzero'
+                              : 'lv-diagnostics-fail-count--zero'
+                          }`}
+                        >
                           {it.failed}
                         </td>
                         <td>
@@ -656,8 +662,11 @@ export default function SandboxDiagnosticsModal({
                           ({ent.gridCoord.row}, {ent.gridCoord.col}) · {ent.origin}
                         </span>
                         <span
-                          className="lv-diagnostics-ent-status"
-                          style={{ color: ent.validationStatus === 'FAIL' ? '#f87171' : '#34d399' }}
+                          className={`lv-diagnostics-ent-status ${
+                            ent.validationStatus === 'FAIL'
+                              ? 'lv-diagnostics-ent-status--fail'
+                              : 'lv-diagnostics-ent-status--pass'
+                          }`}
                         >
                           {ent.status}
                         </span>
