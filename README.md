@@ -210,7 +210,7 @@ Defined in [`src/game/generation/hazardTypes.js`](src/game/generation/hazardType
   - Facility sectors experience deterministic **rolling power outages** (`createCeilingPowerOutageState`) that plunge corridors into near-total darkness before emergency ballasts re-ignite.
 - **Atmospheric Horror Director** ([`src/game/three/HorrorDirector.js`](src/game/three/HorrorDirector.js)):
   - Coordinates ambient dread pulses, distant structural groans, localized light flicker, exponential fog density, and optional **Camera Shake & Sway** according to the player's **Horror Director Intensity** setting (`Off`, `Low`, `Medium`, `High`).
-- **Wayfinder Floor Guide**: Pressing **`H`** activates a temporary glowing floor ribbon tracing the shortest route toward the extraction gate.
+- **Wayfinder Objective Compass**: When enabled in **Gameplay Settings**, pressing **`H`** activates an on-demand minimap directional hint pointing toward the nearest reachable uncollected **Resonance Keycard** (or the unlocked extraction gate once all keycards are collected).
 
 ---
 
@@ -233,7 +233,7 @@ All audio in **THE ABYSS** is procedurally synthesized in real time using the br
 
 ## 10. Controls & Keybindings
 
-All primary keyboard actions (except fixed system keys **`C`** and **`Esc`**) can be rebound in **Settings → Controls**. Secondary **Arrow Keys** always remain active for movement alongside custom movement bindings.
+All 13 customizable keyboard actions (except fixed system keys **`C`** and **`Esc`**, modifier-only keys, `Ctrl`/`Alt`/`Meta` combos, and browser/OS reserved keys) can be rebound in **Settings → Mouse & Controls**. Secondary **Arrow Keys** also work for movement whenever they are not bound to another action.
 
 ### Keyboard Controls
 
@@ -243,16 +243,16 @@ All primary keyboard actions (except fixed system keys **`C`** and **`Esc`**) ca
 | **Move Backward** | **`S`** (or **`Down Arrow`**) | Yes (`moveBackward`) | Move backward / backpedal. |
 | **Strafe Left** | **`A`** (or **`Left Arrow`**) | Yes (`moveLeft`) | Strafe left. |
 | **Strafe Right** | **`D`** (or **`Right Arrow`**) | Yes (`moveRight`) | Strafe right. |
-| **Sprint** | **`Shift`** (Hold) | Yes (`sprint`) | Increase movement speed (`5.5` → `9.0` m/s); drains stamina (`32/s`, regenerates at `42/s`) and increases enemy hearing detection radius. |
+| **Sprint / Dash** | **`Shift`** (Hold) | Yes (`sprint`) | Increase movement speed (`5.5` → `9.0` m/s); drains stamina (`32/s`, regenerates at `42/s`) and increases enemy hearing detection radius. |
 | **Toggle Flashlight** | **`L`** | Yes (`flashlight`) | Switch tactical spotlight ON/OFF. |
-| **Wayfinder Guide** | **`H`** | Yes (`wayfinder`) | Project a temporary floor path guide toward the extraction elevator. |
+| **Wayfinder Beacon** | **`H`** | Yes (`wayfinder`) | Trigger a temporary minimap directional hint toward the nearest Resonance Keycard or unlocked extraction gate (when **Wayfinder Objective Compass** is enabled). |
 | **Phantom Veil** | **`Q`** | Yes (`phantomVeil`) | Activate stored Phantom Veil ability (`4s` stealth cloak). |
 | **Time Fragment** | **`T`** | Yes (`timeFragment`) | Activate stored Time Fragment ability (`5s` 50% enemy slow within 8 tiles). |
 | **Watcher's Eye** | **`R`** | Yes (`watchersEye`) | Activate stored Watcher's Eye ability (`6s` enemy wall-reveal within 10 tiles). |
 | **Echo Pulse** | **`E`** | Yes (`echoPulse`) | Activate stored Echo Pulse ability (`2s` enemy shockwave stun within 6 tiles). |
-| **Toggle Camera Mode** | **`C`** | Fixed | Switch between **First-Person** (`first-person`) and **Third-Person** (`third-person`) camera modes. |
-| **Cycle 3rd-Person Distance** | **`V`** | Yes (`cycleCameraDistance`) | Cycle third-person follow distance preset (**Close** → **Medium** → **Far**). |
-| **Pause / Resume** | **`P`** or **`Esc`** | Yes (`pause` for `P`; `Esc` fixed) | Open or close the Pause Menu, or return from a menu sub-page. |
+| **Toggle Camera Mode** | **`C`** | Fixed (Runtime + Persisted) | Switch between **First-Person** (`first-person`) and **Third-Person** (`third-person`) camera perspectives during gameplay (no Settings UI toggle). |
+| **Cycle Camera Distance** | **`V`** | Yes (`cycleCameraDistance`) | Cycle third-person follow distance preset (**Close** `2.4m` → **Medium** `4.2m` → **Far** `6.2m`) at runtime only (not persisted in Settings). |
+| **Pause Game** | **`P`** or **`Esc`** | Yes (`pause` for `P`; `Esc` fixed) | Open or close the Pause Menu, or return from a menu sub-page. |
 
 ### Mouse Controls
 
@@ -299,7 +299,7 @@ Pressing **`P`** or **`Esc`** during gameplay opens the **Pause Menu** ([`src/co
 - **Save Game**: Save the current campaign session to Manual Cloud Slots `1–5`.
 - **Load Game**: Restore the dedicated `Autosave` slot or any occupied Manual Cloud Slot `1–5`.
 - **Abilities**: Inspect collected Resonance Keycards, Soul Shards, active timed effects, and stored inventory abilities with their current keybindings.
-- **Settings**: Modify Audio, Graphics, Controls, and Gameplay settings live (sharing the exact same persistent settings state as the Start Screen).
+- **Settings**: Modify **Audio**, **Mouse & Controls**, **Graphics**, and **Gameplay** settings live (sharing the exact same persistent local and cloud-synced settings state as the Start Screen).
 - **How to Play** & **About / Credits**: Reference survival mechanics, threat profiles, and system documentation in-game.
 - **Account Status Bar & Modal**: View current account status (`Email Account`, `Guest Session`, or `Local Guest`), **Upgrade Guest Account** (`linkWithCredential`), switch to an existing account, or **Sign Out** with confirmation.
 - **Unsaved-Progress Protection**: Attempting to **Load Game**, return to **Main Menu**, or **Sign Out** while holding unsaved campaign progress triggers a 3-choice protection prompt (**Save Game**, **Continue Without Saving**, or **Cancel**).
@@ -328,12 +328,79 @@ Cloud persistence is implemented in [`src/services/cloudSaveService.js`](src/ser
 
 ## 14. Settings & Persistence
 
-User settings are managed through [`src/utils/persistence.js`](src/utils/persistence.js) (`SETTINGS_SCHEMA_VERSION = 2`) and [`src/components/settings/settingsConfig.js`](src/components/settings/settingsConfig.js), stored locally in `localStorage` under `the-abyss:settings:v1` (with automatic migration from legacy `maze-escape:settings:v1` and `the-abyss:preferences:v1` / `maze-escape:preferences:v1` keys). Both the Start Screen and Pause Menu share the same persistent settings state.
+User settings are defined in [`src/components/settings/settingsConfig.js`](src/components/settings/settingsConfig.js), rendered by [`src/components/settings/SettingsView.jsx`](src/components/settings/SettingsView.jsx), normalized in [`src/utils/persistence.js`](src/utils/persistence.js) (`SETTINGS_SCHEMA_VERSION = 2`), and synchronized to Cloud Firestore via [`src/services/cloudSettingsService.js`](src/services/cloudSettingsService.js) and [`src/hooks/useCloudSettingsSync.js`](src/hooks/useCloudSettingsSync.js). Both the Start Screen and Pause Menu share the exact same live settings state—every change takes effect immediately and persists automatically without a manual Save Settings button.
 
-- **Audio**: Master Volume (`85%` / `0.85`), Ambience & Drones (`55%` / `0.55`), Sound Effects (SFX) (`85%` / `0.85`), Music & Tension Stems (`60%` / `0.60`), Audio Subtitles (`false`), Mute All Audio (`false`), 3D Spatial Audio (`true`), and Acoustic Corridor Reverb (`true`).
-- **Mouse & Controls**: Mouse Sensitivity (`40%–250%`, default `100%`), Invert Y-Axis (`false`), and customizable Keyboard Keybindings with conflict detection/swapping (fixed keys: `C` for First/Third-Person toggle and `Esc` for Pause/Back; Arrow keys also remain active for movement).
-- **Graphics**: Render Resolution Scale (`Performance (1.0x)`, `Balanced (1.5x)`, `High (2.0x)`; default `High`), Edge Smoothing / Antialiasing (`true`), Volumetric Vault Fog (`true`), Floating Dust Motes (`true`), and High-Contrast Wall Outlines (`false`).
-- **Gameplay**: Third-Person Camera Mode (`Character Follow` or `Free Look`), Vertical Field of View (`55°–85°`, default `65°`, aspect-adaptive), Camera Shake & Sway (`true`), Horror Director Intensity (`Off`, `Low`, `Medium`, `High`; default `Medium`), Visual Scares & Anomalies (`true`), Reduced Motion (`false` or OS `prefers-reduced-motion` default), Wayfinder Objective Compass (`true`), and Cloud Autosave (`true`).
+### Settings UI Categories & Options
+
+The Settings UI exposes four tabs (`Audio`, `Mouse & Controls`, `Graphics`, `Gameplay`) plus a global **Restore Defaults** footer button (with an inline confirmation prompt that resets all four tabs back to defaults and triggers immediate local and cloud persistence):
+
+#### 1. Audio
+- **Volume Levels**:
+  - **Master Volume**: Slider `0%–100%` (step `5%`, default `85%`; stored canonically as `0.85`).
+  - **Ambience & Drones**: Slider `0%–100%` (step `5%`, default `55%`; stored as `0.55`).
+  - **Sound Effects (SFX)**: Slider `0%–100%` (step `5%`, default `85%`; stored as `0.85`).
+  - **Music & Tension Stems**: Slider `0%–100%` (step `5%`, default `60%`; stored as `0.60`).
+- **Sensory Configuration**:
+  - **Audio Subtitles**: Toggle (default `false`). Displays on-screen captions for nearby audio cues and events.
+  - **Mute All Audio**: Toggle (default `false`). Silences all procedural Web Audio synthesizers (including Start Screen and Pause Menu ambience).
+  - **3D Spatial Audio**: Toggle (default `true`). Enables real-time binaural listener orientation and distance attenuation.
+  - **Acoustic Corridor Reverb**: Toggle (default `true`). Enables simulated vault echoes and corridor reflections.
+
+#### 2. Mouse & Controls
+**THE ABYSS** is strictly desktop-only (keyboard and mouse); legacy touch control fields are **not** exposed in the Settings UI.
+- **Mouse & Pointer Look**:
+  - **Mouse Sensitivity**: Slider `40%–250%` (step `10%`, default `100%`; mapped internally around `0.0022` rad/px, clamped to `0.0005–0.01`).
+  - **Invert Y-Axis**: Toggle (default `false`). Inverts vertical pitch look.
+- **Key Bindings (`Customizable Key Bindings`)**:
+  - Rebindable across 13 actions grouped into **Movement** (`Move Forward` `W`, `Move Backward` `S`, `Move Left` `A`, `Move Right` `D`, `Sprint / Dash` `Shift`), **Actions** (`Toggle Flashlight` `L`, `Wayfinder Beacon` `H`), **Collectibles** (`Phantom Veil` `Q`, `Time Fragment` `T`, `Watcher's Eye` `R`, `Echo Pulse` `E`), and **Camera & System** (`Cycle Camera Distance` `V`, `Pause Game` `P`).
+  - **Key Rebinding, Conflict & Reset Rules**: Only single standard keys may be bound (`Ctrl`/`Alt`/`Meta` shortcuts, modifier-only keys, `C`, `Esc`, and browser/OS reserved keys are rejected). Pressing a key already assigned to another action opens a conflict dialog with **Cancel** or **Swap Keys**. Customized actions show an inline **Reset** button (swapping safely if another action occupies its default key), and **Restore Default Keys** (with confirmation) resets all 13 bindings without resetting other settings tabs. Secondary **Arrow Keys** also work for movement when unassigned.
+  - **Fixed System Keys**: **`C`** is permanently reserved for toggling First/Third-Person camera perspective during gameplay, and **`Esc`** is reserved for cancelling active keybind capture, backing out of sub-views, and Pause/Resume.
+
+#### 3. Graphics
+- **Display & Rendering Quality**:
+  - **Render Resolution Scale**: Segmented selector (`Performance (1.0x)`, `Balanced (1.5x)`, `High (2.0x)`; default `High (2.0x)`). Adjusts internal WebGL pixel-ratio cap, dust particle density, and dynamic enemy light budget.
+  - **Edge Smoothing (Antialiasing)**: Toggle (default `true`). Smooths geometric wall and floor edges.
+- **Atmosphere & Illumination**:
+  - **Volumetric Vault Fog**: Toggle (default `true`). Enables exponential depth fog (`FogExp2`).
+  - **Floating Dust Motes**: Toggle (default `true`). Enables ambient floating particles illuminated by the flashlight cone.
+  - **High-Contrast Wall Outlines**: Toggle (default `false`). Enhances wall edge contrast for visual accessibility.
+
+#### 4. Gameplay
+- **Camera & Perspective**:
+  - **Third-Person Camera Mode**: Segmented selector (`Character Follow` [default] or `Free Look`). Controls how mouse look behaves while in Third-Person view (turns character with mouse vs. orbits camera independently).
+  - **Vertical Field of View (FOV)**: Slider `55°–85°` (step `5°`, default `65°`). Automatically adapts on narrow and ultrawide windows.
+  - **Camera Shake & Sway**: Toggle (default `true`). Controls sprint head bob and damage impact tremor.
+- **Horror Experience & Scares**:
+  - **Horror Director Intensity**: Segmented selector (`Off`, `Low`, `Medium` [default], `High`). Tunes the pacing and intensity of psychological atmosphere disturbances.
+  - **Visual Scares & Anomalies**: Toggle (default `true`). Enables corridor flickers, chromatic aberration, and spectral anomalies.
+- **Accessibility**:
+  - **Reduced Motion**: Toggle (default `false`, or OS `prefers-reduced-motion: reduce` before any explicit local/cloud preference is stored; once saved in the cloud, your explicit `true`/`false` preference takes precedence over device OS media-query defaults on hydration). Suppresses rapid camera transitions, screen shakes, and violent jolts.
+  - **Wayfinder Objective Compass**: Toggle (default `true`). Enables the on-demand minimap directional hint (**`H`**) toward the nearest uncollected Resonance Keycard (or the unlocked extraction gate).
+- **Cloud Saves**:
+  - **Cloud Autosave**: Toggle (default `true`). Automatically saves campaign progression to the dedicated `autosave` slot (`/players/{uid}/saves/autosave`) after level transitions and safe periodic intervals without overwriting manual save slots (`slot_1`–`slot_5`).
+
+### Visible UI Options vs. Runtime Shortcuts & Internal Fields
+
+- **Runtime-Only Camera Controls (Not in Settings UI)**:
+  - **First-Person / Third-Person Toggle (`C`)**: Pressed during active gameplay to switch between `first-person` (default) and `third-person`. Although the current perspective (`gameplay.cameraMode`) is persisted in the v2 local/cloud settings schema so your preference carries across runs and devices, there is no Settings UI control for it.
+  - **Third-Person Distance Presets (`V` / `Cycle Camera Distance`)**: Cycles **Close** (`2.4m`) → **Medium** (`4.2m`, default) → **Far** (`6.2m`) in `CameraRig.js` during gameplay only; this preset is a runtime session control and is not persisted in Settings.
+- **Internal / Legacy Compatibility Fields (Not User-Configurable in UI)**:
+  - The v2 canonical schema and `firestore.rules` retain `controls.touchControls` (`'auto'`), `controls.touchLookSensitivity` (`1.8`), and `controls.touchHaptics` (`true`) solely for internal/legacy preference schema compatibility (`the-abyss:preferences:v1` / `maze-escape:preferences:v1`). None of these fields are exposed in the desktop Settings UI, and touch-capable devices are blocked by `TouchUnsupportedScreen`.
+
+### Local & Cloud Settings Persistence & Synchronization
+
+- **Local Storage**: Settings are cached in `localStorage` under `the-abyss:settings:v1` (with automatic migration from legacy `maze-escape:settings:v1` and `the-abyss:preferences:v1` / `maze-escape:preferences:v1` keys), alongside sync state metadata in `the-abyss:settings-meta:v1`.
+- **Automatic Cloud Sync**: For every authenticated Firebase user (Email/Password and Anonymous Guest sessions), canonical settings (`schemaVersion: 2`, max `16 KiB`) are stored in **Cloud Firestore** at `/players/{uid}/settings/preferences` with server-enforced timestamps. Every UI edit (or `Restore Defaults`) saves locally immediately and schedules a `700ms` debounced cloud write automatically.
+- **Cross-Device Restoration & Account Isolation**: Signing in hydrates cloud settings non-blockingly and restores your preferences across devices (preserving explicit cloud settings such as `reducedMotion: false`, while merging any edits made while auth was loading). Signing out or switching accounts isolates cached account settings so one user's preferences never leak into another account or into guest defaults.
+- **Guest Sessions & Migration**:
+  - **Firebase Anonymous Guests** persist settings to their anonymous UID's `/players/{uid}/settings/preferences` document across browser refreshes and preserve them seamlessly when upgrading via **Upgrade Guest Account** (`linkWithCredential`).
+  - **Local-Only / Unauthenticated Guests** save changes in `localStorage`. Genuine edits made while signed out automatically migrate to a newly signed-in account if that account does not yet have a cloud settings document; signing into an account that already has cloud settings restores that account's preferences instead.
+- **Non-Blocking Offline Resilience**: If Firebase is unconfigured, offline, or temporarily unreachable, Settings remain fully functional using `localStorage`, tracking pending updates and automatically retrying when connectivity returns (`online`), on tab visibility/page hide (`visibilitychange` / `pagehide`), or upon opening the Pause Menu (up to `3` automatic retries per cycle).
+
+### Separation from Developer Sandbox & Cloud Save Slots
+
+- **User Settings vs. Developer Sandbox Configuration**: Player settings (`the-abyss:settings:v1` + `/players/{uid}/settings/preferences`) apply across Start Screen, Pause Menu, and campaign runs, whereas **Developer Sandbox** configurations persist locally under `the-abyss:dev-sandbox:v1` (non-production only) and are never synced to Cloud Firestore.
+- **Settings Persistence vs. Cloud Save Slots & Cloud Autosave**: User Settings sync independently to `/players/{uid}/settings/preferences` and **never** create, overwrite, or trigger gameplay save slots (`/players/{uid}/saves/{slotId}`). The **Cloud Autosave** toggle in `Gameplay` governs only automatic campaign gameplay saves to `/players/{uid}/saves/autosave`—turning **Cloud Autosave** off does **not** disable automatic local or cloud synchronization of your Settings.
 
 ---
 
@@ -413,10 +480,11 @@ the-abyss/
 │   │   │                             # HorrorAudioEngine, HorrorDirector, StartScreenAmbienceController, PauseMenuAmbienceController,
 │   │   │                             # CameraRig, threeConfig, and procedural 3D builder/controller modules
 │   │   └── world/                    # gridCollision.js, propCollision.js, worldCoords.js
-│   ├── hooks/                        # useContinuousInput.js, useRunTimer.js
+│   ├── hooks/                        # useCloudSettingsSync.js, useContinuousInput.js, useRunTimer.js
 │   ├── services/
 │   │   ├── firebase.js               # Safe Firebase App, Auth, and Firestore initialization
-│   │   └── cloudSaveService.js       # Firestore CRUD, payload sanitization, and schema validation
+│   │   ├── cloudSaveService.js       # Firestore save-slot CRUD, payload sanitization, and schema validation
+│   │   └── cloudSettingsService.js   # Firestore per-user preferences sync (/players/{uid}/settings/preferences)
 │   ├── styles/                       # tokens.css, global.css, components.css, auth.css, maze.css,
 │   │                                 # sandbox.css, saveLoad.css, settings.css, touch-block.css
 │   ├── utils/
@@ -508,7 +576,7 @@ To enable cloud accounts and saves in your own Firebase project:
    - Go to **Build → Firestore Database** and create a database in production mode.
 4. **Deploy Security Rules**:
    - Apply the rules in [`firestore.rules`](firestore.rules) (referenced by [`firebase.json`](firebase.json)).
-   - The rules enforce strict per-user path isolation (`/players/{uid}/saves/{slotId}` where `request.auth.uid == uid`), restrict `slotId` to `'autosave'` and `'slot_1'..'slot_5'`, validate field types and payload bounds (`schemaVersion == 1`, `level >= 1`), block direct client deletion of the `'autosave'` document, and perform **zero** extra `get()` or `exists()` database reads.
+   - The rules enforce strict per-user path isolation (`/players/{uid}/saves/{slotId}` and `/players/{uid}/settings/preferences` where `request.auth.uid == uid`), restrict save `slotId` to `'autosave'` and `'slot_1'..'slot_5'`, validate field types and payload bounds (`schemaVersion == 1` for saves, `schemaVersion == 2` for settings), block direct client deletion of `'autosave'` and `'preferences'`, and perform **zero** extra `get()` or `exists()` database reads.
 
 ---
 
@@ -532,7 +600,7 @@ To enable cloud accounts and saves in your own Firebase project:
 ## 23. Security & Data Privacy Notes
 
 - **No Hardcoded Secrets**: All environment configuration is read from `import.meta.env.VITE_*` variables; `.env.example` contains only non-secret placeholders.
-- **Strict Tenant Isolation**: Cloud saves are stored under `/players/{uid}/saves/{slotId}`. [`firestore.rules`](firestore.rules) denies all unauthenticated requests and all cross-account reads or writes at the database rule level.
+- **Strict Tenant Isolation**: Cloud saves are stored under `/players/{uid}/saves/{slotId}` and user settings under `/players/{uid}/settings/preferences`. [`firestore.rules`](firestore.rules) denies all unauthenticated requests and all cross-account reads or writes at the database rule level.
 - **Session-Keyed UI Boundary**: [`src/components/save/SaveLoadView.jsx`](src/components/save/SaveLoadView.jsx) keys its inner panel by the active `userId` and tracks request sequence counters so switching accounts or signing out immediately unmounts stale slot state and discards in-flight responses.
 - **Temporary Credential Handling**: Password inputs in [`src/components/auth/AuthModal.jsx`](src/components/auth/AuthModal.jsx) exist only in ephemeral component state and are immediately cleared on modal close, mode switch, sign-in, account creation, or sign-out.
 
@@ -541,5 +609,5 @@ To enable cloud accounts and saves in your own Firebase project:
 ## 24. Known Limitations & Platform Constraints
 
 - **Desktop Keyboard & Mouse Only**: Mobile phones, tablets, and touch-capable laptops/2-in-1 hybrids are gated by `TouchUnsupportedScreen` and cannot enter gameplay.
-- **Single-Browser Scope for Anonymous Guest Sessions**: While Firebase Anonymous Guest sessions support cloud saves under their anonymous UID, signing out of an un-upgraded guest session disconnects that anonymous UID from the browser. Players who wish to access their saves across different browsers or after signing out should upgrade their guest session to an Email/Password account (`Upgrade Guest Account`).
-- **Offline / Unconfigured Firebase Environments**: When `VITE_FIREBASE_*` variables are not provided, cloud saves and account sign-in are disabled, and gameplay runs in a single-session Local Guest mode (with user settings and best local progress persisted in `localStorage`).
+- **Single-Browser Scope for Anonymous Guest Sessions**: While Firebase Anonymous Guest sessions support cloud saves and cloud-synced settings under their anonymous UID, signing out of an un-upgraded guest session disconnects that anonymous UID from the browser. Players who wish to access their saves or cloud settings across different browsers or after signing out should upgrade their guest session to an Email/Password account (`Upgrade Guest Account`).
+- **Offline / Unconfigured Firebase Environments**: When `VITE_FIREBASE_*` variables are not provided, cloud saves, cloud settings sync, and account sign-in are disabled, and gameplay runs in a single-session Local Guest mode (with user settings persisted in `localStorage`).
