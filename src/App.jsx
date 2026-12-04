@@ -1597,14 +1597,7 @@ function DesktopMazeApp({
         : maxBattery
     const playtimeMs =
       typeof getElapsedMs === 'function' ? Math.max(0, Math.round(getElapsedMs())) : 0
-    const score = Math.max(
-      0,
-      Math.round(
-        (Number(current.cumulativeScore) || 0) +
-          (Number(current.shardBonus) || 0) +
-          (Number(current.collectibleBonus) || 0)
-      )
-    )
+    const score = resolveAuthoritativeHudScore({ state: current })
     return {
       gameState: {
         ...current,

@@ -41,6 +41,7 @@ import {
 } from '../game/mechanics/collectiblesConfig.js'
 import { GAME_MODES } from '../game/sandbox/sandboxSession.js'
 import { normalizeBaseSeed, normalizeLevel } from '../game/mechanics/levelProgression.js'
+import { resolveAuthoritativeHudScore } from '../game/mechanics/scoring.js'
 import { normalizeSeed } from '../utils/rng.js'
 
 // ============================================================================
@@ -1300,9 +1301,10 @@ export function buildCloudSaveDocument({
   const resolvedScore =
     score !== undefined
       ? toFiniteNonNegativeInt(score, null)
-      : cleanGameState.cumulativeScore +
-        cleanGameState.shardBonus +
-        cleanGameState.collectibleBonus
+      : toFiniteNonNegativeInt(
+          resolveAuthoritativeHudScore({ state: cleanGameState }),
+          null
+        )
   if (resolvedScore === null) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
