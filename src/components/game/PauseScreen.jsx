@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import AccountStatusBar from '../auth/AccountStatusBar.jsx'
 import AuthModal from '../auth/AuthModal.jsx'
 import Button from '../common/Button'
@@ -86,6 +86,7 @@ export default function PauseScreen({
   const [authModalInitialMode, setAuthModalInitialMode] = useState('sign_in')
   const [isSaveLoadBusy, setIsSaveLoadBusy] = useState(false)
   const pauseRootRef = useRef(null)
+  const subPageRef = useRef(null)
   const onResumeRef = useRef(onResume)
 
   useEffect(() => {
@@ -96,6 +97,18 @@ export default function PauseScreen({
     setAuthModalInitialMode(mode)
     setIsAuthModalOpen(true)
   }, [])
+
+  useLayoutEffect(() => {
+    if (!isOpen) {
+      return
+    }
+    if (pauseRootRef.current) {
+      pauseRootRef.current.scrollTop = 0
+    }
+    if (subPageRef.current) {
+      subPageRef.current.scrollTop = 0
+    }
+  }, [isOpen, activeView])
 
   // Focus #pause-resume-btn when the main Pause Menu view opens or when returning from a subpage
   useEffect(() => {
@@ -199,7 +212,11 @@ export default function PauseScreen({
       ) : null}
 
       {pageMeta ? (
-        <div className="lv-start-page" data-testid={pageMeta.pageTestId}>
+        <div
+          ref={subPageRef}
+          className="lv-start-page"
+          data-testid={pageMeta.pageTestId}
+        >
           <div className="lv-start-page__inner">
             <header className="lv-start-page__header">
               <div className="lv-start-page__heading">

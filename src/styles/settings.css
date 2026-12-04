@@ -838,3 +838,127 @@
     padding-bottom: var(--space-3);
   }
 }
+
+/* --- Pause Menu Sub-View Short-Viewport & Narrow-Desktop Hardening --- */
+.lv-start-screen--pause.lv-start-screen--page {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  overflow: hidden;
+}
+
+.lv-start-screen--pause .lv-start-page {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.lv-start-screen--pause .lv-start-page__inner {
+  min-height: 100%;
+  min-width: 0;
+  padding-bottom: var(--space-8);
+}
+
+.lv-start-screen--pause .lv-start-page__body,
+.lv-start-screen--pause .lv-start-page__content {
+  min-height: 0;
+  min-width: 0;
+}
+
+@media (max-width: 780px) {
+  .lv-start-screen--pause .lv-settings-tabs {
+    flex-wrap: wrap;
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-start-screen--pause .lv-settings-tab {
+    flex: 1 1 calc(50% - var(--space-2));
+    white-space: normal;
+  }
+
+  .lv-start-screen--pause .lv-setting-row {
+    flex-wrap: wrap;
+    gap: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-setting-row__copy {
+    min-width: min(220px, 100%);
+    flex: 1 1 220px;
+  }
+
+  .lv-start-screen--pause .lv-setting-row__control {
+    max-width: 100%;
+  }
+
+  .lv-start-screen--pause .lv-setting-segmented {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .lv-start-screen--pause .lv-keybind-reset-confirm,
+  .lv-start-screen--pause .lv-settings-reset-confirm {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-height: 760px) {
+  .lv-start-screen--pause .lv-start-page__inner {
+    padding: clamp(0.95rem, 2.2vh, 1.45rem) clamp(1rem, 3vw, 2rem) var(--space-8);
+    gap: var(--space-4);
+  }
+
+  .lv-start-screen--pause .lv-start-page__header {
+    padding-bottom: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-start-page__title {
+    font-size: clamp(1.3rem, 2.5vw, 1.85rem);
+  }
+
+  .lv-start-screen--pause .lv-settings-view--embedded .lv-settings-tabs {
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-start-screen--pause .lv-settings-view--embedded .lv-settings-content {
+    padding-top: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-settings-footer-wrapper {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+  }
+}
+
+@media (max-height: 600px) {
+  .lv-start-screen--pause .lv-start-page__inner {
+    padding: var(--space-3) clamp(0.85rem, 2.5vw, 1.75rem) var(--space-6);
+    gap: var(--space-3);
+  }
+
+  .lv-start-screen--pause .lv-start-page__header {
+    gap: var(--space-3);
+    padding-bottom: var(--space-2);
+  }
+
+  .lv-start-screen--pause .lv-start-page__title {
+    font-size: clamp(1.15rem, 2.2vw, 1.5rem);
+  }
+
+  .lv-start-screen--pause .lv-settings-tab {
+    min-height: 36px;
+    padding: 0.35rem 0.6rem;
+  }
+
+  .lv-start-screen--pause .lv-settings-panel {
+    gap: var(--space-4);
+  }
+}
+

@@ -41,8 +41,13 @@ export function useSettingsViewController({
       return
     }
     previousCategoryRef.current = activeCategory
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0
+    const contentNode = scrollContainerRef.current
+    if (contentNode) {
+      contentNode.scrollTop = 0
+      const pageScroller = contentNode.closest?.('.lv-start-page')
+      if (pageScroller) {
+        pageScroller.scrollTop = 0
+      }
     }
   }, [activeCategory])
 

@@ -537,6 +537,18 @@
   }
 }
 
+.lv-start-screen--pause .lv-saveload__account-value {
+  max-width: min(24rem, 100%);
+}
+
+.lv-start-screen--pause .lv-saveload__slot-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(21rem, 100%), 1fr));
+}
+
+.lv-start-screen--pause .lv-saveload__confirm-summary {
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+}
+
 /* --- Unobtrusive Gameplay Autosave HUD Indicator --- */
 .lv-autosave-hud {
   position: absolute;

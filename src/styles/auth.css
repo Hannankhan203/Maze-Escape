@@ -589,12 +589,41 @@
 
 .lv-account-bar-wrap--pause {
   align-items: center;
-  max-width: 480px;
+  max-width: min(480px, 100%);
+  min-width: 0;
 }
 
 .lv-account-bar--pause {
   width: 100%;
   justify-content: space-between;
+}
+
+@media (max-height: 720px) {
+  .lv-account-bar-wrap--pause {
+    gap: 0.35rem;
+  }
+
+  .lv-account-bar--pause {
+    padding: 0.35rem 0.6rem;
+    gap: 0.35rem 0.6rem;
+  }
+
+  .lv-account-bar--pause .lv-account-bar__status,
+  .lv-account-bar--pause .lv-account-bar__identity {
+    padding: 0.2rem 0.45rem;
+  }
+
+  .lv-account-bar--pause .lv-account-bar__btn {
+    min-height: 28px;
+    padding: 0.22rem 0.55rem;
+    font-size: 0.6875rem;
+  }
+}
+
+@media (max-height: 620px) {
+  .lv-account-bar--pause {
+    padding: 0.3rem 0.55rem;
+  }
 }
 
 /* --- Responsive Narrow Desktop & Ultrawide Behavior --- */
