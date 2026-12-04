@@ -2017,9 +2017,11 @@ export function buildTorsoAndBackpackGeometries() {
     radialSegments: 22,
     uRepeat: 2.4,
     vRepeat: 2.0,
+    capTop: false,
   })
 
-  // Tailored inner collar stand + turned-down folded collar cradling base of neck cleanly
+  // Tailored inner collar stand (open-top for embodied FP) + thin beveled rim lip +
+  // recessed dark inner collar lining + turned-down folded collar cradling base of neck cleanly
   const collarStand = buildLoftedPartGeometry(
     [
       {
@@ -2051,8 +2053,105 @@ export function buildTorsoAndBackpackGeometries() {
         ao: 0.78,
       },
     ],
-    { radialSegments: 18, uRepeat: 1.5, vRepeat: 0.35 }
+    { radialSegments: 18, uRepeat: 1.5, vRepeat: 0.35, capTop: false }
   )
+
+  const collarRimLip = buildLoftedPartGeometry(
+    [
+      {
+        y: 0.528,
+        z: 0.0,
+        rx: 0.071,
+        rz: 0.066,
+        frontScale: 1.02,
+        backScale: 1.05,
+        tiltX: 0.06,
+        ao: 0.74,
+        colorR: 0.76,
+        colorG: 0.78,
+        colorB: 0.82,
+      },
+      {
+        y: 0.5285,
+        z: 0.0,
+        rx: 0.0685,
+        rz: 0.0635,
+        frontScale: 1.02,
+        backScale: 1.05,
+        tiltX: 0.06,
+        ao: 0.64,
+        colorR: 0.46,
+        colorG: 0.48,
+        colorB: 0.52,
+      },
+    ],
+    {
+      radialSegments: 18,
+      uRepeat: 1.5,
+      vRepeat: 0.08,
+      capBottom: false,
+      capTop: false,
+    }
+  )
+
+  const collarInnerRings = [
+    {
+      y: 0.49,
+      z: 0.001,
+      rx: 0.074,
+      rz: 0.067,
+      backScale: 1.06,
+      tiltX: 0.05,
+      ao: 0.56,
+      colorR: 0.32,
+      colorG: 0.34,
+      colorB: 0.38,
+    },
+    {
+      y: 0.51,
+      z: 0.001,
+      rx: 0.072,
+      rz: 0.0655,
+      backScale: 1.06,
+      tiltX: 0.06,
+      ao: 0.6,
+      colorR: 0.38,
+      colorG: 0.4,
+      colorB: 0.44,
+    },
+    {
+      y: 0.5285,
+      z: 0.0,
+      rx: 0.0685,
+      rz: 0.0635,
+      frontScale: 1.02,
+      backScale: 1.05,
+      tiltX: 0.06,
+      ao: 0.64,
+      colorR: 0.46,
+      colorG: 0.48,
+      colorB: 0.52,
+    },
+  ]
+  const collarInnerLining = buildLoftedPartGeometry(collarInnerRings, {
+    radialSegments: 18,
+    uRepeat: 1.5,
+    vRepeat: 0.35,
+    capBottom: false,
+    capTop: false,
+  })
+  const innerIndex = collarInnerLining.getIndex()
+  if (innerIndex) {
+    const arr = innerIndex.array
+    for (let i = 0; i < arr.length; i += 3) {
+      const tmp = arr[i + 1]
+      arr[i + 1] = arr[i + 2]
+      arr[i + 2] = tmp
+    }
+    innerIndex.needsUpdate = true
+    collarInnerLining.computeVertexNormals()
+    weldSeamNormals(collarInnerLining, collarInnerRings.length, 18)
+  }
 
   const collarPoints = []
   const collarSteps = 14
@@ -2113,7 +2212,15 @@ export function buildTorsoAndBackpackGeometries() {
     aoEdge: 0.6,
   })
 
-  const jacketParts = [torso, collarStand, collar, placket, innerFacing]
+  const jacketParts = [
+    torso,
+    collarStand,
+    collarRimLip,
+    collarInnerLining,
+    collar,
+    placket,
+    innerFacing,
+  ]
 
   // Conformed chest bellows pockets with flaps + angled lower side pocket welts
   for (const sign of [-1, 1]) {
@@ -2271,7 +2378,9 @@ export function buildTorsoAndBackpackGeometries() {
   )
 
   const backpackParts = [packMain, packTopHood, packRearPocket, bedroll]
+  const frontHarnessParts = []
   const hardwareParts = []
+  const backpackHardwareParts = []
 
   // Side pouches, surface-conforming shoulder/chest/underarm straps, bedroll straps & buckles
   for (const sign of [-1, 1]) {
@@ -2406,7 +2515,8 @@ export function buildTorsoAndBackpackGeometries() {
       }
     )
 
-    backpackParts.push(sidePouch, shoulderHarness, rearStrap, bedrollStrap)
+    backpackParts.push(sidePouch, rearStrap, bedrollStrap)
+    frontHarnessParts.push(shoulderHarness)
 
     // Front adjuster buckle seated flush on chest strap + rear pack ladder-lock buckle
     const frontBucklePt = sampleTorsoSurface(
@@ -2421,7 +2531,9 @@ export function buildTorsoAndBackpackGeometries() {
         y: frontBucklePt.pos[1],
         z: frontBucklePt.pos[2],
         ry: sign * -0.28,
-      }),
+      })
+    )
+    backpackHardwareParts.push(
       transformGeo(buildRoundedBox(0.03, 0.02, 0.016, 1, 0.96), {
         x: sign * 0.064,
         y: 0.265,
@@ -2447,7 +2559,7 @@ export function buildTorsoAndBackpackGeometries() {
     bevelPower: 3.0,
     embedOffset: 0.0015,
   })
-  backpackParts.push(sternumStrap)
+  frontHarnessParts.push(sternumStrap)
 
   const zipperTrack = buildSplineLoft(
     [
@@ -2486,7 +2598,9 @@ export function buildTorsoAndBackpackGeometries() {
   return {
     jacket: mergeAndDispose(jacketParts),
     backpack: mergeAndDispose(backpackParts),
+    frontHarness: mergeAndDispose(frontHarnessParts),
     hardware: mergeAndDispose(hardwareParts),
+    backpackHardware: mergeAndDispose(backpackHardwareParts),
   }
 }
 

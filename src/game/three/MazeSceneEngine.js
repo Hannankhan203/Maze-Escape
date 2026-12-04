@@ -184,6 +184,13 @@ const PLAYER_RAMP_SNAP_DROP = 0.18
 const CAMERA_TRANSITION_FP_HIDE_DISTANCE = 0.42
 const CAMERA_TRANSITION_TP_SHOW_DISTANCE = 0.40
 const CAMERA_TRANSITION_SETTLE_FALLBACK_SEC = 0.15
+const FP_EMBODIED_BODY_REAR_OFFSET = 0.075
+const FP_EMBODIED_SETTLE_MAX_DISTANCE = 0.14
+const PLAYER_PRESENTATION_MODES = Object.freeze({
+  FULL: 'full',
+  FP_EMBODIED: 'fp_embodied',
+  FP_INTERACTION_ARMS: 'fp_interaction_arms',
+})
 
 function deriveCardinalDirection(dRow, dCol, dirX, dirZ) {
   if (dRow !== 0 || dCol !== 0) {
@@ -457,7 +464,8 @@ export class MazeSceneEngine {
     this._activeHorrorEventType = null
     this.isExitLocked = false
     this._playerGroup = null
-    this._playerArmsOnlyApplied = null
+    this._playerPresentationModeApplied = null
+    this._fpEmbodiedAwaitingSettle = false
     this._cameraVisibilityHandoff = {
       active: false,
       fromMode: null,
@@ -538,6 +546,7 @@ export class MazeSceneEngine {
       floorHatch: null,
       storageShelves: null,
       isFirstPerson: false,
+      isFirstPersonEmbodied: false,
     }
     this._playerFrameVelocity = { x: 0, z: 0 }
     this._playerAnimator = new PlayerAnimator(null, this.config.animation)
@@ -1608,7 +1617,10 @@ export class MazeSceneEngine {
       count += 1
     }
 
-    if (this._playerGroup?.visible) {
+    if (
+      this._playerGroup?.visible &&
+      this._playerPresentationModeApplied === PLAYER_PRESENTATION_MODES.FULL
+    ) {
       pushCaster(
         this._playerWorldPos.x,
         this._playerWorldPos.y,
@@ -3683,6 +3695,9 @@ export class MazeSceneEngine {
     if (this._playerGroup) {
       this._playerAnimator?.update(0, this._motionSample)
     }
+    if (wasActive) {
+      this.syncPlayerVisibility()
+    }
     if (options?.notify !== false) {
       this._notifySpawnSequenceChange(Boolean(options?.forceNotify))
     } else {
@@ -3811,6 +3826,7 @@ export class MazeSceneEngine {
       )
     }
 
+    this.syncPlayerVisibility()
     this._notifyExtractionSequenceChange(Boolean(options?.forceNotify))
     return true
   }
@@ -3874,6 +3890,9 @@ export class MazeSceneEngine {
     this._extractionDepartCueFired = false
     this._syncExtractionElevatorVisuals(EXTRACTION_SEQUENCE_STAGES.IDLE, 0, 0, 0)
     this._syncExtractionShaftDarkness(0, { forceRestore: true })
+    if (wasActive) {
+      this.syncPlayerVisibility()
+    }
     if (options?.notify !== false) {
       this._notifyExtractionSequenceChange(Boolean(options?.forceNotify))
     } else {
@@ -4637,6 +4656,7 @@ export class MazeSceneEngine {
   }
 
   _clearCameraVisibilityHandoff() {
+    this._fpEmbodiedAwaitingSettle = false
     if (!this._cameraVisibilityHandoff) return
     this._cameraVisibilityHandoff.active = false
     this._cameraVisibilityHandoff.fromMode = null
@@ -4770,32 +4790,78 @@ export class MazeSceneEngine {
     )
   }
 
-  _setPlayerFirstPersonArmsOnlyMode(armsOnly) {
-    const normalized = Boolean(armsOnly)
-    if (this._playerArmsOnlyApplied === normalized) return
+  _setPlayerPresentationMode(mode) {
+    const normalized =
+      mode === PLAYER_PRESENTATION_MODES.FP_EMBODIED ||
+      mode === PLAYER_PRESENTATION_MODES.FP_INTERACTION_ARMS
+        ? mode
+        : PLAYER_PRESENTATION_MODES.FULL
+    if (this._playerPresentationModeApplied === normalized) return
     const rig = this._playerGroup?.userData?.rig
     if (!rig) return
+
     const leftArm = rig.leftShoulderPivot || rig.leftArmPivot
     const rightArm = rig.rightShoulderPivot || rig.rightArmPivot
+    const headPivot = rig.headPivot
+    const neckPivot = rig.neckPivot
+    const rearBackpackMeshes = Array.isArray(rig.rearBackpackMeshes)
+      ? rig.rearBackpackMeshes
+      : rig.backpackRearMesh
+        ? [rig.backpackRearMesh]
+        : []
 
-    const isArmSubtree = (node) => {
+    const isInSubtrees = (node, pivotA, pivotB) => {
+      if (!pivotA && !pivotB) return false
       let cur = node
       while (cur && cur !== this._playerGroup) {
-        if (cur === leftArm || cur === rightArm) return true
+        if ((pivotA && cur === pivotA) || (pivotB && cur === pivotB)) {
+          return true
+        }
         cur = cur.parent
       }
       return false
     }
 
+    const isRearBackpackMesh = (node) => {
+      for (let i = 0; i < rearBackpackMeshes.length; i += 1) {
+        if (rearBackpackMeshes[i] === node) return true
+      }
+      return false
+    }
+
+    const isFull = normalized === PLAYER_PRESENTATION_MODES.FULL
+    const isEmbodied = normalized === PLAYER_PRESENTATION_MODES.FP_EMBODIED
+
+    if (rig.presentationPivot?.position) {
+      rig.presentationPivot.position.set(
+        0,
+        0,
+        isEmbodied ? FP_EMBODIED_BODY_REAR_OFFSET : 0
+      )
+    }
+
     this._playerGroup.traverse((obj) => {
       if (!obj || !obj.isMesh) return
-      if (!normalized) {
+      if (obj.userData && obj.userData._originalCastShadow === undefined) {
+        obj.userData._originalCastShadow = Boolean(obj.castShadow)
+      }
+      const baseCastShadow = obj.userData
+        ? Boolean(obj.userData._originalCastShadow)
+        : true
+
+      if (isFull) {
         obj.visible = true
+        obj.castShadow = baseCastShadow
+      } else if (isEmbodied) {
+        obj.visible =
+          !isInSubtrees(obj, headPivot, neckPivot) && !isRearBackpackMesh(obj)
+        obj.castShadow = false
       } else {
-        obj.visible = isArmSubtree(obj)
+        obj.visible = isInSubtrees(obj, leftArm, rightArm)
+        obj.castShadow = false
       }
     })
-    this._playerArmsOnlyApplied = normalized
+    this._playerPresentationModeApplied = normalized
   }
 
   _applyPlayerVisibilityState() {
@@ -4844,14 +4910,62 @@ export class MazeSceneEngine {
       )
 
     if (showFirstPersonInteractionArms) {
-      this._setPlayerFirstPersonArmsOnlyMode(true)
+      this._fpEmbodiedAwaitingSettle = false
+      this._setPlayerPresentationMode(
+        PLAYER_PRESENTATION_MODES.FP_INTERACTION_ARMS
+      )
       this._playerGroup.visible = true
       return true
     }
 
-    this._setPlayerFirstPersonArmsOnlyMode(false)
-    this._playerGroup.visible = effectiveThirdPersonPresentation && !blockedByCover
-    return this._playerGroup.visible
+    if (effectiveThirdPersonPresentation) {
+      this._fpEmbodiedAwaitingSettle = false
+      this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
+      this._playerGroup.visible = !blockedByCover
+      return this._playerGroup.visible
+    }
+
+    const isInHidingState = Boolean(
+      activeSpot || this.isPlayerInActiveHidingController()
+    )
+    const isInScriptedSequence = Boolean(
+      this.isSpawnSequenceActive() ||
+        this.isExtractionSequenceActive() ||
+        this._hasCompletedExtractionThisRun ||
+        this._arrivalActive ||
+        this._levelTransitionActive
+    )
+    const isHidingDuringTpHandoff = this._isHidingPlayerDuringTpHandoff()
+    const canShowFirstPersonEmbodied =
+      !blockedByCover &&
+      !isInHidingState &&
+      !isInScriptedSequence &&
+      !isHidingDuringTpHandoff
+
+    if (canShowFirstPersonEmbodied) {
+      const camDistToEye = this._getCameraToEyeDistance()
+      const isAwaitingEyeSettle = Boolean(
+        this.cameraRig?.isTransitioning?.() ||
+          (this.cameraRig?.isFirstPersonSettling?.() &&
+            camDistToEye !== null &&
+            camDistToEye > FP_EMBODIED_SETTLE_MAX_DISTANCE)
+      )
+      if (isAwaitingEyeSettle) {
+        this._fpEmbodiedAwaitingSettle = true
+        this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
+        this._playerGroup.visible = false
+        return false
+      }
+      this._fpEmbodiedAwaitingSettle = false
+      this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FP_EMBODIED)
+      this._playerGroup.visible = true
+      return true
+    }
+
+    this._fpEmbodiedAwaitingSettle = false
+    this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
+    this._playerGroup.visible = false
+    return false
   }
 
   syncPlayerVisibility() {
@@ -4997,7 +5111,7 @@ export class MazeSceneEngine {
 
   clearPlayer() {
     this._clearCameraVisibilityHandoff()
-    this._playerArmsOnlyApplied = null
+    this._playerPresentationModeApplied = null
     if (this._playerAnimator) {
       this._playerAnimator.setPlayerGroup(null)
     }
@@ -6406,6 +6520,10 @@ export class MazeSceneEngine {
         this.storageShelvesController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
+      this._motionSample.isFirstPersonEmbodied = Boolean(
+        this._motionSample.isFirstPerson &&
+          !this._getEffectiveThirdPersonPresentation()
+      )
       if (options?.updateAnimation !== false) {
         this._playerAnimator?.update(delta, this._motionSample)
         this.rubbleController?.syncCarriedMeshToHands?.()
@@ -6808,6 +6926,10 @@ export class MazeSceneEngine {
       this.storageShelvesController?.getAnimatorPayload?.() || null
     this._motionSample.isFirstPerson =
       this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
+    this._motionSample.isFirstPersonEmbodied = Boolean(
+      this._motionSample.isFirstPerson &&
+        !this._getEffectiveThirdPersonPresentation()
+    )
     if (options?.updateAnimation !== false) {
       this._playerAnimator?.update(delta, this._motionSample)
       this.rubbleController?.syncCarriedMeshToHands?.()
@@ -7313,7 +7435,7 @@ export class MazeSceneEngine {
       visible: isThirdPerson,
       qualityPreset: this.graphicsConfig?.qualityPreset,
     })
-    this._playerArmsOnlyApplied = null
+    this._playerPresentationModeApplied = null
     this._clearCameraVisibilityHandoff()
     if (this._playerGroup) {
       this.scene.add(this._playerGroup)
@@ -7336,6 +7458,7 @@ export class MazeSceneEngine {
       this.cameraRig.setLookDirection(initialYaw, 0)
       this.cameraRig.snap()
     }
+    this.syncPlayerVisibility()
     this._syncFlashlightRig()
     this.invalidateFlashlightShadow({ resetFirstRender: true })
     this._updateFlashlightShadowCache()
@@ -7967,6 +8090,7 @@ export class MazeSceneEngine {
         this.audioEngine?.clearPendingElevatorCues?.()
         this.cameraRig?.setShakePitch?.(0)
         this.cameraRig?.setShakeRoll?.(0)
+        this.syncPlayerVisibility()
         this._notifySpawnSequenceChange()
       } else {
         this._notifySpawnSequenceChange()
@@ -8408,6 +8532,10 @@ export class MazeSceneEngine {
         this.storageShelvesController?.getAnimatorPayload?.() || null
       this._motionSample.isFirstPerson =
         this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
+      this._motionSample.isFirstPersonEmbodied = Boolean(
+        this._motionSample.isFirstPerson &&
+          !this._getEffectiveThirdPersonPresentation()
+      )
       if (this._playerAnimator) {
         this._playerAnimator.update(safeDelta, this._motionSample)
       }
@@ -8738,6 +8866,8 @@ export class MazeSceneEngine {
     }
     if (this._cameraVisibilityHandoff?.active) {
       this._stepCameraVisibilityHandoff(safeDelta)
+    } else if (this._fpEmbodiedAwaitingSettle) {
+      this._applyPlayerVisibilityState()
     }
     if (this.rubbleController?.isActive?.()) {
       this.rubbleController.syncCarriedMeshToHands()
@@ -8974,7 +9104,8 @@ export class MazeSceneEngine {
     this.clearPlayer()
     this._cameraVisibilityHandoff = null
     this._cameraEyeWorldScratch = null
-    this._playerArmsOnlyApplied = null
+    this._playerPresentationModeApplied = null
+    this._fpEmbodiedAwaitingSettle = false
     this.clearEnvironment()
 
     if (this.spotlight) {

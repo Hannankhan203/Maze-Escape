@@ -26,6 +26,10 @@ export const DEFAULT_CAMERA_CONFIG = {
   thirdPersonMode: DEFAULT_THIRD_PERSON_CAMERA_MODE,
   cameraDistancePreset: DEFAULT_THIRD_PERSON_CAMERA_DISTANCE,
   eyeHeight: 1.65,
+  firstPersonForwardOffset: 0.095,
+  firstPersonSettleDuration: 0.12,
+  firstPersonVerticalSmoothing: 24,
+  firstPersonMaxVerticalLag: 0.035,
   followDistance: getThirdPersonCameraDistanceValue(
     DEFAULT_THIRD_PERSON_CAMERA_DISTANCE
   ),
@@ -152,6 +156,14 @@ export class CameraRig {
     this._transitionFromMode = null
     this._transitionStartPos = new THREE.Vector3()
     this._transitionStartQuat = new THREE.Quaternion()
+    this._fpSettleDuration =
+      Number.isFinite(this.config.firstPersonSettleDuration) &&
+      this.config.firstPersonSettleDuration >= 0
+        ? this.config.firstPersonSettleDuration
+        : 0.12
+    this._fpSettleElapsed = this._fpSettleDuration
+    this._fpSettling = false
+    this._fpLastSpecialPose = false
     this._mazeGridMeta = {
       grid: null,
       rows: 0,
@@ -187,6 +199,14 @@ export class CameraRig {
 
   isTransitioning() {
     return Boolean(!this.isDisposed && this._transitioning)
+  }
+
+  isFirstPersonSettling() {
+    return Boolean(
+      !this.isDisposed &&
+        this._mode === CAMERA_MODES.FIRST_PERSON &&
+        this._fpSettling
+    )
   }
 
   getTransitionFromMode() {
@@ -272,6 +292,8 @@ export class CameraRig {
       this._transitioning = false
       this._transitionElapsed = 0
       this._transitionFromMode = null
+      this._fpSettling = false
+      this._fpSettleElapsed = this._fpSettleDuration
       this.snap()
       return this._mode
     }
@@ -292,6 +314,13 @@ export class CameraRig {
       this._transitioning = true
       this._transitionElapsed = 0
       this._transitionFromMode = prevMode
+      if (nextMode === CAMERA_MODES.FIRST_PERSON) {
+        this._fpSettling = true
+        this._fpSettleElapsed = 0
+      } else {
+        this._fpSettling = false
+        this._fpSettleElapsed = this._fpSettleDuration
+      }
     }
 
     return this._mode
@@ -681,7 +710,12 @@ export class CameraRig {
   }
 
   clearHidingState() {
+    const wasActive = Boolean(this._hidingState?.active)
     this._hidingState = null
+    if (wasActive && this._mode === CAMERA_MODES.FIRST_PERSON) {
+      this._fpSettling = true
+      this._fpSettleElapsed = 0
+    }
     this._pitch = clamp(this._pitch, this.config.minPitch, this.config.maxPitch)
     this._orbitPitch = clamp(
       this._orbitPitch,
@@ -722,12 +756,17 @@ export class CameraRig {
 
   clearArrivalCameraPose() {
     if (!this._arrivalCameraOffset) return null
+    const wasActive = Boolean(this._arrivalCameraOffset.active)
     this._arrivalCameraOffset.active = false
     this._arrivalCameraOffset.backOffset = 0
     this._arrivalCameraOffset.eyeOffsetY = 0
     this._arrivalCameraOffset.pitchOffset = 0
     this._arrivalCameraOffset.followDistanceCap = null
     this._arrivalCameraOffset.shoulderWeight = 1
+    if (wasActive && this._mode === CAMERA_MODES.FIRST_PERSON) {
+      this._fpSettling = true
+      this._fpSettleElapsed = 0
+    }
     return null
   }
 
@@ -1166,6 +1205,17 @@ export class CameraRig {
         fpZ = pz + (candZ - pz) * clearFrac
       }
       fpY += arrivalPose.eyeOffsetY || 0
+    } else if (!hidingPose) {
+      // Ordinary first-person gameplay: place camera near anatomical eye plane along facing forward
+      const fpForwardOffset = Number.isFinite(this.config.firstPersonForwardOffset)
+        ? this.config.firstPersonForwardOffset
+        : 0
+      if (fpForwardOffset !== 0) {
+        const fwdX = -Math.sin(this._yaw)
+        const fwdZ = -Math.cos(this._yaw)
+        fpX += fwdX * fpForwardOffset
+        fpZ += fwdZ * fpForwardOffset
+      }
     }
 
     if (typeof out.set === 'function') {
@@ -1758,6 +1808,11 @@ export class CameraRig {
       this._transitioning = false
       this._transitionElapsed = 0
       this._transitionFromMode = null
+      this._fpSettling = false
+      this._fpSettleElapsed = this._fpSettleDuration
+      this._fpLastSpecialPose = Boolean(
+        this._hidingState?.active || this._arrivalCameraOffset?.active
+      )
       this.camera.position.copy(this._targetPos)
       this.camera.quaternion.copy(this._targetQuat)
       return
@@ -1772,8 +1827,70 @@ export class CameraRig {
 
     const posAlpha = posRate <= 0 ? 1 : 1 - Math.exp(-posRate * dt)
     const rotAlpha = rotRate <= 0 ? 1 : 1 - Math.exp(-rotRate * dt)
+    const isSpecialFpPose = Boolean(
+      this._hidingState?.active || this._arrivalCameraOffset?.active
+    )
 
-    this.camera.position.lerp(this._targetPos, posAlpha)
+    if (
+      this._mode === CAMERA_MODES.FIRST_PERSON &&
+      !this._transitioning &&
+      !isSpecialFpPose
+    ) {
+      if (this._fpLastSpecialPose && !this._fpSettling) {
+        this._fpSettling = true
+        this._fpSettleElapsed = 0
+      }
+
+      const settleDur =
+        Number.isFinite(this.config.firstPersonSettleDuration) &&
+        this.config.firstPersonSettleDuration > 0
+          ? this.config.firstPersonSettleDuration
+          : 0
+
+      if (this._fpSettling && settleDur > 0) {
+        this._fpSettleElapsed += dt
+        const u = clamp(this._fpSettleElapsed / settleDur, 0, 1)
+        const uSmooth = u * u * (3 - 2 * u)
+        const settleAlpha = posAlpha + (1 - posAlpha) * uSmooth
+        this.camera.position.lerp(this._targetPos, settleAlpha)
+        if (
+          u >= 1 ||
+          this.camera.position.distanceToSquared(this._targetPos) <= 1.6e-5
+        ) {
+          this._fpSettling = false
+          this._fpSettleElapsed = settleDur
+        }
+      } else {
+        this._fpSettling = false
+        this._fpSettleElapsed = settleDur
+        // Direct XZ synchronization eliminates walking/sprinting camera lag
+        this.camera.position.x = this._targetPos.x
+        this.camera.position.z = this._targetPos.z
+
+        // Tightly bounded vertical smoothing preserves pipe step-over feel without body separation
+        const targetY = this._targetPos.y
+        const dy = targetY - this.camera.position.y
+        const vertRate = Number.isFinite(this.config.firstPersonVerticalSmoothing)
+          ? this.config.firstPersonVerticalSmoothing
+          : 24
+        const maxVertLag = Number.isFinite(this.config.firstPersonMaxVerticalLag)
+          ? Math.max(0, this.config.firstPersonMaxVerticalLag)
+          : 0.035
+        if (vertRate <= 0 || Math.abs(dy) <= 0.002) {
+          this.camera.position.y = targetY
+        } else {
+          const yAlpha = 1 - Math.exp(-vertRate * dt)
+          const nextY = this.camera.position.y + dy * yAlpha
+          this.camera.position.y =
+            maxVertLag > 0
+              ? clamp(nextY, targetY - maxVertLag, targetY + maxVertLag)
+              : nextY
+        }
+      }
+    } else {
+      this.camera.position.lerp(this._targetPos, posAlpha)
+    }
+    this._fpLastSpecialPose = isSpecialFpPose
     if (this._mode === CAMERA_MODES.THIRD_PERSON) {
       const py = this._playerPos.y
       const hidingPose = this._hidingState?.active ? this._hidingState : null
@@ -1910,6 +2027,11 @@ export class CameraRig {
     this._transitioning = false
     this._transitionElapsed = 0
     this._transitionFromMode = null
+    this._fpSettling = false
+    this._fpSettleElapsed = this._fpSettleDuration
+    this._fpLastSpecialPose = Boolean(
+      this._hidingState?.active || this._arrivalCameraOffset?.active
+    )
     this.update(0, { immediate: true })
   }
 

@@ -256,6 +256,8 @@ export const DEFAULT_PLAYER_ANIM_CONFIG = {
   sprintFlightLift: 0.038,
 
   headCounterPitchFactor: 0.56,
+  fpLeanScale: 0.35,
+  fpPostureBlendRate: 14.0,
   stateBlendRate: 11.0,
   stopDampRate: 24.0,
 }
@@ -333,6 +335,7 @@ export class PlayerAnimator {
     this._idleWeightPhase = 0
     this._idleScanPhase = 0
     this._idleMicroPhase = 0
+    this._fpPostureBlend = 0
 
     // Procedural manual rubble handling animation channels (zero per-frame allocations)
     this._rubbleMode = RUBBLE_ANIM_MODES.NONE
@@ -1325,6 +1328,7 @@ export class PlayerAnimator {
     this._idleWeightPhase = 0
     this._idleScanPhase = 0
     this._idleMicroPhase = 0
+    this._fpPostureBlend = 0
     this._rubbleMode = RUBBLE_ANIM_MODES.NONE
     this._rubbleProgress = 0
     this._rubbleBlend = 0
@@ -4250,12 +4254,41 @@ export class PlayerAnimator {
       ? restPose.rightLegY
       : 0
 
+    // Smoothly damp forward pelvis/spine lean in first-person embodied view so
+    // sprinting never pitches collar or chest geometry into the camera near plane,
+    // while keeping third-person locomotion lean 100% unchanged.
+    const targetFpPosture =
+      motion?.isFirstPersonEmbodied !== undefined
+        ? motion.isFirstPersonEmbodied
+          ? 1
+          : 0
+        : motion?.isFirstPerson
+          ? 1
+          : 0
+    const fpPostureRate = Number.isFinite(cfg.fpPostureBlendRate)
+      ? Math.max(0, cfg.fpPostureBlendRate)
+      : 14.0
+    if (dt > 0 && fpPostureRate > 0) {
+      const fpPostureAlpha = 1 - Math.exp(-fpPostureRate * dt)
+      this._fpPostureBlend +=
+        (targetFpPosture - this._fpPostureBlend) * fpPostureAlpha
+      if (Math.abs(targetFpPosture - this._fpPostureBlend) < 1e-4) {
+        this._fpPostureBlend = targetFpPosture
+      }
+    } else {
+      this._fpPostureBlend = targetFpPosture
+    }
+    const fpLeanScale = Number.isFinite(cfg.fpLeanScale)
+      ? clamp(cfg.fpLeanScale, 0, 1)
+      : 0.35
+    const fpLeanFactor = lerp(1, fpLeanScale, this._fpPostureBlend)
+
     // --- Pelvis & Thoracic Spine Figure-8 Kinematics ---
     const pelvisShiftX =
       (strideCos * lerp(0.016, 0.011, sprintRatio) * loco +
         (idleShift * 0.009 + 0.003) * idleWeight) ||
       0
-    const pelvisX = (cfg.sprintPelvisLean * this.sprintWeight) || 0
+    const pelvisX = (cfg.sprintPelvisLean * this.sprintWeight * fpLeanFactor) || 0
     const pelvisYawAmp = lerp(cfg.walkPelvisTwist, cfg.sprintPelvisTwist, sprintRatio)
     const pelvisRollAmp = lerp(cfg.walkPelvisRoll, cfg.sprintPelvisRoll, sprintRatio)
     const pelvisY =
@@ -4272,10 +4305,10 @@ export class PlayerAnimator {
     // Thoracic spine counter-rotates with ~0.16 rad natural phase lag & soft step settle
     const spineCounterLag = Math.sin(leftPhase - 0.16)
     const spineLean =
-      ((lerp(cfg.walkTorsoLean, cfg.sprintTorsoLean, sprintRatio) -
-        doubleBounce * lerp(0.012, 0.022, sprintRatio)) *
+      ((lerp(cfg.walkTorsoLean, cfg.sprintTorsoLean, sprintRatio) * fpLeanFactor -
+        doubleBounce * lerp(0.012, 0.022, sprintRatio) * fpLeanFactor) *
         loco +
-        (-0.01 + idleBreathChest * cfg.idleTorsoPitch + idleMicro * 0.003) *
+        (-0.01 * fpLeanFactor + idleBreathChest * cfg.idleTorsoPitch + idleMicro * 0.003) *
           idleWeight) ||
       0
     const spineTwist =

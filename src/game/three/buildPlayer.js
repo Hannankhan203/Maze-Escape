@@ -267,11 +267,17 @@ export function buildPlayer(options = {}) {
     const kneeOffsetY = -0.425 // world 0.495
     const ankleOffsetY = -0.395 // world 0.10 (boot sole at -0.10 => world 0.00)
 
+    // --- Visual-Only Presentation Pivot (isolated from gameplay root/collision) ---
+    const presentationPivot = new THREE.Group()
+    presentationPivot.name = 'maze-player-presentation-pivot'
+    presentationPivot.position.set(0, 0, 0)
+    root.add(presentationPivot)
+
     // --- Pelvis Pivot ---
     const pelvisPivot = new THREE.Group()
     pelvisPivot.name = 'maze-player-pelvis-pivot'
     pelvisPivot.position.set(0, pelvisY, 0)
-    root.add(pelvisPivot)
+    presentationPivot.add(pelvisPivot)
 
     const pelvisGeo = trackGeoDict(buildPelvisGeometries())
     pelvisPivot.add(
@@ -287,10 +293,37 @@ export function buildPlayer(options = {}) {
     pelvisPivot.add(spinePivot)
 
     const torsoGeo = trackGeoDict(buildTorsoAndBackpackGeometries())
+    const torsoJacketMesh = createPartMesh(
+      'maze-player-torso-jacket',
+      torsoGeo.jacket,
+      mats.jacket
+    )
+    const backpackRearMesh = createPartMesh(
+      'maze-player-backpack',
+      torsoGeo.backpack,
+      mats.backpack
+    )
+    const frontHarnessMesh = createPartMesh(
+      'maze-player-backpack-harness-front',
+      torsoGeo.frontHarness,
+      mats.backpack
+    )
+    const torsoHardwareMesh = createPartMesh(
+      'maze-player-torso-hardware',
+      torsoGeo.hardware,
+      mats.hardware
+    )
+    const backpackRearHardwareMesh = createPartMesh(
+      'maze-player-backpack-hardware',
+      torsoGeo.backpackHardware,
+      mats.hardware
+    )
     spinePivot.add(
-      createPartMesh('maze-player-torso-jacket', torsoGeo.jacket, mats.jacket),
-      createPartMesh('maze-player-backpack', torsoGeo.backpack, mats.backpack),
-      createPartMesh('maze-player-torso-hardware', torsoGeo.hardware, mats.hardware)
+      torsoJacketMesh,
+      backpackRearMesh,
+      frontHarnessMesh,
+      torsoHardwareMesh,
+      backpackRearHardwareMesh
     )
 
     // --- Neck & Head Pivots ---
@@ -444,6 +477,8 @@ export function buildPlayer(options = {}) {
       qualityPreset: mats.qualityPreset,
       materials: mats,
       rig: {
+        // Visual-only presentation offset pivot (zero in full/TP; local +Z tuck in fp_embodied)
+        presentationPivot,
         // Full 16-pivot anatomical rig
         pelvisPivot,
         spinePivot,
@@ -461,6 +496,13 @@ export function buildPlayer(options = {}) {
         rightHipPivot: hipPivots.right,
         rightKneePivot: kneePivots.right,
         rightAnklePivot: anklePivots.right,
+        // Explicit mesh references for embodied FP visibility control
+        torsoJacketMesh,
+        torsoHardwareMesh,
+        frontHarnessMesh,
+        backpackRearMesh,
+        backpackRearHardwareMesh,
+        rearBackpackMeshes: [backpackRearMesh, backpackRearHardwareMesh],
         // Legacy rig aliases for PlayerAnimator compatibility
         upperBodyPivot: spinePivot,
         leftLegPivot: hipPivots.left,
