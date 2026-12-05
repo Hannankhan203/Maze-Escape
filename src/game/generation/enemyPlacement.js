@@ -1,9 +1,19 @@
 // Canonical enemy archetypes (Wraith, Phantom, Revenant) and deterministic placement engine.
 import { createRng, shuffleWithRng } from '../../utils/rng.js'
-import { getNavigationClearanceRadius, isPointClearInMaze } from '../world/gridCollision.js'
+import { getNavigationClearanceRadius, hasLineOfSightInMaze, isPointClearInMaze } from '../world/gridCollision.js'
 import { gridToWorld } from '../world/worldCoords.js'
 import { CELL_TYPES } from './mazeConfig.js'
-import { exploreReachableCells, findCollisionAwarePath } from './pathfinder.js'
+import {
+  analyzeWalkableGraph,
+  exploreReachableCells,
+  findCollisionAwarePath,
+  getPocketBehindBlockedCells,
+} from './pathfinder.js'
+import {
+  areCellsDirectlyOpen,
+  getHazardFootprint,
+  isCorridorSealingHazardType,
+} from './placementCoexistence.js'
 import { sortCandidatesByPreference } from './placementPreferences.js'
 
 export const ENEMY_TYPES = {
@@ -430,8 +440,85 @@ export function placeEnemiesWithReport(maze, options = {}) {
   ])
 
   const hazardList = Array.isArray(options?.hazards) ? options.hazards : Array.isArray(maze.hazards) ? maze.hazards : []
+  const hazardFootprints = []
+  const sealingHazardKeys = new Set()
   for (const h of hazardList) {
-    if (Number.isInteger(h?.row) && Number.isInteger(h?.col)) inviolableKeys.add(`${h.row},${h.col}`)
+    if (Number.isInteger(h?.row) && Number.isInteger(h?.col)) {
+      inviolableKeys.add(`${h.row},${h.col}`)
+      const foot = getHazardFootprint(h, maze)
+      if (foot) hazardFootprints.push({ hazard: h, foot })
+      if (isCorridorSealingHazardType(h.type)) {
+        sealingHazardKeys.add(`${h.row},${h.col}`)
+      }
+    }
+  }
+
+  const graphAnalysis = hazardFootprints.length > 0
+    ? analyzeWalkableGraph(maze.grid, maze.start, maze.exit)
+    : null
+  const pocketInfo = sealingHazardKeys.size > 0
+    ? getPocketBehindBlockedCells(maze.grid, maze.start, sealingHazardKeys, maze.exit)
+    : null
+  const trappedPocketKeys = new Set()
+  if (pocketInfo?.valid && pocketInfo.disconnectedKeys.size > 0) {
+    const mainSideIsHealthy =
+      pocketInfo.unblockedReachableKeys.size >= Math.max(requestedCount * 4, Math.floor(reachInfo.distances.size * 0.4))
+    for (const key of pocketInfo.disconnectedKeys) {
+      const pocketSize = pocketInfo.pocketSizeByKey.get(key) || 0
+      if (pocketSize <= 10 || mainSideIsHealthy) {
+        trappedPocketKeys.add(key)
+      }
+    }
+  }
+
+  const isCellHazardTrap = (key, row, col) => {
+    if (trappedPocketKeys.has(key)) return true
+    if (hazardFootprints.length === 0) return false
+    const cellWorld = gridToWorld(row, col, maze)
+    if (!cellWorld) return false
+    const deg = graphAnalysis?.degreeByKey?.get(key) || 0
+
+    for (let i = 0; i < hazardFootprints.length; i += 1) {
+      const { hazard, foot } = hazardFootprints[i]
+      const manhattan = Math.abs(hazard.row - row) + Math.abs(hazard.col - col)
+      if (manhattan > 2) continue
+      if (!areCellsDirectlyOpen(maze.grid, hazard.row, hazard.col, row, col)) continue
+
+      // Do not spawn enemy right beside a corridor-sealing hazard in a single-lane chokepoint
+      if (isCorridorSealingHazardType(hazard.type) && manhattan === 1 && deg <= 2) {
+        return true
+      }
+
+      // Avoid spawning enemy inside active danger boxes/circles, water surge, or trigger envelope
+      for (let b = 0; b < foot.dangerBoxes.length; b += 1) {
+        const box = foot.dangerBoxes[b]
+        const dx = Math.max(box.minX - cellWorld.x, 0, cellWorld.x - box.maxX)
+        const dz = Math.max(box.minZ - cellWorld.z, 0, cellWorld.z - box.maxZ)
+        if (Math.hypot(dx, dz) < 0.75) return true
+      }
+      for (let c = 0; c < foot.dangerCircles.length; c += 1) {
+        const dc = foot.dangerCircles[c]
+        if (Math.hypot(cellWorld.x - dc.x, cellWorld.z - dc.z) < dc.radius + 0.55) return true
+      }
+      if (foot.waterSurge) {
+        const { originX, originZ, flowDirX, flowDirZ, surgeLength, surgeHalfWidth } = foot.waterSurge
+        const dx = cellWorld.x - originX
+        const dz = cellWorld.z - originZ
+        const along = dx * flowDirX + dz * flowDirZ
+        const perp = Math.abs(dx * -flowDirZ + dz * flowDirX)
+        if (along >= -0.25 && along <= surgeLength + 0.55 && perp <= surgeHalfWidth + 0.45) {
+          return true
+        }
+      }
+      if (
+        manhattan === 1 &&
+        hasLineOfSightInMaze(cellWorld.x, cellWorld.z, foot.triggerCenter.x, foot.triggerCenter.z, maze) &&
+        Math.hypot(cellWorld.x - foot.triggerCenter.x, cellWorld.z - foot.triggerCenter.z) < foot.triggerRadius + 0.1
+      ) {
+        return true
+      }
+    }
+    return false
   }
 
   const keycardList = Array.isArray(options?.keycards) ? options.keycards : Array.isArray(maze.keycards) ? maze.keycards : []
@@ -474,6 +561,7 @@ export function placeEnemiesWithReport(maze, options = {}) {
   const safeCandidates = []
   const allSafeCandidates = []
   const reserveCandidates = []
+  const hazardTrapReserveCandidates = []
 
   reachInfo.distances.forEach((dist, key) => {
     const { row, col } = parseKey(key)
@@ -483,10 +571,11 @@ export function placeEnemiesWithReport(maze, options = {}) {
 
     const hasItemOrHiding = itemExclusions.has(key)
     const hasMinorCollectible = minorCollectibleExclusions.has(key)
+    const hasHazardConflict = isCellHazardTrap(key, row, col)
 
     const cellObj = { key, row, col, dist }
 
-    if (!hasItemOrHiding && !hasMinorCollectible) {
+    if (!hasItemOrHiding && !hasMinorCollectible && !hasHazardConflict) {
       allSafeCandidates.push(cellObj)
       if (dist >= minFarDist) {
         primaryCandidates.push(cellObj)
@@ -494,9 +583,11 @@ export function placeEnemiesWithReport(maze, options = {}) {
       if (dist >= minSafeDist) {
         safeCandidates.push(cellObj)
       }
-    } else if (!hasItemOrHiding) {
+    } else if (!hasItemOrHiding && !hasHazardConflict) {
       // Cell only has minor coin/powerup
       reserveCandidates.push(cellObj)
+    } else if (!hasItemOrHiding) {
+      hazardTrapReserveCandidates.push(cellObj)
     }
   })
 
@@ -510,6 +601,12 @@ export function placeEnemiesWithReport(maze, options = {}) {
     if (combined.length > candidatePool.length) {
       candidatePool = combined
     }
+  }
+  if (candidatePool.length < requestedCount && allSafeCandidates.length > candidatePool.length) {
+    candidatePool = [...allSafeCandidates, ...reserveCandidates]
+  }
+  if (candidatePool.length < requestedCount && hazardTrapReserveCandidates.length > 0) {
+    candidatePool = [...candidatePool, ...hazardTrapReserveCandidates]
   }
 
   const preferenceCandidatePool =
@@ -544,9 +641,12 @@ export function placeEnemiesWithReport(maze, options = {}) {
     requestedByType[roster[i]] = (requestedByType[roster[i]] || 0) + 1
   }
 
-  // Safe pool for patrol routes (strictly excludes start zone)
+  // Safe pool for patrol routes (strictly excludes start zone, hazards, and tiny trapped pockets)
   const patrolSource = candidatePool.length >= 4 ? candidatePool : safeCandidates.length > 0 ? safeCandidates : preferenceCandidatePool
-  const safePatrolPool = patrolSource
+  const unblockedPatrolSource = trappedPocketKeys.size > 0
+    ? patrolSource.filter((c) => !trappedPocketKeys.has(c.key))
+    : patrolSource
+  const safePatrolPool = unblockedPatrolSource.length >= 4 ? unblockedPatrolSource : patrolSource
 
   const allowFallback = Boolean(options?.allowFallback)
   const enemies = []

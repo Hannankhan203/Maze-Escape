@@ -1,7 +1,14 @@
 import { CELL_SIZE, PLAYER_RADIUS, gridToWorld } from '../world/worldCoords.js'
+import { hasLineOfSightInMaze, isPointClearInMaze } from '../world/gridCollision.js'
 import { CELL_TYPES } from './mazeConfig.js'
 import { HAZARD_TYPES } from './hazardTypes.js'
-import { validateMaze } from './pathfinder.js'
+import {
+  analyzeWalkableGraph,
+  computeBoundedBfsDistances,
+  doNeighborsKeepAlternateRoute,
+  getPocketBehindBlockedCells,
+  validateMaze,
+} from './pathfinder.js'
 import {
   DEFAULT_HIDING_INTERACT_RANGE,
   HIDING_SPOT_CONFIG,
@@ -23,6 +30,38 @@ const ENTRANCE_DANGER_CLEARANCE = 0.45 // buffer around active hazard danger/sur
 const INTERACTION_COLLIDER_CLEARANCE = PLAYER_RADIUS + 0.06 // 0.81m around valve/breaker/clear anchors
 const INTERACTION_PROMPT_MIN_SEPARATION = 1.95 // avoid prompt hijacking across open corridors
 const ADJACENT_PASSAGE_MIN_CLEARANCE = PLAYER_RADIUS * 2 + 0.1 // >= 1.60m navigable lane
+
+/**
+ * Explicit fairness, spacing, trigger-separation, interaction, and recovery
+ * policy constants for procedural hazard placement.
+ */
+export const HAZARD_FAIRNESS_POLICY = Object.freeze({
+  minHardBfsDistance: 2, // Never place two hazards in directly adjacent connected cells
+  preferredBfsDistance: 4, // Soft corridor spacing target between open-connected hazards
+  minBfsDistanceBlockingPair: 3, // Min BFS path distance between two corridor-sealing hazards
+  minTriggerCenterGapMeters: 0.25,
+  capsuleTriggerReachMeters: PLAYER_RADIUS + 0.81, // 1.56m matching HazardProximity
+  minDangerZoneGapMeters: (PLAYER_RADIUS + 0.81) * 2, // 3.12m prevents shared single-point multi-triggers
+  minInteractionAnchorSeparationMeters: 2.25,
+  interactionStanceClearanceMeters: PLAYER_RADIUS + 0.15, // 0.90m unobstructed stance clearance
+  interactionToOtherTriggerBufferMeters: 0.35,
+  minColliderPassageGapMeters: PLAYER_RADIUS * 2 + 0.2, // 1.70m minimum open corridor lane
+  startExitDangerClearanceMeters: 0.9,
+  maxControlledTreeSubtreeRatio: 0.45,
+})
+
+export const CORRIDOR_SEALING_HAZARD_TYPES = Object.freeze(
+  new Set([
+    HAZARD_TYPES.CEILING_COLLAPSE,
+    HAZARD_TYPES.ROTTEN_FURNITURE_COLLAPSE,
+    HAZARD_TYPES.STEAM_PIPE_BURST,
+    HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING,
+  ])
+)
+
+export function isCorridorSealingHazardType(type) {
+  return CORRIDOR_SEALING_HAZARD_TYPES.has(type)
+}
 
 const HAZARD_DEFAULT_TRIGGER_RADIUS = Object.freeze({
   [HAZARD_TYPES.CEILING_COLLAPSE]: 2.2,
@@ -944,5 +983,870 @@ export function auditHazardHidingCoexistence(maze, options = {}) {
       hazardSatisfied &&
       hidingSatisfied &&
       combinedShortfallTotal === 0,
+  }
+}
+
+function clampVal(v, min, max) {
+  return v < min ? min : v > max ? max : v
+}
+
+function computeLargestFreeInterval1D(spanMin, spanMax, intervals) {
+  if (spanMax <= spanMin) return 0
+  if (!intervals || intervals.length === 0) return spanMax - spanMin
+  const sorted = intervals.slice().sort((a, b) => a[0] - b[0])
+  let cursor = spanMin
+  let maxGap = 0
+  for (let i = 0; i < sorted.length; i += 1) {
+    const s = clampVal(sorted[i][0], spanMin, spanMax)
+    const e = clampVal(sorted[i][1], spanMin, spanMax)
+    if (s > cursor) {
+      const gap = s - cursor
+      if (gap > maxGap) maxGap = gap
+    }
+    if (e > cursor) cursor = e
+  }
+  if (spanMax > cursor) {
+    const gap = spanMax - cursor
+    if (gap > maxGap) maxGap = gap
+  }
+  return maxGap
+}
+
+function minDistanceFromPointToFootprint(px, pz, foot) {
+  let minColliderDist = Infinity
+  for (let i = 0; i < foot.colliders.length; i += 1) {
+    const d = pointToAabbDistance(px, pz, foot.colliders[i])
+    if (d < minColliderDist) minColliderDist = d
+  }
+
+  let minDangerDist = Infinity
+  for (let i = 0; i < foot.dangerBoxes.length; i += 1) {
+    const d = pointToAabbDistance(px, pz, foot.dangerBoxes[i])
+    if (d < minDangerDist) minDangerDist = d
+  }
+  for (let i = 0; i < foot.dangerCircles.length; i += 1) {
+    const dc = foot.dangerCircles[i]
+    const d = Math.max(0, Math.hypot(px - dc.x, pz - dc.z) - dc.radius)
+    if (d < minDangerDist) minDangerDist = d
+  }
+  if (foot.waterSurge) {
+    const { originX, originZ, flowDirX, flowDirZ, surgeLength, surgeHalfWidth } = foot.waterSurge
+    const dx = px - originX
+    const dz = pz - originZ
+    const along = dx * flowDirX + dz * flowDirZ
+    const perp = Math.abs(dx * -flowDirZ + dz * flowDirX)
+    const alongDist = along < -0.4 ? -0.4 - along : along > surgeLength ? along - surgeLength : 0
+    const perpDist = Math.max(0, perp - surgeHalfWidth)
+    const surgeDist = Math.hypot(alongDist, perpDist)
+    if (surgeDist < minDangerDist) minDangerDist = surgeDist
+  }
+
+  const triggerDist = Math.hypot(px - foot.triggerCenter.x, pz - foot.triggerCenter.z)
+  return { minColliderDist, minDangerDist, triggerDist }
+}
+
+function minGapBetweenDangerShapes(footA, footB) {
+  let minGap = Infinity
+
+  for (let i = 0; i < footA.dangerBoxes.length; i += 1) {
+    const bA = footA.dangerBoxes[i]
+    for (let j = 0; j < footB.dangerBoxes.length; j += 1) {
+      const d = aabbToAabbDistance(bA, footB.dangerBoxes[j])
+      if (d < minGap) minGap = d
+    }
+    for (let j = 0; j < footB.dangerCircles.length; j += 1) {
+      const cB = footB.dangerCircles[j]
+      const d = Math.max(0, pointToAabbDistance(cB.x, cB.z, bA) - cB.radius)
+      if (d < minGap) minGap = d
+    }
+  }
+
+  for (let i = 0; i < footA.dangerCircles.length; i += 1) {
+    const cA = footA.dangerCircles[i]
+    for (let j = 0; j < footB.dangerBoxes.length; j += 1) {
+      const d = Math.max(0, pointToAabbDistance(cA.x, cA.z, footB.dangerBoxes[j]) - cA.radius)
+      if (d < minGap) minGap = d
+    }
+    for (let j = 0; j < footB.dangerCircles.length; j += 1) {
+      const cB = footB.dangerCircles[j]
+      const d = Math.max(0, Math.hypot(cA.x - cB.x, cA.z - cB.z) - cA.radius - cB.radius)
+      if (d < minGap) minGap = d
+    }
+  }
+
+  return minGap
+}
+
+function validateNonSealingColliderCellClearance(maze, hFoot, hazardSpec, minClearance = ADJACENT_PASSAGE_MIN_CLEARANCE) {
+  if (
+    !maze?.grid ||
+    !hFoot ||
+    !hazardSpec ||
+    isCorridorSealingHazardType(hazardSpec.type) ||
+    hazardSpec.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES ||
+    hFoot.colliders.length === 0
+  ) {
+    return { valid: true, reason: null }
+  }
+
+  const grid = maze.grid
+  const rows = grid.length
+  const cols = grid[0]?.length || 0
+  const row = hazardSpec.row
+  const col = hazardSpec.col
+  if (cols === 0 || grid[row]?.[col] !== CELL_TYPES.PATH) {
+    return { valid: false, reason: 'non_walkable_cell' }
+  }
+
+  const originX = -(cols * CELL_SIZE) / 2
+  const originZ = -(rows * CELL_SIZE) / 2
+  const cellMinX = originX + col * CELL_SIZE
+  const cellMaxX = cellMinX + CELL_SIZE
+  const cellMinZ = originZ + row * CELL_SIZE
+  const cellMaxZ = cellMinZ + CELL_SIZE
+
+  const openN = grid[row - 1]?.[col] === CELL_TYPES.PATH
+  const openS = grid[row + 1]?.[col] === CELL_TYPES.PATH
+  const openW = grid[row]?.[col - 1] === CELL_TYPES.PATH
+  const openE = grid[row]?.[col + 1] === CELL_TYPES.PATH
+  const openCount = (openN ? 1 : 0) + (openS ? 1 : 0) + (openW ? 1 : 0) + (openE ? 1 : 0)
+
+  const wallPenetrationTolerance = 0.08
+  const xIntervals = []
+  const zIntervals = []
+
+  for (let i = 0; i < hFoot.colliders.length; i += 1) {
+    const colBox = hFoot.colliders[i]
+    if (!openW && colBox.minX < cellMinX - wallPenetrationTolerance) {
+      return { valid: false, reason: 'aftermath_collider_wall_overlap' }
+    }
+    if (!openE && colBox.maxX > cellMaxX + wallPenetrationTolerance) {
+      return { valid: false, reason: 'aftermath_collider_wall_overlap' }
+    }
+    if (!openN && colBox.minZ < cellMinZ - wallPenetrationTolerance) {
+      return { valid: false, reason: 'aftermath_collider_wall_overlap' }
+    }
+    if (!openS && colBox.maxZ > cellMaxZ + wallPenetrationTolerance) {
+      return { valid: false, reason: 'aftermath_collider_wall_overlap' }
+    }
+    xIntervals.push([colBox.minX, colBox.maxX])
+    zIntervals.push([colBox.minZ, colBox.maxZ])
+  }
+
+  const clearanceX = computeLargestFreeInterval1D(cellMinX, cellMaxX, xIntervals)
+  const clearanceZ = computeLargestFreeInterval1D(cellMinZ, cellMaxZ, zIntervals)
+
+  let minBlockX = cellMaxX
+  let maxBlockX = cellMinX
+  for (let i = 0; i < xIntervals.length; i += 1) {
+    const s = clampVal(xIntervals[i][0], cellMinX, cellMaxX)
+    const e = clampVal(xIntervals[i][1], cellMinX, cellMaxX)
+    if (s < minBlockX) minBlockX = s
+    if (e > maxBlockX) maxBlockX = e
+  }
+  let minBlockZ = cellMaxZ
+  let maxBlockZ = cellMinZ
+  for (let i = 0; i < zIntervals.length; i += 1) {
+    const s = clampVal(zIntervals[i][0], cellMinZ, cellMaxZ)
+    const e = clampVal(zIntervals[i][1], cellMinZ, cellMaxZ)
+    if (s < minBlockZ) minBlockZ = s
+    if (e > maxBlockZ) maxBlockZ = e
+  }
+  const gapNorth = Math.max(0, minBlockZ - cellMinZ)
+  const gapSouth = Math.max(0, cellMaxZ - maxBlockZ)
+  const gapWest = Math.max(0, minBlockX - cellMinX)
+  const gapEast = Math.max(0, cellMaxX - maxBlockX)
+
+  let effectiveClearance = Math.max(clearanceX, clearanceZ)
+  if (openCount === 1) {
+    const openExitGap = openN ? gapNorth : openS ? gapSouth : openW ? gapWest : gapEast
+    const sideAxisClearance = openN || openS ? clearanceX : clearanceZ
+    effectiveClearance = Math.max(openExitGap, sideAxisClearance)
+  } else if ((openN || openS) && !openE && !openW) {
+    effectiveClearance = clearanceX
+  } else if ((openE || openW) && !openN && !openS) {
+    effectiveClearance = clearanceZ
+  } else if (openCount === 2) {
+    const openZGap = openN ? gapNorth : gapSouth
+    const openXGap = openW ? gapWest : gapEast
+    effectiveClearance = Math.max(openZGap, openXGap, Math.min(clearanceX, clearanceZ))
+  } else if (openCount === 3) {
+    let closedOppositeGap = 0
+    if (!openN) closedOppositeGap = gapSouth
+    else if (!openS) closedOppositeGap = gapNorth
+    else if (!openW) closedOppositeGap = gapEast
+    else if (!openE) closedOppositeGap = gapWest
+    effectiveClearance = Math.max(closedOppositeGap, Math.min(clearanceX, clearanceZ))
+  } else if (openCount === 4) {
+    effectiveClearance = Math.min(clearanceX, clearanceZ)
+  }
+
+  if (effectiveClearance + 1e-4 < minClearance) {
+    return { valid: false, reason: 'insufficient_corridor_clearance' }
+  }
+  return { valid: true, reason: null }
+}
+
+/**
+ * Evaluates hazard-to-hazard separation, trigger overlap, danger/aftermath overlap,
+ * collider passage pinch, and interaction-anchor isolation using runtime footprints.
+ */
+export function checkHazardHazardConflict(
+  hazardA,
+  hazardB,
+  maze,
+  policy = HAZARD_FAIRNESS_POLICY,
+  precomputed = null
+) {
+  if (!hazardA || !hazardB) {
+    return { conflict: false, softPenalty: false, reason: null, category: null, bfsDist: Infinity }
+  }
+
+  const rA = hazardA.row
+  const cA = hazardA.col
+  const rB = hazardB.row
+  const cB = hazardB.col
+  const keyA = `${rA},${cA}`
+  const keyB = `${rB},${cB}`
+
+  if (rA === rB && cA === cB) {
+    return {
+      conflict: true,
+      softPenalty: false,
+      reason: 'same_cell_overlap',
+      category: 'same_cell',
+      bfsDist: 0,
+    }
+  }
+
+  let bfsDist = Number.isFinite(precomputed?.bfsDist) ? precomputed.bfsDist : Infinity
+  if (!Number.isFinite(bfsDist) && maze?.grid) {
+    if (precomputed?.bfsMapA instanceof Map) {
+      const d = precomputed.bfsMapA.get(keyB)
+      if (d !== undefined) bfsDist = d
+    } else if (precomputed?.bfsMapB instanceof Map) {
+      const d = precomputed.bfsMapB.get(keyA)
+      if (d !== undefined) bfsDist = d
+    } else {
+      const manhattan = Math.abs(rA - rB) + Math.abs(cA - cB)
+      if (manhattan <= 6) {
+        const tmpMap = computeBoundedBfsDistances(maze.grid, rA, cA, 6)
+        const d = tmpMap.get(keyB)
+        if (d !== undefined) bfsDist = d
+      }
+    }
+  }
+
+  if (Number.isFinite(bfsDist) && bfsDist < policy.minHardBfsDistance) {
+    return {
+      conflict: true,
+      softPenalty: false,
+      reason: 'adjacent_open_cell_clustering',
+      category: 'spacing',
+      bfsDist,
+    }
+  }
+
+  const bothSealing =
+    isCorridorSealingHazardType(hazardA.type) && isCorridorSealingHazardType(hazardB.type)
+  if (bothSealing && Number.isFinite(bfsDist) && bfsDist < policy.minBfsDistanceBlockingPair) {
+    return {
+      conflict: true,
+      softPenalty: false,
+      reason: 'blocking_hazard_pair_too_close',
+      category: 'spacing',
+      bfsDist,
+    }
+  }
+
+  const manhattan = Math.abs(rA - rB) + Math.abs(cA - cB)
+  const mayInteractAcrossPath =
+    (Number.isFinite(bfsDist) && bfsDist <= 3) ||
+    (!Number.isFinite(bfsDist) && maze?.grid && manhattan <= 2 && areCellsDirectlyOpen(maze.grid, rA, cA, rB, cB))
+
+  if (mayInteractAcrossPath) {
+    const hFootA = precomputed?.footA || getHazardFootprint(hazardA, maze)
+    const hFootB = precomputed?.footB || getHazardFootprint(hazardB, maze)
+    if (hFootA && hFootB) {
+      // 1. Floor cutout overlap
+      if (hFootA.floorCutoutBox && hFootB.floorCutoutBox) {
+        if (aabbsOverlap(hFootA.floorCutoutBox, hFootB.floorCutoutBox, 0.35)) {
+          return {
+            conflict: true,
+            softPenalty: false,
+            reason: 'floor_cutout_overlap',
+            category: 'geometry',
+            bfsDist,
+          }
+        }
+      }
+
+      // 2. Collider overlap & adjacent corridor pinch
+      const skipPinchA = hazardA.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES
+      const skipPinchB = hazardB.type === HAZARD_TYPES.FALLING_PIPES_FIXTURES
+      for (let i = 0; i < hFootA.colliders.length; i += 1) {
+        const colA = hFootA.colliders[i]
+        for (let j = 0; j < hFootB.colliders.length; j += 1) {
+          const colB = hFootB.colliders[j]
+          if (aabbsOverlap(colA, colB, GEOMETRY_OVERLAP_PAD)) {
+            return {
+              conflict: true,
+              softPenalty: false,
+              reason: 'hazard_collider_overlap',
+              category: 'geometry',
+              bfsDist,
+            }
+          }
+          if (!skipPinchA && !skipPinchB) {
+            const gap = aabbToAabbDistance(colA, colB)
+            if (gap < policy.minColliderPassageGapMeters) {
+              const alignedX = Math.abs(colA.cx - colB.cx) < CELL_SIZE * 0.75
+              const alignedZ = Math.abs(colA.cz - colB.cz) < CELL_SIZE * 0.75
+              if (alignedX && alignedZ) {
+                return {
+                  conflict: true,
+                  softPenalty: false,
+                  reason: 'hazard_collider_passage_pinched',
+                  category: 'clearance',
+                  bfsDist,
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Trigger envelope overlap
+      const trigCenterDist = Math.hypot(
+        hFootA.triggerCenter.x - hFootB.triggerCenter.x,
+        hFootA.triggerCenter.z - hFootB.triggerCenter.z
+      )
+      const hasTriggerLos =
+        !maze?.grid ||
+        hasLineOfSightInMaze(
+          hFootA.triggerCenter.x,
+          hFootA.triggerCenter.z,
+          hFootB.triggerCenter.x,
+          hFootB.triggerCenter.z,
+          maze
+        )
+      if (
+        hasTriggerLos &&
+        trigCenterDist < hFootA.triggerRadius + hFootB.triggerRadius - policy.minTriggerCenterGapMeters
+      ) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'hazard_trigger_overlap',
+          category: 'trigger',
+          bfsDist,
+        }
+      }
+
+      // 4. Danger zone overlap & simultaneous activation envelope (< 3.12m across open LoS/shared corner)
+      const dangerGap = minGapBetweenDangerShapes(hFootA, hFootB)
+      if (dangerGap < 0.35) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'hazard_danger_zone_overlap',
+          category: 'danger_zone',
+          bfsDist,
+        }
+      }
+      const needsSimultaneousLead = bfsDist <= 2 || hasTriggerLos
+      if (needsSimultaneousLead && dangerGap < policy.minDangerZoneGapMeters) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'hazard_danger_trigger_chain_overlap',
+          category: 'danger_zone',
+          bfsDist,
+        }
+      }
+
+      // 5. Interaction anchor separation & danger/collider safety
+      const interDist = Math.hypot(
+        hFootA.interactionAnchor.x - hFootB.interactionAnchor.x,
+        hFootA.interactionAnchor.z - hFootB.interactionAnchor.z
+      )
+      if (interDist < policy.minInteractionAnchorSeparationMeters) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'interaction_anchor_too_close',
+          category: 'interaction',
+          bfsDist,
+        }
+      }
+
+      const dAonB = minDistanceFromPointToFootprint(
+        hFootA.interactionAnchor.x,
+        hFootA.interactionAnchor.z,
+        hFootB
+      )
+      if (dAonB.minDangerDist < policy.interactionStanceClearanceMeters) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'interaction_inside_other_danger_zone',
+          category: 'interaction',
+          bfsDist,
+        }
+      }
+      if (dAonB.minColliderDist < policy.interactionStanceClearanceMeters) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'interaction_blocked_by_other_collider',
+          category: 'interaction',
+          bfsDist,
+        }
+      }
+      if (
+        dAonB.triggerDist < hFootB.triggerRadius + policy.interactionToOtherTriggerBufferMeters &&
+        (!maze?.grid ||
+          hasLineOfSightInMaze(
+            hFootA.interactionAnchor.x,
+            hFootA.interactionAnchor.z,
+            hFootB.triggerCenter.x,
+            hFootB.triggerCenter.z,
+            maze
+          ))
+      ) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'interaction_triggers_other_hazard',
+          category: 'interaction',
+          bfsDist,
+        }
+      }
+
+      const dBonA = minDistanceFromPointToFootprint(
+        hFootB.interactionAnchor.x,
+        hFootB.interactionAnchor.z,
+        hFootA
+      )
+      if (dBonA.minDangerDist < policy.interactionStanceClearanceMeters) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'interaction_inside_other_danger_zone',
+          category: 'interaction',
+          bfsDist,
+        }
+      }
+      if (dBonA.minColliderDist < policy.interactionStanceClearanceMeters) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'interaction_blocked_by_other_collider',
+          category: 'interaction',
+          bfsDist,
+        }
+      }
+      if (
+        dBonA.triggerDist < hFootA.triggerRadius + policy.interactionToOtherTriggerBufferMeters &&
+        (!maze?.grid ||
+          hasLineOfSightInMaze(
+            hFootB.interactionAnchor.x,
+            hFootB.interactionAnchor.z,
+            hFootA.triggerCenter.x,
+            hFootA.triggerCenter.z,
+            maze
+          ))
+      ) {
+        return {
+          conflict: true,
+          softPenalty: false,
+          reason: 'interaction_triggers_other_hazard',
+          category: 'interaction',
+          bfsDist,
+        }
+      }
+    }
+  }
+
+  const softPenalty = Number.isFinite(bfsDist) && bfsDist < policy.preferredBfsDistance
+  return {
+    conflict: false,
+    softPenalty,
+    reason: null,
+    category: null,
+    bfsDist,
+  }
+}
+
+/**
+ * Validates Start/Exit clearance, aftermath collider corridor clearance,
+ * safe interaction stance reachability, and an unobstructed open-neighbor
+ * escape/recovery step for one hazard candidate.
+ */
+export function checkHazardSafetyAndRecovery(
+  hazardSpec,
+  existingHazards,
+  maze,
+  policy = HAZARD_FAIRNESS_POLICY,
+  options = {}
+) {
+  if (!hazardSpec || !maze?.grid) {
+    return { valid: false, reason: 'invalid_maze_or_hazard' }
+  }
+  const hFoot = options.foot || getHazardFootprint(hazardSpec, maze)
+  if (!hFoot) {
+    return { valid: false, reason: 'invalid_hazard_footprint' }
+  }
+
+  const existingList = Array.isArray(existingHazards) ? existingHazards : []
+  const existingFoots = Array.isArray(options.existingFoots) ? options.existingFoots : null
+
+  // 1. Start and Exit safety zone clearance (danger bleed, collider bleed, immediate trigger)
+  if (!options.allowStartExit) {
+    const protectedCells = []
+    if (maze.start) protectedCells.push({ cell: maze.start, tag: 'start' })
+    if (maze.exit) protectedCells.push({ cell: maze.exit, tag: 'exit' })
+    for (let i = 0; i < protectedCells.length; i += 1) {
+      const { cell, tag } = protectedCells[i]
+      const manhattan = Math.abs(cell.row - hazardSpec.row) + Math.abs(cell.col - hazardSpec.col)
+      if (manhattan > 2) continue
+      if (!areCellsDirectlyOpen(maze.grid, hazardSpec.row, hazardSpec.col, cell.row, cell.col)) {
+        continue
+      }
+      const wPos = gridToWorld(cell.row, cell.col, maze)
+      if (!wPos) continue
+      const dInfo = minDistanceFromPointToFootprint(wPos.x, wPos.z, hFoot)
+      if (dInfo.minDangerDist < policy.startExitDangerClearanceMeters) {
+        return { valid: false, reason: `${tag}_inside_hazard_danger_zone` }
+      }
+      if (dInfo.minColliderDist < policy.interactionStanceClearanceMeters) {
+        return { valid: false, reason: `${tag}_obstructed_by_hazard_collider` }
+      }
+      if (
+        hasLineOfSightInMaze(wPos.x, wPos.z, hFoot.triggerCenter.x, hFoot.triggerCenter.z, maze) &&
+        dInfo.triggerDist < hFoot.triggerRadius + 0.15
+      ) {
+        return { valid: false, reason: `${tag}_triggers_adjacent_hazard` }
+      }
+    }
+  }
+
+  // 2. Non-sealing aftermath collider clearance (>= 1.60m open passage inside cell)
+  const colCheck = validateNonSealingColliderCellClearance(
+    maze,
+    hFoot,
+    hazardSpec,
+    ADJACENT_PASSAGE_MIN_CLEARANCE
+  )
+  if (!colCheck.valid) {
+    return { valid: false, reason: colCheck.reason }
+  }
+
+  // 3. Interaction stance reachability without wall overlap or standing inside active hazard danger
+  const anchor = hFoot.interactionAnchor
+  const needsSafeWhileActiveStance =
+    hazardSpec.type === HAZARD_TYPES.STEAM_PIPE_BURST ||
+    hazardSpec.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING
+  const maxInteractReach =
+    hazardSpec.type === HAZARD_TYPES.EXPOSED_ELECTRICAL_WIRING ? 3.0 : 2.35
+
+  const isStancePointSafe = (px, pz, checkOwnDanger) => {
+    if (!isPointClearInMaze(px, pz, maze, PLAYER_RADIUS, { ignoreProps: true })) {
+      return false
+    }
+    if (checkOwnDanger) {
+      const ownDist = minDistanceFromPointToFootprint(px, pz, hFoot)
+      if (ownDist.minDangerDist < 0.08) return false
+    }
+    for (let i = 0; i < existingList.length; i += 1) {
+      const otherFoot = (existingFoots && existingFoots[i]) || getHazardFootprint(existingList[i], maze)
+      if (!otherFoot) continue
+      const otherDist = minDistanceFromPointToFootprint(px, pz, otherFoot)
+      if (otherDist.minDangerDist < policy.interactionStanceClearanceMeters) return false
+      if (otherDist.minColliderDist < PLAYER_RADIUS + 0.05) return false
+    }
+    return true
+  }
+
+  const dirs = [
+    [-1, 0],
+    [1, 0],
+    [0, -1],
+    [0, 1],
+  ]
+  const rows = maze.grid.length
+  const cols = maze.grid[0]?.length || 0
+
+  let hasSafeStance = false
+  const candidateProbes = []
+  const cellCenter = hFoot.cellCenter
+  candidateProbes.push(
+    [cellCenter.x, cellCenter.z],
+    [cellCenter.x + 1.15, cellCenter.z],
+    [cellCenter.x - 1.15, cellCenter.z],
+    [cellCenter.x, cellCenter.z + 1.15],
+    [cellCenter.x, cellCenter.z - 1.15],
+    [anchor.x, anchor.z]
+  )
+  for (let d = 0; d < dirs.length; d += 1) {
+    const nr = hazardSpec.row + dirs[d][0]
+    const nc = hazardSpec.col + dirs[d][1]
+    if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+    if (maze.grid[nr][nc] !== CELL_TYPES.PATH) continue
+    const nWorld = gridToWorld(nr, nc, maze)
+    if (!nWorld) continue
+    const thresholdX = (cellCenter.x + nWorld.x) * 0.5
+    const thresholdZ = (cellCenter.z + nWorld.z) * 0.5
+    // Doorway threshold (~2.0m from center), slightly inside neighbor (~2.35m), and neighbor center
+    candidateProbes.push(
+      [thresholdX, thresholdZ],
+      [thresholdX + dirs[d][1] * 0.35, thresholdZ + dirs[d][0] * 0.35],
+      [nWorld.x, nWorld.z]
+    )
+  }
+
+  for (let i = 0; i < candidateProbes.length; i += 1) {
+    const px = candidateProbes[i][0]
+    const pz = candidateProbes[i][1]
+    const distAnchor = Math.hypot(px - anchor.x, pz - anchor.z)
+    const distCell = Math.hypot(px - cellCenter.x, pz - cellCenter.z)
+    if (distAnchor <= maxInteractReach || distCell <= 2.35) {
+      if (isStancePointSafe(px, pz, needsSafeWhileActiveStance)) {
+        hasSafeStance = true
+        break
+      }
+    }
+  }
+
+  if (!hasSafeStance) {
+    return { valid: false, reason: 'unsafe_interaction_stance' }
+  }
+
+  // 4. Open-neighbor recovery / step-back safety check
+  let walkableNeighbors = 0
+  let safeEscapeNeighbors = 0
+  for (let d = 0; d < dirs.length; d += 1) {
+    const nr = hazardSpec.row + dirs[d][0]
+    const nc = hazardSpec.col + dirs[d][1]
+    if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+    if (maze.grid[nr][nc] !== CELL_TYPES.PATH) continue
+    walkableNeighbors += 1
+
+    const nWorld = gridToWorld(nr, nc, maze)
+    if (!nWorld) continue
+    let safeFromOther = true
+    for (let i = 0; i < existingList.length; i += 1) {
+      const otherFoot = (existingFoots && existingFoots[i]) || getHazardFootprint(existingList[i], maze)
+      if (!otherFoot) continue
+      const oDist = minDistanceFromPointToFootprint(nWorld.x, nWorld.z, otherFoot)
+      if (
+        oDist.minDangerDist < policy.startExitDangerClearanceMeters ||
+        oDist.minColliderDist < policy.interactionStanceClearanceMeters ||
+        (hasLineOfSightInMaze(nWorld.x, nWorld.z, otherFoot.triggerCenter.x, otherFoot.triggerCenter.z, maze) &&
+          oDist.triggerDist < otherFoot.triggerRadius + 0.15)
+      ) {
+        safeFromOther = false
+        break
+      }
+    }
+    if (safeFromOther) {
+      safeEscapeNeighbors += 1
+    }
+  }
+
+  if (walkableNeighbors > 0 && safeEscapeNeighbors === 0) {
+    return { valid: false, reason: 'no_safe_recovery_escape_neighbor' }
+  }
+
+  return { valid: true, reason: null }
+}
+
+/**
+ * Evaluates corridor connectivity, articulation hub protection, corridor-segment
+ * double-blocking, braided loop bypass preservation, and enemy pocket trapping.
+ */
+export function evaluateHazardConnectivityImpact(
+  maze,
+  graphAnalysis,
+  candidateCell,
+  type,
+  placedHazards = [],
+  blockedSealingKeys = null,
+  options = {}
+) {
+  const hardResult = (reason) => ({
+    allowedStrict: false,
+    allowedFallback: false,
+    isCorridorSealing: isCorridorSealingHazardType(type),
+    reason,
+    tier: 'rejected',
+  })
+
+  if (!maze?.grid || !candidateCell) {
+    return hardResult('invalid_connectivity_input')
+  }
+
+  const grid = maze.grid
+  const analysis = graphAnalysis?.valid
+    ? graphAnalysis
+    : analyzeWalkableGraph(grid, maze.start, maze.exit)
+  if (!analysis.valid) {
+    return hardResult('invalid_walkable_graph')
+  }
+
+  const row = candidateCell.row
+  const col = candidateCell.col
+  const key = `${row},${col}`
+  const isSealing = isCorridorSealingHazardType(type)
+
+  const enemyList = Array.isArray(options?.enemies)
+    ? options.enemies
+    : Array.isArray(maze?.enemies)
+      ? maze.enemies
+      : []
+
+  if (!isSealing) {
+    // Non-sealing hazard: avoid overlapping any pre-existing enemy cell
+    for (let i = 0; i < enemyList.length; i += 1) {
+      const eCell = enemyList[i]?.spawnCell || enemyList[i]
+      if (eCell && eCell.row === row && eCell.col === col) {
+        return hardResult('enemy_cell_conflict')
+      }
+    }
+    return {
+      allowedStrict: true,
+      allowedFallback: true,
+      isCorridorSealing: false,
+      reason: null,
+      tier: 'strict',
+    }
+  }
+
+  const degree = analysis.degreeByKey.get(key) || 0
+
+  // Hard Rule 1: Never plug a degree >= 3 hub / junction with a corridor-sealing hazard
+  if (degree >= 3) {
+    return hardResult('hub_articulation_protection')
+  }
+
+  // Hard Rule 2: Protect Exit bottleneck (manhattan <= 1 when exit is a leaf/dead-end corridor)
+  if (!options.allowStartExit && maze.exit) {
+    const exitKey = `${maze.exit.row},${maze.exit.col}`
+    const exitDegree = analysis.degreeByKey.get(exitKey) || 0
+    const distToExit = Math.abs(row - maze.exit.row) + Math.abs(col - maze.exit.col)
+    if (distToExit <= 1 && exitDegree <= 2) {
+      return hardResult('exit_bottleneck_protection')
+    }
+  }
+
+  // Rule 3: Avoid placing two corridor-sealing hazards on the same unbranched corridor run
+  // (Hard-rejected in Tier 1 everywhere and on normal segments; Tier-2 allows >= 6-cell spacing
+  // only when the corridor itself is an unusually long >= 12-cell serpentine / low-branch maze).
+  const candSeg = analysis.corridorSegmentByKey.get(key) || 0
+  let sameSegmentFallback = false
+  if (candSeg > 0 && Array.isArray(placedHazards)) {
+    const segSize = analysis.corridorSegmentSizeById?.get(candSeg) || 0
+    const segCount = analysis.corridorSegmentCount ?? 1
+    let localBfs = null
+    for (let i = 0; i < placedHazards.length; i += 1) {
+      const h = placedHazards[i]
+      if (!h || !isCorridorSealingHazardType(h.type)) continue
+      const hKey = `${h.row},${h.col}`
+      if (analysis.corridorSegmentByKey.get(hKey) !== candSeg) continue
+      if (!localBfs) {
+        localBfs = computeBoundedBfsDistances(grid, row, col, 5)
+      }
+      const distInSeg = localBfs.get(hKey)
+      if (distInSeg !== undefined) {
+        return hardResult('same_corridor_run_double_block')
+      }
+      if (segCount > 2 && segSize < 12) {
+        return hardResult('same_corridor_run_double_block')
+      }
+      sameSegmentFallback = true
+    }
+  }
+
+  const prevBlocked =
+    blockedSealingKeys instanceof Set
+      ? blockedSealingKeys
+      : new Set(
+          (Array.isArray(placedHazards) ? placedHazards : [])
+            .filter((h) => h && isCorridorSealingHazardType(h.type))
+            .map((h) => `${h.row},${h.col}`)
+        )
+
+  const testBlocked = new Set(prevBlocked)
+  testBlocked.add(key)
+
+  // Hard Rule 4: On braided mazes (hasCycles), placing a sealing hazard on a loop cell
+  // must preserve an alternate route around itself AND around already placed loop hazards,
+  // and must never sever start -> exit if start -> exit had a bypass before.
+  const isCycleCell = !analysis.articulationPoints.has(key)
+  if (analysis.hasCycles) {
+    const prevPocket = getPocketBehindBlockedCells(grid, maze.start, prevBlocked, maze.exit)
+    const testPocket = getPocketBehindBlockedCells(grid, maze.start, testBlocked, maze.exit)
+
+    if (isCycleCell) {
+      if (degree >= 2 && !doNeighborsKeepAlternateRoute(grid, row, col, prevBlocked)) {
+        return hardResult('seals_braided_escape_loop')
+      }
+      if (maze.exit && prevPocket.exitReachable && !testPocket.exitReachable) {
+        return hardResult('seals_exit_bypass_loop')
+      }
+      if (Array.isArray(placedHazards)) {
+        for (let i = 0; i < placedHazards.length; i += 1) {
+          const h = placedHazards[i]
+          if (!h || !isCorridorSealingHazardType(h.type)) continue
+          const hKey = `${h.row},${h.col}`
+          const hDeg = analysis.degreeByKey.get(hKey) || 0
+          if (hDeg >= 2 && !analysis.articulationPoints.has(hKey)) {
+            if (!doNeighborsKeepAlternateRoute(grid, h.row, h.col, testBlocked)) {
+              return hardResult('closes_other_hazard_loop_bypass')
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Hard Rule 5: Prevent trapping pre-existing enemies in tiny pockets behind a sealing hazard
+  if (enemyList.length > 0) {
+    const pocketRes = getPocketBehindBlockedCells(grid, maze.start, testBlocked, maze.exit)
+    for (let i = 0; i < enemyList.length; i += 1) {
+      const eCell = enemyList[i]?.spawnCell || enemyList[i]
+      if (!eCell || !Number.isInteger(eCell.row) || !Number.isInteger(eCell.col)) continue
+      const eKey = `${eCell.row},${eCell.col}`
+      if (eKey === key) return hardResult('enemy_cell_conflict')
+      const openDist = Math.abs(eCell.row - row) + Math.abs(eCell.col - col)
+      if (openDist === 1 && areCellsDirectlyOpen(grid, row, col, eCell.row, eCell.col)) {
+        const eDeg = analysis.degreeByKey.get(eKey) || 0
+        if (eDeg <= 2) return hardResult('enemy_adjacent_choke_conflict')
+      }
+      if (pocketRes.disconnectedKeys.has(eKey)) {
+        const pSize = pocketRes.pocketSizeByKey.get(eKey) || 0
+        if (pSize <= 12) return hardResult('traps_enemy_in_pocket')
+      }
+    }
+  }
+
+  // Tier 1 (Strict) vs Tier 2 (Controlled Fallback for Spanning Trees & Tight Sparsely-Braided Mazes):
+  // - Non-articulation loop edge: always Tier 1 (unless sharing same segment in fallback)!
+  // - Degree 1 dead-end: always Tier 1 (cannot cut anything behind it).
+  // - Tree spine cutting Exit or large subtrees: Tier 2 fallback only.
+  const isStrict =
+    !sameSegmentFallback &&
+    (isCycleCell ||
+      degree === 1 ||
+      (!analysis.cutsExitFromStart.has(key) &&
+        (analysis.disconnectedSubtreeSizeByKey.get(key) || 0) <=
+          Math.max(3, Math.floor(analysis.reachableKeys.size * 0.15))))
+
+  return {
+    allowedStrict: isStrict,
+    allowedFallback: true,
+    isCorridorSealing: true,
+    reason: isStrict ? null : sameSegmentFallback ? 'same_corridor_run_double_block' : 'tree_corridor_fallback',
+    tier: isStrict ? 'strict' : 'fallback',
   }
 }

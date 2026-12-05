@@ -1082,3 +1082,469 @@ export function findCollisionAwarePath(maze, startWorldPos, targetWorldPos, opti
     usedFullSearch,
   };
 }
+
+const GRAPH_DIRS = [
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+]
+
+/**
+ * Analyzes walkable corridor topology (degree, corridor/junction segments,
+ * articulation points, bridge edges, and subtree sizes disconnected if any
+ * single cell becomes blocked) using iterative Tarjan's DFS so arbitrary
+ * maze sizes (up to 51x51+) execute without recursion-stack limits.
+ */
+export function analyzeWalkableGraph(grid, start = null, exit = null) {
+  const empty = {
+    valid: false,
+    rows: 0,
+    cols: 0,
+    reachableKeys: new Set(),
+    degreeByKey: new Map(),
+    topologyByKey: new Map(),
+    articulationPoints: new Set(),
+    bridgeEdges: new Set(),
+    corridorSegmentByKey: new Map(),
+    disconnectedSubtreeSizeByKey: new Map(),
+    cutsExitFromStart: new Set(),
+    startKey: start ? `${start.row},${start.col}` : null,
+    exitKey: exit ? `${exit.row},${exit.col}` : null,
+    hasCycles: false,
+  }
+
+  const gridCheck = isValidGrid(grid)
+  if (!gridCheck.valid) return empty
+
+  const { rows, cols } = gridCheck
+  const rootCoord =
+    isValidCoord(start, rows, cols) && grid[start.row][start.col] === CELL_TYPES.PATH
+      ? start
+      : null
+
+  let rootIdx = -1
+  if (rootCoord) {
+    rootIdx = rootCoord.row * cols + rootCoord.col
+  } else {
+    for (let r = 0; r < rows && rootIdx === -1; r += 1) {
+      for (let c = 0; c < cols; c += 1) {
+        if (grid[r][c] === CELL_TYPES.PATH) {
+          rootIdx = r * cols + c
+          break
+        }
+      }
+    }
+  }
+  if (rootIdx === -1) return empty
+
+  const exitIdx =
+    isValidCoord(exit, rows, cols) && grid[exit.row][exit.col] === CELL_TYPES.PATH
+      ? exit.row * cols + exit.col
+      : -1
+
+  const totalCells = rows * cols
+  const reachableKeys = new Set()
+  const degreeByKey = new Map()
+  const topologyByKey = new Map()
+  const articulationPoints = new Set()
+  const bridgeEdges = new Set()
+  const disconnectedSubtreeSizeByKey = new Map()
+  const cutsExitFromStart = new Set()
+
+  const disc = new Int32Array(totalCells)
+  const low = new Int32Array(totalCells)
+  const parent = new Int32Array(totalCells)
+  const dirCursor = new Int8Array(totalCells)
+  const childCount = new Int32Array(totalCells)
+  const subtreeSize = new Int32Array(totalCells)
+  const containsExit = new Uint8Array(totalCells)
+  const stack = new Int32Array(totalCells)
+
+  parent.fill(-1)
+  let timer = 0
+  let stackTop = 0
+  let edgeCount = 0
+
+  const edgeKey = (idxA, idxB) => {
+    const r1 = (idxA / cols) | 0
+    const c1 = idxA - r1 * cols
+    const r2 = (idxB / cols) | 0
+    const c2 = idxB - r2 * cols
+    const k1 = `${r1},${c1}`
+    const k2 = `${r2},${c2}`
+    return k1 < k2 ? `${k1}|${k2}` : `${k2}|${k1}`
+  }
+
+  timer += 1
+  disc[rootIdx] = timer
+  low[rootIdx] = timer
+  subtreeSize[rootIdx] = 1
+  containsExit[rootIdx] = rootIdx === exitIdx ? 1 : 0
+  stack[stackTop++] = rootIdx
+
+  while (stackTop > 0) {
+    const u = stack[stackTop - 1]
+    const ur = (u / cols) | 0
+    const uc = u - ur * cols
+    const dIdx = dirCursor[u]
+
+    if (dIdx < 4) {
+      dirCursor[u] = dIdx + 1
+      const nr = ur + GRAPH_DIRS[dIdx][0]
+      const nc = uc + GRAPH_DIRS[dIdx][1]
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+      if (grid[nr][nc] !== CELL_TYPES.PATH) continue
+
+      const v = nr * cols + nc
+      if (disc[v] === 0) {
+        edgeCount += 1
+        parent[v] = u
+        childCount[u] += 1
+        timer += 1
+        disc[v] = timer
+        low[v] = timer
+        subtreeSize[v] = 1
+        containsExit[v] = v === exitIdx ? 1 : 0
+        stack[stackTop++] = v
+      } else if (v !== parent[u] && disc[v] < disc[u]) {
+        edgeCount += 1
+        if (disc[v] < low[u]) {
+          low[u] = disc[v]
+        }
+      }
+      continue
+    }
+
+    stackTop -= 1
+    const rKey = `${ur},${uc}`
+    reachableKeys.add(rKey)
+
+    const p = parent[u]
+    if (p !== -1) {
+      subtreeSize[p] += subtreeSize[u]
+      if (containsExit[u]) containsExit[p] = 1
+      if (low[u] < low[p]) {
+        low[p] = low[u]
+      }
+      if (low[u] > disc[p]) {
+        bridgeEdges.add(edgeKey(p, u))
+      }
+      if (parent[p] !== -1 && low[u] >= disc[p]) {
+        const pr = (p / cols) | 0
+        const pc = p - pr * cols
+        const pKey = `${pr},${pc}`
+        articulationPoints.add(pKey)
+        const prevDisconn = disconnectedSubtreeSizeByKey.get(pKey) || 0
+        disconnectedSubtreeSizeByKey.set(pKey, prevDisconn + subtreeSize[u])
+        if (containsExit[u]) {
+          cutsExitFromStart.add(pKey)
+        }
+      }
+    } else if (childCount[u] > 1) {
+      articulationPoints.add(rKey)
+      disconnectedSubtreeSizeByKey.set(rKey, Math.max(0, subtreeSize[u] - 1))
+      if (exitIdx !== -1 && exitIdx !== u) {
+        cutsExitFromStart.add(rKey)
+      }
+    }
+  }
+
+  for (const key of reachableKeys) {
+    const [rStr, cStr] = key.split(',')
+    const r = Number(rStr)
+    const c = Number(cStr)
+    const n = r > 0 && grid[r - 1][c] === CELL_TYPES.PATH
+    const s = r < rows - 1 && grid[r + 1][c] === CELL_TYPES.PATH
+    const w = c > 0 && grid[r][c - 1] === CELL_TYPES.PATH
+    const e = c < cols - 1 && grid[r][c + 1] === CELL_TYPES.PATH
+    const deg = (n ? 1 : 0) + (s ? 1 : 0) + (w ? 1 : 0) + (e ? 1 : 0)
+    degreeByKey.set(key, deg)
+    let topo = 'isolated'
+    if (deg === 1) topo = 'dead_end'
+    else if (deg === 2) topo = (n && s) || (w && e) ? 'corridor' : 'turn'
+    else if (deg === 3) topo = 'junction'
+    else if (deg === 4) topo = 'cross'
+    topologyByKey.set(key, topo)
+  }
+
+  // Group contiguous degree <= 2 corridor runs between degree >= 3 junctions
+  // so callers can detect multiple corridor-sealing hazards on the same unbranched run.
+  const corridorSegmentByKey = new Map()
+  const corridorSegmentSizeById = new Map()
+  let nextSegId = 1
+  for (const key of reachableKeys) {
+    if (corridorSegmentByKey.has(key)) continue
+    const deg = degreeByKey.get(key) || 0
+    if (deg >= 3) {
+      corridorSegmentByKey.set(key, 0)
+      continue
+    }
+    const segId = nextSegId
+    nextSegId += 1
+    const segQueue = [key]
+    corridorSegmentByKey.set(key, segId)
+    for (let qi = 0; qi < segQueue.length; qi += 1) {
+      const cur = segQueue[qi]
+      const [crStr, ccStr] = cur.split(',')
+      const cr = Number(crStr)
+      const cc = Number(ccStr)
+      for (let d = 0; d < 4; d += 1) {
+        const nr = cr + GRAPH_DIRS[d][0]
+        const nc = cc + GRAPH_DIRS[d][1]
+        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+        if (grid[nr][nc] !== CELL_TYPES.PATH) continue
+        const nKey = `${nr},${nc}`
+        if (corridorSegmentByKey.has(nKey)) continue
+        if ((degreeByKey.get(nKey) || 0) >= 3) continue
+        corridorSegmentByKey.set(nKey, segId)
+        segQueue.push(nKey)
+      }
+    }
+    corridorSegmentSizeById.set(segId, segQueue.length)
+  }
+
+  return {
+    valid: true,
+    rows,
+    cols,
+    reachableKeys,
+    degreeByKey,
+    topologyByKey,
+    articulationPoints,
+    bridgeEdges,
+    corridorSegmentByKey,
+    corridorSegmentSizeById,
+    corridorSegmentCount: nextSegId - 1,
+    disconnectedSubtreeSizeByKey,
+    cutsExitFromStart,
+    startKey: rootCoord ? `${rootCoord.row},${rootCoord.col}` : null,
+    exitKey: exit ? `${exit.row},${exit.col}` : null,
+    hasCycles: edgeCount > Math.max(0, reachableKeys.size - 1),
+  }
+}
+
+/**
+ * Computes walkable shortest-path BFS distances from `(originRow, originCol)` up
+ * to `maxDepth`, reusing internal typed buffers for zero-allocation queries.
+ */
+export function computeBoundedBfsDistances(grid, originRow, originCol, maxDepth = 6) {
+  const distances = new Map()
+  const gridCheck = isValidGrid(grid)
+  if (!gridCheck.valid) return distances
+  const { rows, cols } = gridCheck
+  if (!isValidCoord({ row: originRow, col: originCol }, rows, cols)) return distances
+  if (grid[originRow][originCol] !== CELL_TYPES.PATH) return distances
+
+  const startIdx = originRow * cols + originCol
+  const stamp = nextBfsStamp(rows * cols)
+  bfsVisitedStamp[startIdx] = stamp
+  bfsDistanceIdx[startIdx] = 0
+  bfsQueueIdx[0] = startIdx
+  distances.set(`${originRow},${originCol}`, 0)
+
+  let head = 0
+  let tail = 1
+  const limit = Number.isFinite(maxDepth) && maxDepth >= 0 ? Math.floor(maxDepth) : Infinity
+
+  while (head < tail) {
+    const u = bfsQueueIdx[head]
+    head += 1
+    const dist = bfsDistanceIdx[u]
+    if (dist >= limit) continue
+
+    const ur = (u / cols) | 0
+    const uc = u - ur * cols
+    for (let d = 0; d < 4; d += 1) {
+      const nr = ur + GRAPH_DIRS[d][0]
+      const nc = uc + GRAPH_DIRS[d][1]
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+      if (grid[nr][nc] !== CELL_TYPES.PATH) continue
+      const nIdx = nr * cols + nc
+      if (bfsVisitedStamp[nIdx] === stamp) continue
+      bfsVisitedStamp[nIdx] = stamp
+      bfsDistanceIdx[nIdx] = dist + 1
+      bfsQueueIdx[tail] = nIdx
+      tail += 1
+      distances.set(`${nr},${nc}`, dist + 1)
+    }
+  }
+
+  return distances
+}
+
+/**
+ * Evaluates which walkable cells stay reachable from `start` when `blockedKeys`
+ * (such as corridor-sealing hazards) are treated as impassable, and summarizes
+ * any cut-off pockets and whether `exit` becomes unreachable.
+ */
+export function getPocketBehindBlockedCells(grid, start, blockedKeys = null, exit = null) {
+  const empty = {
+    valid: false,
+    totalReachable: 0,
+    unblockedReachableKeys: new Set(),
+    disconnectedKeys: new Set(),
+    pocketSizeByKey: new Map(),
+    exitReachable: false,
+  }
+  const gridCheck = isValidGrid(grid)
+  if (!gridCheck.valid) return empty
+  const { rows, cols } = gridCheck
+  if (!isValidCoord(start, rows, cols) || grid[start.row][start.col] !== CELL_TYPES.PATH) {
+    return empty
+  }
+
+  const baseReach = exploreReachableCells(grid, start)
+  if (!baseReach.valid) return empty
+
+  const blockedSet =
+    blockedKeys instanceof Set
+      ? blockedKeys
+      : Array.isArray(blockedKeys)
+        ? new Set(blockedKeys)
+        : new Set()
+
+  const startKey = `${start.row},${start.col}`
+  const exitKey = isValidCoord(exit, rows, cols) ? `${exit.row},${exit.col}` : null
+  const unblockedReachableKeys = new Set()
+  const stamp = nextBfsStamp(rows * cols)
+  const startIdx = start.row * cols + start.col
+
+  if (!blockedSet.has(startKey)) {
+    bfsVisitedStamp[startIdx] = stamp
+    bfsQueueIdx[0] = startIdx
+    unblockedReachableKeys.add(startKey)
+    let head = 0
+    let tail = 1
+    while (head < tail) {
+      const u = bfsQueueIdx[head]
+      head += 1
+      const ur = (u / cols) | 0
+      const uc = u - ur * cols
+      for (let d = 0; d < 4; d += 1) {
+        const nr = ur + GRAPH_DIRS[d][0]
+        const nc = uc + GRAPH_DIRS[d][1]
+        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+        if (grid[nr][nc] !== CELL_TYPES.PATH) continue
+        const nKey = `${nr},${nc}`
+        if (blockedSet.has(nKey)) continue
+        const nIdx = nr * cols + nc
+        if (bfsVisitedStamp[nIdx] === stamp) continue
+        bfsVisitedStamp[nIdx] = stamp
+        bfsQueueIdx[tail] = nIdx
+        tail += 1
+        unblockedReachableKeys.add(nKey)
+      }
+    }
+  }
+
+  const disconnectedKeys = new Set()
+  const pocketSizeByKey = new Map()
+  const pocketVisited = new Set()
+
+  for (const key of baseReach.distances.keys()) {
+    if (unblockedReachableKeys.has(key) || blockedSet.has(key)) continue
+    disconnectedKeys.add(key)
+    if (pocketVisited.has(key)) continue
+
+    const comp = []
+    const q = [key]
+    pocketVisited.add(key)
+    for (let qi = 0; qi < q.length; qi += 1) {
+      const cur = q[qi]
+      comp.push(cur)
+      const [crStr, ccStr] = cur.split(',')
+      const cr = Number(crStr)
+      const cc = Number(ccStr)
+      for (let d = 0; d < 4; d += 1) {
+        const nr = cr + GRAPH_DIRS[d][0]
+        const nc = cc + GRAPH_DIRS[d][1]
+        if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+        if (grid[nr][nc] !== CELL_TYPES.PATH) continue
+        const nKey = `${nr},${nc}`
+        if (blockedSet.has(nKey) || unblockedReachableKeys.has(nKey) || pocketVisited.has(nKey)) {
+          continue
+        }
+        pocketVisited.add(nKey)
+        q.push(nKey)
+      }
+    }
+    for (let i = 0; i < comp.length; i += 1) {
+      pocketSizeByKey.set(comp[i], comp.length)
+    }
+  }
+
+  return {
+    valid: true,
+    totalReachable: baseReach.distances.size,
+    unblockedReachableKeys,
+    disconnectedKeys,
+    pocketSizeByKey,
+    exitReachable: exitKey ? unblockedReachableKeys.has(exitKey) : true,
+  }
+}
+
+/**
+ * Checks whether all pairwise connected open neighbors of `(row, col)` remain
+ * mutually reachable WITHOUT passing through `blockedKeys`, verifying that an
+ * alternate loop bypass exists around the cell.
+ */
+export function doNeighborsKeepAlternateRoute(grid, row, col, blockedKeys) {
+  const gridCheck = isValidGrid(grid)
+  if (!gridCheck.valid) return false
+  const { rows, cols } = gridCheck
+
+  const neighbors = []
+  for (let d = 0; d < 4; d += 1) {
+    const nr = row + GRAPH_DIRS[d][0]
+    const nc = col + GRAPH_DIRS[d][1]
+    if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+    if (grid[nr][nc] !== CELL_TYPES.PATH) continue
+    const nKey = `${nr},${nc}`
+    if (!blockedKeys?.has?.(nKey)) {
+      neighbors.push({ row: nr, col: nc, key: nKey })
+    }
+  }
+
+  if (neighbors.length <= 1) return false
+
+  const startIdx = neighbors[0].row * cols + neighbors[0].col
+  const targetKeys = new Set(neighbors.slice(1).map((n) => n.key))
+  const stamp = nextBfsStamp(rows * cols)
+  bfsVisitedStamp[startIdx] = stamp
+  bfsQueueIdx[0] = startIdx
+
+  let foundTargets = 0
+  let head = 0
+  let tail = 1
+  const selfKey = `${row},${col}`
+
+  while (head < tail) {
+    const u = bfsQueueIdx[head]
+    head += 1
+    const ur = (u / cols) | 0
+    const uc = u - ur * cols
+    for (let d = 0; d < 4; d += 1) {
+      const nr = ur + GRAPH_DIRS[d][0]
+      const nc = uc + GRAPH_DIRS[d][1]
+      if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue
+      if (grid[nr][nc] !== CELL_TYPES.PATH) continue
+      const nKey = `${nr},${nc}`
+      if (nKey === selfKey || blockedKeys?.has?.(nKey)) continue
+      const nIdx = nr * cols + nc
+      if (bfsVisitedStamp[nIdx] === stamp) continue
+      bfsVisitedStamp[nIdx] = stamp
+      bfsQueueIdx[tail] = nIdx
+      tail += 1
+      if (targetKeys.has(nKey)) {
+        foundTargets += 1
+        if (foundTargets === targetKeys.size) {
+          return true
+        }
+      }
+    }
+  }
+
+  return foundTargets === targetKeys.size
+}
+

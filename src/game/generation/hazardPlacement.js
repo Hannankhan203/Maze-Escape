@@ -1,7 +1,11 @@
 import { createRng, shuffleWithRng } from '../../utils/rng.js'
 import { CELL_SIZE } from '../world/worldCoords.js'
 import { CELL_TYPES } from './mazeConfig.js'
-import { exploreReachableCells } from './pathfinder.js'
+import {
+  analyzeWalkableGraph,
+  computeBoundedBfsDistances,
+  exploreReachableCells,
+} from './pathfinder.js'
 import {
   HAZARD_TYPES,
   STANDARD_HAZARD_COUNT,
@@ -12,10 +16,19 @@ import {
   normalizeLevel,
   selectHazardsForLevel,
 } from '../mechanics/levelProgression.js'
-import { findHidingSpotConflictForHazard } from './placementCoexistence.js'
+import {
+  HAZARD_FAIRNESS_POLICY,
+  checkHazardHazardConflict,
+  checkHazardSafetyAndRecovery,
+  evaluateHazardConnectivityImpact,
+  findHidingSpotConflictForHazard,
+  getHazardFootprint,
+  isCorridorSealingHazardType,
+} from './placementCoexistence.js'
 import { sortCandidatesByPreference } from './placementPreferences.js'
 
 export {
+  HAZARD_FAIRNESS_POLICY,
   HAZARD_TYPES,
   STANDARD_HAZARD_COUNT,
   STANDARD_HAZARD_TYPES,
@@ -3187,6 +3200,25 @@ export function validateHazardPlacement(maze, spec, options = {}) {
       }
     }
   }
+  if (
+    options.fairnessCheck !== false &&
+    Array.isArray(options.existingHazards) &&
+    options.existingHazards.length > 0
+  ) {
+    for (let i = 0; i < options.existingHazards.length; i += 1) {
+      const other = options.existingHazards[i]
+      if (!other) continue
+      const conflict = checkHazardHazardConflict(spec, other, maze, HAZARD_FAIRNESS_POLICY)
+      if (conflict.conflict) {
+        return {
+          valid: false,
+          reason: conflict.reason || 'hazard_conflict',
+          category,
+          conflictWith: other.id || null,
+        }
+      }
+    }
+  }
   if (options.excludedCells?.has?.(key)) {
     return { valid: false, reason: 'cell_excluded', category }
   }
@@ -3779,6 +3811,8 @@ function buildPlacementReport({
   selection = null,
   failures = [],
   coexistenceRejections = 0,
+  fairnessRejections = 0,
+  fallbackSpacingCount = 0,
   preferencesByType = null,
 }) {
   const requestedByType =
@@ -3837,6 +3871,9 @@ function buildPlacementReport({
     missingSelectedTypes,
     underMinimumTypes,
     coexistenceRejections,
+    fairnessRejections,
+    fallbackSpacingCount,
+    fairnessPolicy: HAZARD_FAIRNESS_POLICY,
     preferencesByType: resolvedPrefsByType,
     failures,
     fullySatisfied:
@@ -4269,6 +4306,204 @@ export function placeHazardsWithReport(maze, options = {}) {
   candidates.sort((a, b) => a.dist - b.dist || a.row - b.row || a.col - b.col)
   const shuffled = shuffleWithRng(candidates, rng)
 
+  const existingEnemies = Array.isArray(options?.enemies)
+    ? options.enemies
+    : Array.isArray(maze.enemies)
+      ? maze.enemies
+      : []
+  for (let i = 0; i < existingEnemies.length; i += 1) {
+    const eCell = existingEnemies[i]?.spawnCell || existingEnemies[i]
+    if (eCell && Number.isInteger(eCell.row) && Number.isInteger(eCell.col)) {
+      excludedCells.add(`${eCell.row},${eCell.col}`)
+    }
+  }
+
+  const graphAnalysis = analyzeWalkableGraph(maze.grid, maze.start, maze.exit)
+  const placedFoots = []
+  const placedBfsMaps = []
+  const blockedSealingKeys = new Set()
+
+  const commitPlacedHazard = (spec) => {
+    const cellKey = `${spec.row},${spec.col}`
+    occupiedCells.add(cellKey)
+    placed.push(spec)
+    placedFoots.push(getHazardFootprint(spec, maze))
+    placedBfsMaps.push(computeBoundedBfsDistances(maze.grid, spec.row, spec.col, 6))
+    if (isCorridorSealingHazardType(spec.type)) {
+      blockedSealingKeys.add(cellKey)
+    }
+  }
+
+  for (let i = 0; i < placed.length; i += 1) {
+    const spec = placed[i]
+    const cellKey = `${spec.row},${spec.col}`
+    placedFoots.push(getHazardFootprint(spec, maze))
+    placedBfsMaps.push(computeBoundedBfsDistances(maze.grid, spec.row, spec.col, 6))
+    if (isCorridorSealingHazardType(spec.type)) {
+      blockedSealingKeys.add(cellKey)
+    }
+  }
+
+  const tryBuildFairCandidate = (type, targetCell, { relaxSoftPreferences = false } = {}) => {
+    const preCheck = validateHazardPlacement(
+      maze,
+      { type, row: targetCell.row, col: targetCell.col },
+      { occupiedCells, excludedCells, allowStartExit, skipCoexistenceCheck: true }
+    )
+    if (!preCheck.valid) {
+      return { ok: false, stage: 'pre_validation', reason: preCheck.reason, conflict: false, fairnessConflict: false }
+    }
+
+    const prefEval = evaluateCandidatePreference(maze, type, targetCell, null, -1)
+    if (!prefEval.requiredOk) {
+      return { ok: false, stage: 'mount_preference', reason: 'no_valid_mounting_location', conflict: false, fairnessConflict: false }
+    }
+    if (!relaxSoftPreferences && !prefEval.preferredOk) {
+      return { ok: false, stage: 'mount_preference', reason: 'mount_preference_unmet', conflict: false, fairnessConflict: true, softOnly: true }
+    }
+
+    // Fast pre-spec BFS cell distance gate to avoid consuming rng on too-close cells
+    const isSealing = isCorridorSealingHazardType(type)
+    for (let p = 0; p < placed.length; p += 1) {
+      const bfsDist = placedBfsMaps[p].get(targetCell.key)
+      if (bfsDist === undefined) continue
+      if (bfsDist < HAZARD_FAIRNESS_POLICY.minHardBfsDistance) {
+        return {
+          ok: false,
+          stage: 'fairness_spacing',
+          reason: 'adjacent_open_cell_clustering',
+          conflict: false,
+          fairnessConflict: true,
+        }
+      }
+      if (
+        isSealing &&
+        isCorridorSealingHazardType(placed[p].type) &&
+        bfsDist < HAZARD_FAIRNESS_POLICY.minBfsDistanceBlockingPair
+      ) {
+        return {
+          ok: false,
+          stage: 'fairness_spacing',
+          reason: 'blocking_hazard_pair_too_close',
+          conflict: false,
+          fairnessConflict: true,
+        }
+      }
+      if (!relaxSoftPreferences && bfsDist < HAZARD_FAIRNESS_POLICY.preferredBfsDistance) {
+        return {
+          ok: false,
+          stage: 'fairness_spacing',
+          reason: 'soft_spacing_below_preferred',
+          conflict: false,
+          fairnessConflict: true,
+          softOnly: true,
+        }
+      }
+    }
+
+    const connRes = evaluateHazardConnectivityImpact(
+      maze,
+      graphAnalysis,
+      targetCell,
+      type,
+      placed,
+      blockedSealingKeys,
+      { allowStartExit, enemies: existingEnemies }
+    )
+    if (!connRes.allowedFallback) {
+      return {
+        ok: false,
+        stage: 'connectivity_protection',
+        reason: connRes.reason,
+        conflict: false,
+        fairnessConflict: true,
+      }
+    }
+    if (!relaxSoftPreferences && !connRes.allowedStrict) {
+      return {
+        ok: false,
+        stage: 'connectivity_protection',
+        reason: connRes.reason || 'tree_corridor_fallback',
+        conflict: false,
+        fairnessConflict: true,
+        softOnly: true,
+      }
+    }
+
+    const spec = buildHazardSpec(maze, type, targetCell, rng, usedIds)
+    if (!spec) {
+      return { ok: false, stage: 'build_spec', reason: 'mount_resolution_failed', conflict: false, fairnessConflict: false }
+    }
+
+    const postCheck = validateHazardPlacement(maze, spec, {
+      occupiedCells,
+      excludedCells,
+      allowStartExit,
+      hidingSpots: existingHidingSpots,
+    })
+    if (!postCheck.valid) {
+      usedIds.delete(spec.id)
+      const isConflict = Boolean(postCheck.conflictWith || postCheck.reason === 'overlaps_hiding_spot')
+      return {
+        ok: false,
+        stage: 'post_validation',
+        reason: postCheck.reason,
+        conflict: isConflict,
+        fairnessConflict: false,
+      }
+    }
+
+    const candFoot = getHazardFootprint(spec, maze)
+    for (let p = 0; p < placed.length; p += 1) {
+      const bfsDist = placedBfsMaps[p].get(targetCell.key) ?? Infinity
+      const hazConflict = checkHazardHazardConflict(
+        spec,
+        placed[p],
+        maze,
+        HAZARD_FAIRNESS_POLICY,
+        {
+          bfsDist,
+          footA: candFoot,
+          footB: placedFoots[p],
+        }
+      )
+      if (hazConflict.conflict) {
+        usedIds.delete(spec.id)
+        return {
+          ok: false,
+          stage: 'fairness_conflict',
+          reason: hazConflict.reason,
+          conflict: false,
+          fairnessConflict: true,
+        }
+      }
+    }
+
+    const safetyRes = checkHazardSafetyAndRecovery(
+      spec,
+      placed,
+      maze,
+      HAZARD_FAIRNESS_POLICY,
+      {
+        foot: candFoot,
+        existingFoots: placedFoots,
+        allowStartExit,
+      }
+    )
+    if (!safetyRes.valid) {
+      usedIds.delete(spec.id)
+      return {
+        ok: false,
+        stage: 'safety_and_recovery',
+        reason: safetyRes.reason,
+        conflict: false,
+        fairnessConflict: true,
+      }
+    }
+
+    return { ok: true, spec }
+  }
+
   const placementPreferences = options?.placementPreferences || {}
   const globalPref = options?.placementPreference || 'auto'
   const allowFallback = Boolean(options?.allowFallback)
@@ -4281,6 +4516,8 @@ export function placeHazardsWithReport(maze, options = {}) {
     const prefFailures = [...manualFailures]
     const prefStats = {}
     let prefCoexistenceRejections = manualCoexistenceRejections
+    let prefFairnessRejections = 0
+    let prefFallbackSpacingCount = 0
 
     for (let i = 0; i < fullRequestedTypes.length; i += 1) {
       const t = fullRequestedTypes[i]
@@ -4301,44 +4538,17 @@ export function placeHazardsWithReport(maze, options = {}) {
       }
     }
 
-    const tryBuildOnCell = (type, targetCell) => {
-      const preCheck = validateHazardPlacement(
-        maze,
-        { type, row: targetCell.row, col: targetCell.col },
-        { occupiedCells, excludedCells, allowStartExit, skipCoexistenceCheck: true }
-      )
-      if (!preCheck.valid) {
-        return { ok: false, stage: 'pre_validation', reason: preCheck.reason, conflict: false }
-      }
-      const spec = buildHazardSpec(maze, type, targetCell, rng, usedIds)
-      if (!spec) {
-        return { ok: false, stage: 'build_spec', reason: 'mount_resolution_failed', conflict: false }
-      }
-      const postCheck = validateHazardPlacement(maze, spec, {
-        occupiedCells,
-        excludedCells,
-        allowStartExit,
-        hidingSpots: existingHidingSpots,
-      })
-      if (!postCheck.valid) {
-        usedIds.delete(spec.id)
-        const isConflict = Boolean(postCheck.conflictWith || postCheck.reason === 'overlaps_hiding_spot')
-        return { ok: false, stage: 'post_validation', reason: postCheck.reason, conflict: isConflict }
-      }
-      return { ok: true, spec }
-    }
-
     for (let i = 0; i < requestedTypes.length; i += 1) {
       const type = requestedTypes[i]
       const pref = prefStats[type].preference
-      const placedAsSlots = placed.map((h) => ({ type: h.type, cell: { row: h.row, col: h.col } }))
+      const relaxSoftForPref = pref === 'clustered'
 
       const mountablePreferred = []
       const mountableFallback = []
       for (let c = 0; c < shuffled.length; c += 1) {
         const cand = shuffled[c]
         if (occupiedCells.has(cand.key)) continue
-        const ev = evaluateCandidatePreference(maze, type, cand, placedAsSlots, -1)
+        const ev = evaluateCandidatePreference(maze, type, cand, null, -1)
         if (!ev.requiredOk) continue
         if (ev.preferredOk) mountablePreferred.push(cand)
         else mountableFallback.push(cand)
@@ -4375,10 +4585,13 @@ export function placeHazardsWithReport(maze, options = {}) {
       let built = null
       let chosenIdx = 0
       let hadConflict = false
+      let usedSpacingFallback = false
       let lastReason = null
 
       for (let cIdx = 0; cIdx < orderedCandidates.length; cIdx += 1) {
-        const attempt = tryBuildOnCell(type, orderedCandidates[cIdx])
+        const attempt = tryBuildFairCandidate(type, orderedCandidates[cIdx], {
+          relaxSoftPreferences: relaxSoftForPref,
+        })
         if (attempt.ok) {
           built = attempt.spec
           chosenIdx = cIdx
@@ -4388,7 +4601,34 @@ export function placeHazardsWithReport(maze, options = {}) {
           prefCoexistenceRejections += 1
           hadConflict = true
         }
-        lastReason = attempt.reason
+        if (attempt.fairnessConflict && !attempt.softOnly) {
+          prefFairnessRejections += 1
+        }
+        if (!attempt.softOnly || !lastReason) {
+          lastReason = attempt.reason
+        }
+      }
+
+      if (!built && !relaxSoftForPref) {
+        for (let cIdx = 0; cIdx < orderedCandidates.length; cIdx += 1) {
+          const attempt = tryBuildFairCandidate(type, orderedCandidates[cIdx], {
+            relaxSoftPreferences: true,
+          })
+          if (attempt.ok) {
+            built = attempt.spec
+            chosenIdx = cIdx
+            usedSpacingFallback = true
+            break
+          }
+          if (attempt.conflict) {
+            prefCoexistenceRejections += 1
+            hadConflict = true
+          }
+          if (attempt.fairnessConflict) {
+            prefFairnessRejections += 1
+          }
+          lastReason = attempt.reason
+        }
       }
 
       if (!built) {
@@ -4414,9 +4654,12 @@ export function placeHazardsWithReport(maze, options = {}) {
       built.placementOrigin = 'automatic'
       built.manualId = null
       built.placementPreference = pref
+      if (usedSpacingFallback) {
+        built.fairnessFallbackUsed = true
+        prefFallbackSpacingCount += 1
+      }
 
-      occupiedCells.add(`${built.row},${built.col}`)
-      placed.push(built)
+      commitPlacedHazard(built)
       if (pref !== 'auto' && (sortFallbackUsed || chosenIdx >= preferredCount)) {
         prefStats[type].fallbackCount += 1
       } else {
@@ -4445,6 +4688,8 @@ export function placeHazardsWithReport(maze, options = {}) {
       selection,
       failures: prefFailures,
       coexistenceRejections: prefCoexistenceRejections,
+      fairnessRejections: prefFairnessRejections,
+      fallbackSpacingCount: prefFallbackSpacingCount,
       preferencesByType,
     })
     if (typeof options?.onReport === 'function') {
@@ -4453,253 +4698,93 @@ export function placeHazardsWithReport(maze, options = {}) {
     return { hazards: placed, selection, report }
   }
 
-  const targetCount = requestedTypes.length
-  const actualCount = Math.min(targetCount, shuffled.length)
-  const failures = [...manualFailures]
-  for (let i = actualCount; i < targetCount; i += 1) {
-    failures.push({
-      slotIndex: i,
-      type: requestedTypes[i],
-      isManual: false,
-      placementOrigin: 'automatic',
-      stage: 'candidate_allocation',
-      reason: 'insufficient_candidate_cells',
-    })
-  }
-
+  // Standard automatic two-tier deterministic candidate selection:
+  // Order required guaranteed instances (< minInstancesFloor) before optional bonus waves
+  // so tight maps never starve required types behind extra instances.
   const typeInstanceCounts = {}
-  const slots = []
-  const chosenKeys = new Set(occupiedCells)
-
-  for (let i = 0; i < actualCount; i += 1) {
-    const type = requestedTypes[i]
+  const requestedSlots = requestedTypes.map((type, slotIndex) => {
     const wave = typeInstanceCounts[type] || 0
     typeInstanceCounts[type] = wave + 1
-    const cell = shuffled[i]
-    slots.push({
-      slotIndex: i,
-      type,
-      wave,
-      cell,
-    })
-    chosenKeys.add(cell.key)
-  }
+    return { slotIndex, type, wave }
+  })
+  const orderedSlots =
+    minInstancesFloor > 0
+      ? [
+          ...requestedSlots.filter((s) => s.wave < minInstancesFloor),
+          ...requestedSlots.filter((s) => s.wave >= minInstancesFloor),
+        ]
+      : requestedSlots
 
-  // Validate and resolve each hazard instance individually (fixing single-index lookup bug)
-  for (let idx = 0; idx < slots.length; idx += 1) {
-    const slot = slots[idx]
-    const currentCell = slot.cell
-    if (!currentCell) continue
-
-    const currentEval = evaluateCandidatePreference(maze, slot.type, currentCell, slots, idx)
-    if (currentEval.requiredOk && currentEval.preferredOk) {
-      continue
-    }
-
-    let bestPreferred = null
-    let bestFallback = null
-    for (let i = 0; i < shuffled.length; i += 1) {
-      const cand = shuffled[i]
-      if (chosenKeys.has(cand.key)) continue
-      const candEval = evaluateCandidatePreference(maze, slot.type, cand, slots, idx)
-      if (!candEval.requiredOk) continue
-      if (candEval.preferredOk) {
-        bestPreferred = cand
-        break
-      }
-      if (!currentEval.requiredOk && !bestFallback) {
-        bestFallback = cand
-      }
-    }
-
-    const replacement = bestPreferred || bestFallback
-    if (replacement) {
-      chosenKeys.delete(currentCell.key)
-      slot.cell = replacement
-      chosenKeys.add(replacement.key)
-      continue
-    }
-
-    // If current cell still fails a hard requirement, try trading with another
-    // placed slot whose constraints allow holding `currentCell` while yielding
-    // a valid cell for `slot.type`.
-    const postEval = evaluateCandidatePreference(maze, slot.type, slot.cell, slots, idx)
-    if (!postEval.requiredOk) {
-      let swapped = false
-      // Pass 1: swap keeping other slot's preferred constraints intact
-      for (let j = 0; j < slots.length; j += 1) {
-        if (j === idx || !slots[j].cell) continue
-        const other = slots[j]
-        const otherEvalForMine = evaluateCandidatePreference(
-          maze,
-          slot.type,
-          other.cell,
-          slots,
-          idx
-        )
-        if (!otherEvalForMine.requiredOk) continue
-        const currentEvalForOther = evaluateCandidatePreference(
-          maze,
-          other.type,
-          slot.cell,
-          slots,
-          j
-        )
-        if (!currentEvalForOther.requiredOk || !currentEvalForOther.preferredOk) continue
-        const temp = slot.cell
-        slot.cell = other.cell
-        other.cell = temp
-        swapped = true
-        break
-      }
-      // Pass 2: relax soft preferredOk on `other` so hard constraints succeed
-      if (!swapped) {
-        for (let j = 0; j < slots.length; j += 1) {
-          if (j === idx || !slots[j].cell) continue
-          const other = slots[j]
-          const otherEvalForMine = evaluateCandidatePreference(
-            maze,
-            slot.type,
-            other.cell,
-            slots,
-            idx
-          )
-          if (!otherEvalForMine.requiredOk) continue
-          const currentEvalForOther = evaluateCandidatePreference(
-            maze,
-            other.type,
-            slot.cell,
-            slots,
-            j
-          )
-          if (!currentEvalForOther.requiredOk) continue
-          const temp = slot.cell
-          slot.cell = other.cell
-          other.cell = temp
-          swapped = true
-          break
-        }
-      }
-      // Pass 3: protect required base instances (< minInstancesFloor) by reclaiming
-      // a cell from an optional bonus instance (>= minInstancesFloor) if needed.
-      if (!swapped && minInstancesFloor > 0 && slot.wave < minInstancesFloor) {
-        for (let j = slots.length - 1; j >= 0; j -= 1) {
-          if (j === idx || !slots[j].cell) continue
-          const other = slots[j]
-          if (other.wave < minInstancesFloor) continue
-          const otherEvalForMine = evaluateCandidatePreference(
-            maze,
-            slot.type,
-            other.cell,
-            slots,
-            idx
-          )
-          if (!otherEvalForMine.requiredOk) continue
-          chosenKeys.delete(slot.cell.key)
-          slot.cell = other.cell
-          other.cell = null
-          failures.push({
-            slotIndex: other.slotIndex,
-            type: other.type,
-            stage: 'reclaimed_for_required_type',
-            reason: 'yielded_cell_to_guaranteed_instance',
-          })
-          swapped = true
-          break
-        }
-      }
-      if (!swapped) {
-        // Reject this invalid instance individually without rejecting other valid instances
-        chosenKeys.delete(slot.cell.key)
-        slot.cell = null
-        failures.push({
-          slotIndex: slot.slotIndex,
-          type: slot.type,
-          isManual: false,
-          placementOrigin: 'automatic',
-          stage: 'constraint_validation',
-          reason: 'no_valid_mounting_location',
-        })
-      }
-    }
-  }
-
+  const failures = [...manualFailures]
   let coexistenceRejections = manualCoexistenceRejections
+  let fairnessRejections = 0
+  let fallbackSpacingCount = 0
 
-  for (let i = 0; i < slots.length; i += 1) {
-    const slot = slots[i]
-    if (!slot.cell) continue
+  for (let sIdx = 0; sIdx < orderedSlots.length; sIdx += 1) {
+    const slot = orderedSlots[sIdx]
+    let built = null
+    let usedFallback = false
+    let bestFailureStage = 'fairness_validation'
+    let bestFailureReason = null
 
-    const tryBuildOnCell = (targetCell) => {
-      const preCheck = validateHazardPlacement(
-        maze,
-        { type: slot.type, row: targetCell.row, col: targetCell.col },
-        { occupiedCells, excludedCells, allowStartExit, skipCoexistenceCheck: true }
-      )
-      if (!preCheck.valid) {
-        return { ok: false, stage: 'pre_validation', reason: preCheck.reason, conflict: false }
+    // Tier 1: Strict fairness (preferred >= 4 BFS separation, non-bridge/side-branch loops, preferred mounts)
+    for (let cIdx = 0; cIdx < shuffled.length; cIdx += 1) {
+      const cand = shuffled[cIdx]
+      if (occupiedCells.has(cand.key)) continue
+      const attempt = tryBuildFairCandidate(slot.type, cand, { relaxSoftPreferences: false })
+      if (attempt.ok) {
+        built = attempt.spec
+        break
       }
-      const spec = buildHazardSpec(maze, slot.type, targetCell, rng, usedIds)
-      if (!spec) {
-        return { ok: false, stage: 'build_spec', reason: 'mount_resolution_failed', conflict: false }
+      if (attempt.conflict) coexistenceRejections += 1
+      if (attempt.fairnessConflict && !attempt.softOnly) fairnessRejections += 1
+      if (!attempt.softOnly || !bestFailureReason) {
+        bestFailureStage = attempt.stage
+        bestFailureReason = attempt.reason
       }
-      const postCheck = validateHazardPlacement(maze, spec, {
-        occupiedCells,
-        excludedCells,
-        allowStartExit,
-        hidingSpots: existingHidingSpots,
-      })
-      if (!postCheck.valid) {
-        usedIds.delete(spec.id)
-        const isConflict = Boolean(postCheck.conflictWith || postCheck.reason === 'overlaps_hiding_spot')
-        return { ok: false, stage: 'post_validation', reason: postCheck.reason, conflict: isConflict }
-      }
-      return { ok: true, spec }
     }
 
-    let attempt = tryBuildOnCell(slot.cell)
-    if (!attempt.ok && attempt.conflict && existingHidingSpots.length > 0) {
-      coexistenceRejections += 1
-      // Try remaining unassigned candidate cells deterministically so a single
-      // adjacent hiding-spot conflict does not needlessly cause a hazard shortfall.
+    // Tier 2: Controlled soft-spacing fallback (relaxes only soft spacing / mount preference / tree spine,
+    // NEVER bypassing hard trigger, danger, cutout, hub, double-block, loop, or recovery guarantees)
+    if (!built) {
       for (let cIdx = 0; cIdx < shuffled.length; cIdx += 1) {
-        const altCell = shuffled[cIdx]
-        if (chosenKeys.has(altCell.key) || occupiedCells.has(altCell.key)) continue
-        const altEval = evaluateCandidatePreference(maze, slot.type, altCell, slots, i)
-        if (!altEval.requiredOk) continue
-        const altAttempt = tryBuildOnCell(altCell)
-        if (altAttempt.ok) {
-          chosenKeys.delete(slot.cell.key)
-          slot.cell = altCell
-          chosenKeys.add(altCell.key)
-          attempt = altAttempt
+        const cand = shuffled[cIdx]
+        if (occupiedCells.has(cand.key)) continue
+        const attempt = tryBuildFairCandidate(slot.type, cand, { relaxSoftPreferences: true })
+        if (attempt.ok) {
+          built = attempt.spec
+          usedFallback = true
           break
         }
-        if (altAttempt.conflict) {
-          coexistenceRejections += 1
-        }
+        if (attempt.conflict) coexistenceRejections += 1
+        if (attempt.fairnessConflict) fairnessRejections += 1
+        bestFailureStage = attempt.stage
+        bestFailureReason = attempt.reason
       }
     }
 
-    if (!attempt.ok) {
+    if (!built) {
       failures.push({
         slotIndex: slot.slotIndex,
         type: slot.type,
         isManual: false,
         placementOrigin: 'automatic',
-        stage: attempt.stage,
-        reason: attempt.reason,
+        stage: bestFailureStage,
+        reason: bestFailureReason || 'insufficient_valid_candidate_cells',
       })
       continue
     }
 
-    attempt.spec.isManual = false
-    attempt.spec.placementOrigin = 'automatic'
-    attempt.spec.manualId = null
-    attempt.spec.placementPreference = 'auto'
+    built.isManual = false
+    built.placementOrigin = 'automatic'
+    built.manualId = null
+    built.placementPreference = 'auto'
+    if (usedFallback) {
+      built.fairnessFallbackUsed = true
+      fallbackSpacingCount += 1
+    }
 
-    occupiedCells.add(`${attempt.spec.row},${attempt.spec.col}`)
-    placed.push(attempt.spec)
+    commitPlacedHazard(built)
   }
 
   const report = buildPlacementReport({
@@ -4708,6 +4793,8 @@ export function placeHazardsWithReport(maze, options = {}) {
     selection,
     failures,
     coexistenceRejections,
+    fairnessRejections,
+    fallbackSpacingCount,
   })
   if (typeof options?.onReport === 'function') {
     options.onReport(report, selection)
