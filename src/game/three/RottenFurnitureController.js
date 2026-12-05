@@ -258,6 +258,8 @@ export class RottenFurnitureController {
       this.engine.isGameOver ||
       this.engine.hasWon ||
       this.engine.isPaused ||
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.() ||
       this.engine.rubbleController?.isActive?.() ||
       this.engine.electricalWiringController?.isActive?.() ||
       this.engine.floorGrateController?.isActive?.() ||
@@ -530,6 +532,12 @@ export class RottenFurnitureController {
       this.engine.isPaused
     ) {
       return { handled: false, reason: 'unavailable' }
+    }
+    if (
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.()
+    ) {
+      return { handled: false, reason: 'hiding' }
     }
     if (
       this.engine.rubbleController?.isActive?.() ||

@@ -404,6 +404,7 @@ export class CeilingRubbleController {
       engine.isExtractionSequenceActive?.() ||
       engine.isLevelTransitionActive?.() ||
       engine._arrivalActive ||
+      engine.isHidingBlockingHazardInteraction?.() ||
       engine.hidingSpotManager?.isPlayerHiding?.() ||
       engine.electricalWiringController?.isActive?.() ||
       engine.floorGrateController?.isActive?.() ||

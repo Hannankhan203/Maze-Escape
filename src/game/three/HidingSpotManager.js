@@ -34,6 +34,7 @@ export class HidingSpotManager {
     this.selectedTypes = []
     this.placementReport = null
     this._entryValidator = null;
+    this._entryBlocker = null;
   }
 
   /**
@@ -42,6 +43,15 @@ export class HidingSpotManager {
    */
   setEntryValidator(validatorFn) {
     this._entryValidator = typeof validatorFn === 'function' ? validatorFn : null;
+  }
+
+  /**
+   * Registers an optional mutual-exclusion blocker callback (e.g., active hazard
+   * interaction or carried hazard object) that cleanly rejects `enterSpot`
+   * without triggering enemy threat denial or altering carried state.
+   */
+  setEntryBlocker(blockerFn) {
+    this._entryBlocker = typeof blockerFn === 'function' ? blockerFn : null;
   }
 
   setScene(scene) {
@@ -333,6 +343,16 @@ export class HidingSpotManager {
     const target = this.spots.get(spotId)
     if (!target || target.isDisposed || this.isPlayerHiding()) {
       return { handled: false, action: null }
+    }
+    if (this._entryBlocker) {
+      const blocked = this._entryBlocker(target, options)
+      if (blocked) {
+        return {
+          handled: false,
+          action: null,
+          reason: typeof blocked === 'string' ? blocked : blocked.reason || 'blocked',
+        }
+      }
     }
     if (this._entryValidator && !options?.bypassThreatValidation) {
       const denial = this._entryValidator(target, options)

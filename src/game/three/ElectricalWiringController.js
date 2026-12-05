@@ -605,7 +605,10 @@ export class ElectricalWiringController {
     if (this._state === ELECTRICAL_WIRING_STATES.NEUTRALIZING) {
       return { ok: false, reason: 'already_active' }
     }
-    if (this.engine.hidingSpotManager?.isPlayerHiding?.()) {
+    if (
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.()
+    ) {
       return { ok: false, reason: 'hiding' }
     }
     if (

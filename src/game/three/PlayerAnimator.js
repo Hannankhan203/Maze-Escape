@@ -549,6 +549,30 @@ export class PlayerAnimator {
     this._machBreathPhase = 0
     this._machUrgency = 0
 
+    // Procedural Wall Alcove recessed step-in, wall-brace tuck & aperture scan channels
+    this._waMode = WALL_ALCOVE_ANIM_MODES.NONE
+    this._waProgress = 0
+    this._waBlend = 0
+    this._waCrouch = 0
+    this._waTurn = 0
+    this._waSettle = 0
+    this._waHeadScan = 0
+    this._waBreathPhase = 0
+    this._waApproachMove = 0
+
+    // Procedural Heavy Industrial Curtains reach, bilateral sweep, walk-through & peep tuck channels
+    this._hcMode = HEAVY_CURTAINS_ANIM_MODES.NONE
+    this._hcProgress = 0
+    this._hcBlend = 0
+    this._hcCrouch = 0
+    this._hcReach = 0
+    this._hcSweep = 0
+    this._hcTurn = 0
+    this._hcSettle = 0
+    this._hcHeadScan = 0
+    this._hcBreathPhase = 0
+    this._hcUrgency = 0
+
     // Procedural Floor Hatch opening, ladder descent/ascent & pit tuck channels
     this._fhMode = FLOOR_HATCH_ANIM_MODES.NONE
     this._fhProgress = 0
@@ -1107,6 +1131,25 @@ export class PlayerAnimator {
     this._pcGazePitch = 0
     this._pcBreathPhase = 0
     this._pcUrgency = 0
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    const restPose = this.rig?.restPose
+    const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
+      ? restPose.leftShoulderY
+      : 0.36
+    const restRightShoulderY = Number.isFinite(restPose?.rightShoulderY)
+      ? restPose.rightShoulderY
+      : 0.36
+    if (ls?.position) {
+      ls.position.x = this._restLeftShoulderX
+      ls.position.y = restLeftShoulderY
+      ls.position.z = 0
+    }
+    if (rs?.position) {
+      rs.position.x = this._restRightShoulderX
+      rs.position.y = restRightShoulderY
+      rs.position.z = 0
+    }
   }
 
   getMachineryState() {
@@ -1178,6 +1221,25 @@ export class PlayerAnimator {
     this._waHeadScan = 0
     this._waBreathPhase = 0
     this._waApproachMove = 0
+    const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
+    const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    const restPose = this.rig?.restPose
+    const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
+      ? restPose.leftShoulderY
+      : 0.36
+    const restRightShoulderY = Number.isFinite(restPose?.rightShoulderY)
+      ? restPose.rightShoulderY
+      : 0.36
+    if (ls?.position) {
+      ls.position.x = this._restLeftShoulderX
+      ls.position.y = restLeftShoulderY
+      ls.position.z = 0
+    }
+    if (rs?.position) {
+      rs.position.x = this._restRightShoulderX
+      rs.position.y = restRightShoulderY
+      rs.position.z = 0
+    }
   }
 
   getHeavyCurtainsState() {
@@ -1209,12 +1271,21 @@ export class PlayerAnimator {
     this._hcUrgency = 0
     const ls = this.rig?.leftShoulderPivot || this.rig?.leftArmPivot
     const rs = this.rig?.rightShoulderPivot || this.rig?.rightArmPivot
+    const restPose = this.rig?.restPose
+    const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
+      ? restPose.leftShoulderY
+      : 0.36
+    const restRightShoulderY = Number.isFinite(restPose?.rightShoulderY)
+      ? restPose.rightShoulderY
+      : 0.36
     if (ls?.position) {
       ls.position.x = this._restLeftShoulderX
+      ls.position.y = restLeftShoulderY
       ls.position.z = 0
     }
     if (rs?.position) {
       rs.position.x = this._restRightShoulderX
+      rs.position.y = restRightShoulderY
       rs.position.z = 0
     }
   }
@@ -1512,6 +1583,8 @@ export class PlayerAnimator {
     this._machGazePitch = 0
     this._machBreathPhase = 0
     this._machUrgency = 0
+    this.clearWallAlcoveState()
+    this.clearHeavyCurtainsState()
     this.clearFloorHatchState()
     this.clearStorageShelvesState()
     this._applyNeutralPose()
@@ -4205,6 +4278,148 @@ export class PlayerAnimator {
     const fhBreath = Math.sin(this._fhBreathPhase) * (0.011 + 0.009 * fhUrgency)
     const fhArmWeight = clamp(fhBlend, 0, 1)
 
+    // Wall Alcove hiding channel
+    const waInput = motion?.wallAlcove || null
+    const nextWaMode = waInput?.mode || WALL_ALCOVE_ANIM_MODES.NONE
+    const nextWaProgress = Number.isFinite(waInput?.progress)
+      ? clamp(waInput.progress, 0, 1)
+      : 0
+    const waBreathPhase = Number.isFinite(waInput?.breathPhase) ? waInput.breathPhase : 0
+    const waApproachMove = Number.isFinite(waInput?.approachMove)
+      ? clamp(waInput.approachMove, 0, 1)
+      : 0
+
+    let targetWaBlend = nextWaMode !== WALL_ALCOVE_ANIM_MODES.NONE ? 1.0 : 0
+    if (
+      (nextWaMode === WALL_ALCOVE_ANIM_MODES.EXIT_STAND_FAST ||
+        nextWaMode === WALL_ALCOVE_ANIM_MODES.EXIT_STAND_CAUTIOUS) &&
+      nextWaProgress > 0.35
+    ) {
+      targetWaBlend = 1 - smoothUnitBell(clamp((nextWaProgress - 0.35) / 0.65, 0, 1))
+    }
+    const targetWaCrouch = Number.isFinite(waInput?.crouch)
+      ? clamp(waInput.crouch, 0, 1)
+      : 0
+    const targetWaTurn = Number.isFinite(waInput?.turn)
+      ? clamp(waInput.turn, 0, 1)
+      : 0
+    const targetWaSettle = Number.isFinite(waInput?.settle)
+      ? clamp(waInput.settle, 0, 1)
+      : 0
+    const targetWaHeadScan = Number.isFinite(waInput?.headScan)
+      ? waInput.headScan
+      : 0
+
+    const waRate =
+      nextWaMode === WALL_ALCOVE_ANIM_MODES.NONE
+        ? 16
+        : nextWaMode === WALL_ALCOVE_ANIM_MODES.CONCEALED
+          ? 22
+          : 28
+    const waAlpha = dt > 0 ? 1 - Math.exp(-waRate * dt) : 1
+    this._waMode = nextWaMode
+    this._waProgress = nextWaProgress
+    this._waBreathPhase = waBreathPhase
+    this._waApproachMove = waApproachMove
+    this._waBlend += (targetWaBlend - this._waBlend) * waAlpha
+    this._waCrouch += (targetWaCrouch - this._waCrouch) * waAlpha
+    this._waTurn += (targetWaTurn - this._waTurn) * waAlpha
+    this._waSettle += (targetWaSettle - this._waSettle) * waAlpha
+    this._waHeadScan += (targetWaHeadScan - this._waHeadScan) * waAlpha
+
+    if (nextWaMode === WALL_ALCOVE_ANIM_MODES.NONE && this._waBlend < 0.002) {
+      this._waBlend = 0
+      this._waCrouch = 0
+      this._waTurn = 0
+      this._waSettle = 0
+      this._waHeadScan = 0
+      this._waApproachMove = 0
+    }
+
+    const waBlend = this._waBlend
+    const waCrouch = this._waCrouch
+    const waTurn = this._waTurn
+    const waSettle = this._waSettle
+    const waHeadScan = this._waHeadScan
+    const waBreath = Math.sin(this._waBreathPhase) * 0.011
+    const waArmWeight = clamp(waBlend, 0, 1)
+
+    // Heavy Industrial Curtains hiding channel
+    const hcInput = motion?.heavyCurtains || null
+    const nextHcMode = hcInput?.mode || HEAVY_CURTAINS_ANIM_MODES.NONE
+    const nextHcProgress = Number.isFinite(hcInput?.progress)
+      ? clamp(hcInput.progress, 0, 1)
+      : 0
+    const hcBreathPhase = Number.isFinite(hcInput?.breathPhase) ? hcInput.breathPhase : 0
+    const hcApproachMove = Number.isFinite(hcInput?.approachMove)
+      ? clamp(hcInput.approachMove, 0, 1)
+      : 0
+
+    let targetHcBlend = nextHcMode !== HEAVY_CURTAINS_ANIM_MODES.NONE ? 1.0 : 0
+    if (nextHcMode === HEAVY_CURTAINS_ANIM_MODES.EXIT_STAND && nextHcProgress > 0.35) {
+      targetHcBlend = 1 - smoothUnitBell(clamp((nextHcProgress - 0.35) / 0.65, 0, 1))
+    }
+    const targetHcCrouch = Number.isFinite(hcInput?.crouch)
+      ? clamp(hcInput.crouch, 0, 1)
+      : 0
+    const targetHcReach = Number.isFinite(hcInput?.reach)
+      ? clamp(hcInput.reach, 0, 1)
+      : 0
+    const targetHcSweep = Number.isFinite(hcInput?.sweep)
+      ? clamp(hcInput.sweep, 0, 1)
+      : 0
+    const targetHcTurn = Number.isFinite(hcInput?.turn)
+      ? clamp(hcInput.turn, 0, 1)
+      : 0
+    const targetHcSettle = Number.isFinite(hcInput?.settle)
+      ? clamp(hcInput.settle, 0, 1)
+      : 0
+    const targetHcHeadScan = Number.isFinite(hcInput?.headScan)
+      ? hcInput.headScan
+      : 0
+    const targetHcUrgency = hcInput?.urgency === 'fast' ? 1 : 0
+
+    const hcRate =
+      nextHcMode === HEAVY_CURTAINS_ANIM_MODES.NONE
+        ? 16
+        : nextHcMode === HEAVY_CURTAINS_ANIM_MODES.CONCEALED
+          ? 22
+          : 28
+    const hcAlpha = dt > 0 ? 1 - Math.exp(-hcRate * dt) : 1
+    this._hcMode = nextHcMode
+    this._hcProgress = nextHcProgress
+    this._hcBreathPhase = hcBreathPhase
+    this._hcBlend += (targetHcBlend - this._hcBlend) * hcAlpha
+    this._hcCrouch += (targetHcCrouch - this._hcCrouch) * hcAlpha
+    this._hcReach += (targetHcReach - this._hcReach) * hcAlpha
+    this._hcSweep += (targetHcSweep - this._hcSweep) * hcAlpha
+    this._hcTurn += (targetHcTurn - this._hcTurn) * hcAlpha
+    this._hcSettle += (targetHcSettle - this._hcSettle) * hcAlpha
+    this._hcHeadScan += (targetHcHeadScan - this._hcHeadScan) * hcAlpha
+    this._hcUrgency += (targetHcUrgency - this._hcUrgency) * hcAlpha
+
+    if (nextHcMode === HEAVY_CURTAINS_ANIM_MODES.NONE && this._hcBlend < 0.002) {
+      this._hcBlend = 0
+      this._hcCrouch = 0
+      this._hcReach = 0
+      this._hcSweep = 0
+      this._hcTurn = 0
+      this._hcSettle = 0
+      this._hcHeadScan = 0
+      this._hcUrgency = 0
+    }
+
+    const hcBlend = this._hcBlend
+    const hcCrouch = this._hcCrouch
+    const hcReach = this._hcReach
+    const hcSweep = this._hcSweep
+    const hcTurn = this._hcTurn
+    const hcSettle = this._hcSettle
+    const hcHeadScan = this._hcHeadScan
+    const hcUrgency = this._hcUrgency
+    const hcBreath = Math.sin(this._hcBreathPhase) * (0.011 + 0.008 * hcUrgency)
+    const hcArmWeight = clamp(hcBlend, 0, 1)
+
     const loco = clamp(this.walkWeight + this.sprintWeight, 0, 1)
     const sprintRatio = loco > 1e-5 ? this.sprintWeight / loco : 0
     const idleWeight = 1 - loco
@@ -4265,17 +4480,17 @@ export class PlayerAnimator {
       ? restPose.rightLegY
       : 0
 
-    // Smoothly damp forward pelvis/spine lean in first-person embodied view so
-    // sprinting never pitches collar or chest geometry into the camera near plane,
-    // while keeping third-person locomotion lean 100% unchanged.
-    const targetFpPosture =
-      motion?.isFirstPersonEmbodied !== undefined
-        ? motion.isFirstPersonEmbodied
-          ? 1
-          : 0
-        : motion?.isFirstPerson
-          ? 1
-          : 0
+    // Smoothly damp forward pelvis/spine lean in first-person connected-body view so
+    // sprinting, hazards, and hiding transitions never pitch collar or chest geometry
+    // into the camera near plane, while keeping third-person posture 100% unchanged.
+    const isFirstPersonConnectedBody = Boolean(
+      motion?.isFirstPersonConnectedBody !== undefined
+        ? motion.isFirstPersonConnectedBody
+        : motion?.isFirstPersonEmbodied !== undefined
+          ? motion.isFirstPersonEmbodied
+          : motion?.isFirstPerson
+    )
+    const targetFpPosture = isFirstPersonConnectedBody ? 1 : 0
     const fpPostureRate = Number.isFinite(cfg.fpPostureBlendRate)
       ? Math.max(0, cfg.fpPostureBlendRate)
       : 14.0
@@ -4310,14 +4525,22 @@ export class PlayerAnimator {
       epBlend,
       pcBlend,
       machBlend,
+      waBlend,
+      hcBlend,
       fhBlend,
       ssBlend
     )
-    const isFirstPersonEmbodied = Boolean(motion?.isFirstPersonEmbodied)
     const fpHazardCalib = clamp(
       this._fpPostureBlend *
         clamp(hazardActiveBlend * 8, 0, 1) *
         (1 - hidingActiveBlend),
+      0,
+      1
+    )
+    const fpHidingCalib = clamp(
+      this._fpPostureBlend *
+        clamp(hidingActiveBlend * 8, 0, 1) *
+        (motion?.isHidingTransition ? 1 : 0),
       0,
       1
     )
@@ -5056,6 +5279,64 @@ export class PlayerAnimator {
       effRightAnkleX = lerp(effRightAnkleX, fhAnkleR, stanceW)
     }
 
+    // --- Wall Alcove Recessed Wall-Press Crouch & Step-In Kinematics ---
+    if (waBlend > 1e-4) {
+      const stanceW = clamp(waBlend, 0, 1)
+      const stepStride =
+        Math.sin(nextWaProgress * Math.PI * 2) * waApproachMove * 0.24
+      const waHipL = 0.62 * waCrouch + stepStride
+      const waHipR = 0.56 * waCrouch - stepStride
+      const waKneeL = -1.04 * waCrouch - Math.max(0, stepStride) * 0.45
+      const waKneeR = -0.96 * waCrouch - Math.max(0, -stepStride) * 0.45
+      const waPelvisPitch = -0.06 * waCrouch
+      const waPelvisShiftZ = 0.02 * waSettle
+
+      effPelvisX = lerp(effPelvisX, waPelvisPitch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.05 * Math.sin(waTurn * Math.PI), stanceW)
+      effPelvisZ = lerp(effPelvisZ, waBreath * 0.14, stanceW)
+      effPelvisShiftX = lerp(effPelvisShiftX, 0, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, waPelvisShiftZ, stanceW)
+
+      effLeftHipX = lerp(effLeftHipX, waHipL, stanceW)
+      effRightHipX = lerp(effRightHipX, waHipR, stanceW)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, waKneeL, stanceW), -1.8, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, waKneeR, stanceW), -1.8, 0)
+
+      const waAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.52, 0.96)
+      const waAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.52, 0.96)
+      effLeftAnkleX = lerp(effLeftAnkleX, waAnkleL, stanceW)
+      effRightAnkleX = lerp(effRightAnkleX, waAnkleR, stanceW)
+    }
+
+    // --- Heavy Curtains Walk-Through Crouch & Quiet Peep Stance Kinematics ---
+    if (hcBlend > 1e-4) {
+      const stanceW = clamp(hcBlend, 0, 1)
+      const stepStride =
+        Math.sin(nextHcProgress * Math.PI * 2) * hcApproachMove * 0.26
+      const hcHipL = 0.48 * hcCrouch + 0.08 * hcReach + stepStride
+      const hcHipR = 0.44 * hcCrouch + 0.06 * hcReach - stepStride
+      const hcKneeL = -0.84 * hcCrouch - 0.1 * hcReach - Math.max(0, stepStride) * 0.45
+      const hcKneeR = -0.78 * hcCrouch - 0.08 * hcReach - Math.max(0, -stepStride) * 0.45
+      const hcPelvisPitch = -0.05 * hcCrouch - 0.04 * hcReach * (1 - hcSettle)
+      const hcPelvisShiftZ = -0.02 * hcReach * (1 - hcSettle) + 0.02 * hcSettle
+
+      effPelvisX = lerp(effPelvisX, hcPelvisPitch, stanceW)
+      effPelvisY = lerp(effPelvisY, 0.05 * Math.sin(hcTurn * Math.PI), stanceW)
+      effPelvisZ = lerp(effPelvisZ, hcBreath * 0.14, stanceW)
+      effPelvisShiftX = lerp(effPelvisShiftX, 0, stanceW)
+      effPelvisShiftZ = lerp(effPelvisShiftZ, hcPelvisShiftZ, stanceW)
+
+      effLeftHipX = lerp(effLeftHipX, hcHipL, stanceW)
+      effRightHipX = lerp(effRightHipX, hcHipR, stanceW)
+      effLeftKneeX = clamp(lerp(effLeftKneeX, hcKneeL, stanceW), -1.8, 0)
+      effRightKneeX = clamp(lerp(effRightKneeX, hcKneeR, stanceW), -1.8, 0)
+
+      const hcAnkleL = clamp(-(effPelvisX + effLeftHipX + effLeftKneeX), -0.52, 0.96)
+      const hcAnkleR = clamp(-(effPelvisX + effRightHipX + effRightKneeX), -0.52, 0.96)
+      effLeftAnkleX = lerp(effLeftAnkleX, hcAnkleL, stanceW)
+      effRightAnkleX = lerp(effRightAnkleX, hcAnkleR, stanceW)
+    }
+
     // --- First-Person Embodied Hazard Lower-Body Posture Calibration ---
     // Strictly gated to first-person embodied hazard interactions (zero effect on
     // third-person, hiding transitions, or ordinary idle/walk/sprint locomotion).
@@ -5131,6 +5412,8 @@ export class PlayerAnimator {
           epBlend,
           pcBlend,
           machBlend,
+          waBlend,
+          hcBlend,
           fhBlend,
           ssBlend
         ))
@@ -5161,6 +5444,8 @@ export class PlayerAnimator {
       epCrouch,
       pcCrouch,
       machCrouch,
+      waCrouch,
+      hcCrouch,
       ssCrouch
     )
     const hipTurnout = lerp(0.036, 0.02, sprintRatio) + 0.055 * activeCrouch
@@ -5723,13 +6008,10 @@ export class PlayerAnimator {
       groundedPelvisY + restSpineY * Math.cos(effPelvisX)
     const epSpinePivotLocalFwd =
       -effPelvisShiftZ + restSpineY * Math.sin(-effPelvisX)
-    const epShoulderBaseRelY =
-      (Number.isFinite(restPose?.leftShoulderY)
-        ? restPose.leftShoulderY
-        : 0.36) + (isFirstPersonView ? 0.05 * epBlend * epReach : 0)
-    const epShoulderBaseRelFwd = isFirstPersonView
-      ? 0.14 * epBlend * epReach
-      : 0
+    const epShoulderBaseRelY = Number.isFinite(restPose?.leftShoulderY)
+      ? restPose.leftShoulderY
+      : 0.36
+    const epShoulderBaseRelFwd = 0
     const epShoulderLocalY =
       epSpinePivotLocalY +
       epShoulderBaseRelY * Math.cos(epTotalTorsoPitch) -
@@ -5994,63 +6276,86 @@ export class PlayerAnimator {
       -0.24 * ssTuck * (1 - ssRightSweepBlend) +
       (-0.14 * ssReach - 0.24 * ssSweep) * ssRightSweepBlend
 
+    // --- Wall Alcove Recessed Tuck & Wall-Brace Arm Targets ---
+    const waLeftShoulderX = lerp(0.14 * waCrouch, 0.06, waSettle) + waBreath * 0.25
+    const waLeftShoulderYaw = lerp(-0.08 * waCrouch, -0.32, waSettle)
+    const waLeftShoulderAbduct = lerp(0.06 * waCrouch, -0.1, waSettle)
+    const waLeftElbowX = lerp(0.32 + 0.24 * waCrouch, 1.18, waSettle)
+    const waLeftElbowYaw = lerp(-0.14, -0.58, waSettle)
+    const waLeftWristX = lerp(0.04, 0.1, waSettle)
+    const waLeftWristZ = 0.18 * waSettle
+
+    const waRightShoulderX = lerp(0.16 * waCrouch, 0.06, waSettle) + waBreath * 0.25
+    const waRightShoulderYaw = lerp(0.08 * waCrouch, 0.32, waSettle)
+    const waRightShoulderAbduct = lerp(0.06 * waCrouch, -0.1, waSettle)
+    const waRightElbowX = lerp(0.34 + 0.24 * waCrouch, 1.18, waSettle)
+    const waRightElbowYaw = lerp(0.14, 0.58, waSettle)
+    const waRightWristX = lerp(0.04, 0.1, waSettle)
+    const waRightWristZ = -0.18 * waSettle
+
+    // --- Heavy Industrial Curtains Bilateral Reach, Drape-Parting Sweep & Concealed Tuck ---
+    const hcPartBlend = clamp(Math.max(hcReach, hcSweep) * (1 - hcSettle * 0.85), 0, 1)
+    const hcFpReachLift = isFirstPersonView ? 0.14 * hcPartBlend : 0
+    const hcPartPitch = lerp(0.98, 1.24, hcReach) - 0.14 * hcSweep + hcFpReachLift
+    const hcPartYawOut = 0.16 * hcReach + 0.42 * hcSweep
+    const hcPartAbduct = 0.14 * hcReach + 0.32 * hcSweep
+    const hcPartElbowX = lerp(0.68, 0.48, hcSweep)
+
+    const hcLeftShoulderX =
+      lerp(0.14 * hcCrouch, 0.04, hcSettle) * (1 - hcPartBlend) +
+      hcPartPitch * hcPartBlend +
+      hcBreath * 0.25
+    const hcLeftShoulderYaw =
+      lerp(-0.1, -0.34, hcSettle) * (1 - hcPartBlend) - hcPartYawOut * hcPartBlend
+    const hcLeftShoulderAbduct =
+      lerp(0.05, -0.12, hcSettle) * (1 - hcPartBlend) + hcPartAbduct * hcPartBlend
+    const hcLeftElbowX =
+      lerp(0.36, 1.28, hcSettle) * (1 - hcPartBlend) + hcPartElbowX * hcPartBlend
+    const hcLeftElbowYaw =
+      lerp(-0.14, -0.62, hcSettle) * (1 - hcPartBlend) - (0.24 * hcSweep) * hcPartBlend
+    const hcLeftWristX = lerp(0.04, -0.14, hcPartBlend)
+    const hcLeftWristZ =
+      0.2 * hcSettle * (1 - hcPartBlend) + (0.14 * hcSweep) * hcPartBlend
+
+    const hcRightShoulderX =
+      lerp(0.14 * hcCrouch, 0.04, hcSettle) * (1 - hcPartBlend) +
+      hcPartPitch * hcPartBlend +
+      hcBreath * 0.25
+    const hcRightShoulderYaw =
+      lerp(0.1, 0.34, hcSettle) * (1 - hcPartBlend) + hcPartYawOut * hcPartBlend
+    const hcRightShoulderAbduct =
+      lerp(0.05, -0.12, hcSettle) * (1 - hcPartBlend) + hcPartAbduct * hcPartBlend
+    const hcRightElbowX =
+      lerp(0.36, 1.28, hcSettle) * (1 - hcPartBlend) + hcPartElbowX * hcPartBlend
+    const hcRightElbowYaw =
+      lerp(0.14, 0.62, hcSettle) * (1 - hcPartBlend) + (0.24 * hcSweep) * hcPartBlend
+    const hcRightWristX = lerp(0.04, -0.14, hcPartBlend)
+    const hcRightWristZ =
+      -0.2 * hcSettle * (1 - hcPartBlend) - (0.14 * hcSweep) * hcPartBlend
+
     const restLeftShoulderY = Number.isFinite(restPose?.leftShoulderY)
       ? restPose.leftShoulderY
       : 0.36
     const restRightShoulderY = Number.isFinite(restPose?.rightShoulderY)
       ? restPose.rightShoulderY
       : 0.36
-    // Keep hazard shoulder pivots seated in their anatomical jacket sockets during
-    // first-person embodied presentation; preserve legacy FP_INTERACTION_ARMS offsets
-    // strictly for the five hiding-transition channels.
-    const fpHazardSocketTranslate = isFirstPersonView && !isFirstPersonEmbodied
-    const fpArmLiftY = isFirstPersonView
-      ? (fpHazardSocketTranslate
-          ? 0.02 * fBlend +
-            0.07 * pBlend +
-            0.08 * srBlend +
-            0.07 * ewBlend +
-            0.06 * fgBlend +
-            0.06 * wcBlend +
-            0.07 * wtBlend +
-            0.08 * smBlend +
-            0.01 * ductBlend
-          : 0) +
-        0.05 * epBlend * epReach +
-        0.04 * pcBlend * Math.max(pcReach, pcSweep) +
-        0.04 * machBlend * machRightReach +
-        0.04 * fhBlend * fhReach +
-        0.04 * ssBlend * Math.max(ssReach, ssSweep, ssBrace)
-      : 0
-    const fpArmForwardZ = isFirstPersonView
-      ? (fpHazardSocketTranslate
-          ? -0.1 * fBlend -
-            0.14 * pBlend -
-            0.14 * srBlend -
-            0.14 * ewBlend -
-            0.16 * fgBlend -
-            0.15 * wcBlend -
-            0.14 * wtBlend -
-            0.16 * smBlend -
-            0.04 * ductBlend
-          : 0) -
-        0.14 * epBlend * epReach -
-        0.14 * pcBlend * Math.max(pcReach, pcSweep) -
-        0.12 * machBlend * machRightReach -
-        0.12 * fhBlend * fhReach -
-        0.13 * ssBlend * Math.max(ssReach, ssSweep, ssBrace)
-      : 0
 
-    const cbShoulderTuckInX =
-      0.036 * Math.max(cbTuck, machTuck, fhTuck * 0.85, ssTuck * 1.18, ssStepIn * 0.75)
-    const cbShoulderTuckFwdZ =
-      -0.024 * Math.max(cbTuck, machTuck, fhTuck * 0.85, ssTuck, ssStepIn * 0.6)
+    // Keep shoulder pivots anatomically seated in their jacket sockets across all
+    // first-person connected-body states (ordinary gameplay, hazards, and hiding transitions);
+    // retain subtle interior chest tuck strictly for third-person cramped bay interiors.
+    const cbShoulderTuckInX = isFirstPersonConnectedBody
+      ? 0
+      : 0.036 *
+        Math.max(cbTuck, machTuck, fhTuck * 0.85, ssTuck * 1.18, ssStepIn * 0.75, waSettle * 0.6)
+    const cbShoulderTuckFwdZ = isFirstPersonConnectedBody
+      ? 0
+      : -0.024 * Math.max(cbTuck, machTuck, fhTuck * 0.85, ssTuck, ssStepIn * 0.6)
 
     if (leftShoulder) {
       if (leftShoulder.position) {
         leftShoulder.position.x = this._restLeftShoulderX + cbShoulderTuckInX
-        leftShoulder.position.y = restLeftShoulderY + fpArmLiftY
-        leftShoulder.position.z = fpArmForwardZ + cbShoulderTuckFwdZ
+        leftShoulder.position.y = restLeftShoulderY
+        leftShoulder.position.z = cbShoulderTuckFwdZ
       }
       const baseLX =
         (leftArmSwing * armAmp * 1.02 +
@@ -6146,9 +6451,15 @@ export class PlayerAnimator {
       const fhLX = lerp(machLX, fhLeftShoulderX, fhArmWeight) || 0
       const fhLY = lerp(machLY, fhLeftShoulderYaw, fhArmWeight) || 0
       const fhLZ = lerp(machLZ, -fhLeftShoulderAbduct, fhArmWeight) || 0
-      leftShoulder.rotation.x = lerp(fhLX, ssLeftShoulderX, ssArmWeight) || 0
-      leftShoulder.rotation.y = lerp(fhLY, ssLeftShoulderYaw, ssArmWeight) || 0
-      leftShoulder.rotation.z = lerp(fhLZ, -ssLeftShoulderAbduct, ssArmWeight) || 0
+      const ssLX = lerp(fhLX, ssLeftShoulderX, ssArmWeight) || 0
+      const ssLY = lerp(fhLY, ssLeftShoulderYaw, ssArmWeight) || 0
+      const ssLZ = lerp(fhLZ, -ssLeftShoulderAbduct, ssArmWeight) || 0
+      const waLX = lerp(ssLX, waLeftShoulderX, waArmWeight) || 0
+      const waLY = lerp(ssLY, waLeftShoulderYaw, waArmWeight) || 0
+      const waLZ = lerp(ssLZ, -waLeftShoulderAbduct, waArmWeight) || 0
+      leftShoulder.rotation.x = lerp(waLX, hcLeftShoulderX, hcArmWeight) || 0
+      leftShoulder.rotation.y = lerp(waLY, hcLeftShoulderYaw, hcArmWeight) || 0
+      leftShoulder.rotation.z = lerp(waLZ, -hcLeftShoulderAbduct, hcArmWeight) || 0
     }
     if (leftElbow) {
       const leftIdleElbow = cfg.idleElbowBend + 0.024 + idleBreathChest * 0.017
@@ -6194,8 +6505,12 @@ export class PlayerAnimator {
       const fhLeftElbowY = lerp(-0.12, -0.78, fhTuck) * (1 - fhReach * 0.7)
       const fhLElbowX = lerp(machLElbowX, fhLeftElbowX, fhArmWeight) || 0
       const fhLElbowY = lerp(machLElbowY, fhLeftElbowY, fhArmWeight) || 0
-      leftElbow.rotation.x = lerp(fhLElbowX, ssLeftElbowX, ssArmWeight) || 0
-      leftElbow.rotation.y = lerp(fhLElbowY, ssLeftElbowYaw, ssArmWeight) || 0
+      const ssLElbowX = lerp(fhLElbowX, ssLeftElbowX, ssArmWeight) || 0
+      const ssLElbowY = lerp(fhLElbowY, ssLeftElbowYaw, ssArmWeight) || 0
+      const waLElbowX = lerp(ssLElbowX, waLeftElbowX, waArmWeight) || 0
+      const waLElbowY = lerp(ssLElbowY, waLeftElbowYaw, waArmWeight) || 0
+      leftElbow.rotation.x = lerp(waLElbowX, hcLeftElbowX, hcArmWeight) || 0
+      leftElbow.rotation.y = lerp(waLElbowY, hcLeftElbowYaw, hcArmWeight) || 0
     }
     if (leftWrist) {
       const leftIdleWrist = -0.044 + idleBreathChest * 0.015
@@ -6256,16 +6571,22 @@ export class PlayerAnimator {
       const fhLWristX = lerp(machLWristX, fhLeftWristX, fhArmWeight) || 0
       const fhLWristY = lerp(machLWristY, fhLeftWristY, fhArmWeight) || 0
       const fhLWristZ = lerp(machLWristZ, fhLeftWristZ, fhArmWeight) || 0
-      leftWrist.rotation.x = lerp(fhLWristX, ssLeftWristX, ssArmWeight) || 0
-      leftWrist.rotation.y = lerp(fhLWristY, -0.05 * ssTuck, ssArmWeight) || 0
-      leftWrist.rotation.z = lerp(fhLWristZ, ssLeftWristZ, ssArmWeight) || 0
+      const ssLWristX = lerp(fhLWristX, ssLeftWristX, ssArmWeight) || 0
+      const ssLWristY = lerp(fhLWristY, -0.05 * ssTuck, ssArmWeight) || 0
+      const ssLWristZ = lerp(fhLWristZ, ssLeftWristZ, ssArmWeight) || 0
+      const waLWristX = lerp(ssLWristX, waLeftWristX, waArmWeight) || 0
+      const waLWristY = lerp(ssLWristY, -0.04 * waSettle, waArmWeight) || 0
+      const waLWristZ = lerp(ssLWristZ, waLeftWristZ, waArmWeight) || 0
+      leftWrist.rotation.x = lerp(waLWristX, hcLeftWristX, hcArmWeight) || 0
+      leftWrist.rotation.y = lerp(waLWristY, -0.04 * hcSettle, hcArmWeight) || 0
+      leftWrist.rotation.z = lerp(waLWristZ, hcLeftWristZ, hcArmWeight) || 0
     }
 
     if (rightShoulder) {
       if (rightShoulder.position) {
         rightShoulder.position.x = this._restRightShoulderX - cbShoulderTuckInX
-        rightShoulder.position.y = restRightShoulderY + fpArmLiftY
-        rightShoulder.position.z = fpArmForwardZ + cbShoulderTuckFwdZ
+        rightShoulder.position.y = restRightShoulderY
+        rightShoulder.position.z = cbShoulderTuckFwdZ
       }
       const baseRX =
         (rightArmSwing * armAmp * 0.97 +
@@ -6364,9 +6685,15 @@ export class PlayerAnimator {
       const fhRX = lerp(machRX, fhRightShoulderX, fhArmWeight) || 0
       const fhRY = lerp(machRY, fhRightShoulderYaw, fhArmWeight) || 0
       const fhRZ = lerp(machRZ, fhRightShoulderAbduct, fhArmWeight) || 0
-      rightShoulder.rotation.x = lerp(fhRX, ssRightShoulderX, ssArmWeight) || 0
-      rightShoulder.rotation.y = lerp(fhRY, ssRightShoulderYaw, ssArmWeight) || 0
-      rightShoulder.rotation.z = lerp(fhRZ, ssRightShoulderAbduct, ssArmWeight) || 0
+      const ssRX = lerp(fhRX, ssRightShoulderX, ssArmWeight) || 0
+      const ssRY = lerp(fhRY, ssRightShoulderYaw, ssArmWeight) || 0
+      const ssRZ = lerp(fhRZ, ssRightShoulderAbduct, ssArmWeight) || 0
+      const waRX = lerp(ssRX, waRightShoulderX, waArmWeight) || 0
+      const waRY = lerp(ssRY, waRightShoulderYaw, waArmWeight) || 0
+      const waRZ = lerp(ssRZ, waRightShoulderAbduct, waArmWeight) || 0
+      rightShoulder.rotation.x = lerp(waRX, hcRightShoulderX, hcArmWeight) || 0
+      rightShoulder.rotation.y = lerp(waRY, hcRightShoulderYaw, hcArmWeight) || 0
+      rightShoulder.rotation.z = lerp(waRZ, hcRightShoulderAbduct, hcArmWeight) || 0
     }
     if (rightElbow) {
       const rightIdleElbow = cfg.idleElbowBend - 0.016 - idleBreathChest * 0.013
@@ -6412,8 +6739,12 @@ export class PlayerAnimator {
       const fhRightElbowY = lerp(0.12, 0.78, fhTuck) * (1 - fhReach * 0.7)
       const fhRElbowX = lerp(machRElbowX, fhRightElbowX, fhArmWeight) || 0
       const fhRElbowY = lerp(machRElbowY, fhRightElbowY, fhArmWeight) || 0
-      rightElbow.rotation.x = lerp(fhRElbowX, ssRightElbowX, ssArmWeight) || 0
-      rightElbow.rotation.y = lerp(fhRElbowY, ssRightElbowYaw, ssArmWeight) || 0
+      const ssRElbowX = lerp(fhRElbowX, ssRightElbowX, ssArmWeight) || 0
+      const ssRElbowY = lerp(fhRElbowY, ssRightElbowYaw, ssArmWeight) || 0
+      const waRElbowX = lerp(ssRElbowX, waRightElbowX, waArmWeight) || 0
+      const waRElbowY = lerp(ssRElbowY, waRightElbowYaw, waArmWeight) || 0
+      rightElbow.rotation.x = lerp(waRElbowX, hcRightElbowX, hcArmWeight) || 0
+      rightElbow.rotation.y = lerp(waRElbowY, hcRightElbowYaw, hcArmWeight) || 0
     }
     if (rightWrist) {
       const rightIdleWrist = -0.036 - idleBreathChest * 0.013
@@ -6475,10 +6806,17 @@ export class PlayerAnimator {
       const fhRWristX = lerp(machRWristX, fhRightWristX, fhArmWeight) || 0
       const fhRWristY = lerp(machRWristY, fhRightWristY, fhArmWeight) || 0
       const fhRWristZ = lerp(machRWristZ, fhRightWristZ, fhArmWeight) || 0
-      rightWrist.rotation.x = lerp(fhRWristX, ssRightWristX, ssArmWeight) || 0
-      rightWrist.rotation.y =
+      const ssRWristX = lerp(fhRWristX, ssRightWristX, ssArmWeight) || 0
+      const ssRWristY =
         lerp(fhRWristY, 0.05 * ssTuck + 0.08 * ssSweep * ssRightSweepBlend, ssArmWeight) || 0
-      rightWrist.rotation.z = lerp(fhRWristZ, ssRightWristZ, ssArmWeight) || 0
+      const ssRWristZ = lerp(fhRWristZ, ssRightWristZ, ssArmWeight) || 0
+      const waRWristX = lerp(ssRWristX, waRightWristX, waArmWeight) || 0
+      const waRWristY = lerp(ssRWristY, 0.04 * waSettle, waArmWeight) || 0
+      const waRWristZ = lerp(ssRWristZ, waRightWristZ, waArmWeight) || 0
+      rightWrist.rotation.x = lerp(waRWristX, hcRightWristX, hcArmWeight) || 0
+      rightWrist.rotation.y =
+        lerp(waRWristY, 0.04 * hcSettle + 0.06 * hcSweep * hcPartBlend, hcArmWeight) || 0
+      rightWrist.rotation.z = lerp(waRWristZ, hcRightWristZ, hcArmWeight) || 0
     }
 
     // --- Spine / Upper Body & Head Stabilization (with Heavy-Load Counterbalance & Target Gaze) ---
@@ -6710,6 +7048,23 @@ export class PlayerAnimator {
       effSpineTwist = lerp(effSpineTwist, ssSpineTwist, ssBlend)
       effSpineRoll = lerp(effSpineRoll, ssSpineRoll, ssBlend)
     }
+    if (waBlend > 1e-4) {
+      const waSpineLean = -0.14 * waCrouch + waBreath
+      const waSpineTwist = waHeadScan * 0.24
+      const waSpineRoll = -0.01 * waSettle
+      effSpineLean = lerp(effSpineLean, waSpineLean, waBlend)
+      effSpineTwist = lerp(effSpineTwist, waSpineTwist, waBlend)
+      effSpineRoll = lerp(effSpineRoll, waSpineRoll, waBlend)
+    }
+    if (hcBlend > 1e-4) {
+      const hcSpineLean =
+        -0.1 * hcCrouch - 0.14 * hcReach * (1 - hcSettle) + hcBreath
+      const hcSpineTwist = hcHeadScan * 0.24
+      const hcSpineRoll = -0.01 * hcSettle
+      effSpineLean = lerp(effSpineLean, hcSpineLean, hcBlend)
+      effSpineTwist = lerp(effSpineTwist, hcSpineTwist, hcBlend)
+      effSpineRoll = lerp(effSpineRoll, hcSpineRoll, hcBlend)
+    }
 
     if (fpHazardCalib > 1e-4 && effSpineLean < 0) {
       // Calibrate extreme forward hazard spine pitch in first-person embodied mode so
@@ -6717,6 +7072,13 @@ export class PlayerAnimator {
       // into the camera near plane.
       const calSpineLean = Math.max(-0.28, effSpineLean * 0.54)
       effSpineLean = lerp(effSpineLean, calSpineLean, fpHazardCalib)
+    }
+    if (fpHidingCalib > 1e-4 && effSpineLean < 0) {
+      // Gently moderate deep forward hiding transition pitch in first person so the
+      // collar and shoulder sockets remain behind the FP near plane while third-person
+      // hiding postures remain unchanged.
+      const calHidingSpineLean = Math.max(-0.34, effSpineLean * 0.65)
+      effSpineLean = lerp(effSpineLean, calHidingSpineLean, fpHidingCalib)
     }
 
     const activeBlend = Math.max(
@@ -6734,6 +7096,8 @@ export class PlayerAnimator {
       epBlend,
       pcBlend,
       machBlend,
+      waBlend,
+      hcBlend,
       fhBlend,
       ssBlend
     )
@@ -6858,7 +7222,9 @@ export class PlayerAnimator {
       0.08 * cbCrouch +
       0.24 * epGazePitch * epBlend +
       0.22 * pcGazePitch * pcBlend +
-      0.2 * machGazePitch * machBlend +
+      0.2 * machGazePitch * machBlend -
+      0.04 * waCrouch * waBlend +
+      (0.06 * hcReach - 0.04 * hcCrouch) * hcBlend +
       0.22 * fhGazePitch * fhBlend +
       (0.2 * ssGazePitch - 0.06 * ssCrouch) * ssBlend
     const gazeDownHead =
@@ -6866,7 +7232,9 @@ export class PlayerAnimator {
       0.1 * cbCrouch +
       0.34 * epGazePitch * epBlend +
       0.32 * pcGazePitch * pcBlend +
-      0.28 * machGazePitch * machBlend +
+      0.28 * machGazePitch * machBlend -
+      0.06 * waCrouch * waBlend +
+      (0.08 * hcReach - 0.05 * hcCrouch) * hcBlend +
       0.3 * fhGazePitch * fhBlend +
       (0.28 * ssGazePitch - 0.08 * ssCrouch) * ssBlend
     const cbClampedLookOut = clamp(cbLookOutYaw, -1.5, 1.5)
@@ -6877,6 +7245,8 @@ export class PlayerAnimator {
       epHeadScan * 0.42 * epBlend +
       pcHeadScan * 0.42 * pcBlend +
       (machClampedLookOut * 0.34 + machHeadScan * 0.42) * machBlend +
+      waHeadScan * 0.42 * waBlend +
+      hcHeadScan * 0.42 * hcBlend +
       fhHeadScan * 0.42 * fhBlend +
       (ssClampedLookOut * 0.34 + ssHeadScan * 0.42) * ssBlend
     const cbHeadYaw =
@@ -6884,6 +7254,8 @@ export class PlayerAnimator {
       epHeadScan * 0.68 * epBlend +
       pcHeadScan * 0.68 * pcBlend +
       (machClampedLookOut * 0.52 + machHeadScan * 0.68) * machBlend +
+      waHeadScan * 0.68 * waBlend +
+      hcHeadScan * 0.68 * hcBlend +
       fhHeadScan * 0.68 * fhBlend +
       (ssClampedLookOut * 0.52 + ssHeadScan * 0.68) * ssBlend
 

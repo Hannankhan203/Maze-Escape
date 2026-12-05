@@ -278,6 +278,12 @@ export class HeavyCurtainsHidingController {
         reason: this.isConcealed() ? 'already_concealed' : 'transition_in_progress',
       }
     }
+    if (
+      this.engine.isHazardBlockingHidingEntry?.() ||
+      this.engine.isAnyHazardInteractionActive?.()
+    ) {
+      return { handled: false, action: null, reason: 'hazard_interaction_active' }
+    }
     if (spot.isOccupied || spot.reenterCooldownSec > 0) {
       return { handled: false, action: null, reason: 'spot_unavailable' }
     }

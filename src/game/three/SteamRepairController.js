@@ -242,6 +242,12 @@ export class SteamRepairController {
       return { handled: false, reason: 'already_active' }
     }
     if (
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.()
+    ) {
+      return { handled: false, reason: 'hiding' }
+    }
+    if (
       this.engine.rubbleController?.isActive?.() ||
       this.engine.furnitureController?.isActive?.() ||
       this.engine.pipesController?.isActive?.() ||

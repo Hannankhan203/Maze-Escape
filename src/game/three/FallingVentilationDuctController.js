@@ -672,7 +672,10 @@ export class FallingVentilationDuctController {
     if (this._state === VENTILATION_DUCT_STATES.CLEARING) {
       return { ok: false, reason: 'already_active' }
     }
-    if (this.engine.hidingSpotManager?.isPlayerHiding?.()) {
+    if (
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.()
+    ) {
       return { ok: false, reason: 'hiding' }
     }
     if (

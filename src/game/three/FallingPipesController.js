@@ -403,6 +403,8 @@ export class FallingPipesController {
       this.engine.isGameOver ||
       this.engine.hasWon ||
       this.engine.isPaused ||
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.() ||
       this.engine.rubbleController?.isActive?.() ||
       this.engine.furnitureController?.isActive?.() ||
       this.engine.electricalWiringController?.isActive?.() ||
@@ -693,6 +695,12 @@ export class FallingPipesController {
       this.engine.isPaused
     ) {
       return { handled: false, reason: 'unavailable' }
+    }
+    if (
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.()
+    ) {
+      return { handled: false, reason: 'hiding' }
     }
     if (
       this.engine.rubbleController?.isActive?.() ||

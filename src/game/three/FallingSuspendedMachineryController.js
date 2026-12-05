@@ -566,7 +566,10 @@ export class FallingSuspendedMachineryController {
     if (this._state === SUSPENDED_MACHINERY_STATES.CLEARING) {
       return { ok: false, reason: 'already_active' }
     }
-    if (this.engine.hidingSpotManager?.isPlayerHiding?.()) {
+    if (
+      this.engine.isHidingBlockingHazardInteraction?.() ||
+      this.engine.hidingSpotManager?.isPlayerHiding?.()
+    ) {
       return { ok: false, reason: 'hiding' }
     }
     if (

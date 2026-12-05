@@ -578,6 +578,10 @@ export class MazeSceneEngine {
       sprintSpeed: this.movementConfig.sprintSpeed,
       rubble: null,
       furniture: null,
+      pipes: null,
+      steamRepair: null,
+      electricalNeutralize: null,
+      floorGrate: null,
       wallCollapse: null,
       waterTank: null,
       suspendedMachinery: null,
@@ -586,10 +590,17 @@ export class MazeSceneEngine {
       elevatedPlatform: null,
       pipeCrawlspace: null,
       machinery: null,
+      wallAlcove: null,
+      heavyCurtains: null,
       floorHatch: null,
       storageShelves: null,
       isFirstPerson: false,
       isFirstPersonEmbodied: false,
+      isFirstPersonConnectedBody: false,
+      isHidingTransition: false,
+      isHidingConcealed: false,
+      isFirstPersonSettling: false,
+      isHazardActive: false,
       fpLookYawDelta: 0,
       fpLookPitch: 0,
     }
@@ -902,6 +913,11 @@ export class MazeSceneEngine {
         ),
         allowArchetypes: options?.allowArchetypes ?? null,
       })
+    )
+    this.hidingSpotManager.setEntryBlocker(() =>
+      this.isHazardBlockingHidingEntry()
+        ? { reason: 'hazard_interaction_active' }
+        : null
     )
     this.audioEngine = new HorrorAudioEngine(this.config.audio)
 
@@ -2748,8 +2764,11 @@ export class MazeSceneEngine {
       const activeHidingSpot = this.hidingSpotManager?.isPlayerHiding?.()
         ? this.hidingSpotManager.getActiveSpot()
         : null
+      const hidingTransitioning = this.isPlayerTransitioningHidingController()
+      const hidingBlocksHazards = this.isHidingBlockingHazardInteraction()
+      const hazardBlocksHiding = this.isHazardBlockingHidingEntry()
 
-      if (activeHidingSpot) {
+      if (activeHidingSpot && !hidingTransitioning) {
         const desc = activeHidingSpot.getInteractableDescriptor()
         canInteract = true
         nearbyInteractableKind = desc.kind
@@ -2757,14 +2776,15 @@ export class MazeSceneEngine {
         nearbyInteractableType = desc.type
         nearbyInteractableLabel = desc.label
         nearbyInteractableShortLabel = desc.shortLabel
-      } else {
-        const nearestHazard = this.hazardManager
-          ? this.hazardManager.findNearestInteractable(
-              this._playerWorldPos,
-              playerCell,
-              { propColliders: this._propCollisionIndex, engine: this }
-            )
-          : null
+      } else if (!activeHidingSpot && !hidingTransitioning) {
+        const nearestHazard =
+          !hidingBlocksHazards && this.hazardManager
+            ? this.hazardManager.findNearestInteractable(
+                this._playerWorldPos,
+                playerCell,
+                { propColliders: this._propCollisionIndex, engine: this }
+              )
+            : null
         if (nearestHazard) {
           canInteract = true
           nearbyInteractableKind = nearestHazard.kind || 'hazard'
@@ -2772,7 +2792,11 @@ export class MazeSceneEngine {
           nearbyInteractableType = nearestHazard.type
           nearbyInteractableLabel = nearestHazard.label || 'Interact'
           nearbyInteractableShortLabel = nearestHazard.shortLabel || 'Use'
-        } else if (this.hidingSpotManager) {
+        } else if (
+          !hazardBlocksHiding &&
+          !this.isFirstPersonCameraSettling() &&
+          this.hidingSpotManager
+        ) {
           const nearestHiding = this.hidingSpotManager.findNearestInteractable(
             this._playerWorldPos,
             playerCell,
@@ -3423,6 +3447,32 @@ export class MazeSceneEngine {
     )
   }
 
+  isPlayerEnteringHidingController() {
+    return Boolean(
+      this.metalCupboardController?.isEntering?.() ||
+        this.elevatedPlatformController?.isEntering?.() ||
+        this.pipeCrawlspaceController?.isEntering?.() ||
+        this.machineryController?.isEntering?.() ||
+        this.wallAlcoveController?.isEntering?.() ||
+        this.heavyCurtainsController?.isEntering?.() ||
+        this.floorHatchController?.isEntering?.() ||
+        this.storageShelvesController?.isEntering?.()
+    )
+  }
+
+  isPlayerExitingHidingController() {
+    return Boolean(
+      this.metalCupboardController?.isExiting?.() ||
+        this.elevatedPlatformController?.isExiting?.() ||
+        this.pipeCrawlspaceController?.isExiting?.() ||
+        this.machineryController?.isExiting?.() ||
+        this.wallAlcoveController?.isExiting?.() ||
+        this.heavyCurtainsController?.isExiting?.() ||
+        this.floorHatchController?.isExiting?.() ||
+        this.storageShelvesController?.isExiting?.()
+    )
+  }
+
   isPlayerTransitioningHidingController() {
     return Boolean(
       this.metalCupboardController?.isTransitioning?.() ||
@@ -3433,6 +3483,44 @@ export class MazeSceneEngine {
         this.heavyCurtainsController?.isTransitioning?.() ||
         this.floorHatchController?.isTransitioning?.() ||
         this.storageShelvesController?.isTransitioning?.()
+    )
+  }
+
+  isPlayerConcealedInHiding() {
+    return Boolean(
+      this.metalCupboardController?.isConcealed?.() ||
+        this.elevatedPlatformController?.isConcealed?.() ||
+        this.pipeCrawlspaceController?.isConcealed?.() ||
+        this.machineryController?.isConcealed?.() ||
+        this.wallAlcoveController?.isConcealed?.() ||
+        this.heavyCurtainsController?.isConcealed?.() ||
+        this.floorHatchController?.isConcealed?.() ||
+        this.storageShelvesController?.isConcealed?.() ||
+        (this.hidingSpotManager?.isPlayerHiding?.() &&
+          !this.isPlayerTransitioningHidingController())
+    )
+  }
+
+  isFirstPersonCameraSettling() {
+    if (
+      this.isDisposed ||
+      !this.cameraRig ||
+      this.cameraRig.getMode?.() !== CAMERA_MODES.FIRST_PERSON ||
+      this._getEffectiveThirdPersonPresentation()
+    ) {
+      return false
+    }
+    return Boolean(
+      this._fpEmbodiedAwaitingSettle || this.cameraRig.isFirstPersonSettling?.()
+    )
+  }
+
+  isCarryingHazardObject() {
+    return Boolean(
+      this.rubbleController?.isCarrying?.() ||
+        this.rubbleController?.isActive?.() ||
+        this.pipesController?.isHandling?.() ||
+        this.pipesController?.isActive?.()
     )
   }
 
@@ -3449,6 +3537,118 @@ export class MazeSceneEngine {
         this.suspendedMachineryController?.isActive?.() ||
         this.ventilationDuctController?.isActive?.()
     )
+  }
+
+  /**
+   * Authoritative mutual-exclusion check for starting/targeting any hazard interaction.
+   * Returns true while actively concealed, entering or exiting any hiding spot,
+   * or while the first-person camera is settling back to eye height after exit.
+   */
+  isHidingBlockingHazardInteraction() {
+    return Boolean(
+      this.hidingSpotManager?.isPlayerHiding?.() ||
+        this.isPlayerInActiveHidingController() ||
+        this.isFirstPersonCameraSettling()
+    )
+  }
+
+  /**
+   * Authoritative mutual-exclusion check for entering any hiding spot.
+   * Returns true whenever any hazard interaction or carried hazard object is active.
+   */
+  isHazardBlockingHidingEntry() {
+    return Boolean(this.isAnyHazardInteractionActive())
+  }
+
+  /**
+   * Returns a read-only summary distinguishing concealment, hiding transitions,
+   * post-hiding FP camera settling, active hazard interactions, carried objects,
+   * and ordinary first-person gameplay.
+   */
+  getPlayerInteractionState() {
+    const hidingEntering = this.isPlayerEnteringHidingController()
+    const hidingExiting = this.isPlayerExitingHidingController()
+    const hidingTransitioning = hidingEntering || hidingExiting
+    const concealed = this.isPlayerConcealedInHiding()
+    const fpSettling = this.isFirstPersonCameraSettling()
+    const hazardActive = this.isAnyHazardInteractionActive()
+    const carryingHazard = this.isCarryingHazardObject()
+    const ordinaryFirstPerson = this._isOrdinaryFirstPersonEmbodiedActive()
+    return {
+      concealed,
+      hidingEntering,
+      hidingExiting,
+      hidingTransitioning,
+      fpSettling,
+      hazardActive,
+      carryingHazard,
+      ordinaryFirstPerson,
+    }
+  }
+
+  /**
+   * Centralized, zero-allocation refresh of `_motionSample` covering all 10 hazard
+   * controllers, all 8 hiding controllers, and camera/presentation flags.
+   * Invoked before every `PlayerAnimator.update()`.
+   */
+  _syncPlayerMotionSample() {
+    const sample = this._motionSample
+    if (!sample) return null
+    sample.rubble = this.rubbleController?.getAnimatorPayload?.() || null
+    sample.furniture = this.furnitureController?.getAnimatorPayload?.() || null
+    sample.pipes = this.pipesController?.getAnimatorPayload?.() || null
+    sample.steamRepair = this.steamRepairController?.getAnimatorPayload?.() || null
+    sample.electricalNeutralize =
+      this.electricalWiringController?.getAnimatorPayload?.() || null
+    sample.floorGrate = this.floorGrateController?.getAnimatorPayload?.() || null
+    sample.wallCollapse = this.wallCollapseController?.getAnimatorPayload?.() || null
+    sample.waterTank = this.waterTankController?.getAnimatorPayload?.() || null
+    sample.suspendedMachinery =
+      this.suspendedMachineryController?.getAnimatorPayload?.() || null
+    sample.ventilationDuct =
+      this.ventilationDuctController?.getAnimatorPayload?.() || null
+    sample.metalCupboard =
+      this.metalCupboardController?.getAnimatorPayload?.() || null
+    sample.elevatedPlatform =
+      this.elevatedPlatformController?.getAnimatorPayload?.() || null
+    sample.pipeCrawlspace =
+      this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
+    sample.machinery = this.machineryController?.getAnimatorPayload?.() || null
+    sample.wallAlcove = this.wallAlcoveController?.getAnimatorPayload?.() || null
+    sample.heavyCurtains =
+      this.heavyCurtainsController?.getAnimatorPayload?.() || null
+    sample.floorHatch = this.floorHatchController?.getAnimatorPayload?.() || null
+    sample.storageShelves =
+      this.storageShelvesController?.getAnimatorPayload?.() || null
+
+    const isFirstPerson =
+      this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
+    const isEffectiveTP = this._getEffectiveThirdPersonPresentation()
+    const isHidingTransition = this.isPlayerTransitioningHidingController()
+    const isHidingConcealed = this.isPlayerConcealedInHiding()
+    const isFirstPersonSettling = this.isFirstPersonCameraSettling()
+    const isHazardActive = this.isAnyHazardInteractionActive()
+    const isConnectedBody = Boolean(
+      isFirstPerson &&
+        !isEffectiveTP &&
+        this._playerPresentationModeApplied === PLAYER_PRESENTATION_MODES.FP_EMBODIED &&
+        this._playerGroup?.visible &&
+        !this._fpEmbodiedAwaitingSettle
+    )
+
+    sample.isFirstPerson = isFirstPerson
+    sample.isFirstPersonEmbodied = Boolean(
+      isFirstPerson &&
+        !isEffectiveTP &&
+        !this.isPlayerInActiveHidingController() &&
+        !this.hidingSpotManager?.isPlayerHiding?.()
+    )
+    sample.isFirstPersonConnectedBody = isConnectedBody
+    sample.isHidingTransition = isHidingTransition
+    sample.isHidingConcealed = isHidingConcealed
+    sample.isFirstPersonSettling = isFirstPersonSettling
+    sample.isHazardActive = isHazardActive
+    return sample
   }
 
   _getHazardFirstPersonEyeOffsetY() {
@@ -3489,14 +3689,15 @@ export class MazeSceneEngine {
     const spinePivot = rig?.spinePivot || rig?.upperBodyPivot
     const headPivot = rig?.headPivot
     const presentationPivot = rig?.presentationPivot
+    const isHidingTransition = this.isPlayerTransitioningHidingController()
+    const isHidingConcealed = this.isPlayerConcealedInHiding()
     const isFpEmbodiedNow = Boolean(
       this.cameraRig.getMode?.() === CAMERA_MODES.FIRST_PERSON &&
         !this._getEffectiveThirdPersonPresentation() &&
         this._playerPresentationModeApplied === PLAYER_PRESENTATION_MODES.FP_EMBODIED &&
         this._playerGroup.visible &&
         !this._fpEmbodiedAwaitingSettle &&
-        !this.isPlayerInActiveHidingController() &&
-        !this.hidingSpotManager?.isPlayerHiding?.() &&
+        !isHidingConcealed &&
         spinePivot &&
         headPivot &&
         presentationPivot?.position
@@ -3511,7 +3712,9 @@ export class MazeSceneEngine {
         this._resetFirstPersonHazardClearance({ restorePivot: true })
         if (
           this.cameraRig.getMode?.() === CAMERA_MODES.THIRD_PERSON &&
-          this._playerWorldPos
+          this._playerWorldPos &&
+          !this.isPlayerInActiveHidingController() &&
+          !this.hidingSpotManager?.isPlayerHiding?.()
         ) {
           this.cameraRig.setPlayerPosition(
             this._playerWorldPos.x,
@@ -3527,7 +3730,111 @@ export class MazeSceneEngine {
     const px = this._playerWorldPos?.x ?? 0
     const py = this._playerWorldPos?.y ?? 0
     const pz = this._playerWorldPos?.z ?? 0
-    const hazardActive = this.isAnyHazardInteractionActive()
+    const hazardActive = !isHidingTransition && this.isAnyHazardInteractionActive()
+
+    if (isHidingTransition) {
+      // During first-person hiding transitions the hiding controller owns
+      // cameraRig.setPlayerPosition() and updateHidingPoseHeights(). Compute
+      // only bounded presentationPivot rear clearance against the live FP eye
+      // position so torso/collar/shoulders never clip the camera near plane
+      // while preserving every hiding spot's exact camera trajectory.
+      presentationPivot.position.z = FP_EMBODIED_BODY_REAR_OFFSET
+      this._playerGroup.updateMatrixWorld(true)
+
+      this._fpClearanceCollarScratch
+        .set(0, 0.524, -0.075)
+        .applyMatrix4(spinePivot.matrixWorld)
+      this._fpClearanceCollarRearScratch
+        .set(0, 0.575, 0.055)
+        .applyMatrix4(spinePivot.matrixWorld)
+      this._fpClearanceChestScratch
+        .set(0, 0.4, -0.145)
+        .applyMatrix4(spinePivot.matrixWorld)
+      this._fpClearanceShoulderLScratch
+        .set(-0.14, 0.505, -0.025)
+        .applyMatrix4(spinePivot.matrixWorld)
+      this._fpClearanceShoulderRScratch
+        .set(0.14, 0.505, -0.025)
+        .applyMatrix4(spinePivot.matrixWorld)
+
+      const eyePos =
+        this.cameraRig.getEyeWorldPosition?.(this._cameraEyeWorldScratch) ||
+        this.camera?.position
+      const camX = Number.isFinite(eyePos?.x) ? eyePos.x : px
+      const camY = Number.isFinite(eyePos?.y) ? eyePos.y : py + 1.65
+      const camZ = Number.isFinite(eyePos?.z) ? eyePos.z : pz
+
+      const bodyYaw = Number.isFinite(this._playerGroup.rotation?.y)
+        ? this._playerGroup.rotation.y
+        : 0
+      const backX = Math.sin(bodyYaw)
+      const backZ = Math.cos(bodyYaw)
+
+      const minClear = FP_HAZARD_MIN_TORSO_CLEARANCE
+      const minClearSq = minClear * minClear
+      const probes = this._fpClearanceProbes
+      let requiredRearZ = 0
+      for (let i = 0; i < probes.length; i += 1) {
+        const p = probes[i]
+        const vx = p.x - camX
+        const vy = p.y - camY
+        const vz = p.z - camZ
+        const dSq = vx * vx + vy * vy + vz * vz
+        if (dSq < minClearSq) {
+          const b = vx * backX + vz * backZ
+          const disc = Math.max(0, b * b - (dSq - minClearSq))
+          const sNeed = -b + Math.sqrt(disc)
+          if (sNeed > requiredRearZ) {
+            requiredRearZ = sNeed
+          }
+        }
+      }
+
+      let targetRearZ = Math.max(
+        0,
+        Math.min(FP_HAZARD_MAX_EXTRA_REAR_Z, requiredRearZ)
+      )
+      if (
+        targetRearZ > 1e-4 &&
+        typeof this.cameraRig._sweepClearFraction === 'function'
+      ) {
+        const totalRearZ = FP_EMBODIED_BODY_REAR_OFFSET + targetRearZ
+        const clearFrac = this.cameraRig._sweepClearFraction(
+          px,
+          pz,
+          px + backX * totalRearZ,
+          pz + backZ * totalRearZ,
+          FP_HAZARD_REAR_WALL_RADIUS
+        )
+        const maxAllowedExtra = Math.max(
+          0,
+          totalRearZ * clearFrac - FP_EMBODIED_BODY_REAR_OFFSET
+        )
+        targetRearZ = Math.min(targetRearZ, maxAllowedExtra)
+      }
+
+      state.eyeOffsetY = 0
+      if (!state.active || safeDt <= 0) {
+        state.active = true
+        state.rearCompZ = targetRearZ
+      } else {
+        const rearRate =
+          targetRearZ >= state.rearCompZ
+            ? FP_HAZARD_CLEARANCE_GUARD_RATE
+            : FP_HAZARD_CLEARANCE_RELEASE_RATE
+        const rearAlpha = 1 - Math.exp(-rearRate * safeDt)
+        state.rearCompZ += (targetRearZ - state.rearCompZ) * rearAlpha
+        if (targetRearZ > state.rearCompZ + 0.004) {
+          state.rearCompZ = targetRearZ - 0.004
+        }
+      }
+
+      presentationPivot.position.z = FP_EMBODIED_BODY_REAR_OFFSET + state.rearCompZ
+      if (state.rearCompZ > 1e-5) {
+        this._playerGroup.updateMatrixWorld(true)
+      }
+      return true
+    }
 
     if (!hazardActive) {
       const hasResidual =
@@ -4648,6 +4955,9 @@ export class MazeSceneEngine {
     ) {
       return { handled: false, action: null, reason: 'hiding_requires_secondary' }
     }
+    if (this.isFirstPersonCameraSettling()) {
+      return { handled: false, action: null, reason: 'camera_settling' }
+    }
     if (this.rubbleController?.isActive?.()) {
       return this.rubbleController.tryPickup(options)
     }
@@ -4765,7 +5075,11 @@ export class MazeSceneEngine {
       }
     }
 
-    if (this.hidingSpotManager && !this.hasWon) {
+    if (
+      this.hidingSpotManager &&
+      !this.hasWon &&
+      !this.isHazardBlockingHidingEntry()
+    ) {
       const nearestSpot = this.hidingSpotManager.findNearestInteractable(
         this._playerWorldPos,
         this.getPlayerGridCell(),
@@ -5379,27 +5693,6 @@ export class MazeSceneEngine {
         !isMachineryConcealedTP &&
         !isFloorHatchConcealedTP) ||
       hiddenBehindSealedDoors
-    const showFirstPersonInteractionArms =
-      !effectiveThirdPersonPresentation &&
-      !blockedByCover &&
-      Boolean(
-        this.elevatedPlatformController?.isTransitioning?.() ||
-          this.pipeCrawlspaceController?.isTransitioning?.() ||
-          this.machineryController?.isTransitioning?.() ||
-          this.floorHatchController?.isTransitioning?.() ||
-          this.storageShelvesController?.isTransitioning?.()
-      )
-
-    if (showFirstPersonInteractionArms) {
-      this._fpEmbodiedAwaitingSettle = false
-      this._resetFirstPersonBodyFollowState()
-      this._setPlayerPresentationMode(
-        PLAYER_PRESENTATION_MODES.FP_INTERACTION_ARMS
-      )
-      this._playerGroup.visible = true
-      return true
-    }
-
     if (effectiveThirdPersonPresentation) {
       this._fpEmbodiedAwaitingSettle = false
       this._resetFirstPersonBodyFollowState()
@@ -5408,9 +5701,6 @@ export class MazeSceneEngine {
       return this._playerGroup.visible
     }
 
-    const isInHidingState = Boolean(
-      activeSpot || this.isPlayerInActiveHidingController()
-    )
     const isInScriptedSequence = Boolean(
       this.isSpawnSequenceActive() ||
         this.isExtractionSequenceActive() ||
@@ -5419,6 +5709,23 @@ export class MazeSceneEngine {
         this._levelTransitionActive
     )
     const isHidingDuringTpHandoff = this._isHidingPlayerDuringTpHandoff()
+    const showFirstPersonHidingTransitionEmbodied =
+      !blockedByCover &&
+      !isInScriptedSequence &&
+      !isHidingDuringTpHandoff &&
+      this.isPlayerTransitioningHidingController()
+
+    if (showFirstPersonHidingTransitionEmbodied) {
+      this._fpEmbodiedAwaitingSettle = false
+      this._resetFirstPersonBodyFollowState()
+      this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FP_EMBODIED)
+      this._playerGroup.visible = true
+      return true
+    }
+
+    const isInHidingState = Boolean(
+      activeSpot || this.isPlayerInActiveHidingController()
+    )
     const canShowFirstPersonEmbodied =
       !blockedByCover &&
       !isInHidingState &&
@@ -6976,8 +7283,11 @@ export class MazeSceneEngine {
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
       this._isSprintingThisTick = false
+      this._syncPlayerMotionSample()
+      this._syncFirstPersonLookMotionSample()
       if (options?.updateAnimation !== false && Number.isFinite(delta) && delta > 0) {
         this._playerAnimator?.update(delta, this._motionSample)
+        this._syncFirstPersonHazardClearance(delta)
       }
       return {
         moved: false,
@@ -7013,46 +7323,7 @@ export class MazeSceneEngine {
       this._motionSample.actualSpeed = 0
       this._playerFrameVelocity.x = 0
       this._playerFrameVelocity.z = 0
-      this._motionSample.rubble =
-        this.rubbleController?.getAnimatorPayload?.() || null
-      this._motionSample.furniture =
-        this.furnitureController?.getAnimatorPayload?.() || null
-      this._motionSample.pipes =
-        this.pipesController?.getAnimatorPayload?.() || null
-      this._motionSample.steamRepair =
-        this.steamRepairController?.getAnimatorPayload?.() || null
-      this._motionSample.electricalNeutralize =
-        this.electricalWiringController?.getAnimatorPayload?.() || null
-      this._motionSample.floorGrate =
-        this.floorGrateController?.getAnimatorPayload?.() || null
-      this._motionSample.wallCollapse =
-        this.wallCollapseController?.getAnimatorPayload?.() || null
-      this._motionSample.waterTank =
-        this.waterTankController?.getAnimatorPayload?.() || null
-      this._motionSample.suspendedMachinery =
-        this.suspendedMachineryController?.getAnimatorPayload?.() || null
-      this._motionSample.ventilationDuct =
-        this.ventilationDuctController?.getAnimatorPayload?.() || null
-      this._motionSample.metalCupboard =
-        this.metalCupboardController?.getAnimatorPayload?.() || null
-      this._motionSample.elevatedPlatform =
-        this.elevatedPlatformController?.getAnimatorPayload?.() || null
-      this._motionSample.pipeCrawlspace =
-        this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
-      this._motionSample.machinery =
-        this.machineryController?.getAnimatorPayload?.() || null
-      this._motionSample.floorHatch =
-        this.floorHatchController?.getAnimatorPayload?.() || null
-      this._motionSample.storageShelves =
-        this.storageShelvesController?.getAnimatorPayload?.() || null
-      this._motionSample.isFirstPerson =
-        this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
-      this._motionSample.isFirstPersonEmbodied = Boolean(
-        this._motionSample.isFirstPerson &&
-          !this._getEffectiveThirdPersonPresentation() &&
-          !this.isPlayerInActiveHidingController() &&
-          !this.hidingSpotManager?.isPlayerHiding?.()
-      )
+      this._syncPlayerMotionSample()
       this._stepFirstPersonBodyFollow(delta, false)
       if (options?.updateAnimation !== false) {
         this._playerAnimator?.update(delta, this._motionSample)
@@ -7430,46 +7701,7 @@ export class MazeSceneEngine {
       }
     }
 
-    this._motionSample.rubble =
-      this.rubbleController?.getAnimatorPayload?.() || null
-    this._motionSample.furniture =
-      this.furnitureController?.getAnimatorPayload?.() || null
-    this._motionSample.pipes =
-      this.pipesController?.getAnimatorPayload?.() || null
-    this._motionSample.steamRepair =
-      this.steamRepairController?.getAnimatorPayload?.() || null
-    this._motionSample.electricalNeutralize =
-      this.electricalWiringController?.getAnimatorPayload?.() || null
-    this._motionSample.floorGrate =
-      this.floorGrateController?.getAnimatorPayload?.() || null
-    this._motionSample.wallCollapse =
-      this.wallCollapseController?.getAnimatorPayload?.() || null
-    this._motionSample.waterTank =
-      this.waterTankController?.getAnimatorPayload?.() || null
-    this._motionSample.suspendedMachinery =
-      this.suspendedMachineryController?.getAnimatorPayload?.() || null
-    this._motionSample.ventilationDuct =
-      this.ventilationDuctController?.getAnimatorPayload?.() || null
-    this._motionSample.metalCupboard =
-      this.metalCupboardController?.getAnimatorPayload?.() || null
-    this._motionSample.elevatedPlatform =
-      this.elevatedPlatformController?.getAnimatorPayload?.() || null
-    this._motionSample.pipeCrawlspace =
-      this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
-    this._motionSample.machinery =
-      this.machineryController?.getAnimatorPayload?.() || null
-    this._motionSample.floorHatch =
-      this.floorHatchController?.getAnimatorPayload?.() || null
-    this._motionSample.storageShelves =
-      this.storageShelvesController?.getAnimatorPayload?.() || null
-    this._motionSample.isFirstPerson =
-      this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
-    this._motionSample.isFirstPersonEmbodied = Boolean(
-      this._motionSample.isFirstPerson &&
-        !this._getEffectiveThirdPersonPresentation() &&
-        !this.isPlayerInActiveHidingController() &&
-        !this.hidingSpotManager?.isPlayerHiding?.()
-    )
+    this._syncPlayerMotionSample()
     this._syncFirstPersonLookMotionSample()
     if (options?.updateAnimation !== false) {
       this._playerAnimator?.update(delta, this._motionSample)
@@ -9037,50 +9269,7 @@ export class MazeSceneEngine {
         this._enforceMidEntryRevenantThreatCancellation()
       }
 
-      this._motionSample.rubble =
-        this.rubbleController?.getAnimatorPayload?.() || null
-      this._motionSample.furniture =
-        this.furnitureController?.getAnimatorPayload?.() || null
-      this._motionSample.pipes =
-        this.pipesController?.getAnimatorPayload?.() || null
-      this._motionSample.steamRepair =
-        this.steamRepairController?.getAnimatorPayload?.() || null
-      this._motionSample.electricalNeutralize =
-        this.electricalWiringController?.getAnimatorPayload?.() || null
-      this._motionSample.floorGrate =
-        this.floorGrateController?.getAnimatorPayload?.() || null
-      this._motionSample.wallCollapse =
-        this.wallCollapseController?.getAnimatorPayload?.() || null
-      this._motionSample.waterTank =
-        this.waterTankController?.getAnimatorPayload?.() || null
-      this._motionSample.suspendedMachinery =
-        this.suspendedMachineryController?.getAnimatorPayload?.() || null
-      this._motionSample.ventilationDuct =
-        this.ventilationDuctController?.getAnimatorPayload?.() || null
-      this._motionSample.metalCupboard =
-        this.metalCupboardController?.getAnimatorPayload?.() || null
-      this._motionSample.elevatedPlatform =
-        this.elevatedPlatformController?.getAnimatorPayload?.() || null
-      this._motionSample.pipeCrawlspace =
-        this.pipeCrawlspaceController?.getAnimatorPayload?.() || null
-      this._motionSample.machinery =
-        this.machineryController?.getAnimatorPayload?.() || null
-      this._motionSample.wallAlcove =
-        this.wallAlcoveController?.getAnimatorPayload?.() || null
-      this._motionSample.heavyCurtains =
-        this.heavyCurtainsController?.getAnimatorPayload?.() || null
-      this._motionSample.floorHatch =
-        this.floorHatchController?.getAnimatorPayload?.() || null
-      this._motionSample.storageShelves =
-        this.storageShelvesController?.getAnimatorPayload?.() || null
-      this._motionSample.isFirstPerson =
-        this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON
-      this._motionSample.isFirstPersonEmbodied = Boolean(
-        this._motionSample.isFirstPerson &&
-          !this._getEffectiveThirdPersonPresentation() &&
-          !this.isPlayerInActiveHidingController() &&
-          !this.hidingSpotManager?.isPlayerHiding?.()
-      )
+      this._syncPlayerMotionSample()
       if (!this._fpBodyFollowSteppedThisFrame) {
         this._stepFirstPersonBodyFollow(safeDelta, Boolean(this._motionSample.moved))
       } else {
@@ -9419,6 +9608,9 @@ export class MazeSceneEngine {
       this._stepCameraVisibilityHandoff(safeDelta)
     } else if (this._fpEmbodiedAwaitingSettle) {
       this._applyPlayerVisibilityState()
+      if (!this._fpEmbodiedAwaitingSettle) {
+        this._notifyStealthChange(true)
+      }
     }
     if (this.rubbleController?.isActive?.()) {
       this.rubbleController.syncCarriedMeshToHands()

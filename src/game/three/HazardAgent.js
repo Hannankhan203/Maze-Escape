@@ -2168,6 +2168,13 @@ export class HazardAgent {
           if (!collapsed || agent.isAftermathCleared) {
             return false
           }
+          const engine = ctx?.engine || agent.engine || null
+          if (
+            engine?.isHidingBlockingHazardInteraction?.() ||
+            engine?.hidingSpotManager?.isPlayerHiding?.()
+          ) {
+            return false
+          }
           if (!ctx?.playerWorldPos || agent.pipesHandlingState !== 'idle') {
             return false
           }
@@ -2178,7 +2185,21 @@ export class HazardAgent {
           label: 'Move Fallen Pipe',
           shortLabel: 'Move',
         }),
-        onInteract: () => {
+        onInteract: (agent, ctx) => {
+          const engine = ctx?.engine || agent.engine || null
+          if (
+            !ctx?.instant &&
+            (engine?.isHidingBlockingHazardInteraction?.() ||
+              engine?.hidingSpotManager?.isPlayerHiding?.())
+          ) {
+            return {
+              handled: false,
+              action: null,
+              reason: 'hiding',
+              clearAftermath: false,
+              emitSoundRange: 0,
+            }
+          }
           return {
             handled: true,
             action: 'clear_pipe',
@@ -2211,6 +2232,12 @@ export class HazardAgent {
             return false
           }
           const engine = agent.engine || ctx?.engine
+          if (
+            engine?.isHidingBlockingHazardInteraction?.() ||
+            engine?.hidingSpotManager?.isPlayerHiding?.()
+          ) {
+            return false
+          }
           if (engine?.steamRepairController?.isRepairing?.()) {
             return false
           }
@@ -2246,6 +2273,19 @@ export class HazardAgent {
             }
           }
           const engine = agent.engine || ctx?.engine
+          if (
+            engine?.isHidingBlockingHazardInteraction?.() ||
+            engine?.hidingSpotManager?.isPlayerHiding?.()
+          ) {
+            return {
+              handled: false,
+              action: 'seal_steam_pipe',
+              reason: 'hiding',
+              disableHazard: false,
+              clearAftermath: false,
+              emitSoundRange: 0,
+            }
+          }
           const playerPos = ctx?.playerWorldPos || engine?._playerWorldPos
           if (shouldUseValveShutoff(agent, playerPos)) {
             if (agent.mesh?.userData) {
