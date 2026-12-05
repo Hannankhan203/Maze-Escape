@@ -5552,14 +5552,17 @@ export class MazeSceneEngine {
       this.floorHatchController?.getState?.() === 'exiting_prepare' ||
       this.floorHatchController?.getState?.() === 'exiting_open_hatch'
     ) {
+      this.floorHatchController.syncCameraModeState({ immediate: false })
       const activeHatch = this.floorHatchController.getActiveSpot()
       if (activeHatch) {
         const fhState = this.floorHatchController.getState()
+        const isFloorHatchTp =
+          (this.cameraRig?.getMode?.() || this.getCameraMode?.()) ===
+          CAMERA_MODES.THIRD_PERSON
         const isTransitionCutaway =
           fhState === 'entering_close_hatch' ||
-          fhState === 'exiting_prepare' ||
           fhState === 'exiting_open_hatch'
-        const targetOpacity = isThirdPerson
+        const targetOpacity = isFloorHatchTp
           ? isTransitionCutaway
             ? Math.min(1, this.floorHatchController.getDoorCutawayOpacity())
             : FLOOR_HATCH_TP_CUTAWAY_OPACITY
@@ -6472,6 +6475,11 @@ export class MazeSceneEngine {
       nextMode,
       Boolean(options?.immediate)
     )
+    if (prevMode !== nextMode && this.floorHatchController?.isActive?.()) {
+      this.floorHatchController.syncCameraModeState({
+        immediate: Boolean(options?.immediate),
+      })
+    }
     this.syncPlayerVisibility()
     if (prevMode !== nextMode) {
       this.rubbleController?.syncCarriedMeshToHands?.()

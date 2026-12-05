@@ -456,6 +456,12 @@ export class HidingSpotAgent {
         spotId: this.id,
         spotType: this.type,
         eyeHeight: pose.eyeHeight,
+        ...(Number.isFinite(pose.fpEyeHeight)
+          ? { fpEyeHeight: pose.fpEyeHeight }
+          : {}),
+        ...(Number.isFinite(pose.fpForwardOffset)
+          ? { fpForwardOffset: pose.fpForwardOffset }
+          : {}),
         playerOffsetY: pose.playerOffsetY || 0,
         followDistance: pose.tpFollowDistance,
         followHeight: pose.tpFollowHeight,
@@ -488,6 +494,13 @@ export class HidingSpotAgent {
       spotId: this.id,
       spotType: this.type,
       eyeHeight: pose.eyeHeight,
+      ...(Number.isFinite(pose.fpEyeHeight)
+        ? { fpEyeHeight: pose.fpEyeHeight }
+        : {}),
+      ...(Number.isFinite(pose.fpForwardOffset)
+        ? { fpForwardOffset: pose.fpForwardOffset }
+        : {}),
+      wallYaw: this.wallYaw,
       playerOffsetY: pose.playerOffsetY || 0,
       followDistance: pose.tpFollowDistance,
       followHeight: pose.tpFollowHeight,

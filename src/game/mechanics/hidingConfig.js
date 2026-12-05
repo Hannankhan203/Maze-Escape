@@ -419,6 +419,8 @@ export const HIDING_SPOT_CONFIG = Object.freeze({
     },
     cameraPose: {
       eyeHeight: 1.14,
+      fpEyeHeight: 1.39,
+      fpForwardOffset: 0.08,
       playerOffsetY: -1.24,
       tpFollowDistance: 1.28,
       tpFollowHeight: 1.98,

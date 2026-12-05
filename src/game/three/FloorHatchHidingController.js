@@ -50,6 +50,7 @@ export const FLOOR_HATCH_TIMINGS = {
 }
 
 export const FLOOR_HATCH_TP_CUTAWAY_OPACITY = 0.28
+export const FLOOR_HATCH_FP_PEEP_OPEN_PROGRESS = 0.18
 
 const RIM_APPROACH_LOCAL_Z = 0.76
 const LADDER_TOP_LOCAL_Z = 0.08
@@ -107,6 +108,9 @@ export class FloorHatchHidingController {
     this._cutawayOpacity = 1
 
     this._hatchOpenProgress = 0
+    this._targetHatchOpenProgress = 0
+    this._exitOpenStartProgress = 0
+    this._lastConcealedIsThirdPerson = null
 
     this._startPos = { x: 0, y: 0, z: 0 }
     this._approachPos = { x: 0, y: 0, z: 0 }
@@ -360,6 +364,9 @@ export class FloorHatchHidingController {
     this._breathPhase = 0
     this._cutawayOpacity = 1
     this._hatchOpenProgress = 0
+    this._targetHatchOpenProgress = 0
+    this._exitOpenStartProgress = 0
+    this._lastConcealedIsThirdPerson = null
     this.exitUrgency = FLOOR_HATCH_EXIT_URGENCIES.CAUTIOUS
 
     this._startPos.x = playerPos.x
@@ -468,6 +475,7 @@ export class FloorHatchHidingController {
         FLOOR_HATCH_TIMINGS.fastExitCloseStandSec
       )
     } else if (this.state === FLOOR_HATCH_STATES.ENTERING_CLOSE_HATCH) {
+      this._exitOpenStartProgress = this._hatchOpenProgress
       this._enterPhase(
         FLOOR_HATCH_STATES.EXITING_OPEN_HATCH,
         FLOOR_HATCH_TIMINGS.fastExitOpenHatchSec
@@ -641,6 +649,9 @@ export class FloorHatchHidingController {
     this._phaseDuration = 0
     this._cutawayOpacity = 1
     this._hatchOpenProgress = 0
+    this._targetHatchOpenProgress = 0
+    this._exitOpenStartProgress = 0
+    this._lastConcealedIsThirdPerson = null
     this._forcedExit = false
     this._useResumeFromPos = false
     this._lastExitMeta = null
@@ -786,6 +797,12 @@ export class FloorHatchHidingController {
     const c = clamp(depthRatio, 0, 1)
 
     const targetEye = Number.isFinite(camCfg?.eyeHeight) ? camCfg.eyeHeight : 1.14
+    const targetFpEye = Number.isFinite(camCfg?.fpEyeHeight)
+      ? camCfg.fpEyeHeight
+      : targetEye
+    const targetFpForwardOffset = Number.isFinite(camCfg?.fpForwardOffset)
+      ? camCfg.fpForwardOffset
+      : 0
     const targetFollowH = Number.isFinite(camCfg?.tpFollowHeight)
       ? camCfg.tpFollowHeight
       : 1.98
@@ -804,7 +821,9 @@ export class FloorHatchHidingController {
       lerp(baseFollowH, targetFollowH, c),
       lerp(baseFreeLookH, targetFreeLookH, c),
       lerp(baseFollowD, targetFollowD, c),
-      0
+      0,
+      lerp(baseEye, targetFpEye, c),
+      lerp(0, targetFpForwardOffset, c)
     )
   }
 
@@ -816,7 +835,8 @@ export class FloorHatchHidingController {
     fpCameraYaw = null,
     fpCameraPitch = null,
     depthRatio = 0,
-    dt = 0
+    dt = 0,
+    tpCameraYaw = fpCameraYaw
   ) {
     const engine = this.engine
     if (!engine || !engine._playerWorldPos) return
@@ -845,11 +865,11 @@ export class FloorHatchHidingController {
         }
       } else if (engine.cameraRig.isFreeLookActive?.()) {
         engine.cameraRig.setCharacterYaw?.(bodyYaw)
-      } else if (fpCameraYaw !== null) {
+      } else if (tpCameraYaw !== null) {
         const curPitch = engine.cameraRig.getLookDirection?.()?.pitch || 0
         const targetPitch =
           fpCameraPitch !== null ? fpCameraPitch * 0.5 : curPitch
-        engine.cameraRig.setLookDirection(fpCameraYaw, targetPitch)
+        engine.cameraRig.setLookDirection(tpCameraYaw, targetPitch)
       }
     }
   }
@@ -861,11 +881,89 @@ export class FloorHatchHidingController {
     return mode === CAMERA_MODES.THIRD_PERSON
   }
 
+  _getConcealedTargetOpenProgress(isThirdPerson = this._isThirdPerson()) {
+    return isThirdPerson ? 0 : FLOOR_HATCH_FP_PEEP_OPEN_PROGRESS
+  }
+
   _syncSpotVisuals() {
     const spot = this._spot
     if (!spot) return
     spot.setExternalDoorOpenProgress(this._hatchOpenProgress)
     spot.setDoorCutawayOpacity(this._cutawayOpacity)
+  }
+
+  syncCameraModeState({ immediate = false } = {}) {
+    if (this.isDisposed || !this.isActive() || !this._spot) return false
+    const isThirdPerson = this._isThirdPerson()
+    const fhState = this.state
+
+    if (fhState === FLOOR_HATCH_STATES.CONCEALED) {
+      this._targetHatchOpenProgress =
+        this._getConcealedTargetOpenProgress(isThirdPerson)
+      if (immediate) {
+        this._hatchOpenProgress = this._targetHatchOpenProgress
+      }
+      this._cutawayOpacity = isThirdPerson ? FLOOR_HATCH_TP_CUTAWAY_OPACITY : 1
+      if (
+        this._lastConcealedIsThirdPerson !== null &&
+        this._lastConcealedIsThirdPerson !== isThirdPerson &&
+        this.engine?.cameraRig
+      ) {
+        const rig = this.engine.cameraRig
+        if (isThirdPerson) {
+          if (rig._hidingState?.active) {
+            rig._hidingState.centerYaw = this._facingHatchYaw
+          }
+          if (rig.isFreeLookActive?.()) {
+            rig.setCharacterYaw?.(this._facingCorridorYaw)
+          } else {
+            rig.setLookDirection(this._facingHatchYaw, -0.05)
+          }
+        } else {
+          if (rig._hidingState?.active) {
+            rig._hidingState.centerYaw = this._facingCorridorYaw
+          }
+          rig.setLookDirection(this._facingCorridorYaw, -0.05)
+        }
+      }
+      this._lastConcealedIsThirdPerson = isThirdPerson
+      this._animPayload.openProgress = this._hatchOpenProgress
+      this._animPayload.cutawayOpacity = this._cutawayOpacity
+      this._syncSpotVisuals()
+      return true
+    }
+
+    if (
+      fhState === FLOOR_HATCH_STATES.ENTERING_CLOSE_HATCH ||
+      fhState === FLOOR_HATCH_STATES.EXITING_PREPARE
+    ) {
+      this._targetHatchOpenProgress =
+        this._getConcealedTargetOpenProgress(isThirdPerson)
+      if (immediate && fhState === FLOOR_HATCH_STATES.EXITING_PREPARE) {
+        this._hatchOpenProgress = this._targetHatchOpenProgress
+      }
+      if (!isThirdPerson) {
+        this._cutawayOpacity = 1
+      } else if (fhState === FLOOR_HATCH_STATES.EXITING_PREPARE) {
+        this._cutawayOpacity = FLOOR_HATCH_TP_CUTAWAY_OPACITY
+      }
+      this._animPayload.openProgress = this._hatchOpenProgress
+      this._animPayload.cutawayOpacity = this._cutawayOpacity
+      this._syncSpotVisuals()
+      return true
+    }
+
+    if (fhState === FLOOR_HATCH_STATES.EXITING_OPEN_HATCH) {
+      if (!isThirdPerson) {
+        this._cutawayOpacity = 1
+      }
+      this._animPayload.openProgress = this._hatchOpenProgress
+      this._animPayload.cutawayOpacity = this._cutawayOpacity
+      this._syncSpotVisuals()
+      return true
+    }
+
+    return false
   }
 
   _commitConcealedState() {
@@ -908,9 +1006,12 @@ export class FloorHatchHidingController {
     this.state = FLOOR_HATCH_STATES.CONCEALED
     this._phaseElapsed = 0
     this._phaseDuration = 0
-    this._hatchOpenProgress = 0
     const isThirdPerson = this._isThirdPerson()
+    this._targetHatchOpenProgress =
+      this._getConcealedTargetOpenProgress(isThirdPerson)
+    this._hatchOpenProgress = this._targetHatchOpenProgress
     this._cutawayOpacity = isThirdPerson ? FLOOR_HATCH_TP_CUTAWAY_OPACITY : 1
+    this._lastConcealedIsThirdPerson = isThirdPerson
     this._syncSpotVisuals()
 
     this._animPayload.mode = FLOOR_HATCH_ANIM_MODES.CONCEALED
@@ -919,7 +1020,7 @@ export class FloorHatchHidingController {
     this._animPayload.crouch = 1.0
     this._animPayload.reach = 0
     this._animPayload.descend = 1
-    this._animPayload.openProgress = 0
+    this._animPayload.openProgress = this._hatchOpenProgress
     this._animPayload.cutawayOpacity = this._cutawayOpacity
     this._animPayload.settle = 1
     this._animPayload.headScan = 0
@@ -939,13 +1040,18 @@ export class FloorHatchHidingController {
     if (engine.cameraRig) {
       engine.cameraRig.setHidingState({
         ...spot.getCameraPose(),
-        centerYaw: this._facingHatchYaw,
+        centerYaw: isThirdPerson
+          ? this._facingHatchYaw
+          : this._facingCorridorYaw,
       })
       if (isThirdPerson && engine.cameraRig.isFreeLookActive?.()) {
         engine.cameraRig.setCharacterYaw?.(this._facingCorridorYaw)
-      } else {
+      } else if (isThirdPerson) {
         engine.cameraRig.setLookDirection(this._facingHatchYaw, -0.05)
+      } else {
+        engine.cameraRig.setLookDirection(this._facingCorridorYaw, -0.05)
       }
+      this._syncCameraHidingHeights(1)
     }
 
     if (!this._entrySoundEmitted && enterRes.soundRange > 0) {
@@ -985,6 +1091,9 @@ export class FloorHatchHidingController {
     this._phaseElapsed = 0
     this._phaseDuration = 0
     this._hatchOpenProgress = 0
+    this._targetHatchOpenProgress = 0
+    this._exitOpenStartProgress = 0
+    this._lastConcealedIsThirdPerson = null
     this._cutawayOpacity = 1
     this._forcedExit = false
     this._useResumeFromPos = false
@@ -1093,8 +1202,38 @@ export class FloorHatchHidingController {
         return this._setUpdateResult(false)
       }
 
-      this._hatchOpenProgress = 0
-      this._cutawayOpacity = isThirdPerson ? FLOOR_HATCH_TP_CUTAWAY_OPACITY : 1
+      if (
+        this._lastConcealedIsThirdPerson !== null &&
+        this._lastConcealedIsThirdPerson !== isThirdPerson
+      ) {
+        this.syncCameraModeState({ immediate: false })
+      }
+
+      this._targetHatchOpenProgress =
+        this._getConcealedTargetOpenProgress(isThirdPerson)
+      if (dt > 0) {
+        const openAlpha = 1 - Math.exp(-14 * dt)
+        this._hatchOpenProgress +=
+          (this._targetHatchOpenProgress - this._hatchOpenProgress) * openAlpha
+        if (
+          Math.abs(this._targetHatchOpenProgress - this._hatchOpenProgress) <
+          0.001
+        ) {
+          this._hatchOpenProgress = this._targetHatchOpenProgress
+        }
+      }
+
+      const targetCutaway = isThirdPerson ? FLOOR_HATCH_TP_CUTAWAY_OPACITY : 1
+      if (dt > 0) {
+        const cutawayAlpha = 1 - Math.exp(-16 * dt)
+        this._cutawayOpacity +=
+          (targetCutaway - this._cutawayOpacity) * cutawayAlpha
+        if (Math.abs(targetCutaway - this._cutawayOpacity) < 0.005) {
+          this._cutawayOpacity = targetCutaway
+        }
+      } else {
+        this._cutawayOpacity = targetCutaway
+      }
       this._syncSpotVisuals()
 
       this._applyPlayerTransform(
@@ -1114,7 +1253,7 @@ export class FloorHatchHidingController {
       this._animPayload.crouch = 1.0
       this._animPayload.reach = 0
       this._animPayload.descend = 1
-      this._animPayload.openProgress = 0
+      this._animPayload.openProgress = this._hatchOpenProgress
       this._animPayload.cutawayOpacity = this._cutawayOpacity
       this._animPayload.settle = 1
       this._animPayload.headScan = 0
@@ -1274,10 +1413,11 @@ export class FloorHatchHidingController {
         py,
         pz,
         bodyYaw,
-        this._facingHatchYaw,
+        bodyYaw,
         lerp(-0.1, -0.22, stepT),
         depthRatio,
-        dt
+        dt,
+        this._facingHatchYaw
       )
 
       this._animPayload.mode = FLOOR_HATCH_ANIM_MODES.ENTER_TURN_STEP_DOWN
@@ -1316,10 +1456,11 @@ export class FloorHatchHidingController {
         py,
         pz,
         this._facingCorridorYaw,
-        this._facingHatchYaw,
+        this._facingCorridorYaw,
         -0.18,
         depthRatio,
-        dt
+        dt,
+        this._facingHatchYaw
       )
 
       this._animPayload.mode = FLOOR_HATCH_ANIM_MODES.ENTER_CLIMB_DOWN
@@ -1357,10 +1498,11 @@ export class FloorHatchHidingController {
         py,
         pz,
         this._facingCorridorYaw,
-        this._facingHatchYaw,
+        this._facingCorridorYaw,
         lerp(-0.18, 0.14, settleT),
         1.0,
-        dt
+        dt,
+        this._facingHatchYaw
       )
 
       this._animPayload.mode = FLOOR_HATCH_ANIM_MODES.ENTER_SETTLE
@@ -1386,7 +1528,9 @@ export class FloorHatchHidingController {
     // --- 7. PULL HATCH LID SHUT OVERHEAD ---
     if (this.state === FLOOR_HATCH_STATES.ENTERING_CLOSE_HATCH) {
       const closeT = smoothstep01(t)
-      const hatchOpen = lerp(1.0, 0, closeT)
+      this._targetHatchOpenProgress =
+        this._getConcealedTargetOpenProgress(isThirdPerson)
+      const hatchOpen = lerp(1.0, this._targetHatchOpenProgress, closeT)
       this._hatchOpenProgress = hatchOpen
       this._cutawayOpacity = isThirdPerson
         ? lerp(1.0, FLOOR_HATCH_TP_CUTAWAY_OPACITY, clamp(closeT / 0.85, 0, 1))
@@ -1398,10 +1542,11 @@ export class FloorHatchHidingController {
         this._interiorPos.y,
         this._interiorPos.z,
         this._facingCorridorYaw,
-        this._facingHatchYaw,
+        this._facingCorridorYaw,
         lerp(0.14, -0.05, closeT),
         1.0,
-        dt
+        dt,
+        this._facingHatchYaw
       )
 
       this._animPayload.mode = FLOOR_HATCH_ANIM_MODES.ENTER_CLOSE_HATCH
@@ -1429,7 +1574,19 @@ export class FloorHatchHidingController {
       const prepT = smoothstep01(t)
       const headScan = isFast ? 0 : Math.sin(t * Math.PI) * 0.18
 
-      this._hatchOpenProgress = 0
+      this._targetHatchOpenProgress =
+        this._getConcealedTargetOpenProgress(isThirdPerson)
+      if (dt > 0) {
+        const openAlpha = 1 - Math.exp(-14 * dt)
+        this._hatchOpenProgress +=
+          (this._targetHatchOpenProgress - this._hatchOpenProgress) * openAlpha
+        if (
+          Math.abs(this._targetHatchOpenProgress - this._hatchOpenProgress) <
+          0.001
+        ) {
+          this._hatchOpenProgress = this._targetHatchOpenProgress
+        }
+      }
       this._cutawayOpacity = isThirdPerson ? FLOOR_HATCH_TP_CUTAWAY_OPACITY : 1
       this._syncSpotVisuals()
       this._applyPlayerTransform(
@@ -1437,10 +1594,11 @@ export class FloorHatchHidingController {
         this._interiorPos.y,
         this._interiorPos.z,
         this._facingCorridorYaw,
-        this._facingHatchYaw,
+        this._facingCorridorYaw,
         0.16 * prepT,
         1.0,
-        dt
+        dt,
+        this._facingHatchYaw
       )
 
       this._animPayload.mode = isFast
@@ -1457,6 +1615,7 @@ export class FloorHatchHidingController {
       this._animPayload.approachMove = 0
 
       if (this._phaseElapsed >= this._phaseDuration) {
+        this._exitOpenStartProgress = this._hatchOpenProgress
         const openDur = isFast
           ? FLOOR_HATCH_TIMINGS.fastExitOpenHatchSec
           : FLOOR_HATCH_TIMINGS.cautiousExitOpenHatchSec
@@ -1475,7 +1634,10 @@ export class FloorHatchHidingController {
       const py = lerp(startY, this._ladderBottomPos.y, openT)
       const pz = lerp(startZ, this._ladderBottomPos.z, openT)
 
-      this._hatchOpenProgress = lerp(this._hatchOpenProgress, 1.0, openT)
+      const startOpen = Number.isFinite(this._exitOpenStartProgress)
+        ? this._exitOpenStartProgress
+        : this._getConcealedTargetOpenProgress(isThirdPerson)
+      this._hatchOpenProgress = lerp(startOpen, 1.0, openT)
       this._cutawayOpacity = isThirdPerson
         ? lerp(FLOOR_HATCH_TP_CUTAWAY_OPACITY, 1.0, clamp(openT / 0.55, 0, 1))
         : 1
@@ -1485,10 +1647,11 @@ export class FloorHatchHidingController {
         py,
         pz,
         this._facingCorridorYaw,
-        this._facingHatchYaw,
+        this._facingCorridorYaw,
         0.18,
         clamp(Math.max(0, -py) / pitDepthAbs, 0, 1),
-        dt
+        dt,
+        this._facingHatchYaw
       )
 
       this._animPayload.mode = isFast

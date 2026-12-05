@@ -679,7 +679,9 @@ export class CameraRig {
     tpViewHeight,
     tpViewTargetHeight,
     tpViewDistance,
-    tpViewSideOffset
+    tpViewSideOffset,
+    fpEyeHeight,
+    fpForwardOffset
   ) {
     if (this.isDisposed || !this._hidingState?.active) return false
     if (Number.isFinite(eyeHeight)) {
@@ -705,6 +707,12 @@ export class CameraRig {
     }
     if (Number.isFinite(tpViewSideOffset)) {
       this._hidingState.tpViewSideOffset = tpViewSideOffset
+    }
+    if (Number.isFinite(fpEyeHeight)) {
+      this._hidingState.fpEyeHeight = fpEyeHeight
+    }
+    if (Number.isFinite(fpForwardOffset)) {
+      this._hidingState.fpForwardOffset = fpForwardOffset
     }
     return true
   }
@@ -1175,9 +1183,11 @@ export class CameraRig {
       ? this._arrivalCameraOffset
       : null
     const effectiveEyeHeight =
-      hidingPose && Number.isFinite(hidingPose.eyeHeight)
-        ? hidingPose.eyeHeight
-        : this.config.eyeHeight
+      hidingPose && Number.isFinite(hidingPose.fpEyeHeight)
+        ? hidingPose.fpEyeHeight
+        : hidingPose && Number.isFinite(hidingPose.eyeHeight)
+          ? hidingPose.eyeHeight
+          : this.config.eyeHeight
 
     let fpX = px
     let fpY = hidingPose?.tpInteriorFrontView
@@ -1205,7 +1215,24 @@ export class CameraRig {
         fpZ = pz + (candZ - pz) * clearFrac
       }
       fpY += arrivalPose.eyeOffsetY || 0
-    } else if (!hidingPose) {
+    } else if (hidingPose) {
+      const hidingFpForwardOffset = Number.isFinite(hidingPose.fpForwardOffset)
+        ? hidingPose.fpForwardOffset
+        : 0
+      if (hidingFpForwardOffset !== 0) {
+        const wallYaw = Number.isFinite(hidingPose.wallYaw)
+          ? hidingPose.wallYaw
+          : Number.isFinite(hidingPose.centerYaw)
+            ? hidingPose.centerYaw
+            : this._yaw
+        // In spot coordinates (localToWorldSpotOffset), local +Z points outward
+        // toward the corridor-facing opening: world (+sin(wallYaw), +cos(wallYaw)).
+        const outX = Math.sin(wallYaw)
+        const outZ = Math.cos(wallYaw)
+        fpX += outX * hidingFpForwardOffset
+        fpZ += outZ * hidingFpForwardOffset
+      }
+    } else {
       // Ordinary first-person gameplay: place camera near anatomical eye plane along facing forward
       const fpForwardOffset = Number.isFinite(this.config.firstPersonForwardOffset)
         ? this.config.firstPersonForwardOffset
@@ -1253,6 +1280,11 @@ export class CameraRig {
         ? hidingPose.freeLookTargetHeight
         : this.config.freeLookTargetHeight
 
+    const isFloorHatchTp =
+      this._mode === CAMERA_MODES.THIRD_PERSON &&
+      hidingPose?.spotType === 'floor_hatch'
+    const tpBaseY = isFloorHatchTp ? Math.max(0, py) : py
+
     if (this._mode === CAMERA_MODES.THIRD_PERSON && this.isFreeLookActive()) {
       const targetHeight = clamp(
         Number.isFinite(effectiveFreeLookTargetHeight)
@@ -1261,7 +1293,7 @@ export class CameraRig {
         0.35,
         1.8
       )
-      const pivotY = py + targetHeight
+      const pivotY = tpBaseY + targetHeight
 
       const cosPitch = Math.cos(this._orbitPitch)
       const sinPitch = Math.sin(this._orbitPitch)
@@ -1285,36 +1317,37 @@ export class CameraRig {
           : uncappedDist
       const camRadius = this._getCameraCollisionRadius()
       const shaftElevOffset =
-        py > 2.15
-          ? Math.max(0, py - 0.06)
-          : py < -0.15
-            ? py
+        tpBaseY > 2.15
+          ? Math.max(0, tpBaseY - 0.06)
+          : tpBaseY < -0.15
+            ? tpBaseY
             : 0
       const maxHeight =
-        py > 2.15
+        tpBaseY > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
-          : hidingPose && py > 0
+          : hidingPose && tpBaseY > 0
             ? Math.min(
                 2.84,
                 Math.max(
                   this._getMaxThirdPersonHeight(),
-                  this._getMaxThirdPersonHeight() + py * 0.43,
-                  py + 0.92
+                  this._getMaxThirdPersonHeight() + tpBaseY * 0.43,
+                  tpBaseY + 0.92
                 )
               )
             : this._getMaxThirdPersonHeight() + Math.max(0, shaftElevOffset)
       const baseFreeFloorY = Number.isFinite(hidingPose?.tpFreeLookMinFloorY)
         ? Math.max(this._getFreeLookMinY(), hidingPose.tpFreeLookMinFloorY)
         : this._getFreeLookMinY()
-      const minFloorY =
-        py < -0.15
-          ? py + 0.16
-          : py > 2.15
-            ? baseFreeFloorY + Math.max(0, py - 0.06)
-            : hidingPose && py > 0.15
+      const minFloorY = isFloorHatchTp
+        ? Math.max(0.42, baseFreeFloorY)
+        : tpBaseY < -0.15
+          ? tpBaseY + 0.16
+          : tpBaseY > 2.15
+            ? baseFreeFloorY + Math.max(0, tpBaseY - 0.06)
+            : hidingPose && tpBaseY > 0.15
               ? baseFreeFloorY +
-                Math.min(1.05, Math.max(0, (py - 0.15) * 0.52))
-              : baseFreeFloorY + (py > 0.25 ? Math.max(0, py - 0.06) : 0)
+                Math.min(1.05, Math.max(0, (tpBaseY - 0.15) * 0.52))
+              : baseFreeFloorY + (tpBaseY > 0.25 ? Math.max(0, tpBaseY - 0.06) : 0)
 
       let safeDist = idealDist
       if (this._maze?.grid) {
@@ -1438,7 +1471,7 @@ export class CameraRig {
         if (horizLen > maxShaftRadius) {
           activeDist *= maxShaftRadius / horizLen
         }
-      } else if (py < -0.15) {
+      } else if (!isFloorHatchTp && py < -0.15) {
         const candCamY = pivotY + rayY * activeDist
         if (candCamY < 0.12) {
           const horizLen = Math.hypot(rayX, rayZ) * activeDist
@@ -1608,28 +1641,36 @@ export class CameraRig {
 
       const camRadius = this._getCameraCollisionRadius()
       const shaftElevOffset =
-        py > 2.15
-          ? Math.max(0, py - 0.06)
-          : hidingPose && py > 0.15
-            ? Math.min(1.05, Math.max(0, (py - 0.15) * 0.52))
-            : py > 0.25
-              ? Math.max(0, py - 0.06)
+        tpBaseY > 2.15
+          ? Math.max(0, tpBaseY - 0.06)
+          : hidingPose && tpBaseY > 0.15
+            ? Math.min(1.05, Math.max(0, (tpBaseY - 0.15) * 0.52))
+            : tpBaseY > 0.25
+              ? Math.max(0, tpBaseY - 0.06)
               : 0
       const maxHeight =
-        py > 2.15
+        tpBaseY > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
-          : hidingPose && py > 0
+          : hidingPose && tpBaseY > 0
             ? Math.min(
                 2.84,
                 Math.max(
                   this._getMaxThirdPersonHeight(),
-                  this._getMaxThirdPersonHeight() + py * 0.43,
-                  py + 0.92
+                  this._getMaxThirdPersonHeight() + tpBaseY * 0.43,
+                  tpBaseY + 0.92
                 )
               )
             : this._getMaxThirdPersonHeight() + shaftElevOffset
-      const minFollowFloorY = py < -0.15 ? py + 0.2 : 0.35 + shaftElevOffset
-      const minLookFloorY = py < -0.15 ? py + 0.15 : 0.2 + shaftElevOffset
+      const minFollowFloorY = isFloorHatchTp
+        ? 0.42
+        : tpBaseY < -0.15
+          ? tpBaseY + 0.2
+          : 0.35 + shaftElevOffset
+      const minLookFloorY = isFloorHatchTp
+        ? 0.2
+        : tpBaseY < -0.15
+          ? tpBaseY + 0.15
+          : 0.2 + shaftElevOffset
       const safeOffsets = this._computeSafeCameraOffsets(
         px,
         pz,
@@ -1707,7 +1748,7 @@ export class CameraRig {
           this._currentShoulderOffset *= armClear
         }
       }
-      if (py > 2.15) {
+      if (tpBaseY > 2.15) {
         const offX = camX - px
         const offZ = camZ - pz
         const horizLen = Math.hypot(offX, offZ)
@@ -1720,7 +1761,7 @@ export class CameraRig {
       }
 
       const camY = clamp(
-        py +
+        tpBaseY +
           followHeight -
           Math.sin(this._pitch) * (this._currentFollowDistance * 0.45),
         minFollowFloorY,
@@ -1744,7 +1785,7 @@ export class CameraRig {
       const lookZ = pz + (idealLookZ - pz) * lookClear
       const effectiveLookAhead = lookAheadDistance * lookClear
       const lookY = clamp(
-        py +
+        tpBaseY +
           eyeHeight * 0.8 +
           Math.sin(this._pitch) * (effectiveLookAhead * 0.6),
         minLookFloorY,
@@ -1894,28 +1935,31 @@ export class CameraRig {
     if (this._mode === CAMERA_MODES.THIRD_PERSON) {
       const py = this._playerPos.y
       const hidingPose = this._hidingState?.active ? this._hidingState : null
+      const isFloorHatchTp = hidingPose?.spotType === 'floor_hatch'
+      const tpBaseY = isFloorHatchTp ? Math.max(0, py) : py
       const shaftElevOffset =
-        py > 2.15
-          ? Math.max(0, py - 0.06)
-          : hidingPose && py > 0.25
-            ? Math.min(1.05, Math.max(0, py * 0.48))
-            : py > 0.25
-              ? Math.max(0, py - 0.06)
+        tpBaseY > 2.15
+          ? Math.max(0, tpBaseY - 0.06)
+          : hidingPose && tpBaseY > 0.25
+            ? Math.min(1.05, Math.max(0, tpBaseY * 0.48))
+            : tpBaseY > 0.25
+              ? Math.max(0, tpBaseY - 0.06)
               : 0
       const maxHeight =
-        py > 2.15
+        tpBaseY > 2.15
           ? this._getMaxThirdPersonHeight() + shaftElevOffset
-          : hidingPose && py > 0.45
-            ? Math.min(2.84, Math.max(this._getMaxThirdPersonHeight(), py + 0.92))
+          : hidingPose && tpBaseY > 0.45
+            ? Math.min(2.84, Math.max(this._getMaxThirdPersonHeight(), tpBaseY + 0.92))
             : this._getMaxThirdPersonHeight() + shaftElevOffset
       if (this.isFreeLookActive()) {
         if (this._maze?.grid) {
           const baseFreeFloorY = Number.isFinite(hidingPose?.tpFreeLookMinFloorY)
             ? Math.max(this._getFreeLookMinY(), hidingPose.tpFreeLookMinFloorY)
             : this._getFreeLookMinY()
-          const minFloorY =
-            py < -0.15
-              ? py + 0.16
+          const minFloorY = isFloorHatchTp
+            ? Math.max(0.42, baseFreeFloorY)
+            : tpBaseY < -0.15
+              ? tpBaseY + 0.16
               : baseFreeFloorY + shaftElevOffset
           this.camera.position.y = clamp(
             this.camera.position.y,
@@ -1961,7 +2005,11 @@ export class CameraRig {
           }
         }
       } else {
-        const minFollowFloorY = py < -0.15 ? py + 0.2 : 0.35 + shaftElevOffset
+        const minFollowFloorY = isFloorHatchTp
+          ? 0.42
+          : tpBaseY < -0.15
+            ? tpBaseY + 0.2
+            : 0.35 + shaftElevOffset
         this.camera.position.y = clamp(
           this.camera.position.y,
           minFollowFloorY,
