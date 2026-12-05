@@ -24,7 +24,11 @@ import {
   FLARE_FEEDBACK_TYPES,
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
+  formatEnemyWakeNotificationText,
+  formatIncapacitationCountdown,
+  formatIncapacitationNotificationText,
   normalizeFlareAmmo,
+  normalizeFlareEnemyType,
   resolveFlareAmmoCap,
 } from '../../game/mechanics/flareGunConfig.js'
 import { useContinuousInput } from '../../hooks/useContinuousInput.js'
@@ -76,6 +80,7 @@ function MazeViewport3D({
   battery = undefined,
   flareAmmo = STARTING_FLARE_AMMO,
   maxFlareAmmo = MAX_FLARE_AMMO,
+  restoredIncapacitatedEnemies = null,
   isGameOver = false,
   audioPaused = false,
   cameraMode = 'first-person',
@@ -185,6 +190,10 @@ function MazeViewport3D({
   const hidingDeniedNoticeTimeoutRef = useRef(null)
   const [flareNotice, setFlareNotice] = useState(null)
   const flareNoticeTimeoutRef = useRef(null)
+  const [incapacitatedEnemies, setIncapacitatedEnemies] = useState([])
+  const [enemyWakeNotices, setEnemyWakeNotices] = useState([])
+  const wakeNoticeTimeoutsRef = useRef(new Map())
+  const seenEnemyEventIdsRef = useRef(new Set())
 
   const damageFlash = damageFlashState.runId === runId && damageFlashState.active
   const floatingDamage =
@@ -541,6 +550,8 @@ function MazeViewport3D({
   }, [runId])
 
   useEffect(() => {
+    const wakeTimers = wakeNoticeTimeoutsRef.current
+    const seenEventIds = seenEnemyEventIdsRef.current
     return () => {
       if (damageFlashTimeoutRef.current) clearTimeout(damageFlashTimeoutRef.current)
       if (immunityTimeoutRef.current) clearTimeout(immunityTimeoutRef.current)
@@ -549,6 +560,11 @@ function MazeViewport3D({
       if (hidingDeniedNoticeTimeoutRef.current) clearTimeout(hidingDeniedNoticeTimeoutRef.current)
       if (flareNoticeTimeoutRef.current) clearTimeout(flareNoticeTimeoutRef.current)
       if (auditionResetTimerRef.current) clearTimeout(auditionResetTimerRef.current)
+      for (const timerId of wakeTimers.values()) {
+        clearTimeout(timerId)
+      }
+      wakeTimers.clear()
+      seenEventIds.clear()
     }
   }, [])
 
@@ -630,6 +646,7 @@ function MazeViewport3D({
       battery,
       flareAmmo,
       maxFlareAmmo,
+      restoredIncapacitatedEnemies,
       isGameOver,
       controlsEnabled,
       showDiagnosticsModal,
@@ -674,6 +691,7 @@ function MazeViewport3D({
     battery,
     flareAmmo,
     maxFlareAmmo,
+    restoredIncapacitatedEnemies,
     isGameOver,
     controlsEnabled,
     showDiagnosticsModal,
@@ -887,18 +905,113 @@ function MazeViewport3D({
                 latestPropsRef.current.onFlareStateChange?.(event)
                 return
               }
+              const activeMazeToken = engineRef.current?._mazeGenerationToken
+              if (
+                Number.isInteger(event.mazeToken) &&
+                Number.isInteger(activeMazeToken) &&
+                event.mazeToken !== activeMazeToken
+              ) {
+                return
+              }
+              const normalizeIncapacitatedList = (rawList) =>
+                Array.isArray(rawList)
+                  ? rawList
+                      .filter(
+                        (entry) =>
+                          entry &&
+                          typeof entry.id === 'string' &&
+                          normalizeFlareEnemyType(entry.type) &&
+                          Number(entry.remainingSec) > 0
+                      )
+                      .map((entry) => {
+                        const enemyType = normalizeFlareEnemyType(entry.type)
+                        return {
+                          id: entry.id,
+                          type: enemyType,
+                          remainingSec: Number(entry.remainingSec),
+                          durationSec: Number(entry.durationSec) || Number(entry.remainingSec),
+                          label: formatIncapacitationNotificationText(enemyType),
+                        }
+                      })
+                  : []
+              if (event.type === FLARE_FEEDBACK_TYPES.INCAPACITATED_SYNC) {
+                setIncapacitatedEnemies(normalizeIncapacitatedList(event.incapacitatedEnemies))
+                return
+              }
+              if (event.type === FLARE_FEEDBACK_TYPES.ENEMY_INCAPACITATED) {
+                const enemyType = normalizeFlareEnemyType(event.enemyType)
+                const label = formatIncapacitationNotificationText(enemyType)
+                if (!enemyType || !label) return
+                const eventId = event.eventId || `incap-${event.enemyId}-${Date.now()}`
+                if (seenEnemyEventIdsRef.current.has(eventId)) return
+                seenEnemyEventIdsRef.current.add(eventId)
+                if (Array.isArray(event.incapacitatedEnemies)) {
+                  setIncapacitatedEnemies(normalizeIncapacitatedList(event.incapacitatedEnemies))
+                } else if (event.enemyId) {
+                  setIncapacitatedEnemies((prev) => {
+                    const filtered = prev.filter((item) => item.id !== event.enemyId)
+                    return [
+                      ...filtered,
+                      {
+                        id: event.enemyId,
+                        type: enemyType,
+                        remainingSec: Number(event.remainingSec) || Number(event.durationSec) || 1,
+                        durationSec: Number(event.durationSec) || Number(event.remainingSec) || 1,
+                        label,
+                      },
+                    ].sort((a, b) => a.id.localeCompare(b.id))
+                  })
+                }
+                return
+              }
+              if (event.type === FLARE_FEEDBACK_TYPES.ENEMY_AWAKENED) {
+                const enemyType = normalizeFlareEnemyType(event.enemyType)
+                const wakeText = formatEnemyWakeNotificationText(enemyType)
+                if (!enemyType || !wakeText) return
+                const eventId = event.eventId || `wake-${event.enemyId}-${Date.now()}`
+                if (seenEnemyEventIdsRef.current.has(eventId)) return
+                seenEnemyEventIdsRef.current.add(eventId)
+                if (event.enemyId) {
+                  setIncapacitatedEnemies((prev) =>
+                    prev.filter((item) => item.id !== event.enemyId)
+                  )
+                }
+                setEnemyWakeNotices((prev) => {
+                  const next = [
+                    ...prev.filter((item) => item.eventId !== eventId),
+                    {
+                      eventId,
+                      enemyId: event.enemyId || null,
+                      enemyType,
+                      text: wakeText,
+                    },
+                  ]
+                  return next.slice(-4)
+                })
+                const existingTimer = wakeNoticeTimeoutsRef.current.get(eventId)
+                if (existingTimer) clearTimeout(existingTimer)
+                const timerId = setTimeout(() => {
+                  wakeNoticeTimeoutsRef.current.delete(eventId)
+                  setEnemyWakeNotices((prev) =>
+                    prev.filter((item) => item.eventId !== eventId)
+                  )
+                }, 2800)
+                wakeNoticeTimeoutsRef.current.set(eventId, timerId)
+                return
+              }
               let notice = null
               let durationMs = 1500
               if (event.type === FLARE_FEEDBACK_TYPES.HIT) {
+                if (event.incapacitated) {
+                  return
+                }
                 const rawName = String(event.enemyType || 'enemy')
                 const label = rawName.charAt(0).toUpperCase() + rawName.slice(1)
                 notice = {
                   kind: 'hit',
-                  text: event.incapacitated
-                    ? `Flare Hit — ${label} Incapacitated`
-                    : `Flare Hit — ${label} Already Down`,
+                  text: `${label} Already Incapacitated`,
                 }
-                durationMs = 1900
+                durationMs = 1500
               } else if (event.type === FLARE_FEEDBACK_TYPES.MISS) {
                 notice = {
                   kind: 'miss',
@@ -1140,6 +1253,14 @@ function MazeViewport3D({
             latestPropsRef.current.flareAmmo,
             latestPropsRef.current.maxFlareAmmo
           )
+          if (
+            Array.isArray(latestPropsRef.current.restoredIncapacitatedEnemies) &&
+            latestPropsRef.current.restoredIncapacitatedEnemies.length > 0
+          ) {
+            engine.applyRestoredIncapacitatedEnemies?.(
+              latestPropsRef.current.restoredIncapacitatedEnemies
+            )
+          }
           const initialSpawnActive = Boolean(engine.isSpawnSequenceActive?.())
           const initialArrivalLocked = Boolean(
             latestPropsRef.current.isArrivalLocked || initialSpawnActive
@@ -1513,8 +1634,15 @@ function MazeViewport3D({
         clearTimeout(flareNoticeTimeoutRef.current)
         flareNoticeTimeoutRef.current = null
       }
+      for (const timerId of wakeNoticeTimeoutsRef.current.values()) {
+        clearTimeout(timerId)
+      }
+      wakeNoticeTimeoutsRef.current.clear()
+      seenEnemyEventIdsRef.current.clear()
       setHidingDeniedNotice(null)
       setFlareNotice(null)
+      setIncapacitatedEnemies([])
+      setEnemyWakeNotices([])
       if (!isMazeChange && isRunChange) {
         engine.resetCombat({
           preserveSpawnSequence: true,
@@ -1548,6 +1676,14 @@ function MazeViewport3D({
         latestPropsRef.current.flareAmmo,
         latestPropsRef.current.maxFlareAmmo
       )
+      if (
+        Array.isArray(latestPropsRef.current.restoredIncapacitatedEnemies) &&
+        latestPropsRef.current.restoredIncapacitatedEnemies.length > 0
+      ) {
+        engine.applyRestoredIncapacitatedEnemies?.(
+          latestPropsRef.current.restoredIncapacitatedEnemies
+        )
+      }
       if (isMazeChange && engine.isLevelTransitionActive?.()) {
         engine.renderFrame?.()
       }
@@ -2601,7 +2737,7 @@ function MazeViewport3D({
                   </div>
                 ) : null}
 
-                {flareNotice && !hidingDeniedNotice && !isGameOver && !hasWon ? (
+                {flareNotice && !hidingDeniedNotice && !isGameOver && !hasWon && !isLevelTransitioning ? (
                   <div
                     key={`flare-${flareNotice.id}`}
                     className={[
@@ -2613,6 +2749,62 @@ function MazeViewport3D({
                     data-flare-notice={flareNotice.kind}
                   >
                     {flareNotice.text}
+                  </div>
+                ) : null}
+
+                {incapacitatedEnemies.length > 0 &&
+                !isGameOver &&
+                !hasWon &&
+                !isLevelTransitioning &&
+                !audioPaused ? (
+                  <div
+                    className="maze-incap-stack"
+                    role="status"
+                    aria-live="polite"
+                    data-incapacitated-enemies-hud="true"
+                  >
+                    {incapacitatedEnemies.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className={[
+                          'maze-incap-item',
+                          `maze-incap-item--${entry.type}`,
+                        ].join(' ')}
+                        data-incap-enemy-id={entry.id}
+                        data-incap-enemy-type={entry.type}
+                      >
+                        <span className="maze-incap-item__label">{entry.label}</span>
+                        <span className="maze-incap-item__timer">
+                          {formatIncapacitationCountdown(entry.remainingSec)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
+                {enemyWakeNotices.length > 0 &&
+                !isGameOver &&
+                !hasWon &&
+                !isLevelTransitioning &&
+                !audioPaused ? (
+                  <div
+                    className="maze-wake-stack"
+                    role="status"
+                    aria-live="assertive"
+                    data-enemy-wake-notices-hud="true"
+                  >
+                    {enemyWakeNotices.map((notice) => (
+                      <div
+                        key={notice.eventId}
+                        className={[
+                          'maze-wake-notice',
+                          `maze-wake-notice--${notice.enemyType}`,
+                        ].join(' ')}
+                        data-wake-enemy-type={notice.enemyType}
+                      >
+                        {notice.text}
+                      </div>
+                    ))}
                   </div>
                 ) : null}
               </div>

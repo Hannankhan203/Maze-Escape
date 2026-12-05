@@ -541,6 +541,9 @@ function buildStateFromMaze(maze, seed, eventCounter = 0, config = {}) {
     isExitLocked: objectivesEnabled && initialKeycards.length > 0,
     inventory: createInitialInventory(),
     activeEffects: createInitialActiveEffects(),
+    restoredIncapacitatedEnemies: Array.isArray(config?.restoredIncapacitatedEnemies)
+      ? config.restoredIncapacitatedEnemies
+      : [],
     echoPath: [],
     effects: [],
     runId: Number.isInteger(config?.runId) ? config.runId : 1,
@@ -2662,6 +2665,9 @@ export function gameReducer(state, action) {
         ...restored,
         maxFlareAmmo: restoredMaxFlareAmmo,
         flareAmmo: restoredFlareAmmo,
+        restoredIncapacitatedEnemies: Array.isArray(restored.restoredIncapacitatedEnemies)
+          ? restored.restoredIncapacitatedEnemies
+          : [],
         runId: nextRunId,
       }
     }

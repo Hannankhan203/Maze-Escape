@@ -1090,6 +1090,106 @@
   color: #fde68a;
 }
 
+.maze-incap-stack {
+  position: relative;
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.28rem;
+  max-width: min(100%, 24rem);
+  pointer-events: none;
+  user-select: none;
+}
+
+.maze-incap-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.28rem 0.68rem;
+  border-radius: var(--radius-sm);
+  background-color: rgba(11, 16, 24, 0.92);
+  border: 1px solid rgba(251, 146, 60, 0.78);
+  color: #fed7aa;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-slab);
+}
+
+.maze-incap-item--wraith {
+  border-color: rgba(148, 163, 184, 0.78);
+  color: #e2e8f0;
+}
+
+.maze-incap-item--phantom {
+  border-color: rgba(192, 132, 252, 0.78);
+  color: #e9d5ff;
+}
+
+.maze-incap-item--revenant {
+  border-color: rgba(251, 146, 60, 0.85);
+  color: #fed7aa;
+}
+
+.maze-incap-item__label {
+  white-space: nowrap;
+}
+
+.maze-incap-item__timer {
+  padding-left: 0.45rem;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  color: #fb923c;
+  font-weight: 800;
+  min-width: 2.5rem;
+  text-align: right;
+}
+
+.maze-wake-stack {
+  position: relative;
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.26rem;
+  max-width: min(100%, 24rem);
+  pointer-events: none;
+  user-select: none;
+}
+
+.maze-wake-notice {
+  padding: 0.3rem 0.76rem;
+  border-radius: var(--radius-sm);
+  background-color: rgba(18, 11, 14, 0.94);
+  border: 1px solid rgba(239, 68, 68, 0.84);
+  color: #fecaca;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  letter-spacing: var(--tracking-wide);
+  text-transform: uppercase;
+  text-align: center;
+  box-shadow: var(--shadow-slab), 0 0 14px rgba(220, 38, 38, 0.25);
+}
+
+.maze-wake-notice--wraith {
+  border-color: rgba(248, 113, 113, 0.82);
+}
+
+.maze-wake-notice--phantom {
+  border-color: rgba(232, 121, 249, 0.84);
+  color: #f5d0fe;
+}
+
+.maze-wake-notice--revenant {
+  border-color: rgba(239, 68, 68, 0.92);
+  color: #fca5a5;
+}
+
 .maze-active-effects {
   position: relative;
   z-index: 5;

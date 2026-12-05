@@ -5,6 +5,7 @@ import { ENEMY_ARCHETYPES, ENEMY_TYPES } from '../generation/enemyPlacement.js'
 import {
   ALL_COLLECTIBLE_CATEGORIES,
   COLLECTIBLE_CONFIG,
+  COLLECTIBLE_TYPES,
   KEYCARD_COLLECTIBLE_TYPE,
   PERMANENT_COLLECTIBLE_CATEGORIES,
 } from '../mechanics/collectiblesConfig.js'
@@ -233,7 +234,7 @@ function buildHazardItems() {
 
 function buildCollectibleItems() {
   const permanentSet = new Set(PERMANENT_COLLECTIBLE_CATEGORIES)
-  return ALL_COLLECTIBLE_CATEGORIES.map((type) => {
+  const items = ALL_COLLECTIBLE_CATEGORIES.map((type) => {
     const isPermanent = permanentSet.has(type)
     if (type === KEYCARD_COLLECTIBLE_TYPE) {
       return {
@@ -258,6 +259,21 @@ function buildCollectibleItems() {
       sourceKey: type,
     }
   })
+
+  const flareCfg = COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.FLARE_AMMO]
+  items.push({
+    id: COLLECTIBLE_TYPES.FLARE_AMMO,
+    categoryId: SANDBOX_CATEGORY_IDS.COLLECTIBLES,
+    label: flareCfg?.label || 'Flare Ammo',
+    subGroup: 'Survival / Ammunition',
+    description:
+      flareCfg?.description ||
+      'Emergency signal flare cartridge pack restoring +2 Flare Gun rounds (up to 3 max).',
+    defaultEnabled: true,
+    sourceKey: COLLECTIBLE_TYPES.FLARE_AMMO,
+  })
+
+  return items
 }
 
 function buildHidingSpotItems() {

@@ -17,9 +17,16 @@ import {
   EnemyAgent,
 } from './EnemyAgent.js'
 
+import {
+  normalizeFlareEnemyType,
+  resolveEnemyIncapacitationDuration,
+} from '../mechanics/flareGunConfig.js'
+
 const EMPTY_ENEMY_ATTACK_HITS = Object.freeze([])
+const EMPTY_RECOVERED_ENEMIES = Object.freeze([])
 const EMPTY_ENEMY_UPDATE_RESULT = Object.freeze({
   attackHits: EMPTY_ENEMY_ATTACK_HITS,
+  recoveredEnemies: EMPTY_RECOVERED_ENEMIES,
 })
 
 /**
@@ -557,11 +564,20 @@ export class EnemyManager {
     }
 
     let attackHits = null
+    let recoveredEnemies = null
     for (const agent of this.enemies.values()) {
       const res = agent.update(delta, playerContext, this._runtimeFrameOptions)
       if (res?.attackHit) {
         if (!attackHits) attackHits = []
         attackHits.push(res.attackHit)
+      }
+      if (res?.recoveredFromIncapacitation) {
+        if (!recoveredEnemies) recoveredEnemies = []
+        recoveredEnemies.push({
+          enemyId: agent.id,
+          enemyType: normalizeFlareEnemyType(res.enemyType || agent.type) || agent.type,
+          worldPos: res.worldPos ? { x: res.worldPos.x, z: res.worldPos.z } : null,
+        })
       }
     }
 
@@ -569,7 +585,90 @@ export class EnemyManager {
       this._resolveEnemySeparation(delta)
     }
 
-    return attackHits ? { attackHits } : EMPTY_ENEMY_UPDATE_RESULT
+    if (!attackHits && !recoveredEnemies) {
+      return EMPTY_ENEMY_UPDATE_RESULT
+    }
+    return {
+      attackHits: attackHits || EMPTY_ENEMY_ATTACK_HITS,
+      recoveredEnemies: recoveredEnemies || EMPTY_RECOVERED_ENEMIES,
+    }
+  }
+
+  /**
+   * Returns an authoritative snapshot of all currently incapacitated enemies
+   * with their stable IDs, canonical types, remaining timers, and total durations.
+   */
+  getIncapacitatedEnemySnapshots() {
+    const snapshots = []
+    for (const agent of this.enemies.values()) {
+      if (!agent || agent.isDisposed) continue
+      const state = agent.getIncapacitationState?.()
+      if (!state?.incapacitated || !(state.remainingSec > 0)) continue
+      const canonicalType = normalizeFlareEnemyType(state.type)
+      if (!canonicalType) continue
+      const durationSec = Math.round(Math.max(state.remainingSec, state.durationSec || state.remainingSec) * 10) / 10
+      const remainingSec = Math.round(Math.max(0.1, Math.min(durationSec, state.remainingSec)) * 10) / 10
+      snapshots.push({
+        id: String(state.id),
+        type: canonicalType,
+        remainingSec,
+        durationSec,
+      })
+    }
+    snapshots.sort((a, b) => a.id.localeCompare(b.id))
+    return snapshots
+  }
+
+  /**
+   * Safely restores saved incapacitated enemies matching current maze enemy IDs
+   * and canonical archetypes. Stale, expired, unknown, or mismatched entries are ignored.
+   */
+  restoreIncapacitatedEnemies(entries, level = null) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      return []
+    }
+    const resolvedLevel = Number.isFinite(Number(level))
+      ? Math.max(1, Math.floor(Number(level)))
+      : Math.max(1, Math.floor(Number(this.maze?.level) || 1))
+    const applied = []
+    const seenIds = new Set()
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]
+      if (!entry || typeof entry !== 'object') continue
+      const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+      if (!id || seenIds.has(id)) continue
+      const agent = this.enemies.get(id)
+      if (!agent || agent.isDisposed) continue
+
+      const canonicalType = normalizeFlareEnemyType(entry.type)
+      const agentType = normalizeFlareEnemyType(agent.type)
+      if (!canonicalType || !agentType || canonicalType !== agentType) continue
+
+      const maxDurationForLevel = resolveEnemyIncapacitationDuration(agentType, resolvedLevel)
+      const rawRemaining = Number(entry.remainingSec)
+      if (!Number.isFinite(rawRemaining) || rawRemaining <= 0) continue
+
+      const rawDuration = Number(entry.durationSec)
+      const safeDuration =
+        Number.isFinite(rawDuration) && rawDuration > 0
+          ? Math.min(maxDurationForLevel, Math.max(rawRemaining, rawDuration))
+          : maxDurationForLevel
+      const safeRemaining = Math.min(safeDuration, rawRemaining)
+      if (!(safeRemaining > 0)) continue
+
+      if (agent.restoreIncapacitation?.(safeRemaining, safeDuration)) {
+        seenIds.add(id)
+        applied.push({
+          id,
+          type: agentType,
+          remainingSec: safeRemaining,
+          durationSec: safeDuration,
+        })
+      }
+    }
+
+    return applied
   }
 
   /**

@@ -3076,6 +3076,33 @@ export class HorrorAudioEngine {
     })
   }
 
+  onEnemyRecovered(enemyType = 'wraith', worldPos = null, enemyId = null) {
+    if (this.isDisposed || this.isPaused) return
+    if (!this.isUnlocked || !this.ctx || (!this.enemyVocalGain && !this.effectsGain)) return
+    this._dispatchEnemyCue({
+      category: ENEMY_AUDIO_CATEGORIES.INCAPACITATED,
+      enemyId: enemyId || `${enemyType}-wake`,
+      enemyType,
+      worldPos: worldPos || this._listenerPos,
+      spatialOptions: {
+        refDistance: 2.0,
+        maxDistance: 22,
+        rolloff: 1.3,
+        ttlMs: 900,
+        targetBus: this.enemyVocalGain || this.effectsGain,
+        sendToReverb: true,
+      },
+      cueName: 'enemy_awakened',
+      cueMeta: { enemyId, enemyType },
+      priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.INCAPACITATED],
+      triggerCue: (dest, onComplete) =>
+        triggerEnemyIncapacitatedCue(this.ctx, dest, this.noiseBuffer, true, enemyType, {
+          enemyId,
+          onComplete,
+        }),
+    })
+  }
+
   getAuditionPresets() {
     return AUDITION_PRESETS
   }

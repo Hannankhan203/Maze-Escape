@@ -1029,7 +1029,132 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
     `flare-ammo-placement-v1:level:${level}:base:${String(baseSeed ?? '')}:seed:${String(seed)}`
   )
 
+  const sandboxMode = Boolean(safeOptions.sandboxMode)
+  const manualRequests =
+    sandboxMode && Array.isArray(safeOptions.manualPlacements)
+      ? safeOptions.manualPlacements
+      : []
+  const placementPreference =
+    sandboxMode && typeof safeOptions.placementPreference === 'string' && safeOptions.placementPreference
+      ? safeOptions.placementPreference
+      : 'auto'
+  const allowFallback = Boolean(safeOptions.allowFallback)
+
+  const placedItems = []
+  const skipReasons = []
+  const failures = []
+  const usedFlareKeys = new Set()
+  const config = COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.FLARE_AMMO] || {}
+  const ammoAmount = spawnPlan.pickupReward || FLARE_AMMO_PICKUP_REWARD
+  let manualPlacedCount = 0
+
+  // Handle explicit Sandbox manual placements first (exact coordinates)
+  if (sandboxMode && manualRequests.length > 0) {
+    const rows = grid.length
+    const cols = grid[0]?.length || 0
+    for (let m = 0; m < manualRequests.length; m += 1) {
+      const req = manualRequests[m]
+      if (!req || !Number.isInteger(req.row) || !Number.isInteger(req.col)) {
+        failures.push({
+          type: COLLECTIBLE_TYPES.FLARE_AMMO,
+          category: COLLECTIBLE_TYPES.FLARE_AMMO,
+          row: req?.row ?? null,
+          col: req?.col ?? null,
+          manualId: req?.id || null,
+          placementOrigin: 'manual',
+          reason: 'invalid_manual_coordinates',
+        })
+        continue
+      }
+      if (placedItems.length >= spawnPlan.targetCount) {
+        break
+      }
+      const { row, col } = req
+      const cellKey = `${row},${col}`
+      if (row < 0 || row >= rows || col < 0 || col >= cols) {
+        failures.push({
+          type: COLLECTIBLE_TYPES.FLARE_AMMO,
+          category: COLLECTIBLE_TYPES.FLARE_AMMO,
+          row,
+          col,
+          manualId: req.id || null,
+          placementOrigin: 'manual',
+          reason: 'out_of_bounds',
+        })
+        continue
+      }
+      if (grid[row]?.[col] !== CELL_TYPES.PATH) {
+        failures.push({
+          type: COLLECTIBLE_TYPES.FLARE_AMMO,
+          category: COLLECTIBLE_TYPES.FLARE_AMMO,
+          row,
+          col,
+          manualId: req.id || null,
+          placementOrigin: 'manual',
+          reason: 'wall_cell',
+        })
+        continue
+      }
+      if (
+        (row === maze.start.row && col === maze.start.col) ||
+        (row === maze.exit.row && col === maze.exit.col)
+      ) {
+        failures.push({
+          type: COLLECTIBLE_TYPES.FLARE_AMMO,
+          category: COLLECTIBLE_TYPES.FLARE_AMMO,
+          row,
+          col,
+          manualId: req.id || null,
+          placementOrigin: 'manual',
+          reason: 'start_or_exit_cell',
+        })
+        continue
+      }
+      if (usedFlareKeys.has(cellKey)) {
+        failures.push({
+          type: COLLECTIBLE_TYPES.FLARE_AMMO,
+          category: COLLECTIBLE_TYPES.FLARE_AMMO,
+          row,
+          col,
+          manualId: req.id || null,
+          placementOrigin: 'manual',
+          reason: 'duplicate_manual_coordinate',
+        })
+        continue
+      }
+      if (occupiedKeys.has(cellKey)) {
+        failures.push({
+          type: COLLECTIBLE_TYPES.FLARE_AMMO,
+          category: COLLECTIBLE_TYPES.FLARE_AMMO,
+          row,
+          col,
+          manualId: req.id || null,
+          placementOrigin: 'manual',
+          reason: 'occupied_cell',
+        })
+        continue
+      }
+
+      usedFlareKeys.add(cellKey)
+      occupiedKeys.add(cellKey)
+      manualPlacedCount += 1
+      placedItems.push({
+        id: `flare-ammo-${placedItems.length + 1}`,
+        type: COLLECTIBLE_TYPES.FLARE_AMMO,
+        row,
+        col,
+        ammoAmount,
+        label: config.label || 'Flare Ammo',
+        isManual: true,
+        placementOrigin: 'manual',
+        manualId: req.id || null,
+        placementPreference: req.placementPreference || placementPreference || 'manual',
+      })
+    }
+  }
+
   const safeCandidates = []
+  const relaxedSandboxCandidates = []
   const maxReachDist = Math.max(1, reachInfo.maxDistance || 1)
   const reachEntries = reachInfo?.distances instanceof Map ? Array.from(reachInfo.distances.entries()) : []
 
@@ -1053,6 +1178,18 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
       Math.abs(cell.row - maze.exit.row) + Math.abs(cell.col - maze.exit.col)
     if (cell.distance < 2 || startManhattan <= 1) {
       recordReject('too_close_to_start')
+      if (sandboxMode && startManhattan >= 1 && exitManhattan >= 1) {
+        relaxedSandboxCandidates.push({
+          row: cell.row,
+          col: cell.col,
+          key,
+          distance: cell.distance,
+          minHazardDist: 1,
+          minEnemyDist: 1,
+          openNeighbors: countOpenCardinals(grid, cell.row, cell.col),
+          score: 0.1 + placementRng() * 0.25,
+        })
+      }
       continue
     }
     if (exitManhattan <= 1) {
@@ -1074,6 +1211,18 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
     )
     if (!hazardSafety.safe) {
       recordReject(hazardSafety.reason)
+      if (sandboxMode) {
+        relaxedSandboxCandidates.push({
+          row: cell.row,
+          col: cell.col,
+          key,
+          distance: cell.distance,
+          minHazardDist: hazardSafety.minHazardDist,
+          minEnemyDist: 1,
+          openNeighbors: countOpenCardinals(grid, cell.row, cell.col),
+          score: 0.15 + placementRng() * 0.25,
+        })
+      }
       continue
     }
 
@@ -1085,6 +1234,18 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
     )
     if (!hidingSafety.safe) {
       recordReject(hidingSafety.reason)
+      if (sandboxMode) {
+        relaxedSandboxCandidates.push({
+          row: cell.row,
+          col: cell.col,
+          key,
+          distance: cell.distance,
+          minHazardDist: hazardSafety.minHazardDist,
+          minEnemyDist: 1,
+          openNeighbors: countOpenCardinals(grid, cell.row, cell.col),
+          score: 0.15 + placementRng() * 0.25,
+        })
+      }
       continue
     }
 
@@ -1100,6 +1261,18 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
     }
     if (adjacentOpenEnemy) {
       recordReject('adjacent_to_enemy_spawn')
+      if (sandboxMode) {
+        relaxedSandboxCandidates.push({
+          row: cell.row,
+          col: cell.col,
+          key,
+          distance: cell.distance,
+          minHazardDist: hazardSafety.minHazardDist,
+          minEnemyDist,
+          openNeighbors: countOpenCardinals(grid, cell.row, cell.col),
+          score: 0.2 + placementRng() * 0.25,
+        })
+      }
       continue
     }
 
@@ -1132,46 +1305,109 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
   }
 
   safeCandidates.sort((a, b) => b.score - a.score)
+  if (sandboxMode && relaxedSandboxCandidates.length > 0) {
+    relaxedSandboxCandidates.sort((a, b) => b.score - a.score)
+  }
 
-  const placedItems = []
-  const skipReasons = []
-  const usedFlareKeys = new Set()
-  const config = COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.FLARE_AMMO] || {}
-  const ammoAmount = spawnPlan.pickupReward || FLARE_AMMO_PICKUP_REWARD
   const preferredSeparation = Math.max(4, Math.min(7, Math.floor(maxReachDist * 0.32)))
+  const autoTargetCount = Math.max(0, spawnPlan.targetCount - manualPlacedCount)
+  let prefAchievedCount = 0
+  let prefFallbackCount = 0
+  let prefFailedCount = 0
 
-  for (let i = 0; i < spawnPlan.targetCount; i += 1) {
+  for (let i = 0; i < autoTargetCount; i += 1) {
     let chosen = null
-    const separationSteps =
-      placedItems.length === 0 ? [0] : [preferredSeparation, 3, 2]
+    let usedFallback = false
 
-    for (let s = 0; s < separationSteps.length && !chosen; s += 1) {
-      const minSep = separationSteps[s]
-      for (let c = 0; c < safeCandidates.length; c += 1) {
-        const cand = safeCandidates[c]
-        if (usedFlareKeys.has(cand.key)) continue
-        let separated = true
-        for (let p = 0; p < placedItems.length; p += 1) {
-          const prev = placedItems[p]
-          const dist = Math.abs(cand.row - prev.row) + Math.abs(cand.col - prev.col)
-          if (dist < minSep) {
-            separated = false
+    if (sandboxMode && placementPreference !== 'auto') {
+      const remainingSafe = safeCandidates.filter((c) => !usedFlareKeys.has(c.key))
+      const pool =
+        remainingSafe.length > 0
+          ? remainingSafe
+          : allowFallback
+            ? relaxedSandboxCandidates.filter((c) => !usedFlareKeys.has(c.key))
+            : []
+      const prefRes = sortCandidatesByPreference(pool, placementPreference, {
+        grid,
+        rows: maze.rows ?? grid.length,
+        cols: maze.cols ?? grid[0]?.length ?? 0,
+        start: maze.start,
+        exit: maze.exit,
+        maxDistance: reachInfo.maxDistance,
+        placedInstances: placedItems,
+        allEntities: [...hazards, ...keycards, ...existingCollectibles, ...placedItems],
+        allowFallback,
+      })
+      chosen = prefRes.sortedCandidates[0] || null
+      usedFallback = Boolean(prefRes.fallbackUsed || prefRes.preferredCount === 0)
+      if (!chosen) {
+        const failReason =
+          prefRes.reason ||
+          (pool.length === 0
+            ? 'no_safe_candidate_cell'
+            : `strict_preference_${placementPreference}_unavailable`)
+        skipReasons.push(failReason)
+        failures.push({
+          type: COLLECTIBLE_TYPES.FLARE_AMMO,
+          category: COLLECTIBLE_TYPES.FLARE_AMMO,
+          reason: failReason,
+        })
+        prefFailedCount += 1
+        continue
+      }
+    } else {
+      const separationSteps =
+        placedItems.length === 0
+          ? [0]
+          : sandboxMode
+            ? [preferredSeparation, 3, 2, 1]
+            : [preferredSeparation, 3, 2]
+
+      for (let s = 0; s < separationSteps.length && !chosen; s += 1) {
+        const minSep = separationSteps[s]
+        for (let c = 0; c < safeCandidates.length; c += 1) {
+          const cand = safeCandidates[c]
+          if (usedFlareKeys.has(cand.key)) continue
+          let separated = true
+          for (let p = 0; p < placedItems.length; p += 1) {
+            const prev = placedItems[p]
+            const dist = Math.abs(cand.row - prev.row) + Math.abs(cand.col - prev.col)
+            if (dist < minSep) {
+              separated = false
+              break
+            }
+          }
+          if (separated) {
+            chosen = cand
             break
           }
         }
-        if (separated) {
-          chosen = cand
-          break
+      }
+
+      // In Sandbox mode, if a developer requests a high explicit quantity on a crowded map,
+      // fall back to unoccupied reachable floor cells only after safe candidates are exhausted.
+      if (!chosen && sandboxMode && relaxedSandboxCandidates.length > 0) {
+        chosen = relaxedSandboxCandidates.find((c) => !usedFlareKeys.has(c.key)) || null
+      }
+
+      if (!chosen) {
+        skipReasons.push('no_safe_candidate_cell')
+        if (sandboxMode) {
+          failures.push({
+            type: COLLECTIBLE_TYPES.FLARE_AMMO,
+            category: COLLECTIBLE_TYPES.FLARE_AMMO,
+            reason: 'no_safe_candidate_cell',
+          })
         }
+        prefFailedCount += 1
+        continue
       }
     }
 
-    if (!chosen) {
-      skipReasons.push('no_safe_candidate_cell')
-      continue
-    }
-
     usedFlareKeys.add(chosen.key)
+    if (usedFallback) prefFallbackCount += 1
+    else prefAchievedCount += 1
+
     placedItems.push({
       id: `flare-ammo-${placedItems.length + 1}`,
       type: COLLECTIBLE_TYPES.FLARE_AMMO,
@@ -1179,11 +1415,32 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
       col: chosen.col,
       ammoAmount,
       label: config.label || 'Flare Ammo',
-      placementOrigin: 'flare_ammo_scarce_schedule',
+      ...(sandboxMode
+        ? {
+            isManual: false,
+            placementOrigin: 'automatic',
+            manualId: null,
+            placementPreference,
+          }
+        : {
+            placementOrigin: 'flare_ammo_scarce_schedule',
+          }),
     })
   }
 
   const skippedCount = Math.max(0, spawnPlan.targetCount - placedItems.length)
+  const preferenceMeta = sandboxMode
+    ? {
+        preference: placementPreference,
+        requested: autoTargetCount,
+        achievedCount: prefAchievedCount,
+        fallbackCount: prefFallbackCount,
+        failedCount: prefFailedCount,
+        achieved: prefFailedCount === 0 && prefFallbackCount === 0,
+        fallbackUsed: prefFallbackCount > 0,
+      }
+    : null
+
   return {
     items: placedItems,
     report: {
@@ -1195,11 +1452,13 @@ export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
       spawnPlan,
       requestedCount: spawnPlan.targetCount,
       placedCount: placedItems.length,
+      manualPlacedCount,
       skippedCount,
       candidateCellCount: reachEntries.length,
       safeCandidateCount: safeCandidates.length,
       rejectedByReason,
       skipReasons,
+      ...(sandboxMode ? { failures, preferenceMeta } : {}),
       fullySatisfied: skippedCount === 0,
     },
   }

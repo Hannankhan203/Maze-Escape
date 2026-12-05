@@ -25,6 +25,14 @@ import {
   createInitialActiveEffects,
   createInitialInventory,
 } from '../mechanics/collectiblesConfig.js'
+import {
+  MAX_FLARE_AMMO,
+  STARTING_FLARE_AMMO,
+  normalizeFlareAmmo,
+  normalizeFlareEnemyType,
+  resolveEnemyIncapacitationDuration,
+  resolveFlareAmmoCap,
+} from '../mechanics/flareGunConfig.js'
 import { normalizeBaseSeed, normalizeLevel } from '../mechanics/levelProgression.js'
 import { clampSafeScore } from '../mechanics/scoring.js'
 import { GAME_MODES } from '../sandbox/sandboxSession.js'
@@ -120,6 +128,62 @@ function restoreCompletedLevelScores(rawScores) {
       cumulativeScore,
     }
   }
+  return restored
+}
+
+function restoreIncapacitatedEnemiesForMaze(rawEntries, maze, currentLevel, isDisabled) {
+  if (isDisabled || !Array.isArray(rawEntries) || rawEntries.length === 0) {
+    return []
+  }
+  const mazeEnemies = Array.isArray(maze?.enemies) ? maze.enemies : []
+  if (mazeEnemies.length === 0) {
+    return []
+  }
+  const enemiesById = new Map()
+  for (let i = 0; i < mazeEnemies.length; i += 1) {
+    const enemy = mazeEnemies[i]
+    const id = typeof enemy?.id === 'string' ? enemy.id.trim() : ''
+    const canonicalType = normalizeFlareEnemyType(enemy?.type)
+    if (id && canonicalType) {
+      enemiesById.set(id, canonicalType)
+    }
+  }
+
+  const restored = []
+  const seenIds = new Set()
+  for (let i = 0; i < rawEntries.length; i += 1) {
+    const entry = rawEntries[i]
+    if (!entry || typeof entry !== 'object') continue
+    const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+    if (!id || seenIds.has(id)) continue
+    const expectedType = enemiesById.get(id)
+    if (!expectedType) continue
+
+    const savedType = normalizeFlareEnemyType(entry.type)
+    if (!savedType || savedType !== expectedType) continue
+
+    const rawRemaining = Number(entry.remainingSec)
+    if (!Number.isFinite(rawRemaining) || rawRemaining <= 0) continue
+
+    const maxForLevel = resolveEnemyIncapacitationDuration(expectedType, currentLevel)
+    const rawDuration = Number(entry.durationSec)
+    const safeDuration =
+      Number.isFinite(rawDuration) && rawDuration > 0
+        ? Math.round(Math.min(maxForLevel, Math.max(rawRemaining, rawDuration)) * 10) / 10
+        : maxForLevel
+    const safeRemaining = Math.round(Math.min(safeDuration, rawRemaining) * 10) / 10
+    if (!(safeRemaining > 0)) continue
+
+    seenIds.add(id)
+    restored.push({
+      id,
+      type: expectedType,
+      remainingSec: safeRemaining,
+      durationSec: safeDuration,
+    })
+  }
+
+  restored.sort((a, b) => a.id.localeCompare(b.id))
   return restored
 }
 
@@ -308,8 +372,23 @@ export function reconstructGameStateFromCloudSave(saveDocument, options = {}) {
   const maxBattery = Math.max(1, Number(saved.maxBattery) || 100)
   const battery = Math.max(0, Math.min(maxBattery, Number(saved.battery)))
 
+  const maxFlareAmmo =
+    saved.maxFlareAmmo === undefined
+      ? MAX_FLARE_AMMO
+      : Math.min(MAX_FLARE_AMMO, resolveFlareAmmoCap(saved.maxFlareAmmo))
+  const flareAmmo =
+    saved.flareAmmo === undefined
+      ? Math.min(maxFlareAmmo, STARTING_FLARE_AMMO)
+      : normalizeFlareAmmo(saved.flareAmmo, maxFlareAmmo, STARTING_FLARE_AMMO)
+
   const hasWon = Boolean(saved.hasWon)
   const isGameOver = Boolean(saved.isGameOver) || health <= 0
+  const restoredIncapacitatedEnemies = restoreIncapacitatedEnemiesForMaze(
+    saved.incapacitatedEnemies,
+    maze,
+    currentLevel,
+    hasWon || isGameOver
+  )
 
   const inventory = restoreInventoryFromSaved(saved.inventory)
   const activeEffects = isGameOver
@@ -380,6 +459,9 @@ export function reconstructGameStateFromCloudSave(saveDocument, options = {}) {
     hitsTaken,
     battery,
     maxBattery,
+    flareAmmo,
+    maxFlareAmmo,
+    restoredIncapacitatedEnemies,
     lastDirection,
     blockedBump: null,
     items: restoredItems,

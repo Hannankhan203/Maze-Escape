@@ -1654,10 +1654,13 @@ function DesktopMazeApp({
     const playtimeMs =
       typeof getElapsedMs === 'function' ? Math.max(0, Math.round(getElapsedMs())) : 0
     const score = resolveAuthoritativeHudScore({ state: current })
+    const incapacitatedEnemies =
+      viewportEngineRef.current?.getIncapacitatedEnemySnapshots?.() || []
     return {
       gameState: {
         ...current,
         battery: resolvedBattery,
+        incapacitatedEnemies,
       },
       playtimeMs,
       score,
@@ -1742,6 +1745,10 @@ function DesktopMazeApp({
       syncSandboxUrlParam(false)
 
       dispatch(createRestoreCloudSaveAction(restoredState))
+      viewportEngineRef.current?.setFlareAmmo?.(
+        restoredState.flareAmmo,
+        restoredState.maxFlareAmmo
+      )
 
       if (!isPlaying) {
         if (!hasInjectedAudioContext) {
@@ -2551,6 +2558,7 @@ function DesktopMazeApp({
                     battery={state.battery}
                     flareAmmo={state.flareAmmo}
                     maxFlareAmmo={state.maxFlareAmmo}
+                    restoredIncapacitatedEnemies={state.restoredIncapacitatedEnemies}
                     isGameOver={state.isGameOver}
                     audioPaused={audioPaused}
                     cameraMode={settings.gameplay.cameraMode}

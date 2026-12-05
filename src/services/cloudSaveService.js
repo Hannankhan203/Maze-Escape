@@ -40,6 +40,14 @@ import {
   createInitialInventory,
 } from '../game/mechanics/collectiblesConfig.js'
 import { GAME_MODES } from '../game/sandbox/sandboxSession.js'
+import {
+  MAX_FLARE_AMMO,
+  MAX_INCAPACITATION_DURATION_SECONDS,
+  MAX_SAVED_INCAPACITATED_ENEMIES,
+  STARTING_FLARE_AMMO,
+  normalizeFlareEnemyType,
+  resolveEnemyIncapacitationDuration,
+} from '../game/mechanics/flareGunConfig.js'
 import { normalizeBaseSeed, normalizeLevel } from '../game/mechanics/levelProgression.js'
 import { resolveAuthoritativeHudScore } from '../game/mechanics/scoring.js'
 import { normalizeSeed } from '../utils/rng.js'
@@ -638,6 +646,119 @@ function sanitizeCompletedLevelScores(rawScores) {
   return compact
 }
 
+const ALLOWED_INCAPACITATED_ENEMY_KEYS = Object.freeze([
+  'id',
+  'type',
+  'remainingSec',
+  'durationSec',
+])
+
+function sanitizeIncapacitatedEnemies(rawList, currentLevel = 1) {
+  if (rawList === undefined || rawList === null) {
+    return []
+  }
+  if (!Array.isArray(rawList) || rawList.length > MAX_SAVED_INCAPACITATED_ENEMIES) {
+    return null
+  }
+
+  const normalized = []
+  const seenIds = new Set()
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i]
+    if (!isPlainObject(entry)) {
+      return null
+    }
+    const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+    if (!id || id.length > 64) {
+      return null
+    }
+    const enemyType = normalizeFlareEnemyType(entry.type)
+    if (!enemyType) {
+      return null
+    }
+    const rawRemaining = toFiniteNumber(entry.remainingSec, null)
+    if (rawRemaining === null || rawRemaining <= 0) {
+      return null
+    }
+    const maxForLevel = resolveEnemyIncapacitationDuration(enemyType, currentLevel)
+    const maxAllowedDuration = Math.min(
+      MAX_INCAPACITATION_DURATION_SECONDS,
+      Math.max(1, maxForLevel)
+    )
+    const rawDuration =
+      entry.durationSec !== undefined
+        ? toFiniteNumber(entry.durationSec, null)
+        : maxAllowedDuration
+    if (
+      rawDuration === null ||
+      rawDuration < 1 ||
+      rawDuration > MAX_INCAPACITATION_DURATION_SECONDS
+    ) {
+      return null
+    }
+    if (rawRemaining > rawDuration + 0.05) {
+      return null
+    }
+    if (seenIds.has(id)) {
+      continue
+    }
+    seenIds.add(id)
+    const durationSec = Math.round(Math.min(maxAllowedDuration, Math.max(1, rawDuration)) * 10) / 10
+    const remainingSec = Math.round(Math.max(0.1, Math.min(durationSec, rawRemaining)) * 10) / 10
+    normalized.push({
+      id,
+      type: enemyType,
+      remainingSec,
+      durationSec,
+    })
+  }
+
+  normalized.sort((a, b) => a.id.localeCompare(b.id))
+  return normalized
+}
+
+function validateSavedIncapacitatedEnemies(rawList) {
+  if (!Array.isArray(rawList) || rawList.length > MAX_SAVED_INCAPACITATED_ENEMIES) {
+    return 'gameState.incapacitatedEnemies must be a bounded array.'
+  }
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i]
+    if (!isPlainObject(entry)) {
+      return 'gameState.incapacitatedEnemies entries must be plain objects.'
+    }
+    const keys = Object.keys(entry)
+    if (
+      keys.length !== ALLOWED_INCAPACITATED_ENEMY_KEYS.length ||
+      !keys.every((k) => ALLOWED_INCAPACITATED_ENEMY_KEYS.includes(k))
+    ) {
+      return 'gameState.incapacitatedEnemies entry has invalid fields.'
+    }
+    if (typeof entry.id !== 'string' || entry.id.trim().length === 0 || entry.id.length > 64) {
+      return 'gameState.incapacitatedEnemies entry id must be a non-empty string.'
+    }
+    if (!normalizeFlareEnemyType(entry.type)) {
+      return 'gameState.incapacitatedEnemies entry type must be wraith, phantom, or revenant.'
+    }
+    if (
+      typeof entry.durationSec !== 'number' ||
+      !Number.isFinite(entry.durationSec) ||
+      entry.durationSec < 1 ||
+      entry.durationSec > MAX_INCAPACITATION_DURATION_SECONDS
+    ) {
+      return 'gameState.incapacitatedEnemies entry durationSec is out of bounds.'
+    }
+    if (
+      typeof entry.remainingSec !== 'number' ||
+      !Number.isFinite(entry.remainingSec) ||
+      entry.remainingSec <= 0 ||
+      entry.remainingSec > entry.durationSec
+    ) {
+      return 'gameState.incapacitatedEnemies entry remainingSec is out of bounds.'
+    }
+  }
+  return null
+}
+
 /**
  * Extracts a compact, deterministic, JSON-safe gameplay snapshot from THE ABYSS
  * game state (gameReducer state or an already-extracted cloud gameState object).
@@ -722,6 +843,49 @@ export function buildCloudSaveGameState(rawState, options = {}) {
   }
   const clampedBattery = Math.round(Math.min(maxBattery, battery) * 100) / 100
   const normalizedMaxBattery = Math.round(maxBattery * 100) / 100
+
+  let normalizedMaxFlareAmmo = MAX_FLARE_AMMO
+  if (rawState.maxFlareAmmo !== undefined) {
+    if (
+      typeof rawState.maxFlareAmmo !== 'number' ||
+      !Number.isInteger(rawState.maxFlareAmmo) ||
+      rawState.maxFlareAmmo < 1 ||
+      rawState.maxFlareAmmo > MAX_FLARE_AMMO
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `maxFlareAmmo must be an integer between 1 and ${MAX_FLARE_AMMO}.`
+      )
+    }
+    normalizedMaxFlareAmmo = rawState.maxFlareAmmo
+  }
+
+  let normalizedFlareAmmo = Math.min(normalizedMaxFlareAmmo, STARTING_FLARE_AMMO)
+  if (rawState.flareAmmo !== undefined) {
+    if (
+      typeof rawState.flareAmmo !== 'number' ||
+      !Number.isInteger(rawState.flareAmmo) ||
+      rawState.flareAmmo < 0 ||
+      rawState.flareAmmo > normalizedMaxFlareAmmo
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `flareAmmo must be an integer between 0 and ${normalizedMaxFlareAmmo}.`
+      )
+    }
+    normalizedFlareAmmo = rawState.flareAmmo
+  }
+
+  const incapacitatedEnemies = sanitizeIncapacitatedEnemies(
+    rawState.incapacitatedEnemies,
+    currentLevel
+  )
+  if (incapacitatedEnemies === null) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'incapacitatedEnemies contains malformed or out-of-range entries.'
+    )
+  }
 
   const rawPos = rawState.playerPos
   if (
@@ -867,6 +1031,9 @@ export function buildCloudSaveGameState(rawState, options = {}) {
     maxHealth: normalizedMaxHealth,
     battery: clampedBattery,
     maxBattery: normalizedMaxBattery,
+    flareAmmo: normalizedFlareAmmo,
+    maxFlareAmmo: normalizedMaxFlareAmmo,
+    incapacitatedEnemies,
     damageTaken,
     hitsTaken,
     hasWon: Boolean(rawState.hasWon),
@@ -1237,6 +1404,45 @@ export function validateCloudSaveDocument(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
       'gameState.battery and gameState.maxBattery must be finite valid values.'
     )
+  }
+
+  let validatedMaxFlareAmmo = MAX_FLARE_AMMO
+  if ('maxFlareAmmo' in gameState) {
+    if (
+      typeof gameState.maxFlareAmmo !== 'number' ||
+      !Number.isInteger(gameState.maxFlareAmmo) ||
+      gameState.maxFlareAmmo < 1 ||
+      gameState.maxFlareAmmo > MAX_FLARE_AMMO
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `gameState.maxFlareAmmo must be an integer between 1 and ${MAX_FLARE_AMMO}.`
+      )
+    }
+    validatedMaxFlareAmmo = gameState.maxFlareAmmo
+  }
+
+  if ('flareAmmo' in gameState) {
+    if (
+      typeof gameState.flareAmmo !== 'number' ||
+      !Number.isInteger(gameState.flareAmmo) ||
+      gameState.flareAmmo < 0 ||
+      gameState.flareAmmo > validatedMaxFlareAmmo
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `gameState.flareAmmo must be an integer between 0 and ${validatedMaxFlareAmmo}.`
+      )
+    }
+  }
+
+  if ('incapacitatedEnemies' in gameState) {
+    const incapError = validateSavedIncapacitatedEnemies(
+      gameState.incapacitatedEnemies
+    )
+    if (incapError) {
+      return createFailure(CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD, incapError)
+    }
   }
 
   const safetyError = inspectPayloadSafety(documentData)

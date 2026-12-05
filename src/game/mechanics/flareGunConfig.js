@@ -89,7 +89,66 @@ export const FLARE_MUZZLE_DOWN_OFFSET = 0.09
 export const FLARE_AIM_LOOKAHEAD_DISTANCE = 18.0
 export const MAX_ACTIVE_FLARE_LIGHTS = 2
 
-export const BASE_INCAPACITATION_DURATION_SECONDS = 5.5
+export const BASE_INCAPACITATION_DURATION_SECONDS = 90
+export const MAX_INCAPACITATION_DURATION_SECONDS = 90
+export const MIN_INCAPACITATION_DURATION_SECONDS = 12
+export const MAX_SAVED_INCAPACITATED_ENEMIES = 32
+
+export const CANONICAL_FLARE_ENEMY_TYPES = Object.freeze([
+  'wraith',
+  'phantom',
+  'revenant',
+])
+
+const STANDARD_ENEMY_INCAPACITATION_MILESTONES = Object.freeze([
+  Object.freeze({ level: 1, durationSec: 90 }),
+  Object.freeze({ level: 5, durationSec: 75 }),
+  Object.freeze({ level: 10, durationSec: 60 }),
+  Object.freeze({ level: 15, durationSec: 45 }),
+  Object.freeze({ level: 20, durationSec: 35 }),
+  Object.freeze({ level: 30, durationSec: 25 }),
+])
+
+const REVENANT_INCAPACITATION_MILESTONES = Object.freeze([
+  Object.freeze({ level: 1, durationSec: 45 }),
+  Object.freeze({ level: 5, durationSec: 37 }),
+  Object.freeze({ level: 10, durationSec: 30 }),
+  Object.freeze({ level: 15, durationSec: 22 }),
+  Object.freeze({ level: 20, durationSec: 17 }),
+  Object.freeze({ level: 30, durationSec: 12 }),
+])
+
+/**
+ * Progression-scaled temporary incapacitation milestone tables by enemy archetype.
+ * Intermediate levels interpolate smoothly and deterministically between milestones
+ * and clamp to archetype bounds.
+ */
+export const INCAPACITATION_DURATION_MILESTONES = Object.freeze({
+  wraith: STANDARD_ENEMY_INCAPACITATION_MILESTONES,
+  phantom: STANDARD_ENEMY_INCAPACITATION_MILESTONES,
+  revenant: REVENANT_INCAPACITATION_MILESTONES,
+})
+
+export const INCAPACITATION_DURATION_BOUNDS = Object.freeze({
+  wraith: Object.freeze({ min: 25, max: 90 }),
+  phantom: Object.freeze({ min: 25, max: 90 }),
+  revenant: Object.freeze({ min: 12, max: 45 }),
+})
+
+export const ENEMY_INCAPACITATION_NOTIFICATIONS = Object.freeze({
+  wraith: Object.freeze({
+    incapacitated: 'WRAITH INCAPACITATED',
+    awakened: 'WRAITH HAS AWAKENED',
+  }),
+  phantom: Object.freeze({
+    incapacitated: 'PHANTOM INCAPACITATED',
+    awakened: 'PHANTOM HAS AWAKENED',
+  }),
+  revenant: Object.freeze({
+    incapacitated: 'REVENANT INCAPACITATED',
+    awakened: 'REVENANT HAS AWAKENED',
+  }),
+})
 
 export const ENEMY_FLARE_HITBOX_HEIGHTS = Object.freeze({
   wraith: 2.08,
@@ -107,7 +166,94 @@ export const FLARE_FEEDBACK_TYPES = Object.freeze({
   EMPTY: 'flare_empty',
   BLOCKED_HIDING: 'flare_blocked_hiding',
   BLOCKED_HAZARD: 'flare_blocked_hazard',
+  ENEMY_INCAPACITATED: 'enemy_incapacitated',
+  ENEMY_AWAKENED: 'enemy_awakened',
+  INCAPACITATED_SYNC: 'enemy_incapacitated_sync',
 })
+
+export function normalizeFlareEnemyType(enemyType) {
+  if (typeof enemyType !== 'string') return null
+  const normalized = enemyType.trim().toLowerCase()
+  return CANONICAL_FLARE_ENEMY_TYPES.includes(normalized) ? normalized : null
+}
+
+/**
+ * Resolves the progression-scaled incapacitation duration (in seconds) for a
+ * canonical enemy archetype at the given level.
+ *
+ * Milestones:
+ * - Level 1:  Wraith/Phantom 90s, Revenant 45s
+ * - Level 5:  Wraith/Phantom 75s, Revenant 37s
+ * - Level 10: Wraith/Phantom 60s, Revenant 30s
+ * - Level 15: Wraith/Phantom 45s, Revenant 22s
+ * - Level 20: Wraith/Phantom 35s, Revenant 17s
+ * - Level 30+: Wraith/Phantom 25s, Revenant 12s
+ */
+export function resolveEnemyIncapacitationDuration(enemyType, level = 1) {
+  const canonicalType = normalizeFlareEnemyType(enemyType) || 'wraith'
+  const milestones =
+    INCAPACITATION_DURATION_MILESTONES[canonicalType] ||
+    STANDARD_ENEMY_INCAPACITATION_MILESTONES
+  const bounds = INCAPACITATION_DURATION_BOUNDS[canonicalType] || {
+    min: 25,
+    max: 90,
+  }
+  const numericLevel = Number(level)
+  const normLevel =
+    Number.isFinite(numericLevel) && numericLevel >= 1
+      ? Math.floor(numericLevel)
+      : 1
+
+  if (normLevel <= milestones[0].level) {
+    return bounds.max
+  }
+
+  const last = milestones[milestones.length - 1]
+  if (normLevel >= last.level) {
+    return bounds.min
+  }
+
+  for (let i = 0; i < milestones.length - 1; i += 1) {
+    const start = milestones[i]
+    const end = milestones[i + 1]
+    if (normLevel === start.level) return start.durationSec
+    if (normLevel === end.level) return end.durationSec
+    if (normLevel > start.level && normLevel < end.level) {
+      const t = (normLevel - start.level) / (end.level - start.level)
+      const interpolated = start.durationSec + (end.durationSec - start.durationSec) * t
+      const rounded = Math.round(interpolated * 10) / 10
+      return Math.max(bounds.min, Math.min(bounds.max, rounded))
+    }
+  }
+
+  return bounds.min
+}
+
+export function formatIncapacitationNotificationText(enemyType) {
+  const canonicalType = normalizeFlareEnemyType(enemyType)
+  if (!canonicalType) return null
+  return ENEMY_INCAPACITATION_NOTIFICATIONS[canonicalType].incapacitated
+}
+
+export function formatEnemyWakeNotificationText(enemyType) {
+  const canonicalType = normalizeFlareEnemyType(enemyType)
+  if (!canonicalType) return null
+  return ENEMY_INCAPACITATION_NOTIFICATIONS[canonicalType].awakened
+}
+
+export function formatIncapacitationCountdown(remainingSec) {
+  const numeric = Number(remainingSec)
+  if (!Number.isFinite(numeric) || numeric <= 0) {
+    return '0s'
+  }
+  const totalSeconds = Math.max(1, Math.ceil(numeric))
+  if (totalSeconds >= 60) {
+    const minutes = Math.floor(totalSeconds / 60)
+    const seconds = totalSeconds % 60
+    return `${minutes}:${String(seconds).padStart(2, '0')}`
+  }
+  return `${totalSeconds}s`
+}
 
 export function resolveFlareAmmoCap(maxAmmo = MAX_FLARE_AMMO) {
   const numeric = Number(maxAmmo)
@@ -241,7 +387,13 @@ export function resolveFlareAmmoSpawnPlan({
   }
 
   if (Number.isInteger(flareAmmoConfig?.forcedCount) && flareAmmoConfig.forcedCount >= 0) {
-    const forced = Math.min(FLARE_AMMO_MAX_PICKUPS_PER_LEVEL, flareAmmoConfig.forcedCount)
+    const forcedCap =
+      flareAmmoConfig?.allowSandboxCapOverride === true &&
+      Number.isInteger(flareAmmoConfig?.maxPickupsPerLevel) &&
+      flareAmmoConfig.maxPickupsPerLevel >= 0
+        ? flareAmmoConfig.maxPickupsPerLevel
+        : FLARE_AMMO_MAX_PICKUPS_PER_LEVEL
+    const forced = Math.min(forcedCap, flareAmmoConfig.forcedCount)
     return {
       level: normLevel,
       tierId: tier.id,

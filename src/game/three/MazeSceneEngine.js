@@ -33,7 +33,6 @@ import {
 } from './buildEnvironment.js'
 import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent.js'
 import {
-  BASE_INCAPACITATION_DURATION_SECONDS,
   FLARE_AIM_LOOKAHEAD_DISTANCE,
   FLARE_FEEDBACK_TYPES,
   FLARE_FIRE_COOLDOWN_SEC,
@@ -49,6 +48,8 @@ import {
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
   normalizeFlareAmmo,
+  normalizeFlareEnemyType,
+  resolveEnemyIncapacitationDuration,
   resolveFlareAmmoCap,
 } from '../mechanics/flareGunConfig.js'
 import { resolveSweptFlareStep } from '../mechanics/flareProjectilePhysics.js'
@@ -212,6 +213,23 @@ const FP_HEAD_SKULL_BACK_RADIUS = 0.105
 const FP_HEAD_MIN_SHOW_FORWARD_CLEARANCE = 0.24
 const FP_HEAD_MIN_SHOW_DISTANCE = 0.24
 const FP_HEAD_HIDE_FORWARD_HYSTERESIS = 0.04
+const FLARE_IMPACT_WALL_DURATION_SEC = 0.24
+const FLARE_IMPACT_ENEMY_DURATION_SEC = 0.34
+const FLARE_PROJECTILE_LIGHT_COLOR = 0xff5226
+const FLARE_PROJECTILE_LIGHT_INTENSITY = 3.2
+const FLARE_PROJECTILE_LIGHT_DISTANCE = 7.5
+const FLARE_IMPACT_ENEMY_LIGHT_COLOR = 0xff6b35
+const FLARE_IMPACT_WALL_LIGHT_COLOR = 0xff4d2e
+const FLARE_IMPACT_ENEMY_LIGHT_INTENSITY = 4.4
+const FLARE_IMPACT_WALL_LIGHT_INTENSITY = 2.8
+const FLARE_IMPACT_ENEMY_LIGHT_DISTANCE = 6.5
+const FLARE_IMPACT_WALL_LIGHT_DISTANCE = 4.5
+const FLARE_LIGHT_DECAY = 2
+const FLARE_PROJECTILE_POOL_SIZE = Math.max(
+  MAX_FLARE_AMMO,
+  Math.ceil(FLARE_PROJECTILE_MAX_LIFETIME_SEC / Math.max(0.05, FLARE_FIRE_COOLDOWN_SEC)) + 1
+)
+const FLARE_IMPACT_POOL_SIZE = FLARE_PROJECTILE_POOL_SIZE
 const FP_HEAD_HIDE_DISTANCE_HYSTERESIS = 0.03
 const FP_HAZARD_HEAD_TO_EYE_Y = 0.166
 const FP_HAZARD_COLLAR_TO_EYE_Y = 0.166
@@ -807,8 +825,17 @@ export class MazeSceneEngine {
     this._flareCooldownTimer = 0
     this._flareShotSeq = 0
     this._flareProjectileSeq = 0
+    this._incapacitationEventSeq = 0
+    this._mazeGenerationToken = 0
+    this._lastIncapacitatedSyncKey = ''
+    this._pendingRestoredIncapacitatedEnemies = null
     this._flareProjectiles = []
     this._flareImpacts = []
+    this._flareLightPool = []
+    this._flareProjectilePool = []
+    this._flareImpactPool = []
+    this._flareSharedGeometries = null
+    this._flareSharedMaterials = null
     this._onFlareStateChange =
       typeof this.config.onFlareStateChange === 'function'
         ? this.config.onFlareStateChange
@@ -821,6 +848,12 @@ export class MazeSceneEngine {
     this._flareMuzzleScratch = new THREE.Vector3()
     this._flareVelScratch = new THREE.Vector3()
     this._flareWorldUp = new THREE.Vector3(0, 1, 0)
+    this._flareStepPrevPosScratch = { x: 0, y: 0, z: 0 }
+    this._flareStepNextPosScratch = { x: 0, y: 0, z: 0 }
+    this._flareCamRayStartScratch = { x: 0, y: 0, z: 0 }
+    this._flareCamRayEndScratch = { x: 0, y: 0, z: 0 }
+    this._flareMuzzleStartScratch = { x: 0, y: 0, z: 0 }
+    this._flareMuzzleEndScratch = { x: 0, y: 0, z: 0 }
 
     // Interaction & Sound State (real-time loop updates kept outside React state)
     this._soundEvent = null
@@ -1056,6 +1089,8 @@ export class MazeSceneEngine {
     this._spiritLanternLight.visible = true
     this._spiritLanternLight.castShadow = false
     this.scene.add(this._spiritLanternLight)
+
+    this._initFlarePools()
 
     const initialEnvConfig = {
       fogEnabled: this.graphicsConfig.volumetricFog,
@@ -6259,6 +6294,7 @@ export class MazeSceneEngine {
     this._updateFlashlightShadowCache()
     this._onFlashlightChange?.(false)
     this._clearFlareProjectiles()
+    this._pendingRestoredIncapacitatedEnemies = null
     this.cameraRig?.setShakePitch?.(0)
     this.cameraRig?.setShakeRoll?.(0)
     if (Number.isFinite(this._currentInitialYaw)) {
@@ -6315,6 +6351,7 @@ export class MazeSceneEngine {
     this._playerAnimator?.clearHeavyCurtainsState?.()
     this._playerAnimator?.clearStorageShelvesState?.()
     this.enemyManager?.resetEnemyStates()
+    this._syncIncapacitatedEnemiesToHud(true)
     this.hazardManager?.resetHazardStates()
     this.hidingSpotManager?.resetStates()
     this.cameraRig?.clearHidingState?.()
@@ -6699,8 +6736,400 @@ export class MazeSceneEngine {
       type: eventType,
       flareAmmo: this.flareAmmo,
       maxFlareAmmo: this.maxFlareAmmo,
+      level: this._currentMaze?.level ?? 1,
+      mazeToken: this._mazeGenerationToken,
       ...(detail || {}),
     })
+  }
+
+  getIncapacitatedEnemySnapshots() {
+    if (this.isDisposed || !this.enemyManager) {
+      return []
+    }
+    return this.enemyManager.getIncapacitatedEnemySnapshots()
+  }
+
+  applyRestoredIncapacitatedEnemies(entries) {
+    if (this.isDisposed) return []
+    const normalized = Array.isArray(entries) ? entries : []
+    if (!this.enemyManager || !this._currentMaze || this.enemyManager.enemies.size === 0) {
+      this._pendingRestoredIncapacitatedEnemies = normalized.length > 0 ? normalized : null
+      if (normalized.length === 0) {
+        this._syncIncapacitatedEnemiesToHud(true)
+      }
+      return []
+    }
+    this._pendingRestoredIncapacitatedEnemies = null
+    const applied = this.enemyManager.restoreIncapacitatedEnemies(
+      normalized,
+      this._currentMaze?.level ?? 1
+    )
+    this._syncIncapacitatedEnemiesToHud(true)
+    return applied
+  }
+
+  _buildIncapacitatedSyncPayload() {
+    const snapshots = this.getIncapacitatedEnemySnapshots()
+    const syncKey =
+      snapshots.length === 0
+        ? ''
+        : snapshots
+            .map(
+              (entry) =>
+                `${entry.id}:${entry.type}:${Math.max(1, Math.ceil(entry.remainingSec))}:${entry.durationSec}`
+            )
+            .join('|')
+    return { snapshots, syncKey }
+  }
+
+  _syncIncapacitatedEnemiesToHud(force = false) {
+    if (this.isDisposed) return
+    const { snapshots, syncKey } = this._buildIncapacitatedSyncPayload()
+    if (!force && syncKey === this._lastIncapacitatedSyncKey) {
+      return
+    }
+    this._lastIncapacitatedSyncKey = syncKey
+    this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.INCAPACITATED_SYNC, {
+      incapacitatedEnemies: snapshots,
+    })
+  }
+
+  _initFlarePools() {
+    if (!this.scene || this._flareSharedGeometries) return
+
+    // Pre-allocate persistent flare PointLights attached permanently to the scene with
+    // visible = true and intensity = 0 while idle so NUM_POINT_LIGHTS never changes at runtime.
+    const lightPoolCount = Math.max(1, Math.floor(Number(MAX_ACTIVE_FLARE_LIGHTS) || 2))
+    this._flareLightPool = []
+    for (let i = 0; i < lightPoolCount; i += 1) {
+      const light = new THREE.PointLight(
+        FLARE_PROJECTILE_LIGHT_COLOR,
+        0,
+        FLARE_PROJECTILE_LIGHT_DISTANCE,
+        FLARE_LIGHT_DECAY
+      )
+      light.name = `flare-pooled-point-light-${i}`
+      light.visible = true
+      light.castShadow = false
+      light.intensity = 0
+      this.scene.add(light)
+      this._flareLightPool.push({
+        index: i,
+        light,
+        leased: false,
+      })
+    }
+
+    // Pre-allocate shared projectile and impact geometries once per engine instance.
+    const projSparkGeos = []
+    for (let i = 0; i < 4; i += 1) {
+      projSparkGeos.push(new THREE.SphereGeometry(0.022 - i * 0.003, 6, 4))
+    }
+    this._flareSharedGeometries = {
+      projBodyGeo: new THREE.SphereGeometry(0.068, 10, 8),
+      projHotCoreGeo: new THREE.SphereGeometry(0.038, 8, 6),
+      projGlowGeo: new THREE.SphereGeometry(0.14, 8, 6),
+      projSparkGeos,
+      impactFlashGeo: new THREE.SphereGeometry(0.16, 8, 6),
+      impactCoreGeo: new THREE.SphereGeometry(0.08, 6, 5),
+    }
+
+    // Projectile materials are immutable at runtime (only transform/scale/position animate),
+    // so sharing them across projectile slots introduces zero visual coupling.
+    const projSparkMats = []
+    for (let i = 0; i < 4; i += 1) {
+      projSparkMats.push(
+        new THREE.MeshBasicMaterial({
+          color: i % 2 === 0 ? 0xffa857 : 0xff4f2b,
+          transparent: true,
+          opacity: 0.78 - i * 0.14,
+          depthWrite: false,
+        })
+      )
+    }
+    this._flareSharedMaterials = {
+      projBodyMat: new THREE.MeshBasicMaterial({ color: 0xff3d1f }),
+      projHotCoreMat: new THREE.MeshBasicMaterial({ color: 0xfff3d1 }),
+      projGlowMat: new THREE.MeshBasicMaterial({
+        color: 0xff6e3d,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      }),
+      projSparkMats,
+    }
+
+    // Pre-allocate reusable projectile visual slots (7-part composition) attached once to scene.
+    this._flareProjectilePool = []
+    for (let p = 0; p < FLARE_PROJECTILE_POOL_SIZE; p += 1) {
+      const group = new THREE.Group()
+      group.name = `flare_projectile_slot_${p}`
+      group.visible = false
+
+      const bodyMesh = new THREE.Mesh(
+        this._flareSharedGeometries.projBodyGeo,
+        this._flareSharedMaterials.projBodyMat
+      )
+      group.add(bodyMesh)
+
+      const hotCoreMesh = new THREE.Mesh(
+        this._flareSharedGeometries.projHotCoreGeo,
+        this._flareSharedMaterials.projHotCoreMat
+      )
+      hotCoreMesh.position.z = 0.02
+      group.add(hotCoreMesh)
+
+      const glowMesh = new THREE.Mesh(
+        this._flareSharedGeometries.projGlowGeo,
+        this._flareSharedMaterials.projGlowMat
+      )
+      group.add(glowMesh)
+
+      const sparks = []
+      for (let i = 0; i < 4; i += 1) {
+        const sparkMesh = new THREE.Mesh(
+          this._flareSharedGeometries.projSparkGeos[i],
+          this._flareSharedMaterials.projSparkMats[i]
+        )
+        const tailDist = 0.08 + i * 0.075
+        group.add(sparkMesh)
+        sparks.push({
+          mesh: sparkMesh,
+          offset: tailDist,
+          phase: i * 1.4,
+        })
+      }
+
+      this.scene.add(group)
+      this._flareProjectilePool.push({
+        index: p,
+        inUse: false,
+        group,
+        glowMesh,
+        sparks,
+      })
+    }
+
+    // Pre-allocate reusable impact visual slots with per-slot mutable materials so
+    // simultaneous enemy/wall impacts fade with completely independent color and opacity.
+    this._flareImpactPool = []
+    for (let k = 0; k < FLARE_IMPACT_POOL_SIZE; k += 1) {
+      const group = new THREE.Group()
+      group.name = `flare_impact_slot_${k}`
+      group.visible = false
+
+      const flashMat = new THREE.MeshBasicMaterial({
+        color: 0xff5a36,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+      })
+      const flashMesh = new THREE.Mesh(
+        this._flareSharedGeometries.impactFlashGeo,
+        flashMat
+      )
+      group.add(flashMesh)
+
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: 0xfff0cc,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+      })
+      const coreMesh = new THREE.Mesh(
+        this._flareSharedGeometries.impactCoreGeo,
+        coreMat
+      )
+      group.add(coreMesh)
+
+      this.scene.add(group)
+      this._flareImpactPool.push({
+        index: k,
+        inUse: false,
+        group,
+        flashMesh,
+        flashMat,
+        coreMesh,
+        coreMat,
+      })
+    }
+  }
+
+  _disposeFlarePools() {
+    if (Array.isArray(this._flareLightPool)) {
+      for (let i = 0; i < this._flareLightPool.length; i += 1) {
+        const entry = this._flareLightPool[i]
+        if (entry?.light) {
+          if (entry.light.parent) {
+            entry.light.parent.remove(entry.light)
+          }
+          entry.light.dispose?.()
+          entry.light = null
+        }
+      }
+      this._flareLightPool.length = 0
+    }
+
+    if (Array.isArray(this._flareProjectilePool)) {
+      for (let i = 0; i < this._flareProjectilePool.length; i += 1) {
+        const slot = this._flareProjectilePool[i]
+        if (slot?.group) {
+          if (slot.group.parent) {
+            slot.group.parent.remove(slot.group)
+          }
+          slot.group.clear()
+          slot.group = null
+        }
+        slot.glowMesh = null
+        slot.sparks = null
+      }
+      this._flareProjectilePool.length = 0
+    }
+
+    if (Array.isArray(this._flareImpactPool)) {
+      for (let i = 0; i < this._flareImpactPool.length; i += 1) {
+        const slot = this._flareImpactPool[i]
+        if (slot?.group) {
+          if (slot.group.parent) {
+            slot.group.parent.remove(slot.group)
+          }
+          slot.group.clear()
+          slot.group = null
+        }
+        if (slot?.flashMat) {
+          disposeMaterial(slot.flashMat)
+          slot.flashMat = null
+        }
+        if (slot?.coreMat) {
+          disposeMaterial(slot.coreMat)
+          slot.coreMat = null
+        }
+        slot.flashMesh = null
+        slot.coreMesh = null
+      }
+      this._flareImpactPool.length = 0
+    }
+
+    if (this._flareSharedMaterials) {
+      const mats = this._flareSharedMaterials
+      if (mats.projBodyMat) disposeMaterial(mats.projBodyMat)
+      if (mats.projHotCoreMat) disposeMaterial(mats.projHotCoreMat)
+      if (mats.projGlowMat) disposeMaterial(mats.projGlowMat)
+      if (Array.isArray(mats.projSparkMats)) {
+        for (let i = 0; i < mats.projSparkMats.length; i += 1) {
+          if (mats.projSparkMats[i]) disposeMaterial(mats.projSparkMats[i])
+        }
+      }
+      this._flareSharedMaterials = null
+    }
+
+    if (this._flareSharedGeometries) {
+      const geos = this._flareSharedGeometries
+      geos.projBodyGeo?.dispose?.()
+      geos.projHotCoreGeo?.dispose?.()
+      geos.projGlowGeo?.dispose?.()
+      if (Array.isArray(geos.projSparkGeos)) {
+        for (let i = 0; i < geos.projSparkGeos.length; i += 1) {
+          geos.projSparkGeos[i]?.dispose?.()
+        }
+      }
+      geos.impactFlashGeo?.dispose?.()
+      geos.impactCoreGeo?.dispose?.()
+      this._flareSharedGeometries = null
+    }
+  }
+
+  _acquireFlareLightSlot() {
+    if (!Array.isArray(this._flareLightPool)) return null
+    for (let i = 0; i < this._flareLightPool.length; i += 1) {
+      const entry = this._flareLightPool[i]
+      if (entry && entry.light && !entry.leased) {
+        entry.leased = true
+        entry.light.visible = true
+        return entry
+      }
+    }
+    return null
+  }
+
+  _releaseFlareLightSlot(slot) {
+    if (!slot) return
+    slot.leased = false
+    if (slot.light) {
+      slot.light.intensity = 0
+      slot.light.visible = true
+    }
+  }
+
+  _configureFlareProjectileLight(slot, pos) {
+    if (!slot?.light || !pos) return
+    const light = slot.light
+    light.color.setHex(FLARE_PROJECTILE_LIGHT_COLOR)
+    light.intensity = FLARE_PROJECTILE_LIGHT_INTENSITY
+    light.distance = FLARE_PROJECTILE_LIGHT_DISTANCE
+    light.decay = FLARE_LIGHT_DECAY
+    light.position.set(pos.x, pos.y, pos.z)
+    light.visible = true
+  }
+
+  _configureFlareImpactLight(slot, point, hitEnemy) {
+    if (!slot?.light || !point) return
+    const light = slot.light
+    light.color.setHex(hitEnemy ? FLARE_IMPACT_ENEMY_LIGHT_COLOR : FLARE_IMPACT_WALL_LIGHT_COLOR)
+    light.intensity = hitEnemy ? FLARE_IMPACT_ENEMY_LIGHT_INTENSITY : FLARE_IMPACT_WALL_LIGHT_INTENSITY
+    light.distance = hitEnemy ? FLARE_IMPACT_ENEMY_LIGHT_DISTANCE : FLARE_IMPACT_WALL_LIGHT_DISTANCE
+    light.decay = FLARE_LIGHT_DECAY
+    light.position.set(point.x, Math.max(0.08, point.y), point.z)
+    light.visible = true
+  }
+
+  _acquireFlareProjectileVisualSlot() {
+    if (!Array.isArray(this._flareProjectilePool)) return null
+    for (let i = 0; i < this._flareProjectilePool.length; i += 1) {
+      const slot = this._flareProjectilePool[i]
+      if (slot && slot.group && !slot.inUse) {
+        slot.inUse = true
+        return slot
+      }
+    }
+    return null
+  }
+
+  _releaseFlareProjectileVisualSlot(slot) {
+    if (!slot) return
+    slot.inUse = false
+    if (slot.group) {
+      slot.group.visible = false
+    }
+    if (slot.glowMesh) {
+      slot.glowMesh.scale.setScalar(1)
+    }
+  }
+
+  _acquireFlareImpactVisualSlot() {
+    if (!Array.isArray(this._flareImpactPool)) return null
+    for (let i = 0; i < this._flareImpactPool.length; i += 1) {
+      const slot = this._flareImpactPool[i]
+      if (slot && slot.group && !slot.inUse) {
+        slot.inUse = true
+        return slot
+      }
+    }
+    return null
+  }
+
+  _releaseFlareImpactVisualSlot(slot) {
+    if (!slot) return
+    slot.inUse = false
+    if (slot.group) {
+      slot.group.visible = false
+    }
+    if (slot.flashMesh) {
+      slot.flashMesh.scale.setScalar(1)
+    }
+    if (slot.coreMesh) {
+      slot.coreMesh.scale.setScalar(1)
+    }
   }
 
   canFireFlare() {
@@ -6739,55 +7168,36 @@ export class MazeSceneEngine {
 
   _disposeFlareProjectile(proj) {
     if (!proj) return
-    if (proj.light && proj.group) {
-      proj.group.remove(proj.light)
-      if (typeof proj.light.dispose === 'function') {
-        proj.light.dispose()
-      }
-      proj.light = null
+    if (proj.lightSlot) {
+      this._releaseFlareLightSlot(proj.lightSlot)
+      proj.lightSlot = null
     }
-    if (proj.group) {
-      if (proj.group.parent) {
-        proj.group.parent.remove(proj.group)
-      }
-      proj.group.traverse((node) => {
-        if (node.geometry && typeof node.geometry.dispose === 'function') {
-          node.geometry.dispose()
-        }
-        if (node.material) {
-          disposeMaterial(node.material)
-        }
-      })
-      proj.group.clear()
-      proj.group = null
+    proj.light = null
+    if (proj.visualSlot) {
+      this._releaseFlareProjectileVisualSlot(proj.visualSlot)
+      proj.visualSlot = null
     }
+    proj.group = null
+    proj.glowMesh = null
     proj.sparks = null
   }
 
   _disposeFlareImpact(impact) {
     if (!impact) return
-    if (impact.light && impact.group) {
-      impact.group.remove(impact.light)
-      if (typeof impact.light.dispose === 'function') {
-        impact.light.dispose()
-      }
-      impact.light = null
+    if (impact.lightSlot) {
+      this._releaseFlareLightSlot(impact.lightSlot)
+      impact.lightSlot = null
     }
-    if (impact.group) {
-      if (impact.group.parent) {
-        impact.group.parent.remove(impact.group)
-      }
-      impact.group.traverse((node) => {
-        if (node.geometry && typeof node.geometry.dispose === 'function') {
-          node.geometry.dispose()
-        }
-        if (node.material) {
-          disposeMaterial(node.material)
-        }
-      })
-      impact.group.clear()
-      impact.group = null
+    impact.light = null
+    if (impact.visualSlot) {
+      this._releaseFlareImpactVisualSlot(impact.visualSlot)
+      impact.visualSlot = null
     }
+    impact.group = null
+    impact.flashMesh = null
+    impact.flashMat = null
+    impact.coreMesh = null
+    impact.coreMat = null
   }
 
   _clearFlareProjectiles() {
@@ -6803,89 +7213,143 @@ export class MazeSceneEngine {
       }
       this._flareImpacts.length = 0
     }
+    if (Array.isArray(this._flareLightPool)) {
+      for (let i = 0; i < this._flareLightPool.length; i += 1) {
+        this._releaseFlareLightSlot(this._flareLightPool[i])
+      }
+    }
+    if (Array.isArray(this._flareProjectilePool)) {
+      for (let i = 0; i < this._flareProjectilePool.length; i += 1) {
+        this._releaseFlareProjectileVisualSlot(this._flareProjectilePool[i])
+      }
+    }
+    if (Array.isArray(this._flareImpactPool)) {
+      for (let i = 0; i < this._flareImpactPool.length; i += 1) {
+        this._releaseFlareImpactVisualSlot(this._flareImpactPool[i])
+      }
+    }
     this._flareCooldownTimer = 0
   }
 
   _countActiveFlareLights() {
+    if (!Array.isArray(this._flareLightPool)) return 0
     let total = 0
-    for (let i = 0; i < this._flareProjectiles.length; i += 1) {
-      if (this._flareProjectiles[i]?.light) total += 1
-    }
-    for (let i = 0; i < this._flareImpacts.length; i += 1) {
-      if (this._flareImpacts[i]?.light) total += 1
+    for (let i = 0; i < this._flareLightPool.length; i += 1) {
+      if (this._flareLightPool[i]?.leased) total += 1
     }
     return total
   }
 
-  _spawnFlareImpactFlash(point, hitEnemy = false) {
-    if (!this.scene || !point || this.isDisposed) return
-    const group = new THREE.Group()
+  _spawnFlareImpactFlash(point, hitEnemy = false, inheritedLightSlot = null) {
+    if (!this.scene || !point || this.isDisposed) {
+      if (inheritedLightSlot) {
+        this._releaseFlareLightSlot(inheritedLightSlot)
+      }
+      return
+    }
+
+    const visualSlot = this._acquireFlareImpactVisualSlot()
+    if (!visualSlot) {
+      // Pool exhausted: never corrupt an active impact, and cleanly return any inherited light.
+      if (inheritedLightSlot) {
+        this._releaseFlareLightSlot(inheritedLightSlot)
+      }
+      return
+    }
+
+    const baseScale = hitEnemy ? 1.5 : 1.0
+    const { group, flashMesh, flashMat, coreMesh, coreMat } = visualSlot
     group.name = hitEnemy ? 'flare_impact_enemy' : 'flare_impact_wall'
     group.position.set(point.x, Math.max(0.08, point.y), point.z)
 
-    const flashGeo = new THREE.SphereGeometry(hitEnemy ? 0.24 : 0.16, 8, 6)
-    const flashMat = new THREE.MeshBasicMaterial({
-      color: hitEnemy ? 0xff7b47 : 0xff5a36,
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-    })
-    const flashMesh = new THREE.Mesh(flashGeo, flashMat)
-    group.add(flashMesh)
+    flashMat.color.setHex(hitEnemy ? 0xff7b47 : 0xff5a36)
+    flashMat.opacity = 0.92
+    flashMesh.scale.setScalar(baseScale)
 
-    const coreGeo = new THREE.SphereGeometry(hitEnemy ? 0.12 : 0.08, 6, 5)
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0cc,
-      transparent: true,
-      opacity: 0.96,
-      depthWrite: false,
-    })
-    const coreMesh = new THREE.Mesh(coreGeo, coreMat)
-    group.add(coreMesh)
+    coreMat.color.setHex(0xfff0cc)
+    coreMat.opacity = 0.96
+    coreMesh.scale.setScalar(baseScale)
 
-    let light = null
-    if (this._countActiveFlareLights() < MAX_ACTIVE_FLARE_LIGHTS) {
-      light = new THREE.PointLight(hitEnemy ? 0xff6b35 : 0xff4d2e, hitEnemy ? 4.4 : 2.8, hitEnemy ? 6.5 : 4.5, 2)
-      group.add(light)
+    group.visible = true
+
+    const lightSlot = inheritedLightSlot || this._acquireFlareLightSlot()
+    if (lightSlot) {
+      this._configureFlareImpactLight(lightSlot, point, hitEnemy)
     }
 
-    this.scene.add(group)
     this._flareImpacts.push({
+      visualSlot,
       group,
       flashMesh,
       flashMat,
       coreMesh,
       coreMat,
-      light,
-      baseIntensity: light ? light.intensity : 0,
+      baseScale,
+      lightSlot,
+      light: lightSlot ? lightSlot.light : null,
+      baseIntensity: lightSlot?.light ? lightSlot.light.intensity : 0,
       age: 0,
-      duration: hitEnemy ? 0.34 : 0.24,
+      duration: hitEnemy ? FLARE_IMPACT_ENEMY_DURATION_SEC : FLARE_IMPACT_WALL_DURATION_SEC,
     })
   }
 
-  _handleFlareImpactOnEnemy(enemy, point) {
-    const enemyType = enemy?.getType?.() || enemy?.type || 'wraith'
-    const applied = Boolean(
-      enemy?.applyIncapacitation?.(BASE_INCAPACITATION_DURATION_SECONDS)
-    )
-    this._spawnFlareImpactFlash(point, true)
+  _handleFlareImpactOnEnemy(enemy, point, inheritedLightSlot = null) {
+    const enemyType =
+      normalizeFlareEnemyType(enemy?.getType?.() || enemy?.type) ||
+      enemy?.getType?.() ||
+      enemy?.type ||
+      'wraith'
+    const currentLevel = this._currentMaze?.level ?? 1
+    const durationSec = resolveEnemyIncapacitationDuration(enemyType, currentLevel)
+    const applied = Boolean(enemy?.applyIncapacitation?.(durationSec))
+    this._spawnFlareImpactFlash(point, true, inheritedLightSlot)
     this.audioEngine?.onFlareImpact?.(point, true, enemyType)
     if (applied) {
       this.audioEngine?.onEnemyIncapacitated?.(enemyType, point, enemy?.id ?? null)
     }
-    this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.HIT, {
-      enemyId: enemy?.id ?? null,
+    const enemyState = enemy?.getIncapacitationState?.() || null
+    const remainingSec = enemyState?.incapacitated ? enemyState.remainingSec : applied ? durationSec : 0
+    const effectiveDurationSec = enemyState?.incapacitated ? enemyState.durationSec : durationSec
+    if (applied) {
+      // Emit one authoritative incapacitation event carrying the complete snapshot list
+      // and update _lastIncapacitatedSyncKey so the HUD does not receive redundant updates.
+      const { snapshots, syncKey } = this._buildIncapacitatedSyncPayload()
+      this._lastIncapacitatedSyncKey = syncKey
+      this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.ENEMY_INCAPACITATED, {
+        eventId: `incap-${this._mazeGenerationToken}-${++this._incapacitationEventSeq}`,
+        enemyId: enemy?.id ?? null,
+        enemyType,
+        incapacitated: true,
+        alreadyIncapacitated: false,
+        durationSec,
+        remainingSec: durationSec,
+        impactPos: { x: point.x, y: point.y, z: point.z },
+        incapacitatedEnemies: snapshots,
+      })
+    } else {
+      this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.HIT, {
+        enemyId: enemy?.id ?? null,
+        enemyType,
+        incapacitated: false,
+        alreadyIncapacitated: true,
+        durationSec: effectiveDurationSec,
+        remainingSec,
+        impactPos: { x: point.x, y: point.y, z: point.z },
+      })
+    }
+    return {
+      hit: true,
+      kind: 'enemy',
+      enemy,
       enemyType,
       incapacitated: applied,
-      alreadyIncapacitated: !applied,
-      durationSec: BASE_INCAPACITATION_DURATION_SECONDS,
-      impactPos: { x: point.x, y: point.y, z: point.z },
-    })
-    return { hit: true, kind: 'enemy', enemy, enemyType, incapacitated: applied }
+      durationSec: effectiveDurationSec,
+      remainingSec,
+    }
   }
 
-  _handleFlareImpactOnEnvironment(point, surfaceKind = 'wall') {
-    this._spawnFlareImpactFlash(point, false)
+  _handleFlareImpactOnEnvironment(point, surfaceKind = 'wall', inheritedLightSlot = null) {
+    this._spawnFlareImpactFlash(point, false, inheritedLightSlot)
     this.audioEngine?.onFlareImpact?.(point, false, null)
     this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.MISS, {
       surfaceKind,
@@ -6895,68 +7359,50 @@ export class MazeSceneEngine {
   }
 
   _createFlareProjectileVisual(pos, dir) {
-    const group = new THREE.Group()
-    group.name = `flare_projectile_${++this._flareProjectileSeq}`
+    const seq = ++this._flareProjectileSeq
+    const visualSlot = this._acquireFlareProjectileVisualSlot()
+    const lightSlot = this._acquireFlareLightSlot()
+    if (lightSlot) {
+      this._configureFlareProjectileLight(lightSlot, pos)
+    }
+
+    if (!visualSlot) {
+      return {
+        visualSlot: null,
+        group: null,
+        glowMesh: null,
+        sparks: null,
+        lightSlot,
+        light: lightSlot ? lightSlot.light : null,
+      }
+    }
+
+    const { group, glowMesh, sparks } = visualSlot
+    group.name = `flare_projectile_${seq}`
     group.position.set(pos.x, pos.y, pos.z)
-
-    const bodyGeo = new THREE.SphereGeometry(0.068, 10, 8)
-    const bodyMat = new THREE.MeshBasicMaterial({
-      color: 0xff3d1f,
-    })
-    const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat)
-    group.add(bodyMesh)
-
-    const hotCoreGeo = new THREE.SphereGeometry(0.038, 8, 6)
-    const hotCoreMat = new THREE.MeshBasicMaterial({
-      color: 0xfff3d1,
-    })
-    const hotCoreMesh = new THREE.Mesh(hotCoreGeo, hotCoreMat)
-    hotCoreMesh.position.z = 0.02
-    group.add(hotCoreMesh)
-
-    const glowGeo = new THREE.SphereGeometry(0.14, 8, 6)
-    const glowMat = new THREE.MeshBasicMaterial({
-      color: 0xff6e3d,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
-    })
-    const glowMesh = new THREE.Mesh(glowGeo, glowMat)
-    group.add(glowMesh)
-
-    // Orient subtle flare tail along backward trajectory
-    const sparks = []
-    for (let i = 0; i < 4; i += 1) {
-      const sparkGeo = new THREE.SphereGeometry(0.022 - i * 0.003, 6, 4)
-      const sparkMat = new THREE.MeshBasicMaterial({
-        color: i % 2 === 0 ? 0xffa857 : 0xff4f2b,
-        transparent: true,
-        opacity: 0.78 - i * 0.14,
-        depthWrite: false,
-      })
-      const sparkMesh = new THREE.Mesh(sparkGeo, sparkMat)
-      const tailDist = 0.08 + i * 0.075
-      sparkMesh.position.set(
-        -dir.x * tailDist,
-        -dir.y * tailDist,
-        -dir.z * tailDist
-      )
-      group.add(sparkMesh)
-      sparks.push({
-        mesh: sparkMesh,
-        offset: tailDist,
-        phase: i * 1.4,
-      })
+    if (glowMesh) {
+      glowMesh.scale.setScalar(1)
     }
-
-    let light = null
-    if (this._countActiveFlareLights() < MAX_ACTIVE_FLARE_LIGHTS) {
-      light = new THREE.PointLight(0xff5226, 3.2, 7.5, 2)
-      group.add(light)
+    if (Array.isArray(sparks)) {
+      for (let i = 0; i < sparks.length; i += 1) {
+        const sp = sparks[i]
+        sp.mesh.position.set(
+          -dir.x * sp.offset,
+          -dir.y * sp.offset,
+          -dir.z * sp.offset
+        )
+      }
     }
+    group.visible = true
 
-    this.scene.add(group)
-    return { group, glowMesh, light, sparks }
+    return {
+      visualSlot,
+      group,
+      glowMesh,
+      sparks,
+      lightSlot,
+      light: lightSlot ? lightSlot.light : null,
+    }
   }
 
   fireFlare() {
@@ -7018,16 +7464,15 @@ export class MazeSceneEngine {
 
     if (isThirdPerson) {
       const camPos = this.camera.position
-      const camRayStart = {
-        x: camPos.x + camDir.x * 0.45,
-        y: camPos.y + camDir.y * 0.45,
-        z: camPos.z + camDir.z * 0.45,
-      }
-      const camRayEnd = {
-        x: camPos.x + camDir.x * (FLARE_AIM_LOOKAHEAD_DISTANCE + 8),
-        y: camPos.y + camDir.y * (FLARE_AIM_LOOKAHEAD_DISTANCE + 8),
-        z: camPos.z + camDir.z * (FLARE_AIM_LOOKAHEAD_DISTANCE + 8),
-      }
+      const camRayStart = this._flareCamRayStartScratch
+      camRayStart.x = camPos.x + camDir.x * 0.45
+      camRayStart.y = camPos.y + camDir.y * 0.45
+      camRayStart.z = camPos.z + camDir.z * 0.45
+      const camRayEnd = this._flareCamRayEndScratch
+      const lookaheadSpan = FLARE_AIM_LOOKAHEAD_DISTANCE + 8
+      camRayEnd.x = camPos.x + camDir.x * lookaheadSpan
+      camRayEnd.y = camPos.y + camDir.y * lookaheadSpan
+      camRayEnd.z = camPos.z + camDir.z * lookaheadSpan
       const camHit = resolveSweptFlareStep(
         camRayStart,
         camRayEnd,
@@ -7078,9 +7523,17 @@ export class MazeSceneEngine {
     })
 
     // Point-blank safety sweep [eyePos -> muzzlePos] prevents wall tunneling on flush shots
+    const muzzleStart = this._flareMuzzleStartScratch
+    muzzleStart.x = eyePos.x
+    muzzleStart.y = eyePos.y
+    muzzleStart.z = eyePos.z
+    const muzzleEnd = this._flareMuzzleEndScratch
+    muzzleEnd.x = muzzlePos.x
+    muzzleEnd.y = muzzlePos.y
+    muzzleEnd.z = muzzlePos.z
     const muzzleCheck = resolveSweptFlareStep(
-      { x: eyePos.x, y: eyePos.y, z: eyePos.z },
-      { x: muzzlePos.x, y: muzzlePos.y, z: muzzlePos.z },
+      muzzleStart,
+      muzzleEnd,
       this._currentMaze,
       this._propCollisionIndex,
       enemiesList,
@@ -7088,9 +7541,9 @@ export class MazeSceneEngine {
     )
     if (muzzleCheck.hit) {
       if (muzzleCheck.kind === 'enemy' && muzzleCheck.enemy) {
-        this._handleFlareImpactOnEnemy(muzzleCheck.enemy, muzzleCheck.point)
+        this._handleFlareImpactOnEnemy(muzzleCheck.enemy, muzzleCheck.point, null)
       } else {
-        this._handleFlareImpactOnEnvironment(muzzleCheck.point, muzzleCheck.kind)
+        this._handleFlareImpactOnEnvironment(muzzleCheck.point, muzzleCheck.kind, null)
       }
       return {
         fired: true,
@@ -7114,8 +7567,10 @@ export class MazeSceneEngine {
       distanceTraveled: 0,
       maxLifetime: FLARE_PROJECTILE_MAX_LIFETIME_SEC,
       maxDistance: FLARE_PROJECTILE_MAX_DISTANCE,
+      visualSlot: visuals.visualSlot,
       group: visuals.group,
       glowMesh: visuals.glowMesh,
+      lightSlot: visuals.lightSlot,
       light: visuals.light,
       sparks: visuals.sparks,
     })
@@ -7133,9 +7588,11 @@ export class MazeSceneEngine {
       this._flareCooldownTimer = Math.max(0, this._flareCooldownTimer - delta)
     }
 
-    const enemiesList = this.enemyManager?.getEnemies?.() || null
-
     if (this._flareProjectiles.length > 0 && this._currentMaze) {
+      const enemiesList = this.enemyManager?.getEnemies?.() || null
+      const prevPos = this._flareStepPrevPosScratch
+      const nextPos = this._flareStepNextPosScratch
+
       for (let i = this._flareProjectiles.length - 1; i >= 0; i -= 1) {
         const proj = this._flareProjectiles[i]
         if (!proj) {
@@ -7143,14 +7600,15 @@ export class MazeSceneEngine {
           continue
         }
 
-        const prevPos = { x: proj.position.x, y: proj.position.y, z: proj.position.z }
+        prevPos.x = proj.position.x
+        prevPos.y = proj.position.y
+        prevPos.z = proj.position.z
         proj.velocity.y -= FLARE_PROJECTILE_GRAVITY * delta
 
-        const nextPos = {
-          x: prevPos.x + proj.velocity.x * delta,
-          y: prevPos.y + proj.velocity.y * delta,
-          z: prevPos.z + proj.velocity.z * delta,
-        }
+        nextPos.x = prevPos.x + proj.velocity.x * delta
+        nextPos.y = prevPos.y + proj.velocity.y * delta
+        nextPos.z = prevPos.z + proj.velocity.z * delta
+
         const stepDist = Math.hypot(
           nextPos.x - prevPos.x,
           nextPos.y - prevPos.y,
@@ -7167,10 +7625,15 @@ export class MazeSceneEngine {
         )
 
         if (hitResult.hit) {
+          // Transfer the projectile's pooled light directly to the impact flash so
+          // ownership moves cleanly without allocating an extra light or dropping illumination.
+          const inheritedLightSlot = proj.lightSlot || null
+          proj.lightSlot = null
+          proj.light = null
           if (hitResult.kind === 'enemy' && hitResult.enemy) {
-            this._handleFlareImpactOnEnemy(hitResult.enemy, hitResult.point)
+            this._handleFlareImpactOnEnemy(hitResult.enemy, hitResult.point, inheritedLightSlot)
           } else {
-            this._handleFlareImpactOnEnvironment(hitResult.point, hitResult.kind)
+            this._handleFlareImpactOnEnvironment(hitResult.point, hitResult.kind, inheritedLightSlot)
           }
           this._disposeFlareProjectile(proj)
           this._flareProjectiles.splice(i, 1)
@@ -7192,14 +7655,15 @@ export class MazeSceneEngine {
           continue
         }
 
+        if (proj.light) {
+          proj.light.position.set(nextPos.x, nextPos.y, nextPos.z)
+          proj.light.intensity = 3.0 + 0.65 * Math.sin(proj.age * 36)
+        }
         if (proj.group) {
           proj.group.position.set(nextPos.x, nextPos.y, nextPos.z)
           const pulse = 1 + 0.14 * Math.sin(proj.age * 42)
           if (proj.glowMesh) {
             proj.glowMesh.scale.setScalar(pulse)
-          }
-          if (proj.light) {
-            proj.light.intensity = 3.0 + 0.65 * Math.sin(proj.age * 36)
           }
           if (proj.sparks) {
             const speed = Math.max(1e-3, Math.hypot(proj.velocity.x, proj.velocity.y, proj.velocity.z))
@@ -7235,12 +7699,13 @@ export class MazeSceneEngine {
           continue
         }
         const fade = 1 - t
+        const baseScale = impact.baseScale || 1
         if (impact.flashMesh) {
-          impact.flashMesh.scale.setScalar(1 + t * 1.4)
+          impact.flashMesh.scale.setScalar(baseScale * (1 + t * 1.4))
           impact.flashMat.opacity = 0.9 * fade
         }
         if (impact.coreMesh) {
-          impact.coreMesh.scale.setScalar(Math.max(0.2, 1 - t * 0.6))
+          impact.coreMesh.scale.setScalar(baseScale * Math.max(0.2, 1 - t * 0.6))
           impact.coreMat.opacity = 0.95 * fade
         }
         if (impact.light) {
@@ -8951,6 +9416,7 @@ export class MazeSceneEngine {
       this._syncHidingSpotColliders()
     }
 
+    this._mazeGenerationToken += 1
     if (this.enemyManager) {
       this.enemyManager.setMaze(maze, {
         autoSpawn: true,
@@ -8959,6 +9425,12 @@ export class MazeSceneEngine {
         particlesEnabled: this.performanceProfile.particlesEnabled,
         reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
       })
+      if (Array.isArray(this._pendingRestoredIncapacitatedEnemies)) {
+        const pending = this._pendingRestoredIncapacitatedEnemies
+        this._pendingRestoredIncapacitatedEnemies = null
+        this.enemyManager.restoreIncapacitatedEnemies(pending, maze?.level ?? 1)
+      }
+      this._syncIncapacitatedEnemiesToHud(true)
     }
 
     if (this.environmentalFurnitureController) {
@@ -9404,6 +9876,15 @@ export class MazeSceneEngine {
       this.spotlight.intensity = isLit ? ACTIVE_FLASHLIGHT_INTENSITY : 0
     }
 
+    if (Array.isArray(this._flareLightPool)) {
+      for (let i = 0; i < this._flareLightPool.length; i += 1) {
+        const entry = this._flareLightPool[i]
+        if (entry?.light) {
+          entry.light.visible = true
+        }
+      }
+    }
+
     this.scene.updateMatrixWorld?.(true)
 
     if (this.isSoftwareGl || !this.renderer?.isWebGLRenderer) {
@@ -9414,8 +9895,18 @@ export class MazeSceneEngine {
     if (typeof this.renderer.compile === 'function') {
       const playerGroup = this._playerGroup
       const prevPlayerVisible = playerGroup ? playerGroup.visible : false
+      const flareProjSample = this._flareProjectilePool?.[0]?.group || null
+      const prevFlareProjVisible = flareProjSample ? flareProjSample.visible : false
+      const flareImpactSample = this._flareImpactPool?.[0]?.group || null
+      const prevFlareImpactVisible = flareImpactSample ? flareImpactSample.visible : false
       if (playerGroup) {
         playerGroup.visible = true
+      }
+      if (flareProjSample) {
+        flareProjSample.visible = true
+      }
+      if (flareImpactSample) {
+        flareImpactSample.visible = true
       }
       try {
         this.renderer.compile(this.scene, this.camera)
@@ -9424,6 +9915,12 @@ export class MazeSceneEngine {
       } finally {
         if (playerGroup) {
           playerGroup.visible = prevPlayerVisible
+        }
+        if (flareProjSample) {
+          flareProjSample.visible = prevFlareProjVisible
+        }
+        if (flareImpactSample) {
+          flareImpactSample.visible = prevFlareImpactVisible
         }
       }
     }
@@ -10353,6 +10850,18 @@ export class MazeSceneEngine {
           })
         }
       }
+      if (enemyResult?.recoveredEnemies?.length > 0) {
+        for (let i = 0; i < enemyResult.recoveredEnemies.length; i += 1) {
+          const rec = enemyResult.recoveredEnemies[i]
+          this.audioEngine?.onEnemyRecovered?.(rec.enemyType, rec.worldPos, rec.enemyId)
+          this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.ENEMY_AWAKENED, {
+            eventId: `wake-${this._mazeGenerationToken}-${++this._incapacitationEventSeq}`,
+            enemyId: rec.enemyId ?? null,
+            enemyType: rec.enemyType,
+          })
+        }
+      }
+      this._syncIncapacitatedEnemiesToHud(false)
       if (!sequenceProtected) {
         this._enforceMidEntryRevenantThreatCancellation()
       }
@@ -10844,6 +11353,7 @@ export class MazeSceneEngine {
     }
 
     this._clearFlareProjectiles()
+    this._disposeFlarePools()
     this._onFlareStateChange = null
 
     if (this._playerAnimator) {

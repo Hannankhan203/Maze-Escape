@@ -102,6 +102,51 @@ service cloud.firestore {
         && isIntInRange(pos.col, 0, 1000);
     }
 
+    function isValidOptionalFlareAmmo(gs) {
+      return isOptionalIntInRange(gs, 'maxFlareAmmo', 1, 3)
+        && (
+          !('flareAmmo' in gs)
+          || isIntInRange(
+            gs.flareAmmo,
+            0,
+            ('maxFlareAmmo' in gs) ? gs.maxFlareAmmo : 3
+          )
+        );
+    }
+
+    function isValidIncapacitatedEnemyEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['id', 'type', 'remainingSec', 'durationSec'])
+        && entry.keys().hasOnly(['id', 'type', 'remainingSec', 'durationSec'])
+        && entry.id is string
+        && entry.id.trim().size() > 0
+        && entry.id.size() <= 64
+        && entry.type in ['wraith', 'phantom', 'revenant']
+        && entry.durationSec is number
+        && entry.durationSec >= 1
+        && entry.durationSec <= 90
+        && entry.remainingSec is number
+        && entry.remainingSec > 0
+        && entry.remainingSec <= entry.durationSec;
+    }
+
+    function isValidOptionalIncapacitatedEnemies(gs) {
+      return !('incapacitatedEnemies' in gs)
+        || (
+          gs.incapacitatedEnemies is list
+          && gs.incapacitatedEnemies.size() <= 32
+          && (
+            gs.incapacitatedEnemies.size() == 0
+            || (
+              isValidIncapacitatedEnemyEntry(gs.incapacitatedEnemies[0])
+              && isValidIncapacitatedEnemyEntry(
+                gs.incapacitatedEnemies[gs.incapacitatedEnemies.size() - 1]
+              )
+            )
+          )
+        );
+    }
+
     function isValidInventory(inv) {
       return inv is map
         && inv.keys().hasOnly([
@@ -233,6 +278,9 @@ service cloud.firestore {
           'maxHealth',
           'battery',
           'maxBattery',
+          'flareAmmo',
+          'maxFlareAmmo',
+          'incapacitatedEnemies',
           'damageTaken',
           'hitsTaken',
           'hasWon',
@@ -278,6 +326,8 @@ service cloud.firestore {
         && gs.health is number && gs.health >= 0 && gs.health <= gs.maxHealth
         && gs.maxBattery is number && gs.maxBattery >= 1 && gs.maxBattery <= 10000
         && gs.battery is number && gs.battery >= 0 && gs.battery <= gs.maxBattery
+        && isValidOptionalFlareAmmo(gs)
+        && isValidOptionalIncapacitatedEnemies(gs)
         // Combat & completion flags
         && isIntInRange(gs.damageTaken, 0, 100000000)
         && isIntInRange(gs.hitsTaken, 0, 100000000)

@@ -1550,13 +1550,25 @@ export class EnemyAgent {
     const rig = this.mesh?.userData?.rig
     if (!rig) return
     const hipY = rig.restPose?.hipHeight ?? 1.0
+    if (this.mesh) {
+      this.mesh.position.y = 0
+    }
     if (rig.upperBodyPivot) {
-      rig.upperBodyPivot.rotation.set(0, 0, 0)
+      if (this.type === ENEMY_TYPES.PHANTOM) {
+        rig.upperBodyPivot.rotation.set(-0.14, 0.05, -0.055)
+      } else if (this.type === ENEMY_TYPES.REVENANT) {
+        rig.upperBodyPivot.rotation.set(-0.11, 0, 0.035)
+      } else {
+        rig.upperBodyPivot.rotation.set(0, 0, 0)
+      }
       if (rig.restPose?.hipHeight !== undefined) {
         rig.upperBodyPivot.position.y = hipY
       }
     }
-    if (rig.lowerRobePivot) rig.lowerRobePivot.rotation.set(0, 0, 0)
+    if (rig.lowerRobePivot) {
+      rig.lowerRobePivot.rotation.set(0, 0, 0)
+      rig.lowerRobePivot.scale.set(1, 1, 1)
+    }
     if (rig.shroudPivot) {
       rig.shroudPivot.rotation.set(0, 0, 0)
       rig.shroudPivot.scale.set(1, 1, 1)
@@ -1584,6 +1596,23 @@ export class EnemyAgent {
       }
     }
     this._dampLimbs(10)
+  }
+
+  _getIncapacitationTimings(totalDurationSec) {
+    const total = Math.max(0.2, Number(totalDurationSec) || BASE_INCAPACITATION_DURATION_SECONDS)
+    let baseCollapse = 0.88
+    let baseRecover = 1.15
+    if (this.type === ENEMY_TYPES.PHANTOM) {
+      baseCollapse = 0.92
+      baseRecover = 1.22
+    } else if (this.type === ENEMY_TYPES.REVENANT) {
+      baseCollapse = 1.08
+      baseRecover = 1.38
+    }
+    const collapseDur = Math.min(baseCollapse, total * 0.28)
+    const recoverDur = Math.min(baseRecover, total * 0.30)
+    const recoverStart = Math.max(collapseDur, total - recoverDur)
+    return { total, collapseDur, recoverDur, recoverStart }
   }
 
   /**
@@ -1652,6 +1681,88 @@ export class EnemyAgent {
     return true
   }
 
+  /**
+   * Restores an enemy into the INCAPACITATED state with a saved remaining duration.
+   * Starts in the collapsed pose without replaying a fresh hit stagger or granting a full timer.
+   */
+  restoreIncapacitation(remainingSec, totalDurationSec = remainingSec) {
+    if (this.isDisposed) return false
+    const safeRemaining = Number(remainingSec)
+    if (!Number.isFinite(safeRemaining) || safeRemaining <= 0) {
+      return false
+    }
+    const rawTotal = Number(totalDurationSec)
+    const safeTotal =
+      Number.isFinite(rawTotal) && rawTotal >= safeRemaining
+        ? rawTotal
+        : safeRemaining
+
+    this.attackTimer = 0
+    this.hasDealtDamageInAttack = false
+    this._activeAttackVariation = null
+    this.isStunned = false
+    this.stunTimer = 0
+    this._preStunState = null
+
+    this.awareness = 0
+    this.loseSightTimer = 0
+    this.idleTimer = 0
+    this.searchTimer = 0
+    this.lastKnownPlayerPos = null
+    this.lastKnownPlayerCell = null
+    this.investigateTarget = null
+    this._lastHeardWorldPos = null
+    this._lastInvestigatedSoundEvent = null
+    this._lastInvestigatedSoundKey = null
+    this.currentPathWaypoints = []
+    this.currentPathIndex = 0
+    this.targetGridCell = null
+    this.repathCooldown = 0
+    this._needsImmediateRepath = false
+    this._deferredRepathFrames = 0
+    this._hadChaseSightLastFrame = false
+    this._postAttackThreatTimer = 0
+    this._postExitThreatTimer = 0
+    this._stuckTimer = 0
+    this._stuckAnchorTimer = 0
+    this._stuckRecoveryTimer = 0
+    this.isMovingThisFrame = false
+
+    this._captureIncapStartPose()
+
+    this.state = ENEMY_STATES.INCAPACITATED
+    this.incapacitationDuration = safeTotal
+    this.incapacitationTimer = safeRemaining
+    const { collapseDur } = this._getIncapacitationTimings(safeTotal)
+    this._incapElapsed = Math.max(collapseDur, safeTotal - safeRemaining)
+
+    if (this.mesh) {
+      this.mesh.position.y = 0
+      updateEnemyVisualState(this.mesh, this.state, {
+        incapacitated: true,
+        stunned: false,
+        slowed: this.isTimeSlowed,
+      })
+      this._animateIncapacitated()
+    }
+
+    return true
+  }
+
+  getIncapacitationState() {
+    const active =
+      !this.isDisposed &&
+      this.state === ENEMY_STATES.INCAPACITATED &&
+      this.incapacitationTimer > 0
+    return {
+      id: this.id,
+      type: this.type,
+      incapacitated: active,
+      remainingSec: active ? Math.max(0, this.incapacitationTimer) : 0,
+      durationSec: active ? Math.max(this.incapacitationTimer, this.incapacitationDuration || 0) : 0,
+    }
+  }
+
   _recoverFromIncapacitation() {
     this.incapacitationTimer = 0
     this.incapacitationDuration = 0
@@ -1692,204 +1803,601 @@ export class EnemyAgent {
     const rig = this.mesh?.userData?.rig
     if (!rig) return
 
-    const total = Math.max(0.2, this.incapacitationDuration || BASE_INCAPACITATION_DURATION_SECONDS)
+    if (this.mesh) {
+      this.mesh.position.y = 0
+    }
+
+    const { total, collapseDur, recoverDur, recoverStart } = this._getIncapacitationTimings(
+      this.incapacitationDuration || BASE_INCAPACITATION_DURATION_SECONDS
+    )
     const elapsed = clampUnit(this._incapElapsed / total) * total
-    const collapseDur = Math.min(0.42, total * 0.22)
-    const recoverDur = Math.min(0.75, total * 0.25)
-    const recoverStart = Math.max(collapseDur, total - recoverDur)
-    const motionScale = this._reducedMotion ? 0.3 : 1.0
+    const motionScale = this._reducedMotion ? 0.25 : 1.0
     const sp = this._incapStartPose || createEmptyAttackPoseScratch()
     const hipY = rig.restPose?.hipHeight ?? 1.0
 
-    let downUpperY
-    let downLegY = hipY
-    let uRx
-    let uRy
-    let uRz
-    let lowerRobeRx = 0
-    let lowerRobeRz = 0
-    let nRx
-    let nRz
-    let hRx
-    let hRy
-    let hRz
-    let lArmRx
-    let lArmRz
-    let rArmRx
-    let rArmRz
-    let lElbRx
-    let rElbRx
-    let lLegRx
-    let rLegRx
-    let lKneeRx = 0
-    let rKneeRx = 0
-    let shroudScaleX = 1.0
-    let shroudScaleY = 1.0
-    let shroudScaleZ = 1.0
-    let shroudRx = 0
+    // Slow, grounded breathing/residual shudder while lying motionless on the floor.
+    // Never modifies vertical ground contact height so there is zero floating or jitter.
+    const holdElapsed = Math.max(0, elapsed - collapseDur)
+    const holdBreath = Math.sin(holdElapsed * 1.35) * motionScale
+    const holdDrift = Math.sin(holdElapsed * 0.68 + 0.9) * motionScale
 
-    const twitchSlow = Math.sin(this._incapElapsed * 11.5) * motionScale
-    const twitchFast = Math.sin(this._incapElapsed * 21.0 + 1.3) * motionScale
+    // Per-archetype 3-stage pose profiles:
+    //   1) stagger: mid-fall buckling / loss of balance
+    //   2) prone:   completed grounded prone pose lying flat on floor (y = 0)
+    //   3) brace:   mid-recovery push-up / lift before returning to upright stance
+    //   4) rest:    archetype's natural upright stance
+    let stagger
+    let prone
+    let brace
+    let rest
 
     if (this.type === ENEMY_TYPES.PHANTOM) {
-      downUpperY = 0.48
-      downLegY = 0.48
-      uRx = -0.78 + twitchSlow * 0.04
-      uRy = 0.14 + twitchFast * 0.03
-      uRz = -0.22 + twitchSlow * 0.04
-      nRx = 0.42 + twitchSlow * 0.05
-      nRz = 0.18
-      hRx = 0.58 + twitchFast * 0.08
-      hRy = twitchSlow * 0.18
-      hRz = 0.32 - twitchFast * 0.06
-      lArmRx = 1.02 + twitchFast * 0.06
-      lArmRz = -0.24
-      rArmRx = 0.88 - twitchFast * 0.06
-      rArmRz = 0.26
-      lElbRx = -0.58
-      rElbRx = -0.42
-      lLegRx = 0.96
-      rLegRx = 0.82
-      lKneeRx = -1.78
-      rKneeRx = -1.62
+      rest = {
+        upperY: hipY,
+        legY: hipY,
+        uRx: -0.14,
+        uRy: 0.05,
+        uRz: -0.055,
+        nRx: 0,
+        nRz: 0,
+        hRx: 0,
+        hRy: 0,
+        hRz: 0,
+        lArmRx: 0,
+        lArmRz: 0,
+        rArmRx: 0,
+        rArmRz: 0,
+        lElbRx: 0,
+        rElbRx: 0,
+        lWrRx: 0,
+        rWrRx: 0,
+        lLegRx: 0,
+        lLegRz: 0,
+        rLegRx: 0,
+        rLegRz: 0,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
+      stagger = {
+        upperY: hipY * 0.72,
+        legY: hipY * 0.72,
+        uRx: -0.58,
+        uRy: 0.10,
+        uRz: -0.12,
+        nRx: 0.22,
+        nRz: 0.10,
+        hRx: 0.24,
+        hRy: 0.16,
+        hRz: 0.14,
+        lArmRx: 0.64,
+        lArmRz: -0.44,
+        rArmRx: 0.54,
+        rArmRz: 0.48,
+        lElbRx: -0.62,
+        rElbRx: -0.50,
+        lWrRx: 0.14,
+        rWrRx: 0.14,
+        lLegRx: -0.52,
+        lLegRz: -0.08,
+        rLegRx: -0.46,
+        rLegRz: 0.10,
+        lKneeRx: -0.96,
+        rKneeRx: -0.88,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
+      prone = {
+        upperY: 0.245,
+        legY: 0.23,
+        uRx: -1.48 + holdBreath * 0.012,
+        uRy: 0.06,
+        uRz: -0.10 + holdDrift * 0.010,
+        nRx: 0.22 + holdBreath * 0.012,
+        nRz: 0.08,
+        hRx: 0.18 + holdBreath * 0.014,
+        hRy: 0.46 + holdDrift * 0.025,
+        hRz: 0.12,
+        lArmRx: 0.12,
+        lArmRz: -1.12 + holdDrift * 0.014,
+        rArmRx: 0.10,
+        rArmRz: 0.96 - holdDrift * 0.014,
+        lElbRx: -0.24,
+        rElbRx: -0.32,
+        lWrRx: 0.10,
+        rWrRx: 0.10,
+        lLegRx: -1.48,
+        lLegRz: -0.11,
+        rLegRx: -1.46,
+        rLegRz: 0.14,
+        lKneeRx: -0.16,
+        rKneeRx: -0.22,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
+      brace = {
+        upperY: hipY * 0.64,
+        legY: hipY * 0.64,
+        uRx: -0.74,
+        uRy: 0.06,
+        uRz: -0.08,
+        nRx: 0.18,
+        nRz: 0.05,
+        hRx: 0.14,
+        hRy: 0.14,
+        hRz: 0.06,
+        lArmRx: 0.56,
+        lArmRz: -0.24,
+        rArmRx: 0.52,
+        rArmRz: 0.24,
+        lElbRx: -0.46,
+        rElbRx: -0.42,
+        lWrRx: 0.20,
+        rWrRx: 0.20,
+        lLegRx: -0.68,
+        lLegRz: -0.06,
+        rLegRx: -0.64,
+        rLegRz: 0.08,
+        lKneeRx: -1.12,
+        rKneeRx: -1.04,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
     } else if (this.type === ENEMY_TYPES.REVENANT) {
-      downUpperY = 0.40
-      uRx = -0.82 + twitchSlow * 0.03
-      uRy = -0.10 + twitchFast * 0.02
-      uRz = 0.24 + twitchSlow * 0.03
-      nRx = 0.36 + twitchSlow * 0.04
-      nRz = -0.14
-      hRx = 0.52 + twitchFast * 0.05
-      hRy = twitchSlow * 0.12
-      hRz = -0.26 + twitchFast * 0.05
-      lArmRx = 1.12 + twitchFast * 0.04
-      lArmRz = -0.26
-      rArmRx = 1.04 - twitchFast * 0.04
-      rArmRz = 0.28
-      lElbRx = -0.45
-      rElbRx = -0.42
-      lLegRx = 0.65
-      rLegRx = 0.54
-      shroudScaleX = 1.24
-      shroudScaleY = 0.72
-      shroudScaleZ = 1.24
-      shroudRx = 0.44
+      rest = {
+        upperY: hipY,
+        legY: hipY,
+        uRx: -0.11,
+        uRy: 0,
+        uRz: 0.035,
+        nRx: 0,
+        nRz: 0,
+        hRx: 0,
+        hRy: 0,
+        hRz: 0,
+        lArmRx: 0,
+        lArmRz: 0,
+        rArmRx: 0,
+        rArmRz: 0,
+        lElbRx: 0,
+        rElbRx: 0,
+        lWrRx: 0,
+        rWrRx: 0,
+        lLegRx: 0,
+        lLegRz: 0,
+        rLegRx: 0,
+        rLegRz: 0,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
+      stagger = {
+        upperY: hipY * 0.90,
+        legY: hipY,
+        uRx: -0.58,
+        uRy: -0.08,
+        uRz: 0.12,
+        nRx: 0.18,
+        nRz: -0.08,
+        hRx: 0.20,
+        hRy: -0.16,
+        hRz: -0.10,
+        lArmRx: 0.56,
+        lArmRz: -0.50,
+        rArmRx: 0.46,
+        rArmRz: 0.54,
+        lElbRx: -0.40,
+        rElbRx: -0.36,
+        lWrRx: 0.12,
+        rWrRx: 0.12,
+        lLegRx: -0.42,
+        lLegRz: -0.06,
+        rLegRx: -0.36,
+        rLegRz: 0.08,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: -0.22,
+        shroudScaleX: 1.06,
+        shroudScaleY: 0.94,
+        shroudScaleZ: 0.74,
+      }
+      prone = {
+        upperY: 0.255,
+        legY: hipY,
+        uRx: -1.52 + holdBreath * 0.010,
+        uRy: -0.06,
+        uRz: 0.10 + holdDrift * 0.008,
+        nRx: 0.26 + holdBreath * 0.010,
+        nRz: -0.08,
+        hRx: 0.18 + holdBreath * 0.010,
+        hRy: -0.44 + holdDrift * 0.020,
+        hRz: 0.12,
+        lArmRx: 0.04,
+        lArmRz: -1.08 + holdDrift * 0.010,
+        rArmRx: 0.04,
+        rArmRz: 1.14 - holdDrift * 0.010,
+        lElbRx: -0.12,
+        rElbRx: -0.14,
+        lWrRx: 0.06,
+        rWrRx: 0.06,
+        lLegRx: -0.06,
+        lLegRz: -0.10,
+        rLegRx: -0.04,
+        rLegRz: 0.12,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: -0.08,
+        shroudScaleX: 1.10,
+        shroudScaleY: 0.94,
+        shroudScaleZ: 0.40,
+      }
+      brace = {
+        upperY: hipY * 0.84,
+        legY: hipY,
+        uRx: -0.68,
+        uRy: -0.04,
+        uRz: 0.06,
+        nRx: 0.14,
+        nRz: -0.04,
+        hRx: 0.10,
+        hRy: -0.12,
+        hRz: 0.04,
+        lArmRx: 0.42,
+        lArmRz: -0.28,
+        rArmRx: 0.38,
+        rArmRz: 0.30,
+        lElbRx: -0.34,
+        rElbRx: -0.32,
+        lWrRx: 0.16,
+        rWrRx: 0.16,
+        lLegRx: -0.46,
+        lLegRz: -0.05,
+        rLegRx: -0.40,
+        rLegRz: 0.06,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: -0.24,
+        shroudScaleX: 1.06,
+        shroudScaleY: 0.96,
+        shroudScaleZ: 0.70,
+      }
     } else {
-      // Wraith: collapsed spectral drop keeping shredded robe above ground
-      downUpperY = 0.38
-      uRx = -0.66 + twitchSlow * 0.045
-      uRy = 0.14 + twitchFast * 0.03
-      uRz = 0.22 - twitchSlow * 0.035
-      lowerRobeRx = 0.56
-      lowerRobeRz = -0.14
-      nRx = 0.42 + twitchSlow * 0.05
-      nRz = -0.12
-      hRx = 0.55 + twitchFast * 0.07
-      hRy = twitchSlow * 0.16
-      hRz = -0.24 + twitchFast * 0.06
-      lArmRx = 0.92 + twitchFast * 0.05
-      lArmRz = -0.28
-      rArmRx = 0.86 - twitchFast * 0.05
-      rArmRz = 0.28
-      lElbRx = -0.65
-      rElbRx = -0.58
-      lLegRx = 0.72
-      rLegRx = 0.58
+      // Wraith: loses hover buoyancy and drops fully flat onto the floor
+      rest = {
+        upperY: hipY,
+        legY: hipY,
+        uRx: 0,
+        uRy: 0,
+        uRz: 0,
+        nRx: 0,
+        nRz: 0,
+        hRx: 0,
+        hRy: 0,
+        hRz: 0,
+        lArmRx: 0,
+        lArmRz: 0,
+        rArmRx: 0,
+        rArmRz: 0,
+        lElbRx: 0,
+        rElbRx: 0,
+        lWrRx: 0,
+        rWrRx: 0,
+        lLegRx: 0,
+        lLegRz: 0,
+        rLegRx: 0,
+        rLegRz: 0,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: 0,
+        lowerRobeRz: 0,
+        lowerRobeScaleX: 1,
+        lowerRobeScaleY: 1,
+        lowerRobeScaleZ: 1,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
+      stagger = {
+        upperY: hipY * 0.86,
+        legY: hipY,
+        uRx: -0.60,
+        uRy: 0.10,
+        uRz: 0.12,
+        nRx: 0.20,
+        nRz: -0.08,
+        hRx: 0.22,
+        hRy: 0.18,
+        hRz: -0.12,
+        lArmRx: 0.58,
+        lArmRz: -0.54,
+        rArmRx: 0.50,
+        rArmRz: 0.50,
+        lElbRx: -0.46,
+        rElbRx: -0.40,
+        lWrRx: 0.12,
+        rWrRx: 0.12,
+        lLegRx: -0.44,
+        lLegRz: -0.08,
+        rLegRx: -0.40,
+        rLegRz: 0.08,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: -0.42,
+        lowerRobeRz: -0.06,
+        lowerRobeScaleX: 1.04,
+        lowerRobeScaleY: 0.94,
+        lowerRobeScaleZ: 0.62,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
+      prone = {
+        upperY: 0.145,
+        legY: hipY,
+        uRx: -1.52 + holdBreath * 0.012,
+        uRy: 0.08,
+        uRz: 0.10 + holdDrift * 0.010,
+        nRx: 0.18 + holdBreath * 0.012,
+        nRz: -0.08,
+        hRx: 0.14 + holdBreath * 0.012,
+        hRy: 0.44 + holdDrift * 0.024,
+        hRz: -0.12,
+        lArmRx: 0.06,
+        lArmRz: -1.08 + holdDrift * 0.012,
+        rArmRx: 0.06,
+        rArmRz: 1.00 - holdDrift * 0.012,
+        lElbRx: -0.18,
+        rElbRx: -0.22,
+        lWrRx: 0.06,
+        rWrRx: 0.06,
+        lLegRx: -0.14,
+        lLegRz: -0.10,
+        rLegRx: -0.12,
+        rLegRz: 0.12,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: -0.18,
+        lowerRobeRz: -0.05,
+        lowerRobeScaleX: 1.08,
+        lowerRobeScaleY: 0.92,
+        lowerRobeScaleZ: 0.30,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
+      brace = {
+        upperY: hipY * 0.80,
+        legY: hipY,
+        uRx: -0.70,
+        uRy: 0.05,
+        uRz: 0.06,
+        nRx: 0.12,
+        nRz: -0.04,
+        hRx: 0.10,
+        hRy: 0.12,
+        hRz: -0.04,
+        lArmRx: 0.46,
+        lArmRz: -0.32,
+        rArmRx: 0.44,
+        rArmRz: 0.32,
+        lElbRx: -0.38,
+        rElbRx: -0.36,
+        lWrRx: 0.14,
+        rWrRx: 0.14,
+        lLegRx: -0.46,
+        lLegRz: -0.04,
+        rLegRx: -0.42,
+        rLegRz: 0.06,
+        lKneeRx: 0,
+        rKneeRx: 0,
+        lowerRobeRx: -0.44,
+        lowerRobeRz: -0.04,
+        lowerRobeScaleX: 1.04,
+        lowerRobeScaleY: 0.95,
+        lowerRobeScaleZ: 0.62,
+        shroudRx: 0,
+        shroudScaleX: 1,
+        shroudScaleY: 1,
+        shroudScaleZ: 1,
+      }
     }
 
-    const collapseT = collapseDur > 0 ? smoothstep01(elapsed / collapseDur) : 1
-    const recoverT =
+    // Two-beat weighted fall with damped ground settle, stable prone hold, and two-beat get-up
+    const collapseNorm = collapseDur > 0 ? clampUnit(elapsed / collapseDur) : 1
+    const recoverNorm =
       elapsed > recoverStart && recoverDur > 0
-        ? smoothstep01((elapsed - recoverStart) / recoverDur)
+        ? clampUnit((elapsed - recoverStart) / recoverDur)
         : 0
 
-    const blendPose = (startVal, downVal, restVal = 0) => {
-      if (elapsed <= collapseDur) {
-        return startVal + (downVal - startVal) * collapseT
+    // Subtle damped ground impact bounce at the very end of the fall (never sinks below prone floor height)
+    const impactSettleLift =
+      elapsed < collapseDur && collapseNorm > 0.84
+        ? Math.sin(((collapseNorm - 0.84) / 0.16) * Math.PI) * 0.022 * motionScale
+        : 0
+
+    const blendTrack = (startVal, staggerVal, proneVal, braceVal, restVal) => {
+      if (elapsed < collapseDur) {
+        if (collapseNorm <= 0.36) {
+          const t = smoothstep01(collapseNorm / 0.36)
+          return startVal + (staggerVal - startVal) * t
+        }
+        // Accelerating gravity drop into floor impact (ease-in-out weighted slam)
+        const rawDrop = clampUnit((collapseNorm - 0.36) / 0.50)
+        const dropT = rawDrop < 0.7 ? (rawDrop / 0.7) * (rawDrop / 0.7) * 0.78 : 0.78 + smoothstep01((rawDrop - 0.7) / 0.3) * 0.22
+        return staggerVal + (proneVal - staggerVal) * dropT
       }
       if (elapsed >= recoverStart) {
-        return downVal + (restVal - downVal) * recoverT
+        if (recoverNorm <= 0.46) {
+          const t = smoothstep01(recoverNorm / 0.46)
+          return proneVal + (braceVal - proneVal) * t
+        }
+        const t = smoothstep01((recoverNorm - 0.46) / 0.54)
+        return braceVal + (restVal - braceVal) * t
       }
-      return downVal
+      return proneVal
     }
 
     if (rig.upperBodyPivot) {
-      rig.upperBodyPivot.position.y = Math.max(0.32, blendPose(sp.upperY ?? hipY, downUpperY, hipY))
-      rig.upperBodyPivot.rotation.x = blendPose(sp.uRx ?? 0, uRx, 0)
-      rig.upperBodyPivot.rotation.y = blendPose(sp.uRy ?? 0, uRy, 0)
-      rig.upperBodyPivot.rotation.z = blendPose(sp.uRz ?? 0, uRz, 0)
+      rig.upperBodyPivot.position.y =
+        blendTrack(sp.upperY ?? hipY, stagger.upperY, prone.upperY, brace.upperY, rest.upperY) +
+        impactSettleLift
+      rig.upperBodyPivot.rotation.x = blendTrack(sp.uRx ?? rest.uRx, stagger.uRx, prone.uRx, brace.uRx, rest.uRx)
+      rig.upperBodyPivot.rotation.y = blendTrack(sp.uRy ?? rest.uRy, stagger.uRy, prone.uRy, brace.uRy, rest.uRy)
+      rig.upperBodyPivot.rotation.z = blendTrack(sp.uRz ?? rest.uRz, stagger.uRz, prone.uRz, brace.uRz, rest.uRz)
     }
     if (rig.lowerRobePivot) {
-      rig.lowerRobePivot.rotation.x = blendPose(sp.lowerRobeRx ?? 0, lowerRobeRx, 0)
-      rig.lowerRobePivot.rotation.z = blendPose(sp.lowerRobeRz ?? 0, lowerRobeRz, 0)
+      rig.lowerRobePivot.rotation.x = blendTrack(
+        sp.lowerRobeRx ?? 0,
+        stagger.lowerRobeRx,
+        prone.lowerRobeRx,
+        brace.lowerRobeRx,
+        rest.lowerRobeRx
+      )
+      rig.lowerRobePivot.rotation.z = blendTrack(
+        sp.lowerRobeRz ?? 0,
+        stagger.lowerRobeRz,
+        prone.lowerRobeRz,
+        brace.lowerRobeRz,
+        rest.lowerRobeRz
+      )
+      rig.lowerRobePivot.scale.set(
+        blendTrack(1, stagger.lowerRobeScaleX, prone.lowerRobeScaleX, brace.lowerRobeScaleX, rest.lowerRobeScaleX),
+        blendTrack(1, stagger.lowerRobeScaleY, prone.lowerRobeScaleY, brace.lowerRobeScaleY, rest.lowerRobeScaleY),
+        blendTrack(1, stagger.lowerRobeScaleZ, prone.lowerRobeScaleZ, brace.lowerRobeScaleZ, rest.lowerRobeScaleZ)
+      )
     }
     if (rig.shroudPivot) {
-      rig.shroudPivot.rotation.x = blendPose(0, shroudRx, 0)
+      rig.shroudPivot.rotation.x = blendTrack(0, stagger.shroudRx, prone.shroudRx, brace.shroudRx, rest.shroudRx)
       rig.shroudPivot.scale.set(
-        blendPose(1, shroudScaleX, 1),
-        blendPose(1, shroudScaleY, 1),
-        blendPose(1, shroudScaleZ, 1)
+        blendTrack(1, stagger.shroudScaleX, prone.shroudScaleX, brace.shroudScaleX, rest.shroudScaleX),
+        blendTrack(1, stagger.shroudScaleY, prone.shroudScaleY, brace.shroudScaleY, rest.shroudScaleY),
+        blendTrack(1, stagger.shroudScaleZ, prone.shroudScaleZ, brace.shroudScaleZ, rest.shroudScaleZ)
       )
     }
     if (rig.neckPivot) {
-      rig.neckPivot.rotation.x = blendPose(sp.nRx ?? 0, nRx, 0)
-      rig.neckPivot.rotation.y = blendPose(sp.nRy ?? 0, 0, 0)
-      rig.neckPivot.rotation.z = blendPose(sp.nRz ?? 0, nRz, 0)
+      rig.neckPivot.rotation.x = blendTrack(sp.nRx ?? 0, stagger.nRx, prone.nRx, brace.nRx, rest.nRx)
+      rig.neckPivot.rotation.y = blendTrack(sp.nRy ?? 0, 0, 0, 0, 0)
+      rig.neckPivot.rotation.z = blendTrack(sp.nRz ?? 0, stagger.nRz, prone.nRz, brace.nRz, rest.nRz)
     }
     if (rig.headPivot) {
-      rig.headPivot.rotation.x = blendPose(sp.hRx ?? 0, hRx, 0)
-      rig.headPivot.rotation.y = blendPose(sp.hRy ?? 0, hRy, 0)
-      rig.headPivot.rotation.z = blendPose(sp.hRz ?? 0, hRz, 0)
+      rig.headPivot.rotation.x = blendTrack(sp.hRx ?? 0, stagger.hRx, prone.hRx, brace.hRx, rest.hRx)
+      rig.headPivot.rotation.y = blendTrack(sp.hRy ?? 0, stagger.hRy, prone.hRy, brace.hRy, rest.hRy)
+      rig.headPivot.rotation.z = blendTrack(sp.hRz ?? 0, stagger.hRz, prone.hRz, brace.hRz, rest.hRz)
     }
     if (rig.leftArmPivot) {
-      rig.leftArmPivot.rotation.x = blendPose(sp.lArmRx ?? 0, lArmRx, 0)
-      rig.leftArmPivot.rotation.y = blendPose(sp.lArmRy ?? 0, 0, 0)
-      rig.leftArmPivot.rotation.z = blendPose(sp.lArmRz ?? 0, lArmRz, 0)
+      rig.leftArmPivot.rotation.x = blendTrack(sp.lArmRx ?? 0, stagger.lArmRx, prone.lArmRx, brace.lArmRx, rest.lArmRx)
+      rig.leftArmPivot.rotation.y = blendTrack(sp.lArmRy ?? 0, 0, 0, 0, 0)
+      rig.leftArmPivot.rotation.z = blendTrack(sp.lArmRz ?? 0, stagger.lArmRz, prone.lArmRz, brace.lArmRz, rest.lArmRz)
     }
     if (rig.rightArmPivot) {
-      rig.rightArmPivot.rotation.x = blendPose(sp.rArmRx ?? 0, rArmRx, 0)
-      rig.rightArmPivot.rotation.y = blendPose(sp.rArmRy ?? 0, 0, 0)
-      rig.rightArmPivot.rotation.z = blendPose(sp.rArmRz ?? 0, rArmRz, 0)
+      rig.rightArmPivot.rotation.x = blendTrack(sp.rArmRx ?? 0, stagger.rArmRx, prone.rArmRx, brace.rArmRx, rest.rArmRx)
+      rig.rightArmPivot.rotation.y = blendTrack(sp.rArmRy ?? 0, 0, 0, 0, 0)
+      rig.rightArmPivot.rotation.z = blendTrack(sp.rArmRz ?? 0, stagger.rArmRz, prone.rArmRz, brace.rArmRz, rest.rArmRz)
     }
     if (rig.leftElbowPivot) {
-      rig.leftElbowPivot.rotation.x = blendPose(sp.lElbRx ?? 0, lElbRx, 0)
-      rig.leftElbowPivot.rotation.y = blendPose(sp.lElbRy ?? 0, 0, 0)
-      rig.leftElbowPivot.rotation.z = blendPose(sp.lElbRz ?? 0, 0, 0)
+      rig.leftElbowPivot.rotation.x = blendTrack(sp.lElbRx ?? 0, stagger.lElbRx, prone.lElbRx, brace.lElbRx, rest.lElbRx)
+      rig.leftElbowPivot.rotation.y = blendTrack(sp.lElbRy ?? 0, 0, 0, 0, 0)
+      rig.leftElbowPivot.rotation.z = blendTrack(sp.lElbRz ?? 0, 0, 0, 0, 0)
     }
     if (rig.rightElbowPivot) {
-      rig.rightElbowPivot.rotation.x = blendPose(sp.rElbRx ?? 0, rElbRx, 0)
-      rig.rightElbowPivot.rotation.y = blendPose(sp.rElbRy ?? 0, 0, 0)
-      rig.rightElbowPivot.rotation.z = blendPose(sp.rElbRz ?? 0, 0, 0)
+      rig.rightElbowPivot.rotation.x = blendTrack(sp.rElbRx ?? 0, stagger.rElbRx, prone.rElbRx, brace.rElbRx, rest.rElbRx)
+      rig.rightElbowPivot.rotation.y = blendTrack(sp.rElbRy ?? 0, 0, 0, 0, 0)
+      rig.rightElbowPivot.rotation.z = blendTrack(sp.rElbRz ?? 0, 0, 0, 0, 0)
     }
     if (rig.leftWristPivot) {
-      rig.leftWristPivot.rotation.x = blendPose(sp.lWrRx ?? 0, 0.28, 0)
-      rig.leftWristPivot.rotation.y = blendPose(sp.lWrRy ?? 0, 0, 0)
-      rig.leftWristPivot.rotation.z = blendPose(sp.lWrRz ?? 0, 0, 0)
+      rig.leftWristPivot.rotation.x = blendTrack(sp.lWrRx ?? 0, stagger.lWrRx, prone.lWrRx, brace.lWrRx, rest.lWrRx)
+      rig.leftWristPivot.rotation.y = blendTrack(sp.lWrRy ?? 0, 0, 0, 0, 0)
+      rig.leftWristPivot.rotation.z = blendTrack(sp.lWrRz ?? 0, 0, 0, 0, 0)
     }
     if (rig.rightWristPivot) {
-      rig.rightWristPivot.rotation.x = blendPose(sp.rWrRx ?? 0, 0.28, 0)
-      rig.rightWristPivot.rotation.y = blendPose(sp.rWrRy ?? 0, 0, 0)
-      rig.rightWristPivot.rotation.z = blendPose(sp.rWrRz ?? 0, 0, 0)
+      rig.rightWristPivot.rotation.x = blendTrack(sp.rWrRx ?? 0, stagger.rWrRx, prone.rWrRx, brace.rWrRx, rest.rWrRx)
+      rig.rightWristPivot.rotation.y = blendTrack(sp.rWrRy ?? 0, 0, 0, 0, 0)
+      rig.rightWristPivot.rotation.z = blendTrack(sp.rWrRz ?? 0, 0, 0, 0, 0)
     }
     if (rig.leftLegPivot) {
       if (this.type === ENEMY_TYPES.PHANTOM) {
-        rig.leftLegPivot.position.y = Math.max(0.32, blendPose(sp.lLegY ?? hipY, downLegY, hipY))
+        rig.leftLegPivot.position.y =
+          blendTrack(sp.lLegY ?? hipY, stagger.legY, prone.legY, brace.legY, rest.legY) +
+          impactSettleLift * 0.5
       }
-      rig.leftLegPivot.rotation.x = blendPose(sp.lLegRx ?? 0, lLegRx, 0)
-      rig.leftLegPivot.rotation.z = blendPose(sp.lLegRz ?? 0, 0, 0)
+      rig.leftLegPivot.rotation.x = blendTrack(sp.lLegRx ?? 0, stagger.lLegRx, prone.lLegRx, brace.lLegRx, rest.lLegRx)
+      rig.leftLegPivot.rotation.z = blendTrack(sp.lLegRz ?? 0, stagger.lLegRz, prone.lLegRz, brace.lLegRz, rest.lLegRz)
     }
     if (rig.rightLegPivot) {
       if (this.type === ENEMY_TYPES.PHANTOM) {
-        rig.rightLegPivot.position.y = Math.max(0.32, blendPose(sp.rLegY ?? hipY, downLegY, hipY))
+        rig.rightLegPivot.position.y =
+          blendTrack(sp.rLegY ?? hipY, stagger.legY, prone.legY, brace.legY, rest.legY) +
+          impactSettleLift * 0.5
       }
-      rig.rightLegPivot.rotation.x = blendPose(sp.rLegRx ?? 0, rLegRx, 0)
-      rig.rightLegPivot.rotation.z = blendPose(sp.rLegRz ?? 0, 0, 0)
+      rig.rightLegPivot.rotation.x = blendTrack(sp.rLegRx ?? 0, stagger.rLegRx, prone.rLegRx, brace.rLegRx, rest.rLegRx)
+      rig.rightLegPivot.rotation.z = blendTrack(sp.rLegRz ?? 0, stagger.rLegRz, prone.rLegRz, brace.rLegRz, rest.rLegRz)
     }
     if (rig.leftKneePivot) {
-      rig.leftKneePivot.rotation.x = Math.min(0, blendPose(sp.lKneeRx ?? 0, lKneeRx, 0))
+      rig.leftKneePivot.rotation.x = Math.min(
+        0,
+        blendTrack(sp.lKneeRx ?? 0, stagger.lKneeRx, prone.lKneeRx, brace.lKneeRx, rest.lKneeRx)
+      )
     }
     if (rig.rightKneePivot) {
-      rig.rightKneePivot.rotation.x = Math.min(0, blendPose(sp.rKneeRx ?? 0, rKneeRx, 0))
+      rig.rightKneePivot.rotation.x = Math.min(
+        0,
+        blendTrack(sp.rKneeRx ?? 0, stagger.rKneeRx, prone.rKneeRx, brace.rKneeRx, rest.rKneeRx)
+      )
     }
     if (rig.particleUniforms) {
       rig.particleUniforms.uAlertBoost.value = 0

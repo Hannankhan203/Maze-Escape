@@ -306,7 +306,12 @@ export function generateMaze(options = {}) {
         if (entry.quantity !== null && entry.quantity !== undefined) {
           const q = Math.max(0, Math.floor(Number(entry.quantity) || 0))
           if (catId === SANDBOX_CATEGORY_IDS.HAZARDS) hazardPerTypeQuantities[itemId] = q
-          else if (catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES) collectiblePerCategoryQuantities[itemId] = q
+          else if (
+            catId === SANDBOX_CATEGORY_IDS.COLLECTIBLES &&
+            itemId !== COLLECTIBLE_TYPES.FLARE_AMMO
+          ) {
+            collectiblePerCategoryQuantities[itemId] = q
+          }
           else if (catId === SANDBOX_CATEGORY_IDS.HIDING_SPOTS) hidingPerTypeQuantities[itemId] = q
           else if (catId === SANDBOX_CATEGORY_IDS.ENEMIES) enemyPerArchetypeQuantities[itemId] = q
           else if (catId === SANDBOX_CATEGORY_IDS.ENVIRONMENTAL_OBJECTS) propPerTypeQuantities[itemId] = q
@@ -451,6 +456,7 @@ export function generateMaze(options = {}) {
 
   const manualHazardPlacements = []
   const manualCollectiblePlacements = []
+  const manualFlareAmmoPlacements = []
   const manualKeycardPlacements = []
   const manualHidingPlacements = []
   const manualEnemyPlacements = []
@@ -458,6 +464,7 @@ export function generateMaze(options = {}) {
 
   const activeManualKeycardCells = []
   const activeManualCollectibleCells = []
+  const activeManualFlareAmmoCells = []
   const activeManualHidingCells = []
   const activeManualEnemyCells = []
   const activeManualPropCells = []
@@ -486,6 +493,9 @@ export function generateMaze(options = {}) {
                 if (itemId === KEYCARD_COLLECTIBLE_TYPE) {
                   manualKeycardPlacements.push(manualPayload)
                   if (isActiveQty) activeManualKeycardCells.push(cellKey)
+                } else if (itemId === COLLECTIBLE_TYPES.FLARE_AMMO) {
+                  manualFlareAmmoPlacements.push(manualPayload)
+                  if (isActiveQty) activeManualFlareAmmoCells.push(cellKey)
                 } else {
                   manualCollectiblePlacements.push(manualPayload)
                   if (isActiveQty) activeManualCollectibleCells.push(cellKey)
@@ -510,26 +520,34 @@ export function generateMaze(options = {}) {
   const reservedForHazards = [
     ...activeManualKeycardCells,
     ...activeManualCollectibleCells,
+    ...activeManualFlareAmmoCells,
     ...activeManualHidingCells,
     ...activeManualEnemyCells,
     ...activeManualPropCells,
   ]
   const reservedForKeycards = [
     ...activeManualCollectibleCells,
+    ...activeManualFlareAmmoCells,
     ...activeManualHidingCells,
     ...activeManualEnemyCells,
     ...activeManualPropCells,
   ]
   const reservedForCollectibles = [
+    ...activeManualFlareAmmoCells,
     ...activeManualHidingCells,
     ...activeManualEnemyCells,
     ...activeManualPropCells,
   ]
   const reservedForHiding = [
+    ...activeManualFlareAmmoCells,
     ...activeManualEnemyCells,
     ...activeManualPropCells,
   ]
-  const reservedForEnemies = [...activeManualPropCells]
+  const reservedForEnemies = [
+    ...activeManualFlareAmmoCells,
+    ...activeManualPropCells,
+  ]
+  const reservedForFlareAmmo = [...activeManualPropCells]
 
   const hazardResult = placeHazardsWithReport(baseMaze, {
     ...(safeOptions.hazardOptions || {}),
@@ -709,12 +727,38 @@ export function generateMaze(options = {}) {
   // collectibles, hiding spots, and enemies using an isolated PRNG stream so zero
   // randomness or placement decisions are altered for any other system.
   const nonFlareCollectiblesCount = collectibles.items.length
-  const effectiveFlareAmmoConfig =
-    safeOptions.flareAmmoConfig !== undefined
-      ? safeOptions.flareAmmoConfig
-      : sandboxConfig
-        ? { enabled: false }
+  const sandboxFlareAmmoEntry = sandboxConfig
+    ? sandboxConfig.categories?.[SANDBOX_CATEGORY_IDS.COLLECTIBLES]?.items?.[
+        COLLECTIBLE_TYPES.FLARE_AMMO
+      ] || null
+    : null
+  let effectiveFlareAmmoConfig = safeOptions.flareAmmoConfig
+  if (effectiveFlareAmmoConfig === undefined) {
+    if (sandboxConfig) {
+      const flareEnabled = Boolean(sandboxFlareAmmoEntry?.enabled)
+      const hasExplicitQty =
+        sandboxFlareAmmoEntry?.quantity !== null &&
+        sandboxFlareAmmoEntry?.quantity !== undefined
+      const explicitQty = hasExplicitQty
+        ? Math.max(0, Math.floor(Number(sandboxFlareAmmoEntry.quantity) || 0))
         : null
+      if (!flareEnabled || explicitQty === 0) {
+        effectiveFlareAmmoConfig = { enabled: false }
+      } else {
+        const autoTarget = Math.max(1, manualFlareAmmoPlacements.length)
+        const forcedCount = explicitQty !== null ? explicitQty : autoTarget
+        effectiveFlareAmmoConfig = {
+          enabled: true,
+          forcedCount,
+          allowSandboxCapOverride: true,
+          maxPickupsPerLevel: Math.max(12, forcedCount),
+        }
+      }
+    } else {
+      effectiveFlareAmmoConfig = null
+    }
+  }
+
   const flareAmmoResult = placeFlareAmmoPickupsWithReport(baseMaze, {
     level,
     baseSeed,
@@ -723,15 +767,28 @@ export function generateMaze(options = {}) {
     existingCollectibles: collectibles.items,
     hidingSpots,
     enemies,
-    reservedManualCells: reservedForCollectibles,
+    reservedManualCells: sandboxConfig ? reservedForFlareAmmo : reservedForCollectibles,
     flareAmmoConfig: effectiveFlareAmmoConfig,
+    ...(sandboxConfig
+      ? {
+          sandboxMode: true,
+          manualPlacements: manualFlareAmmoPlacements,
+          placementPreference: sandboxFlareAmmoEntry?.placementPreference || 'auto',
+          allowFallback,
+        }
+      : {}),
   })
   const flareAmmoItems = flareAmmoResult.items
   const flareAmmoPlacementReport = flareAmmoResult.report
   const flareAmmoAllocation = flareAmmoPlacementReport.spawnPlan
 
-  if (flareAmmoItems.length > 0) {
-    collectibles.items = [...collectibles.items, ...flareAmmoItems]
+  if (
+    flareAmmoItems.length > 0 ||
+    (sandboxConfig && sandboxFlareAmmoEntry?.enabled && flareAmmoPlacementReport.requestedCount > 0)
+  ) {
+    if (flareAmmoItems.length > 0) {
+      collectibles.items = [...collectibles.items, ...flareAmmoItems]
+    }
     collectiblePlacementReport.requestedTotal += flareAmmoPlacementReport.requestedCount
     collectiblePlacementReport.placedTotal += flareAmmoPlacementReport.placedCount
     collectiblePlacementReport.missingTotal += flareAmmoPlacementReport.skippedCount
@@ -743,6 +800,24 @@ export function generateMaze(options = {}) {
       flareAmmoPlacementReport.placedCount
     collectiblePlacementReport.missingByCategory[COLLECTIBLE_TYPES.FLARE_AMMO] =
       flareAmmoPlacementReport.skippedCount
+    if (flareAmmoPlacementReport.preferenceMeta) {
+      if (!collectiblePlacementReport.preferencesByCategory) {
+        collectiblePlacementReport.preferencesByCategory = {}
+      }
+      collectiblePlacementReport.preferencesByCategory[COLLECTIBLE_TYPES.FLARE_AMMO] =
+        flareAmmoPlacementReport.preferenceMeta
+    }
+    if (
+      Array.isArray(flareAmmoPlacementReport.failures) &&
+      flareAmmoPlacementReport.failures.length > 0
+    ) {
+      collectiblePlacementReport.failures = [
+        ...(Array.isArray(collectiblePlacementReport.failures)
+          ? collectiblePlacementReport.failures
+          : []),
+        ...flareAmmoPlacementReport.failures,
+      ]
+    }
   }
   collectiblePlacementReport.flareAmmoReport = flareAmmoPlacementReport
   collectiblePlacementReport.flareAmmoAllocation = flareAmmoAllocation

@@ -21,6 +21,12 @@
  */
 
 import { GAME_MODES } from '../sandbox/sandboxSession.js'
+import {
+  MAX_FLARE_AMMO,
+  STARTING_FLARE_AMMO,
+  normalizeFlareAmmo,
+  resolveFlareAmmoCap,
+} from '../mechanics/flareGunConfig.js'
 
 const MIN_UNSAVED_ELAPSED_DELTA_MS = 3000
 
@@ -79,6 +85,12 @@ export function createGameplayProgressFingerprint(state, options = {}) {
     health: Math.round((Number(state.health) || 0) * 10) / 10,
     maxHealth: Math.round((Number(state.maxHealth) || 100) * 10) / 10,
     battery: Math.round(resolvedBattery),
+    flareAmmo: normalizeFlareAmmo(
+      state.flareAmmo,
+      resolveFlareAmmoCap(state.maxFlareAmmo ?? MAX_FLARE_AMMO),
+      STARTING_FLARE_AMMO
+    ),
+    maxFlareAmmo: resolveFlareAmmoCap(state.maxFlareAmmo ?? MAX_FLARE_AMMO),
     damageTaken: state.damageTaken ?? 0,
     hitsTaken: state.hitsTaken ?? 0,
     hasWon: Boolean(state.hasWon),
@@ -115,6 +127,7 @@ function hasMeaningfulFreshSessionActivity(state, elapsedMs, liveBattery) {
   if ((state.keysCollected || 0) > 0) return true
   if ((state.damageTaken || 0) > 0 || (state.hitsTaken || 0) > 0) return true
   if ((state.cumulativeScore || 0) > 0 || (state.shardBonus || 0) > 0) return true
+  if (state.flareAmmo !== undefined && state.flareAmmo !== STARTING_FLARE_AMMO) return true
   if (state.hasWon || state.isGameOver) return true
 
   const startPos = state.maze?.start
