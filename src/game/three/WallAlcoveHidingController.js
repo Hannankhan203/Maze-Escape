@@ -100,6 +100,8 @@ export class WallAlcoveHidingController {
     this._startPitch = 0
     this._facingWallYaw = 0
     this._facingOutwardYaw = 0
+    this._concealedBodyYaw = 0
+    this._exitStartYaw = 0
     this._currentBodyYaw = 0
 
     this._animPayload = {
@@ -290,6 +292,10 @@ export class WallAlcoveHidingController {
 
     this._facingWallYaw = normalizeAngle(spot.wallYaw)
     this._facingOutwardYaw = normalizeAngle(spot.wallYaw + Math.PI)
+    this._concealedBodyYaw = normalizeAngle(
+      this._facingOutwardYaw + WALL_ALCOVE_CONCEALED_BODY_YAW_OFFSET
+    )
+    this._exitStartYaw = this._concealedBodyYaw
     this._currentBodyYaw = this._startYaw
 
     spot.setCollidersSuppressed(true)
@@ -382,6 +388,11 @@ export class WallAlcoveHidingController {
         }
 
     this._lastExitMeta = exitRes
+    this._exitStartYaw = normalizeAngle(
+      Number.isFinite(this._currentBodyYaw)
+        ? this._currentBodyYaw
+        : this._concealedBodyYaw
+    )
     spot.setCollidersSuppressed(true)
     this.engine._syncHidingSpotColliders?.()
 
@@ -389,6 +400,7 @@ export class WallAlcoveHidingController {
     if (this.engine.cameraRig && camPose) {
       this.engine.cameraRig.setHidingState({
         ...camPose,
+        centerYaw: this._facingOutwardYaw,
         transitionOnly: true,
       })
       this._syncCameraHidingHeights(1)
@@ -548,26 +560,48 @@ export class WallAlcoveHidingController {
     if (!engine || !engine.cameraRig) return
     const rig = engine.cameraRig
     const camCfg = this._spot?.config?.cameraPose
-    const baseEye = 1.64
+    const baseEye = Number.isFinite(rig.config?.eyeHeight)
+      ? rig.config.eyeHeight
+      : 1.64
     const baseFollowH = 1.12
     const baseFollowD = 1.74
     const baseFreeLookH = 0.68
     const c = clamp(progress, 0, 1)
 
     const targetEye = Number.isFinite(camCfg?.eyeHeight) ? camCfg.eyeHeight : 1.24
+    const targetFpEye = Number.isFinite(camCfg?.fpEyeHeight)
+      ? camCfg.fpEyeHeight
+      : targetEye
+    const targetFpForwardOffset = Number.isFinite(camCfg?.fpForwardOffset)
+      ? camCfg.fpForwardOffset
+      : 0
     const targetFollowH = Number.isFinite(camCfg?.tpFollowHeight) ? camCfg.tpFollowHeight : 1.5
     const targetFollowD = Number.isFinite(camCfg?.tpFollowDistance) ? camCfg.tpFollowDistance : 1.6
     const targetFreeLookH = Number.isFinite(camCfg?.freeLookTargetHeight) ? camCfg.freeLookTargetHeight : 0.96
+    const targetViewH = Number.isFinite(camCfg?.tpViewHeight)
+      ? camCfg.tpViewHeight
+      : targetFollowH
+    const targetViewTargetH = Number.isFinite(camCfg?.tpViewTargetHeight)
+      ? camCfg.tpViewTargetHeight
+      : targetFreeLookH
+    const targetViewD = Number.isFinite(camCfg?.tpViewDistance)
+      ? camCfg.tpViewDistance
+      : targetFollowD
+    const targetViewSide = Number.isFinite(camCfg?.tpViewSideOffset)
+      ? camCfg.tpViewSideOffset
+      : 0.34
 
     rig.updateHidingPoseHeights(
       lerp(baseEye, targetEye, c),
       lerp(baseFollowH, targetFollowH, c),
       lerp(baseFollowD, targetFollowD, c),
       lerp(baseFreeLookH, targetFreeLookH, c),
-      lerp(1.64, targetFollowH, c),
-      lerp(1.12, 0.96, c),
-      lerp(1.74, targetFollowD, c),
-      0
+      lerp(baseFollowH, targetViewH, c),
+      lerp(baseFreeLookH, targetViewTargetH, c),
+      lerp(baseFollowD, targetViewD, c),
+      lerp(0, targetViewSide, c),
+      lerp(baseEye, targetFpEye, c),
+      lerp(0, targetFpForwardOffset, c)
     )
   }
 
@@ -607,11 +641,13 @@ export class WallAlcoveHidingController {
           engine.cameraRig.setLookDirection(fpCameraYaw, targetPitch)
         }
       } else if (engine.cameraRig.isFreeLookActive?.()) {
-        engine.cameraRig.setCharacterYaw?.(bodyYaw)
+        engine.cameraRig.setCharacterYaw?.(
+          fpCameraYaw !== null ? fpCameraYaw : bodyYaw
+        )
       } else if (fpCameraYaw !== null) {
         const curPitch = engine.cameraRig.getLookDirection()?.pitch || 0
         const targetPitch = fpCameraPitch !== null ? fpCameraPitch * 0.5 : curPitch
-        engine.cameraRig.setLookDirection(bodyYaw, targetPitch)
+        engine.cameraRig.setLookDirection(fpCameraYaw, targetPitch)
       }
     }
   }
@@ -674,7 +710,7 @@ export class WallAlcoveHidingController {
       this._interiorPos.x,
       this._interiorPos.y,
       this._interiorPos.z,
-      this._facingWallYaw,
+      this._concealedBodyYaw,
       null,
       null,
       1
@@ -684,13 +720,14 @@ export class WallAlcoveHidingController {
     if (engine.cameraRig) {
       engine.cameraRig.setHidingState({
         ...spot.getCameraPose(),
-        centerYaw: this._facingWallYaw,
+        centerYaw: this._facingOutwardYaw,
       })
       if (isThirdPerson && engine.cameraRig.isFreeLookActive?.()) {
-        engine.cameraRig.setCharacterYaw?.(this._facingWallYaw)
+        engine.cameraRig.setCharacterYaw?.(this._facingOutwardYaw)
       } else {
-        engine.cameraRig.setLookDirection(this._facingWallYaw, -0.02)
+        engine.cameraRig.setLookDirection(this._facingOutwardYaw, -0.02)
       }
+      this._syncCameraHidingHeights(1)
     }
 
     if (!this._entrySoundEmitted && enterRes.soundRange > 0) {
@@ -744,7 +781,6 @@ export class WallAlcoveHidingController {
         } else {
           engine.cameraRig.setLookDirection(this._facingOutwardYaw, 0)
         }
-        engine.cameraRig.update(0, { immediate: true })
       }
       engine.syncPlayerVisibility?.()
       engine._syncFlashlightRig?.()
@@ -804,7 +840,7 @@ export class WallAlcoveHidingController {
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingWallYaw,
+        this._concealedBodyYaw,
         null,
         null,
         1,
@@ -870,15 +906,28 @@ export class WallAlcoveHidingController {
       const posT = easeOutCubic(t)
       const px = lerp(this._approachPos.x, this._interiorPos.x, posT)
       const pz = lerp(this._approachPos.z, this._interiorPos.z, posT)
-      const crouch = 0.25 * smoothstep01(t)
+      const smoothT = smoothstep01(t)
+      const crouch = 0.25 * smoothT
+      const preTurnT = smoothstep01(clamp((t - 0.55) / 0.45, 0, 1)) * 0.25
+      const bodyYaw = lerpAngle(
+        this._facingWallYaw,
+        this._concealedBodyYaw,
+        preTurnT
+      )
+      const fpYaw = lerpAngle(
+        this._facingWallYaw,
+        this._facingOutwardYaw,
+        preTurnT
+      )
+      const poseProgress = lerp(0, 0.35, smoothT)
 
-      this._applyPlayerTransform(px, 0, pz, this._facingWallYaw, this._facingWallYaw, -0.05, crouch, dt)
+      this._applyPlayerTransform(px, 0, pz, bodyYaw, fpYaw, -0.05, poseProgress, dt)
 
       this._animPayload.mode = WALL_ALCOVE_ANIM_MODES.ENTER_ENTER
       this._animPayload.progress = t
       this._animPayload.urgency = WALL_ALCOVE_EXIT_URGENCIES.CAUTIOUS
       this._animPayload.crouch = crouch
-      this._animPayload.turn = 0.2 * smoothstep01(t)
+      this._animPayload.turn = 0.2 * smoothT
       this._animPayload.settle = 0
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
@@ -895,15 +944,27 @@ export class WallAlcoveHidingController {
 
     if (this.state === WALL_ALCOVE_STATES.ENTERING_TURN_ADJUST) {
       const turnT = smoothstep01(t)
+      const turnBlend = lerp(0.25, 1.0, turnT)
+      const bodyYaw = lerpAngle(
+        this._facingWallYaw,
+        this._concealedBodyYaw,
+        turnBlend
+      )
+      const fpYaw = lerpAngle(
+        this._facingWallYaw,
+        this._facingOutwardYaw,
+        turnBlend
+      )
+      const poseProgress = lerp(0.35, 0.85, turnT)
 
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingWallYaw,
-        this._facingWallYaw,
+        bodyYaw,
+        fpYaw,
         -0.02,
-        0.25,
+        poseProgress,
         dt
       )
 
@@ -925,15 +986,16 @@ export class WallAlcoveHidingController {
 
     if (this.state === WALL_ALCOVE_STATES.ENTERING_SETTLE) {
       const settleT = smoothstep01(t)
+      const poseProgress = lerp(0.85, 1.0, settleT)
 
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingWallYaw,
-        this._facingWallYaw,
-        0,
-        0.25,
+        this._concealedBodyYaw,
+        this._facingOutwardYaw,
+        lerp(-0.02, -0.02, settleT),
+        poseProgress,
         dt
       )
 
@@ -959,15 +1021,23 @@ export class WallAlcoveHidingController {
     if (this.state === WALL_ALCOVE_STATES.EXITING_PREPARE) {
       const prepT = smoothstep01(t)
       const crouch = lerp(0.25, 0.12, prepT)
+      const headScan = isFast ? 0 : Math.sin(t * Math.PI) * 0.2
+      const bodyYaw = lerpAngle(
+        this._exitStartYaw,
+        this._facingOutwardYaw,
+        prepT * 0.5
+      )
+      const fpYaw = normalizeAngle(this._facingOutwardYaw + headScan * 0.35)
+      const poseProgress = lerp(1.0, 0.72, prepT)
 
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingWallYaw,
-        this._facingWallYaw,
-        0,
-        crouch,
+        bodyYaw,
+        fpYaw,
+        lerp(-0.02, 0, prepT),
+        poseProgress,
         dt
       )
 
@@ -979,7 +1049,7 @@ export class WallAlcoveHidingController {
       this._animPayload.crouch = crouch
       this._animPayload.turn = 1
       this._animPayload.settle = lerp(1, 0.4, prepT)
-      this._animPayload.headScan = isFast ? 0 : Math.sin(t * Math.PI) * 0.2
+      this._animPayload.headScan = headScan
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
 
@@ -996,10 +1066,20 @@ export class WallAlcoveHidingController {
       const stepT = easeOutCubic(t)
       const px = lerp(this._interiorPos.x, this._approachPos.x, stepT)
       const pz = lerp(this._interiorPos.z, this._approachPos.z, stepT)
-      const bodyYaw = lerpAngle(this._facingWallYaw, this._facingOutwardYaw, stepT)
+      const bodyYaw = lerpAngle(this._currentBodyYaw, this._facingOutwardYaw, stepT)
       const crouch = lerp(0.12, 0, stepT)
+      const poseProgress = lerp(0.72, 0.12, stepT)
 
-      this._applyPlayerTransform(px, 0, pz, bodyYaw, bodyYaw, 0, crouch, dt)
+      this._applyPlayerTransform(
+        px,
+        0,
+        pz,
+        bodyYaw,
+        this._facingOutwardYaw,
+        0,
+        poseProgress,
+        dt
+      )
 
       this._animPayload.mode = isFast
         ? WALL_ALCOVE_ANIM_MODES.EXIT_STEP_OUT_FAST
@@ -1024,6 +1104,7 @@ export class WallAlcoveHidingController {
 
     if (this.state === WALL_ALCOVE_STATES.EXITING_STAND) {
       const standT = smoothstep01(t)
+      const poseProgress = lerp(0.12, 0, standT)
 
       this._applyPlayerTransform(
         this._approachPos.x,
@@ -1032,7 +1113,7 @@ export class WallAlcoveHidingController {
         this._facingOutwardYaw,
         this._facingOutwardYaw,
         0,
-        0,
+        poseProgress,
         dt
       )
 

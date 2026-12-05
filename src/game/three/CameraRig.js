@@ -1350,12 +1350,13 @@ export class CameraRig {
               : baseFreeFloorY + (tpBaseY > 0.25 ? Math.max(0, tpBaseY - 0.06) : 0)
 
       let safeDist = idealDist
+      const minFrontFreeDist = hidingPose?.tpInteriorFrontView ? 0.52 : 0.35
       if (this._maze?.grid) {
         if (rayY < -1e-4) {
-          const tFloor = Math.max(0.35, (minFloorY - pivotY) / rayY)
+          const tFloor = Math.max(minFrontFreeDist, (minFloorY - pivotY) / rayY)
           safeDist = Math.min(safeDist, tFloor)
         } else if (rayY > 1e-4) {
-          const tCeil = Math.max(0.35, (maxHeight - pivotY) / rayY)
+          const tCeil = Math.max(minFrontFreeDist, (maxHeight - pivotY) / rayY)
           safeDist = Math.min(safeDist, tCeil)
         }
 
@@ -1370,8 +1371,16 @@ export class CameraRig {
           const outX = Math.sin(hidingPose.wallYaw)
           const outZ = Math.cos(hidingPose.wallYaw)
           if (rayX * outX + rayZ * outZ > 0.05) {
-            sweepOriginX = px + outX * 0.34
-            sweepOriginZ = pz + outZ * 0.34
+            const spotCX = Number.isFinite(hidingPose.spotCenterX)
+              ? hidingPose.spotCenterX
+              : px
+            const spotCZ = Number.isFinite(hidingPose.spotCenterZ)
+              ? hidingPose.spotCenterZ
+              : pz
+            const playerOutDot = (px - spotCX) * outX + (pz - spotCZ) * outZ
+            const sweepOriginAlongOut = Math.max(0.34, playerOutDot)
+            sweepOriginX = spotCX + outX * sweepOriginAlongOut
+            sweepOriginZ = spotCZ + outZ * sweepOriginAlongOut
           }
         }
         const wallFrac = this._sweepClearFraction(
@@ -1388,9 +1397,12 @@ export class CameraRig {
         const horizRayLen = Math.hypot(rayX, rayZ)
         if (wallFrac < 1 && horizRayLen > 1e-4) {
           const resolvedDist = Math.hypot(resolvedX - px, resolvedZ - pz)
-          safeDist = Math.min(safeDist, resolvedDist / horizRayLen)
+          safeDist = Math.max(
+            minFrontFreeDist,
+            Math.min(safeDist, resolvedDist / horizRayLen)
+          )
         } else if (wallFrac < 1 && Math.hypot(originDx, originDz) < 1e-4) {
-          safeDist *= wallFrac
+          safeDist = Math.max(minFrontFreeDist, safeDist * wallFrac)
         }
       }
       if (py > 2.15) {
@@ -1423,10 +1435,10 @@ export class CameraRig {
       let activeDist = this._currentFollowDistance
       if (this._maze?.grid) {
         if (rayY < -1e-4) {
-          const tFloor = Math.max(0.35, (minFloorY - pivotY) / rayY)
+          const tFloor = Math.max(minFrontFreeDist, (minFloorY - pivotY) / rayY)
           if (activeDist > tFloor) activeDist = tFloor
         } else if (rayY > 1e-4) {
-          const tCeil = Math.max(0.35, (maxHeight - pivotY) / rayY)
+          const tCeil = Math.max(minFrontFreeDist, (maxHeight - pivotY) / rayY)
           if (activeDist > tCeil) activeDist = tCeil
         }
 
@@ -1439,8 +1451,16 @@ export class CameraRig {
           const outX = Math.sin(hidingPose.wallYaw)
           const outZ = Math.cos(hidingPose.wallYaw)
           if (rayX * outX + rayZ * outZ > 0.05) {
-            armOriginX = px + outX * 0.34
-            armOriginZ = pz + outZ * 0.34
+            const spotCX = Number.isFinite(hidingPose.spotCenterX)
+              ? hidingPose.spotCenterX
+              : px
+            const spotCZ = Number.isFinite(hidingPose.spotCenterZ)
+              ? hidingPose.spotCenterZ
+              : pz
+            const playerOutDot = (px - spotCX) * outX + (pz - spotCZ) * outZ
+            const sweepOriginAlongOut = Math.max(0.34, playerOutDot)
+            armOriginX = spotCX + outX * sweepOriginAlongOut
+            armOriginZ = spotCZ + outZ * sweepOriginAlongOut
           }
         }
         const armEndX = px + rayX * activeDist
@@ -1458,10 +1478,13 @@ export class CameraRig {
             const rx = armOriginX + (armEndX - armOriginX) * armClear
             const rz = armOriginZ + (armEndZ - armOriginZ) * armClear
             if (horizRayLen > 1e-4) {
-              activeDist = Math.min(activeDist, Math.hypot(rx - px, rz - pz) / horizRayLen)
+              activeDist = Math.max(
+                minFrontFreeDist,
+                Math.min(activeDist, Math.hypot(rx - px, rz - pz) / horizRayLen)
+              )
             }
           } else {
-            activeDist *= armClear
+            activeDist = Math.max(minFrontFreeDist, activeDist * armClear)
           }
         }
       }

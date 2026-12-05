@@ -445,6 +445,7 @@ export class HidingSpotAgent {
       this.type === HIDING_SPOT_TYPES.METAL_CUPBOARD ||
       this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
       this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
+      this.type === HIDING_SPOT_TYPES.WALL_ALCOVE ||
       this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
     ) {
       const outwardLookYaw = Math.atan2(
