@@ -291,7 +291,12 @@ export class HidingSpotAgent {
   }
 
   setExternalCurtainState(state = null) {
-    if (this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) return false
+    if (
+      this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+      this.type !== HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
+    ) {
+      return false
+    }
     if (!state) {
       this._externalCurtainState = null
       this._doorPulseTimer = 0
@@ -324,7 +329,8 @@ export class HidingSpotAgent {
     const maxPush = Math.max(
       0,
       this._externalCurtainState.forwardPush,
-      Math.abs(this._externalCurtainState.sweepRight) * 0.7
+      Math.abs(this._externalCurtainState.sweepRight) * 0.7,
+      Math.abs(this._externalCurtainState.sweepLeft) * 0.7
     )
     this._openProgress = Math.max(0, Math.min(1, maxPush))
     this._doorPulseTimer = 0
@@ -348,7 +354,12 @@ export class HidingSpotAgent {
   }
 
   setCurtainCutawayOpacity(opacity = 1) {
-    if (this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE) return false
+    if (
+      this.type !== HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+      this.type !== HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS
+    ) {
+      return false
+    }
     const clamped = Number.isFinite(opacity)
       ? Math.max(0.18, Math.min(1, opacity))
       : 1
@@ -446,6 +457,7 @@ export class HidingSpotAgent {
       this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
       this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING ||
       this.type === HIDING_SPOT_TYPES.WALL_ALCOVE ||
+      this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS ||
       this.type === HIDING_SPOT_TYPES.STORAGE_SHELVES
     ) {
       const outwardLookYaw = Math.atan2(
@@ -665,7 +677,8 @@ export class HidingSpotAgent {
       this.type === HIDING_SPOT_TYPES.MACHINERY_HIDING &&
       Number.isFinite(this._externalLatchOverride)
     const hasExternalCurtainOverride =
-      this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE &&
+      (this.type === HIDING_SPOT_TYPES.PIPE_CRAWLSPACE ||
+        this.type === HIDING_SPOT_TYPES.HEAVY_INDUSTRIAL_CURTAINS) &&
       Boolean(this._externalCurtainState)
 
     if (hasExternalLatchOverride) {
@@ -685,7 +698,8 @@ export class HidingSpotAgent {
           1,
           Math.max(
             this._externalCurtainState.forwardPush,
-            Math.abs(this._externalCurtainState.sweepRight) * 0.7
+            Math.abs(this._externalCurtainState.sweepRight) * 0.7,
+            Math.abs(this._externalCurtainState.sweepLeft) * 0.7
           )
         )
       )

@@ -48,6 +48,7 @@ export const HEAVY_CURTAINS_TIMINGS = {
 }
 
 export const HEAVY_CURTAINS_TP_CUTAWAY_OPACITY = 0.35
+export const HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP = 0.14
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v))
@@ -97,9 +98,13 @@ export class HeavyCurtainsHidingController {
     this._cutawayOpacity = 1
 
     this._curtainRight = 0
+    this._curtainRightVel = 0
     this._curtainLeft = 0
+    this._curtainLeftVel = 0
     this._curtainForward = 0
+    this._curtainForwardVel = 0
     this._curtainPendulum = 0
+    this._curtainPendulumVel = 0
     this._curtainCutawayOpacity = 1
 
     this._startPos = { x: 0, y: 0, z: 0 }
@@ -293,9 +298,13 @@ export class HeavyCurtainsHidingController {
     this._breathPhase = 0
     this._cutawayOpacity = 1
     this._curtainRight = 0
+    this._curtainRightVel = 0
     this._curtainLeft = 0
+    this._curtainLeftVel = 0
     this._curtainForward = 0
+    this._curtainForwardVel = 0
     this._curtainPendulum = 0
+    this._curtainPendulumVel = 0
 
     this._startPos.x = playerPos.x
     this._startPos.y = playerPos.y || 0
@@ -326,12 +335,21 @@ export class HeavyCurtainsHidingController {
     this._startLookYaw = Number.isFinite(rigYaw) ? normalizeAngle(rigYaw) : this._startYaw
     this._startPitch = Number.isFinite(rigPitch) ? rigPitch : 0
 
-    this._facingIntoCurtainsYaw = normalizeAngle(spot.wallYaw + Math.PI)
-    this._facingCorridorYaw = normalizeAngle(spot.wallYaw)
+    // spot.wallYaw looks inward along local -Z toward the curtains and backing wall;
+    // spot.wallYaw + Math.PI looks outward along local +Z from behind the curtains into the corridor.
+    this._facingIntoCurtainsYaw = normalizeAngle(spot.wallYaw)
+    this._facingCorridorYaw = normalizeAngle(spot.wallYaw + Math.PI)
     this._currentBodyYaw = this._startYaw
 
     spot.setCollidersSuppressed(true)
     this.engine._syncHidingSpotColliders?.()
+    spot.setCurtainCutawayOpacity(1)
+    spot.setExternalCurtainState({
+      sweepRight: 0,
+      sweepLeft: 0,
+      forwardPush: 0,
+      pendulum: 0,
+    })
 
     if (this.engine._motionSample) {
       this.engine._motionSample.moved = true
@@ -481,6 +499,14 @@ export class HeavyCurtainsHidingController {
     }
 
     if (spot) {
+      spot.setCurtainCutawayOpacity(1)
+      spot.setExternalCurtainState({
+        sweepRight: 0,
+        sweepLeft: 0,
+        forwardPush: 0,
+        pendulum: 0,
+      })
+      spot.setExternalCurtainState(null)
       spot.setCollidersSuppressed(false)
       if (placeAtEntry && this.engine?._playerWorldPos && spot.entryAnchor) {
         this._applyPlayerTransform(
@@ -502,9 +528,13 @@ export class HeavyCurtainsHidingController {
     this._phaseDuration = 0
     this._cutawayOpacity = 1
     this._curtainRight = 0
+    this._curtainRightVel = 0
     this._curtainLeft = 0
+    this._curtainLeftVel = 0
     this._curtainForward = 0
+    this._curtainForwardVel = 0
     this._curtainPendulum = 0
+    this._curtainPendulumVel = 0
     this._forcedExit = false
     this._resetAnimPayload()
 
@@ -608,27 +638,90 @@ export class HeavyCurtainsHidingController {
     if (!engine || !engine.cameraRig) return
     const rig = engine.cameraRig
     const camCfg = this._spot?.config?.cameraPose
-    const baseEye = 1.64
-    const baseFollowH = 1.12
-    const baseFollowD = 1.74
-    const baseFreeLookH = 0.68
+    const baseEye = Number.isFinite(rig.config?.eyeHeight) ? rig.config.eyeHeight : 1.65
+    const baseFollowH = Number.isFinite(rig.config?.followHeight) ? rig.config.followHeight : 2.2
+    const baseFollowD = Number.isFinite(rig.config?.followDistance) ? rig.config.followDistance : 2.2
+    const baseFreeLookH = Number.isFinite(rig.config?.freeLookTargetHeight)
+      ? rig.config.freeLookTargetHeight
+      : 1.05
     const c = clamp(progress, 0, 1)
 
     const targetEye = Number.isFinite(camCfg?.eyeHeight) ? camCfg.eyeHeight : 1.32
     const targetFollowH = Number.isFinite(camCfg?.tpFollowHeight) ? camCfg.tpFollowHeight : 1.58
     const targetFollowD = Number.isFinite(camCfg?.tpFollowDistance) ? camCfg.tpFollowDistance : 1.65
     const targetFreeLookH = Number.isFinite(camCfg?.freeLookTargetHeight) ? camCfg.freeLookTargetHeight : 1.0
+    const targetViewH = Number.isFinite(camCfg?.tpViewHeight) ? camCfg.tpViewHeight : targetFollowH
+    const targetViewTargetH = Number.isFinite(camCfg?.tpViewTargetHeight)
+      ? camCfg.tpViewTargetHeight
+      : targetFreeLookH
+    const targetViewD = Number.isFinite(camCfg?.tpViewDistance) ? camCfg.tpViewDistance : targetFollowD
+    const targetViewSide = Number.isFinite(camCfg?.tpViewSideOffset) ? camCfg.tpViewSideOffset : 0.36
 
     rig.updateHidingPoseHeights(
       lerp(baseEye, targetEye, c),
       lerp(baseFollowH, targetFollowH, c),
       lerp(baseFollowD, targetFollowD, c),
       lerp(baseFreeLookH, targetFreeLookH, c),
-      lerp(1.64, targetFollowH, c),
-      lerp(1.12, 1.0, c),
-      lerp(1.74, targetFollowD, c),
-      0
+      lerp(baseFollowH, targetViewH, c),
+      lerp(baseFreeLookH, targetViewTargetH, c),
+      lerp(baseFollowD, targetViewD, c),
+      lerp(0, targetViewSide, c)
     )
+  }
+
+  _stepCurtainSpring(
+    targetRight,
+    targetLeft,
+    targetForward,
+    targetPendulum,
+    dt,
+    driven = true,
+    fastSettle = false
+  ) {
+    if (dt <= 0) {
+      this._curtainRight = targetRight
+      this._curtainLeft = targetLeft
+      this._curtainForward = targetForward
+      this._curtainPendulum = targetPendulum
+      this._spot?.setExternalCurtainState({
+        sweepRight: this._curtainRight,
+        sweepLeft: this._curtainLeft,
+        forwardPush: this._curtainForward,
+        pendulum: this._curtainPendulum,
+      })
+      return
+    }
+    const omega = driven ? 21.0 : fastSettle ? 16.5 : 13.0
+    const zeta = driven ? 0.85 : fastSettle ? 0.65 : 0.52
+    const k = omega * omega
+    const d = 2 * zeta * omega
+    const steps = dt > 0.035 ? 3 : dt > 0.018 ? 2 : 1
+    const subDt = dt / steps
+
+    for (let s = 0; s < steps; s += 1) {
+      const aR = k * (targetRight - this._curtainRight) - d * this._curtainRightVel
+      this._curtainRightVel += aR * subDt
+      this._curtainRight += this._curtainRightVel * subDt
+
+      const aL = k * (targetLeft - this._curtainLeft) - d * this._curtainLeftVel
+      this._curtainLeftVel += aL * subDt
+      this._curtainLeft += this._curtainLeftVel * subDt
+
+      const aF = k * (targetForward - this._curtainForward) - d * this._curtainForwardVel
+      this._curtainForwardVel += aF * subDt
+      this._curtainForward += this._curtainForwardVel * subDt
+
+      const aP = k * (targetPendulum - this._curtainPendulum) - d * this._curtainPendulumVel
+      this._curtainPendulumVel += aP * subDt
+      this._curtainPendulum += this._curtainPendulumVel * subDt
+    }
+
+    this._spot?.setExternalCurtainState({
+      sweepRight: this._curtainRight,
+      sweepLeft: this._curtainLeft,
+      forwardPush: this._curtainForward,
+      pendulum: this._curtainPendulum,
+    })
   }
 
   _applyPlayerTransform(
@@ -719,10 +812,18 @@ export class HeavyCurtainsHidingController {
     this.state = HEAVY_CURTAINS_STATES.CONCEALED
     this._phaseElapsed = 0
     this._phaseDuration = 0
-    this._curtainRight = 0
-    this._curtainLeft = 0
-    this._curtainForward = 0
-    this._curtainPendulum = 0
+
+    // Preserve spring continuity across settle->concealed boundary at the central peep opening
+    spot.setExternalCurtainState({
+      sweepRight: this._curtainRight,
+      sweepLeft: this._curtainLeft,
+      forwardPush: this._curtainForward,
+      pendulum: this._curtainPendulum,
+    })
+
+    const isThirdPerson = this._isThirdPerson()
+    this._cutawayOpacity = isThirdPerson ? HEAVY_CURTAINS_TP_CUTAWAY_OPACITY : 1
+    spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
     this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.CONCEALED
     this._animPayload.progress = 1
@@ -740,23 +841,23 @@ export class HeavyCurtainsHidingController {
       this._interiorPos.x,
       this._interiorPos.y,
       this._interiorPos.z,
-      this._facingIntoCurtainsYaw,
+      this._facingCorridorYaw,
       null,
       null,
       1
     )
 
-    const isThirdPerson = this._isThirdPerson()
     if (engine.cameraRig) {
       engine.cameraRig.setHidingState({
         ...spot.getCameraPose(),
-        centerYaw: this._facingIntoCurtainsYaw,
+        centerYaw: this._facingCorridorYaw,
       })
       if (isThirdPerson && engine.cameraRig.isFreeLookActive?.()) {
-        engine.cameraRig.setCharacterYaw?.(this._facingIntoCurtainsYaw)
+        engine.cameraRig.setCharacterYaw?.(this._facingCorridorYaw)
       } else {
-        engine.cameraRig.setLookDirection(this._facingIntoCurtainsYaw, -0.02)
+        engine.cameraRig.setLookDirection(this._facingCorridorYaw, -0.02)
       }
+      this._syncCameraHidingHeights(1)
     }
 
     if (!this._entrySoundEmitted && enterRes.soundRange > 0) {
@@ -775,6 +876,14 @@ export class HeavyCurtainsHidingController {
     const engine = this.engine
 
     if (spot) {
+      spot.setCurtainCutawayOpacity(1)
+      spot.setExternalCurtainState({
+        sweepRight: 0,
+        sweepLeft: 0,
+        forwardPush: 0,
+        pendulum: 0,
+      })
+      spot.setExternalCurtainState(null)
       spot.setCollidersSuppressed(false)
     }
 
@@ -792,10 +901,15 @@ export class HeavyCurtainsHidingController {
     this._spot = null
     this._phaseElapsed = 0
     this._phaseDuration = 0
+    this._cutawayOpacity = 1
     this._curtainRight = 0
+    this._curtainRightVel = 0
     this._curtainLeft = 0
+    this._curtainLeftVel = 0
     this._curtainForward = 0
+    this._curtainForwardVel = 0
     this._curtainPendulum = 0
+    this._curtainPendulumVel = 0
     this._forcedExit = false
     this._lastExitMeta = null
     this._resetAnimPayload()
@@ -816,7 +930,6 @@ export class HeavyCurtainsHidingController {
         } else {
           engine.cameraRig.setLookDirection(this._facingCorridorYaw, 0)
         }
-        engine.cameraRig.update(0, { immediate: true })
       }
       engine.syncPlayerVisibility?.()
       engine._syncFlashlightRig?.()
@@ -836,6 +949,7 @@ export class HeavyCurtainsHidingController {
 
     const engine = this.engine
     const spot = this._spot
+    const isThirdPerson = this._isThirdPerson()
 
     const isTranslating =
       this.state === HEAVY_CURTAINS_STATES.ENTERING_APPROACH ||
@@ -872,11 +986,29 @@ export class HeavyCurtainsHidingController {
         return this._setUpdateResult(false)
       }
 
+      // Maintain narrow central peep separation (0.14m opening between middle strips)
+      this._stepCurtainSpring(
+        HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP,
+        HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP,
+        0.02,
+        Math.sin(this._breathPhase * 0.7) * 0.012,
+        dt,
+        false
+      )
+
+      const targetCutaway = isThirdPerson ? HEAVY_CURTAINS_TP_CUTAWAY_OPACITY : 1
+      const cutawayAlpha = dt > 0 ? 1 - Math.exp(-16 * dt) : 1
+      this._cutawayOpacity += (targetCutaway - this._cutawayOpacity) * cutawayAlpha
+      if (Math.abs(targetCutaway - this._cutawayOpacity) < 0.005) {
+        this._cutawayOpacity = targetCutaway
+      }
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
+
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingIntoCurtainsYaw,
+        this._facingCorridorYaw,
         null,
         null,
         1,
@@ -894,11 +1026,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
-
-      this._curtainRight = 0
-      this._curtainLeft = 0
-      this._curtainForward = 0
-      this._curtainPendulum = Math.sin(this._breathPhase * 0.7) * 0.015
 
       return this._setUpdateResult(true)
     }
@@ -923,8 +1050,10 @@ export class HeavyCurtainsHidingController {
       const py = lerp(this._startPos.y, 0, posT)
       const pz = lerp(this._startPos.z, this._approachPos.z, posT)
       const yaw = lerpAngle(this._startYaw, this._facingIntoCurtainsYaw, posT)
+      const fpYaw = lerpAngle(this._startLookYaw, this._facingIntoCurtainsYaw, posT)
 
-      this._applyPlayerTransform(px, py, pz, yaw, yaw, -0.02, 0, dt)
+      this._applyPlayerTransform(px, py, pz, yaw, fpYaw, -0.02, 0, dt)
+      this._stepCurtainSpring(0, 0, 0, Math.sin(t * Math.PI) * 0.015, dt, true)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.APPROACH
       this._animPayload.progress = t
@@ -938,11 +1067,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 1 - posT * 0.5
 
-      this._curtainRight = 0
-      this._curtainLeft = 0
-      this._curtainForward = 0
-      this._curtainPendulum = Math.sin(t * Math.PI) * 0.02
-
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(HEAVY_CURTAINS_STATES.ENTERING_REACH_CURTAIN, HEAVY_CURTAINS_TIMINGS.enterReachSec)
       }
@@ -951,6 +1075,7 @@ export class HeavyCurtainsHidingController {
 
     if (this.state === HEAVY_CURTAINS_STATES.ENTERING_REACH_CURTAIN) {
       const reachT = smoothstep01(t)
+      const poseProgress = lerp(0, 0.12, reachT)
 
       this._applyPlayerTransform(
         this._approachPos.x,
@@ -959,8 +1084,16 @@ export class HeavyCurtainsHidingController {
         this._facingIntoCurtainsYaw,
         this._facingIntoCurtainsYaw,
         -0.03,
-        0,
+        poseProgress,
         dt
+      )
+      this._stepCurtainSpring(
+        0.16 * reachT,
+        0.16 * reachT,
+        0.08 * reachT,
+        0.03 * reachT,
+        dt,
+        true
       )
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.REACH
@@ -975,11 +1108,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
 
-      this._curtainRight = 0.15 * reachT
-      this._curtainLeft = 0.15 * reachT
-      this._curtainForward = 0.08 * reachT
-      this._curtainPendulum = 0.03 * reachT
-
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(HEAVY_CURTAINS_STATES.ENTERING_SWEEP_CURTAIN, HEAVY_CURTAINS_TIMINGS.enterSweepSec)
       }
@@ -988,6 +1116,7 @@ export class HeavyCurtainsHidingController {
 
     if (this.state === HEAVY_CURTAINS_STATES.ENTERING_SWEEP_CURTAIN) {
       const sweepT = smoothstep01(t)
+      const poseProgress = lerp(0.12, 0.32, sweepT)
 
       this._applyPlayerTransform(
         this._approachPos.x,
@@ -996,9 +1125,21 @@ export class HeavyCurtainsHidingController {
         this._facingIntoCurtainsYaw,
         this._facingIntoCurtainsYaw,
         -0.03,
-        0.08,
+        poseProgress,
         dt
       )
+      this._stepCurtainSpring(
+        lerp(0.16, 0.92, sweepT),
+        lerp(0.16, 0.88, sweepT),
+        lerp(0.08, 0.35, sweepT),
+        0.06 * Math.sin(sweepT * Math.PI),
+        dt,
+        true
+      )
+      this._cutawayOpacity = isThirdPerson
+        ? lerp(1, HEAVY_CURTAINS_TP_CUTAWAY_OPACITY, sweepT * 0.5)
+        : 1
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.SWEEP
       this._animPayload.progress = t
@@ -1012,12 +1153,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
 
-      this._curtainRight = lerp(0.15, 0.92, sweepT)
-      this._curtainLeft = lerp(0.15, 0.88, sweepT)
-      this._curtainForward = lerp(0.08, 0.35, sweepT)
-      this._curtainPendulum = 0.06 * Math.sin(sweepT * Math.PI)
-      this._cutawayOpacity = lerp(1, HEAVY_CURTAINS_TP_CUTAWAY_OPACITY, sweepT)
-
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(HEAVY_CURTAINS_STATES.ENTERING_WALK_THROUGH, HEAVY_CURTAINS_TIMINGS.enterWalkThroughSec)
       }
@@ -1029,8 +1164,36 @@ export class HeavyCurtainsHidingController {
       const px = lerp(this._approachPos.x, this._interiorPos.x, walkT)
       const pz = lerp(this._approachPos.z, this._interiorPos.z, walkT)
       const crouch = lerp(0.08, 0.15, walkT)
+      const preTurnT = smoothstep01(clamp((t - 0.65) / 0.35, 0, 1)) * 0.25
+      const bodyYaw = lerpAngle(
+        this._facingIntoCurtainsYaw,
+        this._facingCorridorYaw,
+        preTurnT
+      )
+      const fpYaw = lerpAngle(
+        this._facingIntoCurtainsYaw,
+        this._facingCorridorYaw,
+        preTurnT
+      )
+      const poseProgress = lerp(0.32, 0.68, smoothstep01(t))
 
-      this._applyPlayerTransform(px, 0, pz, this._facingIntoCurtainsYaw, this._facingIntoCurtainsYaw, -0.02, crouch, dt)
+      this._applyPlayerTransform(px, 0, pz, bodyYaw, fpYaw, -0.02, poseProgress, dt)
+      this._stepCurtainSpring(
+        lerp(0.92, 0.32, walkT),
+        lerp(0.88, 0.30, walkT),
+        lerp(0.35, 0.12, walkT),
+        0.04 * (1 - walkT),
+        dt,
+        t < 0.72
+      )
+      this._cutawayOpacity = isThirdPerson
+        ? lerp(
+            lerp(1, HEAVY_CURTAINS_TP_CUTAWAY_OPACITY, 0.5),
+            HEAVY_CURTAINS_TP_CUTAWAY_OPACITY,
+            walkT
+          )
+        : 1
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.WALK_THROUGH
       this._animPayload.progress = t
@@ -1044,11 +1207,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0.5 * (1 - walkT)
 
-      this._curtainRight = lerp(0.92, 0.28, walkT)
-      this._curtainLeft = lerp(0.88, 0.26, walkT)
-      this._curtainForward = lerp(0.35, 0.12, walkT)
-      this._curtainPendulum = 0.04 * (1 - walkT)
-
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(HEAVY_CURTAINS_STATES.ENTERING_TURN_ADJUST, HEAVY_CURTAINS_TIMINGS.enterTurnAdjustSec)
       }
@@ -1057,17 +1215,39 @@ export class HeavyCurtainsHidingController {
 
     if (this.state === HEAVY_CURTAINS_STATES.ENTERING_TURN_ADJUST) {
       const turnT = smoothstep01(t)
+      const turnBlend = lerp(0.25, 1.0, turnT)
+      const bodyYaw = lerpAngle(
+        this._facingIntoCurtainsYaw,
+        this._facingCorridorYaw,
+        turnBlend
+      )
+      const fpYaw = lerpAngle(
+        this._facingIntoCurtainsYaw,
+        this._facingCorridorYaw,
+        turnBlend
+      )
+      const poseProgress = lerp(0.68, 0.88, turnT)
 
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingIntoCurtainsYaw,
-        this._facingIntoCurtainsYaw,
-        0,
-        0.15,
+        bodyYaw,
+        fpYaw,
+        -0.02,
+        poseProgress,
         dt
       )
+      this._stepCurtainSpring(
+        lerp(0.32, HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP, turnT),
+        lerp(0.30, HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP, turnT),
+        lerp(0.12, 0.03, turnT),
+        0.02 * (1 - turnT),
+        dt,
+        false
+      )
+      this._cutawayOpacity = isThirdPerson ? HEAVY_CURTAINS_TP_CUTAWAY_OPACITY : 1
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.TURN_ADJUST
       this._animPayload.progress = t
@@ -1081,11 +1261,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
 
-      this._curtainRight = lerp(0.28, 0.06, turnT)
-      this._curtainLeft = lerp(0.26, 0.06, turnT)
-      this._curtainForward = lerp(0.12, 0.02, turnT)
-      this._curtainPendulum = 0.02 * (1 - turnT)
-
       if (this._phaseElapsed >= this._phaseDuration) {
         this._enterPhase(HEAVY_CURTAINS_STATES.ENTERING_SETTLE, HEAVY_CURTAINS_TIMINGS.enterSettleSec)
       }
@@ -1094,17 +1269,29 @@ export class HeavyCurtainsHidingController {
 
     if (this.state === HEAVY_CURTAINS_STATES.ENTERING_SETTLE) {
       const settleT = smoothstep01(t)
+      const poseProgress = lerp(0.88, 1.0, settleT)
 
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingIntoCurtainsYaw,
-        this._facingIntoCurtainsYaw,
-        0,
-        0.15,
+        this._facingCorridorYaw,
+        this._facingCorridorYaw,
+        -0.02,
+        poseProgress,
         dt
       )
+      this._stepCurtainSpring(
+        HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP,
+        HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP,
+        0.02,
+        0.01 * (1 - settleT),
+        dt,
+        false,
+        true
+      )
+      this._cutawayOpacity = isThirdPerson ? HEAVY_CURTAINS_TP_CUTAWAY_OPACITY : 1
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.SETTLE
       this._animPayload.progress = t
@@ -1118,12 +1305,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
 
-      this._curtainRight = lerp(0.06, 0, settleT)
-      this._curtainLeft = lerp(0.06, 0, settleT)
-      this._curtainForward = lerp(0.02, 0, settleT)
-      this._curtainPendulum = 0.01 * (1 - settleT)
-      this._cutawayOpacity = lerp(HEAVY_CURTAINS_TP_CUTAWAY_OPACITY, 1, settleT)
-
       if (this._phaseElapsed >= this._phaseDuration) {
         this._commitConcealedState()
       }
@@ -1136,17 +1317,28 @@ export class HeavyCurtainsHidingController {
     if (this.state === HEAVY_CURTAINS_STATES.EXITING_PREPARE) {
       const prepT = smoothstep01(t)
       const crouch = lerp(0.15, 0.1, prepT)
+      const poseProgress = lerp(1.0, 0.82, prepT)
 
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingIntoCurtainsYaw,
-        this._facingIntoCurtainsYaw,
-        0,
-        crouch,
+        this._facingCorridorYaw,
+        this._facingCorridorYaw,
+        lerp(-0.02, 0, prepT),
+        poseProgress,
         dt
       )
+      this._stepCurtainSpring(
+        lerp(HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP, 0.24, prepT),
+        lerp(HEAVY_CURTAINS_CONCEALED_PEEP_SWEEP, 0.24, prepT),
+        lerp(0.02, 0.08, prepT),
+        0,
+        dt,
+        true
+      )
+      this._cutawayOpacity = isThirdPerson ? HEAVY_CURTAINS_TP_CUTAWAY_OPACITY : 1
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.EXIT_PREPARE
       this._animPayload.progress = t
@@ -1160,8 +1352,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
 
-      this._cutawayOpacity = lerp(1, HEAVY_CURTAINS_TP_CUTAWAY_OPACITY, prepT)
-
       if (this._phaseElapsed >= this._phaseDuration) {
         const sweepDur = isFast ? HEAVY_CURTAINS_TIMINGS.fastExitSweepSec : HEAVY_CURTAINS_TIMINGS.cautiousExitSweepSec
         this._enterPhase(HEAVY_CURTAINS_STATES.EXITING_SWEEP_CURTAIN, sweepDur)
@@ -1171,17 +1361,28 @@ export class HeavyCurtainsHidingController {
 
     if (this.state === HEAVY_CURTAINS_STATES.EXITING_SWEEP_CURTAIN) {
       const sweepT = smoothstep01(t)
+      const poseProgress = lerp(0.82, 0.55, sweepT)
 
       this._applyPlayerTransform(
         this._interiorPos.x,
         this._interiorPos.y,
         this._interiorPos.z,
-        this._facingIntoCurtainsYaw,
-        this._facingIntoCurtainsYaw,
+        this._facingCorridorYaw,
+        this._facingCorridorYaw,
         0,
-        0.1,
+        poseProgress,
         dt
       )
+      this._stepCurtainSpring(
+        lerp(0.24, 0.88, sweepT),
+        lerp(0.24, 0.85, sweepT),
+        lerp(0.08, 0.32, sweepT),
+        0.05 * sweepT,
+        dt,
+        true
+      )
+      this._cutawayOpacity = isThirdPerson ? HEAVY_CURTAINS_TP_CUTAWAY_OPACITY : 1
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.EXIT_SWEEP
       this._animPayload.progress = t
@@ -1195,10 +1396,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 0
 
-      this._curtainRight = lerp(0, 0.88, sweepT)
-      this._curtainLeft = lerp(0, 0.85, sweepT)
-      this._curtainForward = lerp(0, 0.32, sweepT)
-
       if (this._phaseElapsed >= this._phaseDuration) {
         const stepDur = isFast ? HEAVY_CURTAINS_TIMINGS.fastExitStepOutSec : HEAVY_CURTAINS_TIMINGS.cautiousExitStepOutSec
         this._enterPhase(HEAVY_CURTAINS_STATES.EXITING_STEP_OUT, stepDur)
@@ -1210,10 +1407,31 @@ export class HeavyCurtainsHidingController {
       const stepT = easeOutCubic(t)
       const px = lerp(this._interiorPos.x, this._approachPos.x, stepT)
       const pz = lerp(this._interiorPos.z, this._approachPos.z, stepT)
-      const bodyYaw = lerpAngle(this._facingIntoCurtainsYaw, this._facingCorridorYaw, stepT)
       const crouch = lerp(0.1, 0, stepT)
+      const poseProgress = lerp(0.55, 0.15, stepT)
 
-      this._applyPlayerTransform(px, 0, pz, bodyYaw, bodyYaw, 0, crouch, dt)
+      this._applyPlayerTransform(
+        px,
+        0,
+        pz,
+        this._facingCorridorYaw,
+        this._facingCorridorYaw,
+        0,
+        poseProgress,
+        dt
+      )
+      this._stepCurtainSpring(
+        lerp(0.88, 0.16, stepT),
+        lerp(0.85, 0.16, stepT),
+        lerp(0.32, 0.05, stepT),
+        -0.04 * (1 - stepT),
+        dt,
+        t < 0.72
+      )
+      this._cutawayOpacity = isThirdPerson
+        ? lerp(HEAVY_CURTAINS_TP_CUTAWAY_OPACITY, 1, stepT)
+        : 1
+      spot.setCurtainCutawayOpacity(this._cutawayOpacity)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.EXIT_STEP_OUT
       this._animPayload.progress = t
@@ -1227,10 +1445,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = stepT
 
-      this._curtainRight = lerp(0.88, 0.15, stepT)
-      this._curtainLeft = lerp(0.85, 0.15, stepT)
-      this._curtainForward = lerp(0.32, 0.05, stepT)
-
       if (this._phaseElapsed >= this._phaseDuration) {
         const standDur = isFast ? HEAVY_CURTAINS_TIMINGS.fastExitStandSec : HEAVY_CURTAINS_TIMINGS.cautiousExitStandSec
         this._enterPhase(HEAVY_CURTAINS_STATES.EXITING_STAND, standDur)
@@ -1240,6 +1454,7 @@ export class HeavyCurtainsHidingController {
 
     if (this.state === HEAVY_CURTAINS_STATES.EXITING_STAND) {
       const standT = smoothstep01(t)
+      const poseProgress = lerp(0.15, 0, standT)
 
       this._applyPlayerTransform(
         this._approachPos.x,
@@ -1248,9 +1463,12 @@ export class HeavyCurtainsHidingController {
         this._facingCorridorYaw,
         this._facingCorridorYaw,
         0,
-        0,
+        poseProgress,
         dt
       )
+      this._stepCurtainSpring(0, 0, 0, 0, dt, false, true)
+      this._cutawayOpacity = 1
+      spot.setCurtainCutawayOpacity(1)
 
       this._animPayload.mode = HEAVY_CURTAINS_ANIM_MODES.EXIT_STAND
       this._animPayload.progress = t
@@ -1263,12 +1481,6 @@ export class HeavyCurtainsHidingController {
       this._animPayload.headScan = 0
       this._animPayload.breathPhase = this._breathPhase
       this._animPayload.approachMove = 1 - standT * 0.5
-
-      this._curtainRight = lerp(0.15, 0, standT)
-      this._curtainLeft = lerp(0.15, 0, standT)
-      this._curtainForward = lerp(0.05, 0, standT)
-      this._curtainPendulum = 0.02 * (1 - standT) * Math.sin(standT * Math.PI * 3)
-      this._cutawayOpacity = lerp(HEAVY_CURTAINS_TP_CUTAWAY_OPACITY, 1, standT)
 
       if (this._phaseElapsed >= this._phaseDuration) {
         this._finishExitSequence()

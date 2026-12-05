@@ -516,7 +516,7 @@ function buildPipeCrawlspace(root, userData) {
   root.add(flapPivot)
 
   const stripCenters = [-0.555, -0.335, -0.112, 0.112, 0.335, 0.555]
-  const stripWidth = 0.232
+  const stripWidth = 0.186
   const stripHeight = 1.27
   const crawlCurtainStrips = []
   const curtainCutawayMeshes = []
@@ -808,10 +808,23 @@ function buildWallAlcove(root, userData) {
 function buildHeavyIndustrialCurtains(root, userData) {
   const railMat = createMetalMat(PALETTE.midSteel, 0.65, 0.68)
   const grommetMat = createMetalMat(PALETTE.copperBrass, 0.45, 0.75)
-  const vinylMat = createMatteMat(PALETTE.heavyVinyl, 0.86, 0.12)
-  const vinylAltMat = createMatteMat(PALETTE.acousticDark, 0.9, 0.1)
   const weightMat = createMetalMat(PALETTE.darkSteel, 0.75, 0.6)
   const indicatorMat = createEmissiveIndicatorMat(PALETTE.indicatorReady, 0.82)
+
+  // Dedicated per-instance curtain strip materials so third-person cutaway opacity
+  // never mutates pooled materials or Pipe Crawlspace curtains.
+  const vinylMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.heavyVinyl,
+    roughness: 0.86,
+    metalness: 0.12,
+    envMapIntensity: 0.25,
+  })
+  const vinylAltMat = new THREE.MeshStandardMaterial({
+    color: PALETTE.acousticDark,
+    roughness: 0.9,
+    metalness: 0.1,
+    envMapIntensity: 0.25,
+  })
 
   // Overhead tubular gantry rail + end posts
   addBoxPart(root, 0.08, 2.26, 0.08, -0.76, 1.13, 0.12, railMat, { name: 'curtain-post-l' })
@@ -823,24 +836,34 @@ function buildHeavyIndustrialCurtains(root, userData) {
     rz: Math.PI / 2,
   })
 
-  // 6 suspended weighted strip curtains along track
+  // 6 suspended weighted strip curtains along track (0.24m center spacing, 0.20m strip width)
   const stripCount = 6
   const stripSpan = 1.44
-  const stripWidth = 0.26
+  const stripWidth = 0.2
   const curtainStrips = []
+  const curtainCutawayMeshes = []
   for (let i = 0; i < stripCount; i += 1) {
     const sx = -stripSpan * 0.5 + (i + 0.5) * (stripSpan / stripCount)
+    const sideSign = i < stripCount / 2 ? -1 : 1
+    const distFromCenterIndex = sideSign < 0 ? 2 - i : i - 3
+    const sweepWeight =
+      distFromCenterIndex === 0 ? 1.0 : distFromCenterIndex === 1 ? 0.72 : 0.44
     const stripPivot = new THREE.Group()
     stripPivot.name = `curtain-strip-${i}`
     stripPivot.position.set(sx, 2.22, 0.18 + (i % 2 === 0 ? 0.012 : -0.012))
-    stripPivot.userData = { baseX: sx, index: i, sideSign: i < stripCount / 2 ? -1 : 1 }
+    stripPivot.userData = {
+      baseX: sx,
+      index: i,
+      sideSign,
+      sweepWeight,
+    }
     root.add(stripPivot)
 
     addCylPart(stripPivot, 0.042, 0.042, 0.04, 8, 0, 0, 0, grommetMat, {
       name: `curtain-ring-${i}`,
       rz: Math.PI / 2,
     })
-    addBoxPart(
+    const panelMesh = addBoxPart(
       stripPivot,
       stripWidth,
       2.06,
@@ -851,9 +874,22 @@ function buildHeavyIndustrialCurtains(root, userData) {
       i % 2 === 0 ? vinylMat : vinylAltMat,
       { name: `curtain-panel-${i}` }
     )
-    addBoxPart(stripPivot, stripWidth * 0.96, 0.05, 0.032, 0, -2.07, 0, weightMat, {
-      name: `curtain-weight-${i}`,
-    })
+    curtainCutawayMeshes.push(panelMesh)
+
+    const weightMesh = addBoxPart(
+      stripPivot,
+      stripWidth * 0.96,
+      0.05,
+      0.032,
+      0,
+      -2.07,
+      0,
+      weightMat,
+      {
+        name: `curtain-weight-${i}`,
+      }
+    )
+    curtainCutawayMeshes.push(weightMesh)
     curtainStrips.push(stripPivot)
   }
 
@@ -863,6 +899,9 @@ function buildHeavyIndustrialCurtains(root, userData) {
   })
 
   userData.curtainStrips = curtainStrips
+  userData.curtainCutawayMaterials = [vinylMat, vinylAltMat]
+  userData.curtainCutawayMeshes = curtainCutawayMeshes
+  userData.curtainCutawayOpacity = 1
   userData.indicatorMesh = indicatorMesh
   userData.indicatorMat = indicatorMat
   userData.materials = [railMat, grommetMat, vinylMat, vinylAltMat, weightMat, indicatorMat]
@@ -1221,16 +1260,66 @@ export function updateHidingSpotVisualState(
 
   if (Array.isArray(ud.curtainStrips)) {
     const scale = reducedMotion ? 0.25 : 1.0
+    const rightSweep = Number.isFinite(curtainSweepRight)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepRight))
+      : openProgress
+    const leftSweep = Number.isFinite(curtainSweepLeft)
+      ? Math.max(-0.2, Math.min(1.2, curtainSweepLeft))
+      : openProgress
+    const forwardPush = Number.isFinite(curtainForwardPush)
+      ? Math.max(-0.25, Math.min(1.2, curtainForwardPush))
+      : openProgress * 0.35
+    const pendulumAngle = Number.isFinite(curtainPendulum) ? curtainPendulum : 0
+
     for (let i = 0; i < ud.curtainStrips.length; i += 1) {
       const strip = ud.curtainStrips[i]
+      const baseX = Number.isFinite(strip.userData?.baseX)
+        ? strip.userData.baseX
+        : strip.position.x
       const sideSign = strip.userData?.sideSign || 1
-      const partAngle = openProgress * 0.42 * sideSign
+      const sweepWeight = strip.userData?.sweepWeight || 0.75
+      const sideSweep = sideSign > 0 ? rightSweep : leftSweep
       const draft =
-        (swayAmp * 0.35 + (occupied ? 0.04 : 0.015)) *
+        (swayAmp * 0.24 + (occupied ? 0.012 : 0.008)) *
         scale *
         Math.sin(swayPhase + i * 0.85)
-      strip.rotation.z = partAngle + draft * 0.4
-      strip.rotation.x = (openProgress * 0.28 + draft) * (i % 2 === 0 ? 1 : -0.6)
+      strip.position.x = baseX + sideSign * sideSweep * sweepWeight * 0.1
+      strip.rotation.z =
+        sideSign * sideSweep * sweepWeight * 0.286 + draft * 0.35
+      strip.rotation.x =
+        -forwardPush * sweepWeight * 0.22 -
+        pendulumAngle * (0.45 + 0.35 * sweepWeight) +
+        draft * (i % 2 === 0 ? 0.35 : -0.25)
+    }
+
+    if (Array.isArray(ud.curtainCutawayMaterials)) {
+      const clampedOpacity = Number.isFinite(curtainCutawayOpacity)
+        ? Math.max(0.18, Math.min(1, curtainCutawayOpacity))
+        : 1
+      const nextTransparent = clampedOpacity < 0.995
+      ud.curtainCutawayOpacity = clampedOpacity
+      for (let i = 0; i < ud.curtainCutawayMaterials.length; i += 1) {
+        const mat = ud.curtainCutawayMaterials[i]
+        if (!mat) continue
+        const transparencyChanged = mat.transparent !== nextTransparent
+        mat.transparent = nextTransparent
+        mat.opacity = nextTransparent ? clampedOpacity : 1
+        mat.depthWrite = !nextTransparent
+        if (transparencyChanged) {
+          mat.needsUpdate = true
+        }
+      }
+      if (Array.isArray(ud.curtainCutawayMeshes)) {
+        const qualityAllowCast = ud._qualityAllowCast !== false
+        for (let i = 0; i < ud.curtainCutawayMeshes.length; i += 1) {
+          const mesh = ud.curtainCutawayMeshes[i]
+          if (!mesh) continue
+          mesh.renderOrder = nextTransparent ? 2 : 0
+          if (!mesh.userData?.noShadowCaster) {
+            mesh.castShadow = qualityAllowCast && !nextTransparent
+          }
+        }
+      }
     }
   }
 

@@ -83,7 +83,7 @@ import { CollectibleManager } from './CollectibleManager.js'
 import { EnemyManager } from './EnemyManager.js'
 import { HazardManager } from './HazardManager.js'
 import { HidingSpotManager } from './HidingSpotManager.js'
-import { getHidingSpotPoolStats, updateHidingSpotVisualState } from './buildHidingSpots.js'
+import { getHidingSpotPoolStats } from './buildHidingSpots.js'
 import { stepWaterTankDecoys } from './buildHazards.js'
 import { HorrorAudioEngine } from './HorrorAudioEngine.js'
 import { HorrorDirector } from './HorrorDirector.js'
@@ -5516,15 +5516,6 @@ export class MazeSceneEngine {
           : 1
         this.heavyCurtainsController._cutawayOpacity = targetOpacity
         activeCurtains.setCurtainCutawayOpacity(targetOpacity)
-        updateHidingSpotVisualState(activeCurtains, {
-          openProgress: this.heavyCurtainsController.isConcealed() ? 0 : 1,
-          curtainSweepRight: this.heavyCurtainsController.getCurtainMetrics().sweepRight,
-          curtainSweepLeft: this.heavyCurtainsController.getCurtainMetrics().sweepLeft,
-          curtainForwardPush: this.heavyCurtainsController.getCurtainMetrics().forwardPush,
-          curtainPendulum: this.heavyCurtainsController.getCurtainMetrics().pendulum,
-          curtainCutawayOpacity: targetOpacity,
-          reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
-        })
       }
     }
 
