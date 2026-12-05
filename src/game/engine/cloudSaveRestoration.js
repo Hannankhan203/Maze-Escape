@@ -29,6 +29,7 @@ import {
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
   normalizeFlareAmmo,
+  normalizeFlareChamberLoaded,
   normalizeFlareEnemyType,
   resolveEnemyIncapacitationDuration,
   resolveFlareAmmoCap,
@@ -380,6 +381,10 @@ export function reconstructGameStateFromCloudSave(saveDocument, options = {}) {
     saved.flareAmmo === undefined
       ? Math.min(maxFlareAmmo, STARTING_FLARE_AMMO)
       : normalizeFlareAmmo(saved.flareAmmo, maxFlareAmmo, STARTING_FLARE_AMMO)
+  const chamberLoaded = normalizeFlareChamberLoaded(
+    typeof saved.chamberLoaded === 'boolean' ? saved.chamberLoaded : undefined,
+    flareAmmo
+  )
 
   const hasWon = Boolean(saved.hasWon)
   const isGameOver = Boolean(saved.isGameOver) || health <= 0
@@ -461,6 +466,7 @@ export function reconstructGameStateFromCloudSave(saveDocument, options = {}) {
     maxBattery,
     flareAmmo,
     maxFlareAmmo,
+    chamberLoaded,
     restoredIncapacitatedEnemies,
     lastDirection,
     blockedBump: null,

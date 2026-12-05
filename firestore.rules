@@ -111,6 +111,16 @@ service cloud.firestore {
             0,
             ('maxFlareAmmo' in gs) ? gs.maxFlareAmmo : 3
           )
+        )
+        && (
+          !('chamberLoaded' in gs)
+          || (
+            gs.chamberLoaded is bool
+            && (
+              !gs.chamberLoaded
+              || (!('flareAmmo' in gs) || gs.flareAmmo > 0)
+            )
+          )
         );
     }
 
@@ -280,6 +290,7 @@ service cloud.firestore {
           'maxBattery',
           'flareAmmo',
           'maxFlareAmmo',
+          'chamberLoaded',
           'incapacitatedEnemies',
           'damageTaken',
           'hitsTaken',

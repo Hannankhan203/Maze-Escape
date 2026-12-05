@@ -25,6 +25,7 @@ import {
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
   normalizeFlareAmmo,
+  normalizeFlareChamberLoaded,
   resolveFlareAmmoCap,
 } from '../mechanics/flareGunConfig.js'
 
@@ -91,6 +92,16 @@ export function createGameplayProgressFingerprint(state, options = {}) {
       STARTING_FLARE_AMMO
     ),
     maxFlareAmmo: resolveFlareAmmoCap(state.maxFlareAmmo ?? MAX_FLARE_AMMO),
+    chamberLoaded: normalizeFlareChamberLoaded(
+      typeof options.liveChamberLoaded === 'boolean'
+        ? options.liveChamberLoaded
+        : state.chamberLoaded,
+      normalizeFlareAmmo(
+        state.flareAmmo,
+        resolveFlareAmmoCap(state.maxFlareAmmo ?? MAX_FLARE_AMMO),
+        STARTING_FLARE_AMMO
+      )
+    ),
     damageTaken: state.damageTaken ?? 0,
     hitsTaken: state.hitsTaken ?? 0,
     hasWon: Boolean(state.hasWon),
@@ -117,7 +128,12 @@ export function createGameplayProgressFingerprint(state, options = {}) {
  * Checks whether a fresh (never-saved) standard gameplay session has
  * accumulated any meaningful gameplay progress.
  */
-function hasMeaningfulFreshSessionActivity(state, elapsedMs, liveBattery) {
+function hasMeaningfulFreshSessionActivity(
+  state,
+  elapsedMs,
+  liveBattery,
+  liveChamberLoaded
+) {
   if (!state) return false
 
   if ((state.currentLevel || 1) > 1) return true
@@ -128,6 +144,15 @@ function hasMeaningfulFreshSessionActivity(state, elapsedMs, liveBattery) {
   if ((state.damageTaken || 0) > 0 || (state.hitsTaken || 0) > 0) return true
   if ((state.cumulativeScore || 0) > 0 || (state.shardBonus || 0) > 0) return true
   if (state.flareAmmo !== undefined && state.flareAmmo !== STARTING_FLARE_AMMO) return true
+  const resolvedChamberLoaded = normalizeFlareChamberLoaded(
+    typeof liveChamberLoaded === 'boolean' ? liveChamberLoaded : state.chamberLoaded,
+    normalizeFlareAmmo(
+      state.flareAmmo,
+      resolveFlareAmmoCap(state.maxFlareAmmo ?? MAX_FLARE_AMMO),
+      STARTING_FLARE_AMMO
+    )
+  )
+  if (resolvedChamberLoaded !== (STARTING_FLARE_AMMO > 0)) return true
   if (state.hasWon || state.isGameOver) return true
 
   const startPos = state.maze?.start
@@ -176,6 +201,7 @@ export function hasUnsavedSessionProgress({
   gameState,
   elapsedMs = 0,
   liveBattery,
+  liveChamberLoaded,
   savedBaseline = null,
 }) {
   if (!isPlaying || !gameState) {
@@ -188,6 +214,7 @@ export function hasUnsavedSessionProgress({
 
   const currentFingerprint = createGameplayProgressFingerprint(gameState, {
     liveBattery,
+    liveChamberLoaded,
   })
 
   if (savedBaseline && typeof savedBaseline.fingerprint === 'string') {
@@ -201,5 +228,10 @@ export function hasUnsavedSessionProgress({
     return deltaMs >= MIN_UNSAVED_ELAPSED_DELTA_MS
   }
 
-  return hasMeaningfulFreshSessionActivity(gameState, elapsedMs, liveBattery)
+  return hasMeaningfulFreshSessionActivity(
+    gameState,
+    elapsedMs,
+    liveBattery,
+    liveChamberLoaded
+  )
 }

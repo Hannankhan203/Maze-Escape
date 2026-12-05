@@ -45,6 +45,7 @@ import {
   MAX_INCAPACITATION_DURATION_SECONDS,
   MAX_SAVED_INCAPACITATED_ENEMIES,
   STARTING_FLARE_AMMO,
+  normalizeFlareChamberLoaded,
   normalizeFlareEnemyType,
   resolveEnemyIncapacitationDuration,
 } from '../game/mechanics/flareGunConfig.js'
@@ -876,6 +877,21 @@ export function buildCloudSaveGameState(rawState, options = {}) {
     normalizedFlareAmmo = rawState.flareAmmo
   }
 
+  let normalizedChamberLoaded
+  if (rawState.chamberLoaded === undefined) {
+    normalizedChamberLoaded = normalizeFlareChamberLoaded(
+      undefined,
+      normalizedFlareAmmo
+    )
+  } else if (typeof rawState.chamberLoaded !== 'boolean') {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'chamberLoaded must be a boolean when provided.'
+    )
+  } else {
+    normalizedChamberLoaded = rawState.chamberLoaded && normalizedFlareAmmo > 0
+  }
+
   const incapacitatedEnemies = sanitizeIncapacitatedEnemies(
     rawState.incapacitatedEnemies,
     currentLevel
@@ -1033,6 +1049,7 @@ export function buildCloudSaveGameState(rawState, options = {}) {
     maxBattery: normalizedMaxBattery,
     flareAmmo: normalizedFlareAmmo,
     maxFlareAmmo: normalizedMaxFlareAmmo,
+    chamberLoaded: normalizedChamberLoaded,
     incapacitatedEnemies,
     damageTaken,
     hitsTaken,
@@ -1432,6 +1449,23 @@ export function validateCloudSaveDocument(
       return createFailure(
         CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
         `gameState.flareAmmo must be an integer between 0 and ${validatedMaxFlareAmmo}.`
+      )
+    }
+  }
+
+  if ('chamberLoaded' in gameState) {
+    if (typeof gameState.chamberLoaded !== 'boolean') {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        'gameState.chamberLoaded must be a boolean.'
+      )
+    }
+    const effectiveFlareAmmo =
+      'flareAmmo' in gameState ? gameState.flareAmmo : STARTING_FLARE_AMMO
+    if (gameState.chamberLoaded && effectiveFlareAmmo <= 0) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        'gameState.chamberLoaded cannot be true when gameState.flareAmmo is 0.'
       )
     }
   }

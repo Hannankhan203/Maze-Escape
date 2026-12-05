@@ -52,7 +52,11 @@ import {
   gameReducer,
   generateFreshBaseSeed,
 } from './game/engine/gameReducer.js'
-import { STARTING_FLARE_AMMO } from './game/mechanics/flareGunConfig.js'
+import {
+  FLARE_FEEDBACK_TYPES,
+  STARTING_FLARE_AMMO,
+  normalizeFlareChamberLoaded,
+} from './game/mechanics/flareGunConfig.js'
 import { reconstructGameStateFromCloudSave } from './game/engine/cloudSaveRestoration.js'
 import {
   AUTOSAVE_STATUS,
@@ -1628,7 +1632,8 @@ function DesktopMazeApp({
       (current.cumulativeScore || 0) > 0 ||
       (current.itemsCollected || 0) > 0 ||
       (current.keysCollected || 0) > 0 ||
-      current.flareAmmo !== STARTING_FLARE_AMMO
+      current.flareAmmo !== STARTING_FLARE_AMMO ||
+      current.chamberLoaded === false
     if (needsFreshRun) {
       dispatch(createNewGameAction(current))
     }
@@ -1651,6 +1656,13 @@ function DesktopMazeApp({
       : Number.isFinite(current.battery)
         ? Math.max(0, Math.min(maxBattery, current.battery))
         : maxBattery
+    const engineWeaponState = viewportEngineRef.current?.getWeaponState?.()
+    const resolvedChamberLoaded = normalizeFlareChamberLoaded(
+      typeof engineWeaponState?.chamberLoaded === 'boolean'
+        ? engineWeaponState.chamberLoaded
+        : current.chamberLoaded,
+      current.flareAmmo
+    )
     const playtimeMs =
       typeof getElapsedMs === 'function' ? Math.max(0, Math.round(getElapsedMs())) : 0
     const score = resolveAuthoritativeHudScore({ state: current })
@@ -1660,6 +1672,7 @@ function DesktopMazeApp({
       gameState: {
         ...current,
         battery: resolvedBattery,
+        chamberLoaded: resolvedChamberLoaded,
         incapacitatedEnemies,
       },
       playtimeMs,
@@ -1673,11 +1686,13 @@ function DesktopMazeApp({
     const elapsedMs =
       typeof getElapsedMs === 'function' ? Math.max(0, Math.round(getElapsedMs())) : 0
     const liveBattery = viewportEngineRef.current?.battery
+    const liveChamberLoaded = viewportEngineRef.current?.getWeaponState?.()?.chamberLoaded
     return hasUnsavedSessionProgress({
       isPlaying,
       gameState: current,
       elapsedMs,
       liveBattery,
+      liveChamberLoaded,
       savedBaseline: savedBaselineRef.current,
     })
   }, [isPlaying, getElapsedMs])
@@ -1745,9 +1760,14 @@ function DesktopMazeApp({
       syncSandboxUrlParam(false)
 
       dispatch(createRestoreCloudSaveAction(restoredState))
+      viewportEngineRef.current?.forceHolsterWeapon?.('cloud_restore')
       viewportEngineRef.current?.setFlareAmmo?.(
         restoredState.flareAmmo,
-        restoredState.maxFlareAmmo
+        restoredState.maxFlareAmmo,
+        {
+          chamberLoaded: restoredState.chamberLoaded,
+          cancelReload: true,
+        }
       )
 
       if (!isPlaying) {
@@ -2164,11 +2184,24 @@ function DesktopMazeApp({
 
   const handleFireFlareSync = useCallback((payload) => {
     if (levelTransitionRef.current.active || arrivalLockedRef.current) return
-    if (payload?.type !== 'flare_fired') return
-    dispatch({
-      type: 'FIRE_FLARE',
-      shotId: payload.shotId ?? null,
-    })
+    if (payload?.type === FLARE_FEEDBACK_TYPES.FIRED) {
+      dispatch({
+        type: 'FIRE_FLARE',
+        shotId: payload.shotId ?? null,
+      })
+      return
+    }
+    if (
+      payload?.type === FLARE_FEEDBACK_TYPES.RELOAD_COMMITTED ||
+      payload?.type === FLARE_FEEDBACK_TYPES.RELOAD_COMPLETED
+    ) {
+      dispatch({
+        type: 'SYNC_FLARE_AMMO',
+        flareAmmo: payload.flareAmmo,
+        maxFlareAmmo: payload.maxFlareAmmo,
+        chamberLoaded: Boolean(payload.chamberLoaded),
+      })
+    }
   }, [])
 
   const handlePlayerDamage = useCallback((damagePayload) => {
@@ -2558,6 +2591,7 @@ function DesktopMazeApp({
                     battery={state.battery}
                     flareAmmo={state.flareAmmo}
                     maxFlareAmmo={state.maxFlareAmmo}
+                    flareChamberLoaded={state.chamberLoaded}
                     restoredIncapacitatedEnemies={state.restoredIncapacitatedEnemies}
                     isGameOver={state.isGameOver}
                     audioPaused={audioPaused}

@@ -1,3 +1,5 @@
+import { evaluateFlareReloadTimeline } from '../mechanics/flareGunConfig.js'
+
 export const PLAYER_ANIM_STATES = {
   IDLE: 'idle',
   WALK: 'walk',
@@ -353,6 +355,7 @@ export class PlayerAnimator {
     this._weaponRecoilBlend = 0
     this._weaponPitch = 0
     this._weaponYawOffset = 0
+    this._weaponReloadSample = {}
 
     // Procedural manual rubble handling animation channels (zero per-frame allocations)
     this._rubbleMode = RUBBLE_ANIM_MODES.NONE
@@ -1601,6 +1604,7 @@ export class PlayerAnimator {
     this._weaponRecoilBlend = 0
     this._weaponPitch = 0
     this._weaponYawOffset = 0
+    this.rig?.flareGun?.resetReloadVisuals?.(false)
     this._applyNeutralPose()
   }
 
@@ -7169,6 +7173,11 @@ export class PlayerAnimator {
     const weaponAuthority = clamp(this._weaponBlend * (1 - activeBlend), 0, 1)
     let weaponHeadYawOffset = 0
     let weaponHeadPitchOffset = 0
+    const tpGun = this.rig?.flareGun || null
+    const sampleChamberLoaded =
+      typeof weaponSample?.chamberLoaded === 'boolean'
+        ? weaponSample.chamberLoaded
+        : true
 
     if (weaponAuthority > 1e-4) {
       const wDraw = clamp(this._weaponDrawBlend, 0, 1)
@@ -7177,15 +7186,27 @@ export class PlayerAnimator {
         clamp(this._weaponRecoilBlend, 0, 1) * (weaponReducedMotion ? 0.5 : 1.0)
       const wPitch = this._weaponPitch
       const wYaw = this._weaponYawOffset
+      const isWeaponReloading = Boolean(weaponVisualActive && weaponSample?.isReloading)
+      const rawReloadProgress =
+        isWeaponReloading && Number.isFinite(weaponSample?.reloadProgress)
+          ? clamp(weaponSample.reloadProgress, 0, 1)
+          : 0
+      const reloadSample = isWeaponReloading
+        ? evaluateFlareReloadTimeline(rawReloadProgress, this._weaponReloadSample)
+        : null
+      const wReloadEnv = reloadSample
+        ? clamp(reloadSample.reloadEnvelope || 0, 0, 1)
+        : 0
 
       // Split horizontal free-look aim offset across torso + arm so posture stays anatomical
-      const spineAimYaw = wYaw * 0.46 * (0.28 + 0.72 * wAim) * wDraw
-      const armAimYaw = (wYaw - spineAimYaw) * wDraw
-      const carryStrideDamp = (1 - 0.85 * wAim) * (weaponReducedMotion ? 0.25 : 1.0)
+      const spineAimYaw = wYaw * 0.46 * (0.28 + 0.72 * wAim) * wDraw * (1 - wReloadEnv * 0.7)
+      const armAimYaw = (wYaw - spineAimYaw) * wDraw * (1 - wReloadEnv)
+      const carryStrideDamp =
+        (1 - 0.85 * Math.max(wAim, wReloadEnv)) * (weaponReducedMotion ? 0.25 : 1.0)
       const carrySwing = rightArmSwing * 0.14 * loco * carryStrideDamp
-      const sprintLowBias = sprintRatio * loco * (1 - wAim)
+      const sprintLowBias = sprintRatio * loco * (1 - wAim) * (1 - wReloadEnv)
 
-      // Right arm: Holster/Hip Draw -> Low-Ready Carry -> Raised Aiming + Pitch/Yaw + Recoil
+      // Right arm: Holster/Hip Draw -> Low-Ready Carry -> Raised Aiming / Chest Reload Hold
       const holsterRShX = 0.14
       const holsterRShY = -0.06
       const holsterRShZ = 0.16
@@ -7213,14 +7234,37 @@ export class PlayerAnimator {
       const aimRWrY = 0.02
       const aimRWrZ = 0.12 - armAimYaw * 0.18
 
-      const activeRShX = lerp(readyRShX, aimRShX, wAim)
-      const activeRShY = lerp(readyRShY, aimRShY, wAim)
-      const activeRShZ = lerp(readyRShZ, aimRShZ, wAim)
-      const activeRElbX = lerp(readyRElbX, aimRElbX, wAim)
-      const activeRElbY = lerp(readyRElbY, aimRElbY, wAim)
-      const activeRWrX = lerp(readyRWrX, aimRWrX, wAim)
-      const activeRWrY = lerp(readyRWrY, aimRWrY, wAim)
-      const activeRWrZ = lerp(readyRWrZ, aimRWrZ, wAim)
+      let activeRShX = lerp(readyRShX, aimRShX, wAim)
+      let activeRShY = lerp(readyRShY, aimRShY, wAim)
+      let activeRShZ = lerp(readyRShZ, aimRShZ, wAim)
+      let activeRElbX = lerp(readyRElbX, aimRElbX, wAim)
+      let activeRElbY = lerp(readyRElbY, aimRElbY, wAim)
+      let activeRWrX = lerp(readyRWrX, aimRWrX, wAim)
+      let activeRWrY = lerp(readyRWrY, aimRWrY, wAim)
+      let activeRWrZ = lerp(readyRWrZ, aimRWrZ, wAim)
+
+      if (wReloadEnv > 1e-4 && reloadSample) {
+        const bOpen = reloadSample.barrelBreak || 0
+        const lockImpulse = (reloadSample.lockSnap || 0) * (weaponReducedMotion ? 0.45 : 1.0)
+        // Chest-level canted break-action reload posture clearly readable from TP camera
+        const relRShX = 0.86 - bOpen * 0.05 + lockImpulse * 0.07
+        const relRShY = 0.16
+        const relRShZ = -0.22
+        const relRElbX = 1.06 + lockImpulse * 0.06
+        const relRElbY = 0.34
+        const relRWrX = -0.06 + lockImpulse * 0.18
+        const relRWrY = -0.18
+        const relRWrZ = 0.36
+
+        activeRShX = lerp(activeRShX, relRShX, wReloadEnv)
+        activeRShY = lerp(activeRShY, relRShY, wReloadEnv)
+        activeRShZ = lerp(activeRShZ, relRShZ, wReloadEnv)
+        activeRElbX = lerp(activeRElbX, relRElbX, wReloadEnv)
+        activeRElbY = lerp(activeRElbY, relRElbY, wReloadEnv)
+        activeRWrX = lerp(activeRWrX, relRWrX, wReloadEnv)
+        activeRWrY = lerp(activeRWrY, relRWrY, wReloadEnv)
+        activeRWrZ = lerp(activeRWrZ, relRWrZ, wReloadEnv)
+      }
 
       const recoilShKick = lerp(0.15, 0.11, wAim) * wRecoil
       const recoilElbKick = lerp(0.11, 0.08, wAim) * wRecoil
@@ -7250,8 +7294,12 @@ export class PlayerAnimator {
       }
 
       // Left arm: stays free for locomotion counterbalance in low-ready, sweeps up
-      // cleanly into a believable two-handed support hold while aiming!
-      const leftSupportWeight = clamp(weaponAuthority * wDraw * wAim, 0, 1)
+      // cleanly into two-handed ADS support OR executes the 7-phase break-action reload.
+      const leftSupportWeight = clamp(
+        weaponAuthority * wDraw * wAim * (1 - wReloadEnv),
+        0,
+        1
+      )
       if (leftSupportWeight > 1e-4) {
         const aimLShX = 1.16 + wPitch * 0.68 + recoilShKick * 0.72
         const aimLShY = 0.14
@@ -7286,28 +7334,146 @@ export class PlayerAnimator {
         }
       }
 
-      // Subtle upper-body stabilization & aim-direction twist (damped during hiding/hazards)
-      const aimTorsoFactor = weaponAuthority * wDraw * (0.2 + 0.8 * wAim)
-      effSpineLean = lerp(effSpineLean, effSpineLean - 0.045 * wAim + wPitch * 0.08 * wAim, aimTorsoFactor)
-      effSpineTwist = lerp(effSpineTwist, effSpineTwist * (1 - 0.55 * wAim) + spineAimYaw, weaponAuthority)
-      weaponHeadYawOffset = (wYaw - spineAimYaw) * 0.55 * aimTorsoFactor
-      weaponHeadPitchOffset = wPitch * 0.42 * aimTorsoFactor
+      const leftReloadWeight = clamp(weaponAuthority * wDraw * wReloadEnv, 0, 1)
+      if (leftReloadWeight > 1e-4 && reloadSample) {
+        const t = reloadSample.progress || 0
+        let lShX
+        let lShY = -0.14
+        let lShZ
+        let lElbX
+        let lElbY
+        let lWrX
+        let lWrY = -0.18
+        let lWrZ = -0.26
 
-      // Sync TP flare gun action state (hammer/trigger/shell) when mounted
-      const tpGun = this.rig?.flareGun
-      if (tpGun) {
-        tpGun.setChamberShellVisible(
-          typeof weaponSample?.chamberLoaded === 'boolean'
-            ? weaponSample.chamberLoaded
-            : true
-        )
-        tpGun.setBarrelBreakAngle(0)
-        const triggerPull = clamp(wRecoil * 1.4, 0, 1)
-        const hammerCock = weaponSample?.chamberLoaded
-          ? (1 - clamp(wRecoil * 1.6, 0, 1)) * 0.65
-          : 0
-        tpGun.setActionState(hammerCock, triggerPull)
+        if (t < 0.14) {
+          // Phase 1: reach up to receiver top latch
+          const k = smoothstep01(t / 0.14)
+          lShX = lerp(0.42, 0.96, k)
+          lShZ = lerp(0.14, 0.36, k)
+          lElbX = lerp(0.56, 1.12, k)
+          lElbY = lerp(-0.18, -0.4, k)
+          lWrX = lerp(0.0, 0.12, k)
+        } else if (t < 0.28) {
+          // Phase 2: break barrel open downward
+          const k = smoothstep01((t - 0.14) / 0.14)
+          lShX = lerp(0.96, 0.84, k)
+          lShZ = lerp(0.36, 0.3, k)
+          lElbX = lerp(1.12, 0.98, k)
+          lElbY = lerp(-0.4, -0.34, k)
+          lWrX = lerp(0.12, -0.08, k)
+        } else if (t < 0.44) {
+          // Phase 3: clear/extract spent shell back past exposed breech
+          const k = smoothstep01((t - 0.28) / 0.16)
+          lShX = lerp(0.84, 0.72, k)
+          lShZ = lerp(0.3, 0.22, k)
+          lElbX = lerp(0.98, 1.18, k)
+          lElbY = lerp(-0.34, -0.26, k)
+          lWrX = lerp(-0.08, 0.16, k)
+        } else if (t < 0.51) {
+          // Phase 4a: reach down toward belt/pouch for spare flare shell
+          const k = smoothstep01((t - 0.44) / 0.07)
+          lShX = lerp(0.72, 0.14, k)
+          lShY = lerp(-0.14, -0.04, k)
+          lShZ = lerp(0.22, 0.08, k)
+          lElbX = lerp(1.18, 0.68, k)
+          lElbY = lerp(-0.26, -0.1, k)
+          lWrX = lerp(0.16, -0.14, k)
+        } else if (t < 0.58) {
+          // Phase 4b: lift replacement shell up behind open breech
+          const k = smoothstep01((t - 0.51) / 0.07)
+          lShX = lerp(0.14, 0.86, k)
+          lShY = lerp(-0.04, -0.14, k)
+          lShZ = lerp(0.08, 0.34, k)
+          lElbX = lerp(0.68, 1.16, k)
+          lElbY = lerp(-0.1, -0.38, k)
+          lWrX = lerp(-0.14, 0.08, k)
+        } else if (t < 0.72) {
+          // Phase 5: push replacement flare cleanly into chamber
+          const k = smoothstep01((t - 0.58) / 0.12)
+          lShX = lerp(0.86, 0.96, k)
+          lShZ = lerp(0.34, 0.42, k)
+          lElbX = lerp(1.16, 1.04, k)
+          lElbY = lerp(-0.38, -0.44, k)
+          lWrX = lerp(0.08, 0.18, k)
+        } else if (t < 0.78) {
+          // Phase 6a: drop hand beneath open barrel
+          const k = smoothstep01((t - 0.72) / 0.06)
+          lShX = lerp(0.96, 0.76, k)
+          lShZ = lerp(0.42, 0.28, k)
+          lElbX = lerp(1.04, 0.88, k)
+          lElbY = lerp(-0.44, -0.32, k)
+          lWrX = lerp(0.18, -0.06, k)
+        } else {
+          // Phase 6b & 7: snap barrel closed and hold briefly before relaxing
+          const k = smoothstep01((t - 0.78) / 0.09)
+          lShX = lerp(0.76, 0.94, k)
+          lShZ = lerp(0.28, 0.34, k)
+          lElbX = lerp(0.88, 1.02, k)
+          lElbY = lerp(-0.32, -0.38, k)
+          lWrX = lerp(-0.06, 0.14, k)
+        }
+
+        if (leftShoulder) {
+          leftShoulder.rotation.x =
+            lerp(leftShoulder.rotation.x, lShX, leftReloadWeight) || 0
+          leftShoulder.rotation.y =
+            lerp(leftShoulder.rotation.y, lShY, leftReloadWeight) || 0
+          leftShoulder.rotation.z =
+            lerp(leftShoulder.rotation.z, lShZ, leftReloadWeight) || 0
+        }
+        if (leftElbow) {
+          leftElbow.rotation.x =
+            lerp(leftElbow.rotation.x, lElbX, leftReloadWeight) || 0
+          leftElbow.rotation.y =
+            lerp(leftElbow.rotation.y, lElbY, leftReloadWeight) || 0
+        }
+        if (leftWrist) {
+          leftWrist.rotation.x =
+            lerp(leftWrist.rotation.x, lWrX, leftReloadWeight) || 0
+          leftWrist.rotation.y =
+            lerp(leftWrist.rotation.y, lWrY, leftReloadWeight) || 0
+          leftWrist.rotation.z =
+            lerp(leftWrist.rotation.z, lWrZ, leftReloadWeight) || 0
+        }
       }
+
+      // Subtle upper-body stabilization, aim-direction twist, and reload gaze toward breech
+      const aimTorsoFactor = weaponAuthority * wDraw * (0.2 + 0.8 * wAim) * (1 - wReloadEnv * 0.8)
+      effSpineLean = lerp(
+        effSpineLean,
+        effSpineLean - 0.045 * wAim + wPitch * 0.08 * wAim,
+        aimTorsoFactor
+      )
+      effSpineTwist = lerp(
+        effSpineTwist,
+        effSpineTwist * (1 - 0.55 * wAim) + spineAimYaw,
+        weaponAuthority
+      )
+      weaponHeadYawOffset = (wYaw - spineAimYaw) * 0.55 * aimTorsoFactor
+      weaponHeadPitchOffset =
+        wPitch * 0.42 * aimTorsoFactor - 0.24 * wReloadEnv * weaponAuthority * wDraw
+
+      // Sync TP flare gun action state & break-action reload geometry when mounted
+      if (tpGun) {
+        if (isWeaponReloading && reloadSample) {
+          tpGun.applyReloadVisuals(reloadSample, sampleChamberLoaded)
+          const lockCock = reloadSample.hasCommittedVisual
+            ? (1 - reloadSample.barrelBreak) * 0.65
+            : 0
+          tpGun.setActionState(lockCock, 0)
+        } else {
+          tpGun.resetReloadVisuals(sampleChamberLoaded)
+          const triggerPull = clamp(wRecoil * 1.4, 0, 1)
+          const hammerCock = sampleChamberLoaded
+            ? (1 - clamp(wRecoil * 1.6, 0, 1)) * 0.65
+            : 0
+          tpGun.setActionState(hammerCock, triggerPull)
+        }
+      }
+    } else if (tpGun) {
+      tpGun.resetReloadVisuals(sampleChamberLoaded)
+      tpGun.setActionState(0, 0)
     }
 
     // Subtle first-person-only upper-spine look response (horizontal twist within

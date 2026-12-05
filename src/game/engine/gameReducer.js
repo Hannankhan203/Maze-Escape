@@ -12,6 +12,7 @@ import {
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
   normalizeFlareAmmo,
+  normalizeFlareChamberLoaded,
   resolveFlareAmmoCap,
   resolveFlareAmmoPickupReward,
 } from '../mechanics/flareGunConfig.js'
@@ -454,6 +455,10 @@ function buildStateFromMaze(maze, seed, eventCounter = 0, config = {}) {
     maxFlareAmmo,
     STARTING_FLARE_AMMO
   )
+  const chamberLoaded = normalizeFlareChamberLoaded(
+    config?.chamberLoaded,
+    flareAmmo
+  )
 
   const levelsCompleted = Math.max(
     0,
@@ -519,6 +524,7 @@ function buildStateFromMaze(maze, seed, eventCounter = 0, config = {}) {
     maxBattery,
     flareAmmo,
     maxFlareAmmo,
+    chamberLoaded,
     lastDirection: 'down',
     blockedBump: null,
     items: [...initialItems],
@@ -720,7 +726,13 @@ function resolvePreservedFlareState(state, action = {}) {
     maxFlareAmmo,
     STARTING_FLARE_AMMO
   )
-  return { flareAmmo, maxFlareAmmo }
+  const chamberLoaded = normalizeFlareChamberLoaded(
+    typeof action?.chamberLoaded === 'boolean'
+      ? action.chamberLoaded
+      : state?.chamberLoaded,
+    flareAmmo
+  )
+  return { flareAmmo, maxFlareAmmo, chamberLoaded }
 }
 
 function resolveInitialFlareState(action = {}) {
@@ -732,7 +744,11 @@ function resolveInitialFlareState(action = {}) {
     maxFlareAmmo,
     STARTING_FLARE_AMMO
   )
-  return { flareAmmo, maxFlareAmmo }
+  const chamberLoaded = normalizeFlareChamberLoaded(
+    typeof action?.chamberLoaded === 'boolean' ? action.chamberLoaded : undefined,
+    flareAmmo
+  )
+  return { flareAmmo, maxFlareAmmo, chamberLoaded }
 }
 
 function applyReplayLevelTransition(state, action = {}, options = {}) {
@@ -759,7 +775,7 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
   const nextLevelsCompleted = isReplayingCompletedRun
     ? Math.max(0, (state.levelsCompleted || 0) - 1)
     : state.levelsCompleted || 0
-  const { flareAmmo, maxFlareAmmo } = options?.resetFlareAmmo
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } = options?.resetFlareAmmo
     ? resolveInitialFlareState(action)
     : resolvePreservedFlareState(state, action)
 
@@ -783,6 +799,7 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
       maxBattery: action?.maxBattery ?? state.maxBattery,
       flareAmmo,
       maxFlareAmmo,
+      chamberLoaded,
       levelBaseCumulativeScore,
       cumulativeScore: levelBaseCumulativeScore,
       completedLevelScores: nextCompletedScores,
@@ -855,7 +872,7 @@ function applyAdvanceLevelTransition(state, action = {}) {
       0
   )
 
-  const { flareAmmo, maxFlareAmmo } = resolvePreservedFlareState(state, action)
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } = resolvePreservedFlareState(state, action)
 
   return buildStateFromMaze(maze, nextSeed, (state?.eventCounter || 0) + 1, {
     currentLevel: nextLevel,
@@ -870,6 +887,7 @@ function applyAdvanceLevelTransition(state, action = {}) {
     maxBattery: action?.maxBattery ?? state?.maxBattery,
     flareAmmo,
     maxFlareAmmo,
+    chamberLoaded,
     levelBaseCumulativeScore: carryForwardCumulativeScore,
     cumulativeScore: carryForwardCumulativeScore,
     completedLevelScores: state?.completedLevelScores || {},
@@ -910,7 +928,7 @@ function applySetLevelTransition(state, action = {}) {
       0
   )
 
-  const { flareAmmo, maxFlareAmmo } = resolvePreservedFlareState(state, action)
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } = resolvePreservedFlareState(state, action)
 
   return buildStateFromMaze(maze, levelSeed, (state?.eventCounter || 0) + 1, {
     currentLevel: targetLevel,
@@ -925,6 +943,7 @@ function applySetLevelTransition(state, action = {}) {
     maxBattery: action?.maxBattery ?? state?.maxBattery,
     flareAmmo,
     maxFlareAmmo,
+    chamberLoaded,
     levelBaseCumulativeScore: targetBaseCumulativeScore,
     cumulativeScore: targetBaseCumulativeScore,
     completedLevelScores: state?.completedLevelScores || {},
@@ -977,7 +996,7 @@ function applyNewGameTransition(state, action = {}) {
     action?.progressionConfig
   )
 
-  const { flareAmmo, maxFlareAmmo } = resolveInitialFlareState(action)
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } = resolveInitialFlareState(action)
 
   return buildStateFromMaze(maze, levelSeed, (state?.eventCounter || 0) + 1, {
     currentLevel: targetLevel,
@@ -992,6 +1011,7 @@ function applyNewGameTransition(state, action = {}) {
     maxBattery: action?.maxBattery ?? 100,
     flareAmmo,
     maxFlareAmmo,
+    chamberLoaded,
     levelBaseCumulativeScore: 0,
     cumulativeScore: 0,
     completedLevelScores: {},
@@ -1043,7 +1063,7 @@ function applyStartSandboxTransition(state, action = {}) {
           baseSeed
         )
 
-  const { flareAmmo, maxFlareAmmo } = resolveInitialFlareState(action)
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } = resolveInitialFlareState(action)
 
   return buildStateFromMaze(maze, levelSeed, (state?.eventCounter || 0) + 1, {
     currentLevel: targetLevel,
@@ -1059,6 +1079,7 @@ function applyStartSandboxTransition(state, action = {}) {
     maxBattery: action?.maxBattery ?? 100,
     flareAmmo,
     maxFlareAmmo,
+    chamberLoaded,
     levelBaseCumulativeScore: 0,
     cumulativeScore: 0,
     completedLevelScores: {},
@@ -2661,10 +2682,15 @@ export function gameReducer(state, action) {
         restoredMaxFlareAmmo,
         STARTING_FLARE_AMMO
       )
+      const restoredChamberLoaded = normalizeFlareChamberLoaded(
+        restored.chamberLoaded,
+        restoredFlareAmmo
+      )
       return {
         ...restored,
         maxFlareAmmo: restoredMaxFlareAmmo,
         flareAmmo: restoredFlareAmmo,
+        chamberLoaded: restoredChamberLoaded,
         restoredIncapacitatedEnemies: Array.isArray(restored.restoredIncapacitatedEnemies)
           ? restored.restoredIncapacitatedEnemies
           : [],
@@ -2822,6 +2848,7 @@ export function gameReducer(state, action) {
         ...state,
         flareAmmo: nextAmmo,
         maxFlareAmmo: cap,
+        chamberLoaded: false,
         eventCounter: nextCounter,
         recentActivationEventIds: nextRecentIds,
         lastEvent: action.lastEvent
@@ -2830,6 +2857,7 @@ export function gameReducer(state, action) {
               type: 'flare_fired',
               flareAmmo: nextAmmo,
               maxFlareAmmo: cap,
+              chamberLoaded: false,
               ...action.lastEvent,
             }
           : state.lastEvent,
@@ -2839,13 +2867,22 @@ export function gameReducer(state, action) {
     case 'SYNC_FLARE_AMMO': {
       const cap = resolveFlareAmmoCap(action.maxFlareAmmo ?? state.maxFlareAmmo ?? MAX_FLARE_AMMO)
       const nextAmmo = normalizeFlareAmmo(action.flareAmmo, cap, state.flareAmmo ?? STARTING_FLARE_AMMO)
-      if (state.flareAmmo === nextAmmo && state.maxFlareAmmo === cap) {
+      const nextChamberLoaded =
+        typeof action.chamberLoaded === 'boolean'
+          ? action.chamberLoaded && nextAmmo > 0
+          : normalizeFlareChamberLoaded(state.chamberLoaded, nextAmmo)
+      if (
+        state.flareAmmo === nextAmmo &&
+        state.maxFlareAmmo === cap &&
+        Boolean(state.chamberLoaded) === nextChamberLoaded
+      ) {
         return state
       }
       return {
         ...state,
         flareAmmo: nextAmmo,
         maxFlareAmmo: cap,
+        chamberLoaded: nextChamberLoaded,
       }
     }
 

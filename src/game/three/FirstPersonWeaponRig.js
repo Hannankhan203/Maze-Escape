@@ -8,7 +8,10 @@ import {
   retainPlayerTexturePreset,
 } from './playerTextures.js'
 import { buildFlareGun } from './buildFlareGun.js'
-import { WEAPON_STATES } from '../mechanics/flareGunConfig.js'
+import {
+  WEAPON_STATES,
+  evaluateFlareReloadTimeline,
+} from '../mechanics/flareGunConfig.js'
 
 /**
  * Uniform camera-space presentation scale for the first-person foreground rig.
@@ -218,8 +221,9 @@ export class FirstPersonWeaponRig {
     this._lastCamPitch = null
     this._drawBlend = 0
     this._sprintLowerBlend = 0
+    this._reloadSample = {}
 
-    this._applyPose(0, 0, 0, 0, 0, 0, 0, true)
+    this._applyPose(0, 0, 0, 0, 0, 0, 0, true, false, null)
   }
 
   /**
@@ -268,7 +272,7 @@ export class FirstPersonWeaponRig {
     return !this.isDisposed && Boolean(this.root.visible)
   }
 
-  reset() {
+  reset(chamberLoaded = false) {
     if (this.isDisposed) return
     this._breathPhase = 0
     this._swayYaw = 0
@@ -277,7 +281,7 @@ export class FirstPersonWeaponRig {
     this._lastCamPitch = null
     this._drawBlend = 0
     this._sprintLowerBlend = 0
-    this.flareGun?.setBarrelBreakAngle?.(0)
+    this.flareGun?.resetReloadVisuals?.(Boolean(chamberLoaded))
     this.flareGun?.setActionState?.(0, 0)
   }
 
@@ -368,13 +372,28 @@ export class FirstPersonWeaponRig {
     }
 
     const stridePhase = Number.isFinite(state.stridePhase) ? state.stridePhase : 0
-    this.flareGun.setChamberShellVisible(chamberLoaded)
-    // Prompt 3 keeps barrel closed; Prompt 4 will animate barrel break-action
-    this.flareGun.setBarrelBreakAngle(0)
-    // Subtle hammer/trigger feedback on accepted shot
-    const triggerPull = clamp(recoilWeight * 1.4, 0, 1)
-    const hammerCock = chamberLoaded ? (1 - clamp(recoilWeight * 1.6, 0, 1)) * 0.65 : 0
-    this.flareGun.setActionState(hammerCock, triggerPull)
+    const isReloading =
+      weaponState === WEAPON_STATES.RELOADING || Boolean(state.isReloading)
+    const reloadProgress = Number.isFinite(state.reloadProgress)
+      ? clamp(state.reloadProgress, 0, 1)
+      : 0
+
+    let reloadSample = null
+    if (isReloading) {
+      reloadSample = evaluateFlareReloadTimeline(reloadProgress, this._reloadSample)
+      this.flareGun.applyReloadVisuals(reloadSample, chamberLoaded)
+      // Hammer rests safe/uncocked during break-action reload until locked
+      const lockCock = reloadSample.hasCommittedVisual
+        ? (1 - reloadSample.barrelBreak) * 0.65
+        : 0
+      this.flareGun.setActionState(lockCock, 0)
+    } else {
+      this.flareGun.resetReloadVisuals(chamberLoaded)
+      // Subtle hammer/trigger feedback on accepted shot
+      const triggerPull = clamp(recoilWeight * 1.4, 0, 1)
+      const hammerCock = chamberLoaded ? (1 - clamp(recoilWeight * 1.6, 0, 1)) * 0.65 : 0
+      this.flareGun.setActionState(hammerCock, triggerPull)
+    }
 
     this._applyPose(
       drawFactor,
@@ -384,7 +403,9 @@ export class FirstPersonWeaponRig {
       stridePhase,
       this._sprintLowerBlend,
       this._breathPhase,
-      reducedMotion
+      reducedMotion,
+      isReloading,
+      reloadSample
     )
   }
 
@@ -396,10 +417,14 @@ export class FirstPersonWeaponRig {
     stridePhase,
     sprintBlend,
     breathPhase,
-    reducedMotion
+    reducedMotion,
+    isReloading = false,
+    reloadSample = null
   ) {
     const motionScale = reducedMotion ? 0.12 : 1.0
-    const swayDamp = lerp(1.0, 0.24, aimWeight) * motionScale
+    const reloadEnv =
+      isReloading && reloadSample ? clamp(reloadSample.reloadEnvelope || 0, 0, 1) : 0
+    const swayDamp = lerp(1.0, 0.24, Math.max(aimWeight, reloadEnv * 0.7)) * motionScale
 
     // Idle breathing + walk/sprint bob
     const breathY = Math.sin(breathPhase) * 0.0045 * swayDamp
@@ -438,13 +463,36 @@ export class FirstPersonWeaponRig {
     const sprintYaw = 0.22 * sprintBlend * (1 - aimWeight)
     const sprintRoll = -0.14 * sprintBlend * (1 - aimWeight)
 
-    // Active carry pose (ready <-> ADS)
-    let rx = lerp(readyX, adsX, aimWeight) + sprintX
-    let ry = lerp(readyY, adsY, aimWeight) + sprintY
-    let rz = lerp(readyZ, adsZ, aimWeight) + sprintZ
-    let rPitch = lerp(readyPitch, adsPitch, aimWeight) + sprintPitch
-    let rYaw = lerp(readyYaw, adsYaw, aimWeight) + sprintYaw
-    let rRoll = lerp(readyRoll, adsRoll, aimWeight) + sprintRoll
+    // Active carry pose (ready <-> ADS, suppressed cleanly during reload)
+    const sprintAtten = (1 - aimWeight) * (1 - reloadEnv)
+    let rx = lerp(readyX, adsX, aimWeight) + sprintX * (1 - reloadEnv)
+    let ry = lerp(readyY, adsY, aimWeight) + sprintY * (1 - reloadEnv)
+    let rz = lerp(readyZ, adsZ, aimWeight) + sprintZ * (1 - reloadEnv)
+    let rPitch = lerp(readyPitch, adsPitch, aimWeight) + sprintPitch * (1 - reloadEnv)
+    let rYaw = lerp(readyYaw, adsYaw, aimWeight) + sprintYaw * (1 - reloadEnv)
+    let rRoll = lerp(readyRoll, adsRoll, aimWeight) + sprintRoll * (1 - reloadEnv)
+    void sprintAtten
+
+    // Break-action reload presentation pose for right hand: brings the receiver
+    // slightly closer and canted inward so the latch, open breech, spent shell,
+    // spare shell insertion, and lock-close are unmistakably readable.
+    if (reloadEnv > 1e-4 && reloadSample) {
+      const bOpen = reloadSample.barrelBreak || 0
+      const lockImpulse = (reloadSample.lockSnap || 0) * (reducedMotion ? 0.4 : 1.0)
+      const relX = 0.088
+      const relY = -0.172 - bOpen * 0.016 + lockImpulse * 0.012
+      const relZ = -0.308 + lockImpulse * 0.008
+      const relPitch = Math.PI / 2 + 0.075 - bOpen * 0.055 + lockImpulse * 0.095
+      const relYaw = 0.34
+      const relRoll = 0.38 - lockImpulse * 0.06
+
+      rx = lerp(rx, relX, reloadEnv)
+      ry = lerp(ry, relY, reloadEnv)
+      rz = lerp(rz, relZ, reloadEnv)
+      rPitch = lerp(rPitch, relPitch, reloadEnv)
+      rYaw = lerp(rYaw, relYaw, reloadEnv)
+      rRoll = lerp(rRoll, relRoll, reloadEnv)
+    }
 
     // Holstered / Draw-origin pose (smoothly rises from below foreground)
     const holsterX = 0.26
@@ -481,8 +529,8 @@ export class FirstPersonWeaponRig {
 
     // -------------------------------------------------------------------------
     // Left Support Hand Pose
-    // Rests low at bottom-left during hip carry and sweeps smoothly up beneath
-    // the right grip for two-handed ADS stabilization (and ready for Prompt 4).
+    // Rests low at bottom-left during hip carry, sweeps up for two-handed ADS
+    // support, and executes the continuous 7-phase break-action reload motion.
     // -------------------------------------------------------------------------
     const leftIdleX = -0.34
     const leftIdleY = -0.52
@@ -499,13 +547,110 @@ export class FirstPersonWeaponRig {
     const leftAdsYaw = -0.36
     const leftAdsRoll = 0.54
 
-    const leftActiveWeight = clamp(drawFactor * aimWeight, 0, 1)
-    const lx = lerp(leftIdleX, leftAdsX, leftActiveWeight)
-    const ly = lerp(leftIdleY, leftAdsY, leftActiveWeight)
-    const lz = lerp(leftIdleZ, leftAdsZ, leftActiveWeight)
-    const lPitch = lerp(leftIdlePitch, leftAdsPitch, leftActiveWeight)
-    const lYaw = lerp(leftIdleYaw, leftAdsYaw, leftActiveWeight)
-    const lRoll = lerp(leftIdleRoll, leftAdsRoll, leftActiveWeight)
+    const leftActiveWeight = clamp(drawFactor * aimWeight * (1 - reloadEnv), 0, 1)
+    let lx = lerp(leftIdleX, leftAdsX, leftActiveWeight)
+    let ly = lerp(leftIdleY, leftAdsY, leftActiveWeight)
+    let lz = lerp(leftIdleZ, leftAdsZ, leftActiveWeight)
+    let lPitch = lerp(leftIdlePitch, leftAdsPitch, leftActiveWeight)
+    let lYaw = lerp(leftIdleYaw, leftAdsYaw, leftActiveWeight)
+    let lRoll = lerp(leftIdleRoll, leftAdsRoll, leftActiveWeight)
+
+    if (reloadEnv > 1e-4 && reloadSample) {
+      const t = reloadSample.progress || 0
+      // Continuous piecewise-smoothstep waypoints for the left hand across all 7 phases:
+      // 0.00-0.14: reach top latch -> 0.14-0.28: nudge barrel open ->
+      // 0.28-0.44: extract spent shell -> 0.44-0.51: dip to belt pouch ->
+      // 0.51-0.58: bring spare shell behind breech -> 0.58-0.70: push shell into chamber ->
+      // 0.70-0.77: drop under barrel -> 0.77-0.88: lift & snap barrel closed -> 0.88-1.00: return
+      let rlX
+      let rlY
+      let rlZ
+      let rlPitch
+      let rlYaw
+      let rlRoll
+
+      if (t < 0.14) {
+        // Phase 1: reach & thumb top latch
+        const k = smoothstep01(t / 0.14)
+        rlX = lerp(-0.18, -0.036, k)
+        rlY = lerp(-0.34, -0.112, k)
+        rlZ = lerp(-0.26, -0.315, k)
+        rlPitch = lerp(Math.PI / 2 - 0.15, Math.PI / 2 + 0.2, k)
+        rlYaw = lerp(-0.32, -0.48, k)
+        rlRoll = lerp(0.35, 0.72, k)
+      } else if (t < 0.28) {
+        // Phase 2: guide barrel hinge downward open
+        const k = smoothstep01((t - 0.14) / 0.14)
+        rlX = lerp(-0.036, -0.052, k)
+        rlY = lerp(-0.112, -0.168, k)
+        rlZ = lerp(-0.315, -0.358, k)
+        rlPitch = lerp(Math.PI / 2 + 0.2, Math.PI / 2 - 0.12, k)
+        rlYaw = lerp(-0.48, -0.42, k)
+        rlRoll = lerp(0.72, 0.56, k)
+      } else if (t < 0.44) {
+        // Phase 3: clear/extract spent shell back past exposed breech
+        const k = smoothstep01((t - 0.28) / 0.16)
+        rlX = lerp(-0.052, -0.072, k)
+        rlY = lerp(-0.168, -0.152, k)
+        rlZ = lerp(-0.358, -0.262, k)
+        rlPitch = lerp(Math.PI / 2 - 0.12, Math.PI / 2 + 0.08, k)
+        rlYaw = lerp(-0.42, -0.34, k)
+        rlRoll = lerp(0.56, 0.84, k)
+      } else if (t < 0.51) {
+        // Phase 4a: dip down-left toward pouch to retrieve replacement flare
+        const k = smoothstep01((t - 0.44) / 0.07)
+        rlX = lerp(-0.072, -0.255, k)
+        rlY = lerp(-0.152, -0.445, k)
+        rlZ = lerp(-0.262, -0.215, k)
+        rlPitch = lerp(Math.PI / 2 + 0.08, Math.PI / 2 - 0.48, k)
+        rlYaw = lerp(-0.34, -0.22, k)
+        rlRoll = lerp(0.84, 0.34, k)
+      } else if (t < 0.58) {
+        // Phase 4b: lift replacement flare cleanly up behind exposed breech mouth
+        const k = smoothstep01((t - 0.51) / 0.07)
+        rlX = lerp(-0.255, -0.044, k)
+        rlY = lerp(-0.445, -0.154, k)
+        rlZ = lerp(-0.215, -0.258, k)
+        rlPitch = lerp(Math.PI / 2 - 0.48, Math.PI / 2 + 0.14, k)
+        rlYaw = lerp(-0.22, -0.46, k)
+        rlRoll = lerp(0.34, 0.68, k)
+      } else if (t < 0.72) {
+        // Phase 5: thumb replacement flare straight forward into breech chamber
+        const k = smoothstep01((t - 0.58) / 0.12)
+        rlX = lerp(-0.044, -0.018, k)
+        rlY = lerp(-0.154, -0.142, k)
+        rlZ = lerp(-0.258, -0.312, k)
+        rlPitch = lerp(Math.PI / 2 + 0.14, Math.PI / 2 + 0.22, k)
+        rlYaw = lerp(-0.46, -0.52, k)
+        rlRoll = lerp(0.68, 0.76, k)
+      } else if (t < 0.78) {
+        // Phase 6a: drop left palm beneath the open barrel
+        const k = smoothstep01((t - 0.72) / 0.06)
+        rlX = lerp(-0.018, -0.048, k)
+        rlY = lerp(-0.142, -0.236, k)
+        rlZ = lerp(-0.312, -0.376, k)
+        rlPitch = lerp(Math.PI / 2 + 0.22, Math.PI / 2 - 0.08, k)
+        rlYaw = lerp(-0.52, -0.42, k)
+        rlRoll = lerp(0.76, 0.42, k)
+      } else {
+        // Phase 6b & 7: lift & snap barrel shut, then hold briefly before envelope blends out
+        const k = smoothstep01((t - 0.78) / 0.09)
+        rlX = lerp(-0.048, -0.032, k)
+        rlY = lerp(-0.236, -0.146, k)
+        rlZ = lerp(-0.376, -0.356, k)
+        rlPitch = lerp(Math.PI / 2 - 0.08, Math.PI / 2 + 0.18, k)
+        rlYaw = lerp(-0.42, -0.44, k)
+        rlRoll = lerp(0.42, 0.58, k)
+      }
+
+      const leftRelBlend = clamp(drawFactor * reloadEnv, 0, 1)
+      lx = lerp(lx, rlX, leftRelBlend)
+      ly = lerp(ly, rlY, leftRelBlend)
+      lz = lerp(lz, rlZ, leftRelBlend)
+      lPitch = lerp(lPitch, rlPitch, leftRelBlend)
+      lYaw = lerp(lYaw, rlYaw, leftRelBlend)
+      lRoll = lerp(lRoll, rlRoll, leftRelBlend)
+    }
 
     this.leftArmPivot.position.set(
       lx + breathX * 0.7 + strideBobX * 0.6 + this._swayYaw * 0.45,

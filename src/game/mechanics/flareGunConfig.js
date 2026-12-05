@@ -107,6 +107,75 @@ export const WEAPON_STATES = Object.freeze({
   BLOCKED: 'blocked',
 })
 
+/**
+ * Shared deterministic single-shot break-action reload choreography timeline.
+ * Both FirstPersonWeaponRig and PlayerAnimator evaluate this single timeline
+ * from MazeSceneEngine's authoritative reload progress (0..1 over 1.65s).
+ */
+export const FLARE_RELOAD_PHASES = Object.freeze({
+  REACH_UNLATCH: 'reach_unlatch',
+  BREAK_OPEN: 'break_open',
+  EJECT_SPENT: 'eject_spent',
+  RETRIEVE_SHELL: 'retrieve_shell',
+  INSERT_SHELL: 'insert_shell',
+  CLOSE_LOCK: 'close_lock',
+  RETURN_READY: 'return_ready',
+})
+
+export const FLARE_RELOAD_PHASE_WINDOWS = Object.freeze({
+  reach_unlatch: Object.freeze({ start: 0.0, end: 0.14 }),
+  break_open: Object.freeze({ start: 0.14, end: 0.28 }),
+  eject_spent: Object.freeze({ start: 0.28, end: 0.44 }),
+  retrieve_shell: Object.freeze({ start: 0.44, end: 0.58 }),
+  insert_shell: Object.freeze({ start: 0.58, end: 0.72 }),
+  close_lock: Object.freeze({ start: 0.72, end: 0.88 }),
+  return_ready: Object.freeze({ start: 0.88, end: 1.0 }),
+})
+
+/**
+ * Single authoritative normalized progress threshold at which the replacement
+ * flare shell visually seats in the breech and commits `chamberLoaded = true`.
+ * Cancellation before this point leaves the chamber empty; cancellation after
+ * preserves the committed loaded chamber.
+ */
+export const FLARE_RELOAD_COMMIT_PROGRESS = 0.7
+
+export const FLARE_RELOAD_AUDIO_CUES = Object.freeze({
+  LATCH_RELEASE: 'latch_release',
+  BARREL_OPEN: 'barrel_open',
+  SHELL_EJECT: 'shell_eject',
+  SHELL_INSERT: 'shell_insert',
+  BARREL_CLOSE: 'barrel_close',
+})
+
+export const FLARE_RELOAD_AUDIO_EVENTS = Object.freeze([
+  Object.freeze({
+    key: FLARE_RELOAD_AUDIO_CUES.LATCH_RELEASE,
+    bit: 1,
+    threshold: 0.06,
+  }),
+  Object.freeze({
+    key: FLARE_RELOAD_AUDIO_CUES.BARREL_OPEN,
+    bit: 2,
+    threshold: 0.15,
+  }),
+  Object.freeze({
+    key: FLARE_RELOAD_AUDIO_CUES.SHELL_EJECT,
+    bit: 4,
+    threshold: 0.29,
+  }),
+  Object.freeze({
+    key: FLARE_RELOAD_AUDIO_CUES.SHELL_INSERT,
+    bit: 8,
+    threshold: 0.58,
+  }),
+  Object.freeze({
+    key: FLARE_RELOAD_AUDIO_CUES.BARREL_CLOSE,
+    bit: 16,
+    threshold: 0.81,
+  }),
+])
+
 export const BASE_INCAPACITATION_DURATION_SECONDS = 90
 export const MAX_INCAPACITATION_DURATION_SECONDS = 90
 export const MIN_INCAPACITATION_DURATION_SECONDS = 12
@@ -184,6 +253,7 @@ export const FLARE_FEEDBACK_TYPES = Object.freeze({
   EMPTY: 'flare_empty',
   NEEDS_RELOAD: 'flare_needs_reload',
   RELOAD_STARTED: 'flare_reload_started',
+  RELOAD_COMMITTED: 'flare_reload_committed',
   RELOAD_COMPLETED: 'flare_reload_completed',
   RELOAD_CANCELED: 'flare_reload_canceled',
   BLOCKED_HIDING: 'flare_blocked_hiding',
@@ -337,6 +407,153 @@ export function computeFlareReserveAmmo(flareAmmo = 0, chamberLoaded = false) {
     : 0
   const isLoaded = Boolean(chamberLoaded) && total > 0
   return isLoaded ? Math.max(0, total - 1) : total
+}
+
+/**
+ * Normalizes and validates persisted or runtime `chamberLoaded` against total
+ * carried `flareAmmo`. Enforces the invariant that an empty supply (`flareAmmo <= 0`)
+ * can never be chamber-loaded. Legacy saves lacking `chamberLoaded` migrate
+ * deterministically to `flareAmmo > 0` (matching new-run initialization).
+ */
+export function normalizeFlareChamberLoaded(rawChamberLoaded, flareAmmo = 0) {
+  const total = Number.isFinite(Number(flareAmmo))
+    ? Math.max(0, Math.floor(Number(flareAmmo)))
+    : 0
+  if (total <= 0) {
+    return false
+  }
+  if (typeof rawChamberLoaded === 'boolean') {
+    return rawChamberLoaded
+  }
+  return true
+}
+
+function clamp01(value) {
+  return value <= 0 ? 0 : value >= 1 ? 1 : value
+}
+
+function smooth01(value) {
+  const c = clamp01(value)
+  return c * c * (3 - 2 * c)
+}
+
+function windowProgress(t, start, end) {
+  if (end <= start) return t >= end ? 1 : 0
+  return clamp01((t - start) / (end - start))
+}
+
+/**
+ * Evaluates the shared 7-phase break-action reload choreography at normalized
+ * progress `t` (0..1) into a caller-supplied `out` object (zero allocations).
+ */
+export function evaluateFlareReloadTimeline(rawProgress, out = {}) {
+  const t = Number.isFinite(rawProgress) ? clamp01(rawProgress) : 0
+  const w = FLARE_RELOAD_PHASE_WINDOWS
+
+  let phase
+  let phaseProgress
+  if (t < w.reach_unlatch.end) {
+    phase = FLARE_RELOAD_PHASES.REACH_UNLATCH
+    phaseProgress = windowProgress(t, w.reach_unlatch.start, w.reach_unlatch.end)
+  } else if (t < w.break_open.end) {
+    phase = FLARE_RELOAD_PHASES.BREAK_OPEN
+    phaseProgress = windowProgress(t, w.break_open.start, w.break_open.end)
+  } else if (t < w.eject_spent.end) {
+    phase = FLARE_RELOAD_PHASES.EJECT_SPENT
+    phaseProgress = windowProgress(t, w.eject_spent.start, w.eject_spent.end)
+  } else if (t < w.retrieve_shell.end) {
+    phase = FLARE_RELOAD_PHASES.RETRIEVE_SHELL
+    phaseProgress = windowProgress(t, w.retrieve_shell.start, w.retrieve_shell.end)
+  } else if (t < w.insert_shell.end) {
+    phase = FLARE_RELOAD_PHASES.INSERT_SHELL
+    phaseProgress = windowProgress(t, w.insert_shell.start, w.insert_shell.end)
+  } else if (t < w.close_lock.end) {
+    phase = FLARE_RELOAD_PHASES.CLOSE_LOCK
+    phaseProgress = windowProgress(t, w.close_lock.start, w.close_lock.end)
+  } else {
+    phase = FLARE_RELOAD_PHASES.RETURN_READY
+    phaseProgress = windowProgress(t, w.return_ready.start, w.return_ready.end)
+  }
+
+  // Smooth entry/exit pose envelope so hands never teleport on start or completion
+  const enterBlend = smooth01(windowProgress(t, 0.0, 0.12))
+  const exitBlend = 1 - smooth01(windowProgress(t, 0.88, 1.0))
+  const reloadEnvelope = Math.min(enterBlend, exitBlend)
+
+  // Top break-action latch press: operates during reach_unlatch, settles as barrel opens,
+  // and clicks briefly as barrel locks shut
+  let latchPress = 0
+  if (t < w.reach_unlatch.end) {
+    latchPress = smooth01(windowProgress(t, 0.04, 0.13))
+  } else if (t < w.break_open.end) {
+    latchPress = 1 - smooth01(windowProgress(t, 0.14, 0.24))
+  } else if (t >= 0.79 && t <= 0.87) {
+    const lockT = windowProgress(t, 0.79, 0.87)
+    latchPress = Math.sin(lockT * Math.PI) * 0.45
+  }
+
+  // Break-action barrel hinge openness (0 = closed, 1 = fully broken open ~0.92 rad)
+  let barrelBreak
+  if (t < w.break_open.start) {
+    barrelBreak = 0
+  } else if (t < w.break_open.end) {
+    const openT = windowProgress(t, w.break_open.start, w.break_open.end)
+    // Slight realistic ease-out opening impulse
+    barrelBreak = 1 - Math.pow(1 - openT, 3)
+  } else if (t < w.close_lock.start) {
+    barrelBreak = 1
+  } else if (t < w.close_lock.end) {
+    // Deliberate crisp swing-up and lock snap by t = 0.84
+    const closeT = windowProgress(t, 0.72, 0.84)
+    barrelBreak = 1 - smooth01(closeT)
+  } else {
+    barrelBreak = 0
+  }
+
+  // Spent shell slides back out of breech and clears away during eject_spent
+  const spentShellEject =
+    t < w.eject_spent.start
+      ? 0
+      : t >= w.eject_spent.end
+        ? 1
+        : windowProgress(t, w.eject_spent.start, w.eject_spent.end)
+  const spentShellVisible = t >= 0.15 && t < w.eject_spent.end
+
+  // Replacement shell retrieval & breech insertion up to authoritative commit point
+  const retrieveProgress = windowProgress(
+    t,
+    w.retrieve_shell.start,
+    w.retrieve_shell.end
+  )
+  const insertProgress = windowProgress(
+    t,
+    w.insert_shell.start,
+    FLARE_RELOAD_COMMIT_PROGRESS
+  )
+  const hasCommittedVisual = t >= FLARE_RELOAD_COMMIT_PROGRESS
+  const spareShellVisible =
+    t >= w.retrieve_shell.start + 0.03 && !hasCommittedVisual
+
+  // Crisp mechanical lock-shut impulse peak right as barrel seats closed
+  let lockSnap = 0
+  if (t >= 0.81 && t <= 0.89) {
+    lockSnap = Math.sin(windowProgress(t, 0.81, 0.89) * Math.PI)
+  }
+
+  out.progress = t
+  out.phase = phase
+  out.phaseProgress = phaseProgress
+  out.reloadEnvelope = reloadEnvelope
+  out.latchPress = latchPress
+  out.barrelBreak = barrelBreak
+  out.spentShellVisible = spentShellVisible
+  out.spentShellEject = spentShellEject
+  out.spareShellVisible = spareShellVisible
+  out.retrieveProgress = retrieveProgress
+  out.insertProgress = insertProgress
+  out.hasCommittedVisual = hasCommittedVisual
+  out.lockSnap = lockSnap
+  return out
 }
 
 /**

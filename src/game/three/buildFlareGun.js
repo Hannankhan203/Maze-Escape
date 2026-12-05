@@ -553,7 +553,8 @@ export function buildFlareGun(options = {}) {
   )
 
   // ---------------------------------------------------------------------------
-  // 4. Spare Reload Shell Mesh (`reloadShellMesh`, hidden until Prompt 4)
+  // 4. Spare Reload Shell Mesh (`reloadShellMesh`, parented to `barrelPivot`
+  //    so local `(0, boreOffsetY, z)` tracks dead-center down the open bore)
   // ---------------------------------------------------------------------------
   const reloadShellMesh = createFlareShellGroup(
     `${namePrefix}-reload-shell`,
@@ -562,8 +563,15 @@ export function buildFlareGun(options = {}) {
     castShadow,
     receiveShadow
   )
+  reloadShellMesh.position.set(0, boreOffsetY, 0.068)
   reloadShellMesh.visible = false
-  flareGunRoot.add(reloadShellMesh)
+  barrelPivot.add(reloadShellMesh)
+
+  const TOP_LATCH_BASE_Y = 0.072
+  const TOP_LATCH_BASE_Z = -0.022
+  const TOP_LATCH_BASE_ROT_X = -0.12
+  const CHAMBER_SHELL_SEATED_Z = -0.002
+  const MAX_BARREL_BREAK_RAD = 0.94
 
   let isDisposed = false
 
@@ -595,6 +603,17 @@ export function buildFlareGun(options = {}) {
     },
 
     /**
+     * Actuates the top break-action release latch (0 = locked, 1 = thumbed open).
+     */
+    setLatchPress(amount = 0) {
+      if (isDisposed) return
+      const press = Number.isFinite(amount) ? clamp(amount, 0, 1) : 0
+      topLatchMesh.position.y = TOP_LATCH_BASE_Y + press * 0.0042
+      topLatchMesh.position.z = TOP_LATCH_BASE_Z - press * 0.0048
+      topLatchMesh.rotation.x = TOP_LATCH_BASE_ROT_X + press * 0.42
+    },
+
+    /**
      * Animates the external hammer and trigger during firing / cocking recoil.
      * @param {number} hammerCock 0 (resting forward) .. 1 (cocked back)
      * @param {number} triggerPull 0 (neutral) .. 1 (pulled back)
@@ -615,6 +634,99 @@ export function buildFlareGun(options = {}) {
     setReloadShellVisible(visible) {
       if (isDisposed) return
       reloadShellMesh.visible = Boolean(visible)
+    },
+
+    /**
+     * Drives all break-action reload geometry (latch, barrel hinge, spent-shell
+     * extraction, and replacement-shell breech seating) from a pre-evaluated
+     * `evaluateFlareReloadTimeline` sample. Zero per-frame allocations.
+     */
+    applyReloadVisuals(sample, chamberLoaded = false) {
+      if (isDisposed || !sample) return
+      const barrelBreak = Number.isFinite(sample.barrelBreak)
+        ? clamp(sample.barrelBreak, 0, 1)
+        : 0
+      barrelPivot.rotation.x = -barrelBreak * MAX_BARREL_BREAK_RAD
+      this.setLatchPress(sample.latchPress || 0)
+
+      if (sample.hasCommittedVisual) {
+        // Replacement shell is seated in the breech; reflect authoritative chamber state
+        chamberShellMesh.visible = Boolean(chamberLoaded)
+        chamberShellMesh.position.set(0, boreOffsetY, CHAMBER_SHELL_SEATED_Z)
+        chamberShellMesh.rotation.set(0, 0, 0)
+        reloadShellMesh.visible = false
+        return
+      }
+
+      // Before commit: animate spent casing extraction out the rear breech, then leave chamber empty
+      if (sample.spentShellVisible) {
+        const ej = Number.isFinite(sample.spentShellEject)
+          ? clamp(sample.spentShellEject, 0, 1)
+          : 0
+        const ejSq = ej * ej
+        chamberShellMesh.visible = true
+        chamberShellMesh.position.set(
+          ej * 0.022,
+          boreOffsetY - ejSq * 0.082,
+          CHAMBER_SHELL_SEATED_Z + ej * 0.095
+        )
+        chamberShellMesh.rotation.set(-ej * 1.15, ej * 0.25, ej * 0.48)
+      } else {
+        chamberShellMesh.visible = false
+        chamberShellMesh.position.set(0, boreOffsetY, CHAMBER_SHELL_SEATED_Z)
+        chamberShellMesh.rotation.set(0, 0, 0)
+      }
+
+      // Replacement spare shell carried from left hand up to breech mouth and slid cleanly in
+      if (sample.spareShellVisible) {
+        const ret = Number.isFinite(sample.retrieveProgress)
+          ? clamp(sample.retrieveProgress, 0, 1)
+          : 0
+        const ins = Number.isFinite(sample.insertProgress)
+          ? clamp(sample.insertProgress, 0, 1)
+          : 0
+        reloadShellMesh.visible = true
+        if (ins > 0) {
+          // Smooth axial push straight into the open chamber bore
+          const insSmooth = ins * ins * (3 - 2 * ins)
+          reloadShellMesh.position.set(
+            0,
+            boreOffsetY + (1 - insSmooth) * 0.004,
+            0.068 + (CHAMBER_SHELL_SEATED_Z - 0.068) * insSmooth
+          )
+          reloadShellMesh.rotation.set(0, 0, 0)
+        } else {
+          // Arc up from lower-left utility pouch directly behind the exposed breech mouth
+          const retSmooth = ret * ret * (3 - 2 * ret)
+          const inv = 1 - retSmooth
+          reloadShellMesh.position.set(
+            -0.092 * inv,
+            boreOffsetY - 0.088 * inv + Math.sin(retSmooth * Math.PI) * 0.012,
+            0.068 + 0.018 * inv
+          )
+          reloadShellMesh.rotation.set(-0.34 * inv, 0.42 * inv, -0.18 * inv)
+        }
+      } else {
+        reloadShellMesh.visible = false
+      }
+    },
+
+    /**
+     * Immediately restores closed barrel, locked latch, seated chamber shell
+     * matching `chamberLoaded`, and hidden spare shell (safe on cancel/holster/reset).
+     */
+    resetReloadVisuals(chamberLoaded = false) {
+      if (isDisposed) return
+      barrelPivot.rotation.x = 0
+      topLatchMesh.position.y = TOP_LATCH_BASE_Y
+      topLatchMesh.position.z = TOP_LATCH_BASE_Z
+      topLatchMesh.rotation.x = TOP_LATCH_BASE_ROT_X
+      chamberShellMesh.position.set(0, boreOffsetY, CHAMBER_SHELL_SEATED_Z)
+      chamberShellMesh.rotation.set(0, 0, 0)
+      chamberShellMesh.visible = Boolean(chamberLoaded)
+      reloadShellMesh.position.set(0, boreOffsetY, 0.068)
+      reloadShellMesh.rotation.set(0, 0, 0)
+      reloadShellMesh.visible = false
     },
 
     /**

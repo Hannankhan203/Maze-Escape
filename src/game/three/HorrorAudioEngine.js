@@ -56,8 +56,14 @@ import {
   triggerFlareShotCue,
   triggerFlareEmptyCue,
   triggerFlareImpactCue,
+  triggerFlareReloadLatchCue,
+  triggerFlareReloadOpenCue,
+  triggerFlareReloadEjectCue,
+  triggerFlareReloadInsertCue,
+  triggerFlareReloadCloseCue,
   triggerEnemyIncapacitatedCue,
 } from './audioSynthesis.js'
+import { FLARE_RELOAD_AUDIO_CUES } from '../mechanics/flareGunConfig.js'
 import {
   EXERTION_RELIEF_THRESHOLD_SEC,
   HEAVY_DAMAGE_THRESHOLD,
@@ -3020,6 +3026,31 @@ export class HorrorAudioEngine {
     this._recordCue('flare_empty', {})
     if (!this.isUnlocked || !this.ctx || !this.effectsGain || this.isPaused) return
     triggerFlareEmptyCue(this.ctx, this.effectsGain)
+  }
+
+  onFlareReloadCue(cueKey) {
+    if (this.isDisposed || typeof cueKey !== 'string') return
+    this._recordCue(`flare_reload_${cueKey}`, { cueKey })
+    if (!this.isUnlocked || !this.ctx || !this.effectsGain || this.isPaused) return
+    switch (cueKey) {
+      case FLARE_RELOAD_AUDIO_CUES.LATCH_RELEASE:
+        triggerFlareReloadLatchCue(this.ctx, this.effectsGain, this.noiseBuffer)
+        break
+      case FLARE_RELOAD_AUDIO_CUES.BARREL_OPEN:
+        triggerFlareReloadOpenCue(this.ctx, this.effectsGain, this.noiseBuffer)
+        break
+      case FLARE_RELOAD_AUDIO_CUES.SHELL_EJECT:
+        triggerFlareReloadEjectCue(this.ctx, this.effectsGain, this.noiseBuffer)
+        break
+      case FLARE_RELOAD_AUDIO_CUES.SHELL_INSERT:
+        triggerFlareReloadInsertCue(this.ctx, this.effectsGain, this.noiseBuffer)
+        break
+      case FLARE_RELOAD_AUDIO_CUES.BARREL_CLOSE:
+        triggerFlareReloadCloseCue(this.ctx, this.effectsGain, this.noiseBuffer)
+        break
+      default:
+        break
+    }
   }
 
   onFlareImpact(worldPos = null, hitEnemy = false, enemyType = null) {

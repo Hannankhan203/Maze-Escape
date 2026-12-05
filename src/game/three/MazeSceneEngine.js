@@ -46,6 +46,8 @@ import {
   FLARE_PROJECTILE_MAX_LIFETIME_SEC,
   FLARE_PROJECTILE_RADIUS,
   FLARE_PROJECTILE_SPEED,
+  FLARE_RELOAD_AUDIO_EVENTS,
+  FLARE_RELOAD_COMMIT_PROGRESS,
   FLARE_RELOAD_DURATION_SEC,
   MAX_ACTIVE_FLARE_LIGHTS,
   MAX_FLARE_AMMO,
@@ -672,6 +674,8 @@ export class MazeSceneEngine {
       aimPitch: 0,
       aimYawOffset: 0,
       chamberLoaded: true,
+      isReloading: false,
+      reloadProgress: 0,
       reducedMotion: false,
     }
     this._fpWeaponPosePayload = {
@@ -680,6 +684,8 @@ export class MazeSceneEngine {
       aimWeight: 0,
       recoilWeight: 0,
       chamberLoaded: true,
+      isReloading: false,
+      reloadProgress: 0,
       actualSpeed: 0,
       isSprinting: false,
       stridePhase: 0,
@@ -872,6 +878,8 @@ export class MazeSceneEngine {
     this._weaponReloadElapsed = 0
     this._weaponReloadDuration = FLARE_RELOAD_DURATION_SEC
     this._weaponReloadSeq = 0
+    this._weaponReloadCommitted = false
+    this._weaponReloadAudioMask = 0
     this._weaponBlockedByGameplay = false
     this._onWeaponStateChange =
       typeof this.config.onWeaponStateChange === 'function'
@@ -3856,6 +3864,8 @@ export class MazeSceneEngine {
       wp.aimPitch = camPitch
       wp.aimYawOffset = rawYawOffset
       wp.chamberLoaded = Boolean(this._weaponChamberLoaded && this.flareAmmo > 0)
+      wp.isReloading = this._weaponState === WEAPON_STATES.RELOADING
+      wp.reloadProgress = this._getUnquantizedWeaponReloadProgress()
       wp.reducedMotion = Boolean(this.horrorDirector?.reducedMotion)
       sample.weapon = wp
     }
@@ -6152,6 +6162,19 @@ export class MazeSceneEngine {
     return 0
   }
 
+  _getUnquantizedWeaponReloadProgress() {
+    if (
+      this._weaponState === WEAPON_STATES.RELOADING &&
+      this._weaponReloadDuration > 0
+    ) {
+      return Math.max(
+        0,
+        Math.min(1, this._weaponReloadElapsed / this._weaponReloadDuration)
+      )
+    }
+    return 0
+  }
+
   /**
    * Single authoritative visibility controller coordinating:
    *  - First-person foreground weapon + explorer-arm rig
@@ -6205,6 +6228,8 @@ export class MazeSceneEngine {
     payload.aimWeight = this._weaponAimWeight
     payload.recoilWeight = this._weaponRecoilWeight
     payload.chamberLoaded = Boolean(this._weaponChamberLoaded && this.flareAmmo > 0)
+    payload.isReloading = this._weaponState === WEAPON_STATES.RELOADING
+    payload.reloadProgress = this._getUnquantizedWeaponReloadProgress()
     payload.actualSpeed = this._motionSample?.actualSpeed || 0
     payload.isSprinting = Boolean(this._motionSample?.isSprinting)
     payload.stridePhase = this._playerAnimator?.stridePhase || 0
@@ -7073,9 +7098,27 @@ export class MazeSceneEngine {
     this.maxFlareAmmo = cap
     this.flareAmmo = normalizeFlareAmmo(nextAmmo, cap, this.flareAmmo)
     if (options?.resetChamber) {
+      if (this._weaponState === WEAPON_STATES.RELOADING) {
+        this._cancelFlareReload('run_reset')
+        this._weaponState =
+          this._weaponSlot === WEAPON_SLOTS.FLARE_GUN
+            ? WEAPON_STATES.READY
+            : WEAPON_STATES.EMPTY_HANDS
+      }
       this._weaponChamberLoaded = this.flareAmmo > 0
+      this._resetWeaponReloadVisuals()
     } else if (typeof options?.chamberLoaded === 'boolean') {
+      if (options?.cancelReload && this._weaponState === WEAPON_STATES.RELOADING) {
+        this._cancelFlareReload('state_sync')
+        this._weaponState =
+          this._weaponSlot === WEAPON_SLOTS.FLARE_GUN
+            ? WEAPON_STATES.READY
+            : WEAPON_STATES.EMPTY_HANDS
+      }
       this._weaponChamberLoaded = options.chamberLoaded && this.flareAmmo > 0
+      if (this._weaponState !== WEAPON_STATES.RELOADING) {
+        this._resetWeaponReloadVisuals()
+      }
     } else if (this.flareAmmo <= 0) {
       this._weaponChamberLoaded = false
       if (this._weaponState === WEAPON_STATES.RELOADING) {
@@ -7085,9 +7128,16 @@ export class MazeSceneEngine {
             ? WEAPON_STATES.READY
             : WEAPON_STATES.EMPTY_HANDS
       }
+      this._resetWeaponReloadVisuals()
     }
     this._syncWeaponStateToHud(false)
     return this.flareAmmo
+  }
+
+  _resetWeaponReloadVisuals() {
+    const chamberLoaded = Boolean(this._weaponChamberLoaded && this.flareAmmo > 0)
+    this._fpWeaponRig?.flareGun?.resetReloadVisuals?.(chamberLoaded)
+    this._playerGroup?.userData?.rig?.flareGun?.resetReloadVisuals?.(chamberLoaded)
   }
 
   getFlareAmmo() {
@@ -7235,14 +7285,23 @@ export class MazeSceneEngine {
     const wasReloading =
       this._weaponState === WEAPON_STATES.RELOADING || this._weaponReloadElapsed > 0
     if (!wasReloading) return false
+    const committedBeforeCancel = Boolean(this._weaponReloadCommitted)
     this._weaponReloadSeq += 1
     this._weaponReloadElapsed = 0
-    // Never create or consume a flare on cancellation; chamber remains unloaded.
-    this._weaponChamberLoaded = false
+    this._weaponReloadCommitted = false
+    this._weaponReloadAudioMask = 0
+    // Single commit-point invariant: cancellation before commit leaves chamber empty;
+    // cancellation after commit preserves the seated flare without duplicating or losing ammo.
+    this._weaponChamberLoaded = committedBeforeCancel ? this.flareAmmo > 0 : false
+    this._resetWeaponReloadVisuals()
     this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.RELOAD_CANCELED, {
       reason,
-      chamberLoaded: false,
-      reserveAmmo: computeFlareReserveAmmo(this.flareAmmo, false),
+      committedBeforeCancel,
+      chamberLoaded: this._weaponChamberLoaded,
+      reserveAmmo: computeFlareReserveAmmo(
+        this.flareAmmo,
+        this._weaponChamberLoaded
+      ),
     })
     return true
   }
@@ -7275,6 +7334,7 @@ export class MazeSceneEngine {
       reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
     })
     if (!this.isDisposed) {
+      this._resetWeaponReloadVisuals()
       this._syncWeaponPresentationVisibility()
       this._syncCameraAimFov()
     }
@@ -7296,8 +7356,11 @@ export class MazeSceneEngine {
     this._weaponTransitionDuration = 0
     this._weaponReloadElapsed = 0
     this._weaponReloadDuration = FLARE_RELOAD_DURATION_SEC
+    this._weaponReloadCommitted = false
+    this._weaponReloadAudioMask = 0
     this._weaponBlockedByGameplay = false
-    this._fpWeaponRig?.reset?.()
+    this._fpWeaponRig?.reset?.(this._weaponChamberLoaded)
+    this._resetWeaponReloadVisuals()
     this.cameraRig?.setWeaponAimWeight?.(0, {
       reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
     })
@@ -7455,6 +7518,8 @@ export class MazeSceneEngine {
     this._weaponState = WEAPON_STATES.RELOADING
     this._weaponReloadElapsed = 0
     this._weaponReloadDuration = FLARE_RELOAD_DURATION_SEC
+    this._weaponReloadCommitted = false
+    this._weaponReloadAudioMask = 0
     this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.RELOAD_STARTED, {
       durationSec: this._weaponReloadDuration,
       chamberLoaded: false,
@@ -7515,20 +7580,59 @@ export class MazeSceneEngine {
       if (this.flareAmmo <= 0) {
         this._cancelFlareReload('ammo_empty')
         this._weaponState = WEAPON_STATES.READY
-      } else {
+      } else if (!this.isPaused && safeDt > 0) {
         const activeReloadSeq = this._weaponReloadSeq
-        this._weaponReloadElapsed += safeDt
+        this._weaponReloadElapsed = Math.min(
+          this._weaponReloadDuration,
+          this._weaponReloadElapsed + safeDt
+        )
+        const progress = this._getUnquantizedWeaponReloadProgress()
+
+        // Trigger each procedural mechanical audio cue strictly once per reload
+        for (let i = 0; i < FLARE_RELOAD_AUDIO_EVENTS.length; i += 1) {
+          const cue = FLARE_RELOAD_AUDIO_EVENTS[i]
+          if (
+            (this._weaponReloadAudioMask & cue.bit) === 0 &&
+            progress >= cue.threshold
+          ) {
+            this._weaponReloadAudioMask |= cue.bit
+            this.audioEngine?.onFlareReloadCue?.(cue.key)
+          }
+        }
+
+        // Single explicit, guarded ammunition-commit point as replacement shell seats
+        if (
+          !this._weaponReloadCommitted &&
+          progress >= FLARE_RELOAD_COMMIT_PROGRESS &&
+          activeReloadSeq === this._weaponReloadSeq
+        ) {
+          this._weaponReloadCommitted = true
+          this._weaponChamberLoaded = this.flareAmmo > 0
+          this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.RELOAD_COMMITTED, {
+            reloadSeq: activeReloadSeq,
+            chamberLoaded: this._weaponChamberLoaded,
+            reserveAmmo: computeFlareReserveAmmo(
+              this.flareAmmo,
+              this._weaponChamberLoaded
+            ),
+          })
+          this._syncWeaponStateToHud(true)
+        }
+
         if (
           this._weaponReloadElapsed >= this._weaponReloadDuration &&
           activeReloadSeq === this._weaponReloadSeq
         ) {
           this._weaponReloadElapsed = 0
-          // Commit exactly one flare into the chamber without mutating total flareAmmo.
+          this._weaponReloadCommitted = false
+          this._weaponReloadAudioMask = 0
+          // Chamber already committed at FLARE_RELOAD_COMMIT_PROGRESS; ensure exact invariant
           this._weaponChamberLoaded = this.flareAmmo > 0
           this._weaponState =
             this._weaponAimHeld && !this.isPaused
               ? WEAPON_STATES.AIMING
               : WEAPON_STATES.READY
+          this._resetWeaponReloadVisuals()
           this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.RELOAD_COMPLETED, {
             chamberLoaded: this._weaponChamberLoaded,
             reserveAmmo: computeFlareReserveAmmo(
@@ -7536,6 +7640,7 @@ export class MazeSceneEngine {
               this._weaponChamberLoaded
             ),
           })
+          this._syncWeaponStateToHud(true)
         }
       }
     } else if (this._weaponState === WEAPON_STATES.READY && this._weaponAimHeld && !this.isPaused) {

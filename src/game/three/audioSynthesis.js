@@ -3454,6 +3454,235 @@ export function triggerFlareImpactCue(ctx, dest, noiseBuffer, hitEnemy = false) 
   return handle
 }
 
+export function triggerFlareReloadLatchCue(ctx, dest, noiseBuffer) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.12 })
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 1780,
+      freqEnd: 940,
+      duration: 0.026,
+      attack: 0.001,
+      gain: 0.12,
+      filterType: 'bandpass',
+      filterFreq: 2150,
+      filterQ: 3.6,
+    })
+  )
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'square',
+      freqStart: 620,
+      freqEnd: 310,
+      duration: 0.032,
+      attack: 0.001,
+      gain: 0.075,
+      delay: 0.014,
+      filterType: 'bandpass',
+      filterFreq: 880,
+      filterQ: 2.2,
+    })
+  )
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: 0.024,
+        attack: 0.001,
+        gain: 0.08,
+        filterType: 'highpass',
+        filterFreq: 2900,
+        offset: 0.08,
+      })
+    )
+  }
+  return handle
+}
+
+export function triggerFlareReloadOpenCue(ctx, dest, noiseBuffer) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.24 })
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 320,
+      freqEnd: 145,
+      duration: 0.085,
+      attack: 0.003,
+      gain: 0.11,
+      filterType: 'lowpass',
+      filterFreq: 760,
+    })
+  )
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 225,
+      freqEnd: 112,
+      duration: 0.055,
+      attack: 0.002,
+      gain: 0.12,
+      delay: 0.082,
+      filterType: 'lowpass',
+      filterFreq: 540,
+    })
+  )
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: 0.11,
+        attack: 0.008,
+        gain: 0.095,
+        filterType: 'bandpass',
+        filterFreq: 1480,
+        filterFreqEnd: 820,
+        filterQ: 2.6,
+        offset: 0.22,
+      })
+    )
+  }
+  return handle
+}
+
+export function triggerFlareReloadEjectCue(ctx, dest, noiseBuffer) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.24 })
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: 0.075,
+        attack: 0.005,
+        gain: 0.09,
+        filterType: 'bandpass',
+        filterFreq: 2250,
+        filterFreqEnd: 1420,
+        filterQ: 2.8,
+        offset: 0.41,
+      })
+    )
+  }
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'sine',
+      freqStart: 1240,
+      freqEnd: 920,
+      duration: 0.055,
+      attack: 0.002,
+      gain: 0.07,
+      delay: 0.068,
+      filterType: 'bandpass',
+      filterFreq: 1380,
+      filterQ: 4.0,
+    })
+  )
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 880,
+      freqEnd: 540,
+      duration: 0.04,
+      attack: 0.002,
+      gain: 0.05,
+      delay: 0.125,
+    })
+  )
+  return handle
+}
+
+export function triggerFlareReloadInsertCue(ctx, dest, noiseBuffer) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.22 })
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: 0.08,
+        attack: 0.006,
+        gain: 0.085,
+        filterType: 'bandpass',
+        filterFreq: 1280,
+        filterFreqEnd: 1860,
+        filterQ: 2.4,
+        offset: 0.56,
+      })
+    )
+  }
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 270,
+      freqEnd: 128,
+      duration: 0.06,
+      attack: 0.002,
+      gain: 0.13,
+      delay: 0.074,
+      filterType: 'lowpass',
+      filterFreq: 680,
+    })
+  )
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 1580,
+      freqEnd: 1060,
+      duration: 0.028,
+      attack: 0.001,
+      gain: 0.09,
+      delay: 0.078,
+      filterType: 'bandpass',
+      filterFreq: 1820,
+      filterQ: 3.2,
+    })
+  )
+  return handle
+}
+
+export function triggerFlareReloadCloseCue(ctx, dest, noiseBuffer) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.24 })
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 245,
+      freqEnd: 88,
+      duration: 0.078,
+      attack: 0.001,
+      gain: 0.18,
+      filterType: 'lowpass',
+      filterFreq: 720,
+    })
+  )
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: 0.055,
+        attack: 0.001,
+        gain: 0.13,
+        filterType: 'bandpass',
+        filterFreq: 1520,
+        filterFreqEnd: 740,
+        filterQ: 2.0,
+        offset: 0.67,
+      })
+    )
+  }
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'square',
+      freqStart: 1960,
+      freqEnd: 1220,
+      duration: 0.032,
+      attack: 0.001,
+      gain: 0.11,
+      delay: 0.042,
+      filterType: 'bandpass',
+      filterFreq: 2350,
+      filterQ: 3.4,
+    })
+  )
+  return handle
+}
+
+
 export function triggerEnemyIncapacitatedCue(
   ctx,
   dest,

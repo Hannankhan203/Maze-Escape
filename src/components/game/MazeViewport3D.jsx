@@ -83,6 +83,7 @@ function MazeViewport3D({
   battery = undefined,
   flareAmmo = STARTING_FLARE_AMMO,
   maxFlareAmmo = MAX_FLARE_AMMO,
+  flareChamberLoaded = undefined,
   restoredIncapacitatedEnemies = null,
   isGameOver = false,
   audioPaused = false,
@@ -196,7 +197,10 @@ function MazeViewport3D({
   const [weaponState, setWeaponState] = useState(() => {
     const initialCap = resolveFlareAmmoCap(maxFlareAmmo)
     const initialAmmo = normalizeFlareAmmo(flareAmmo, initialCap)
-    const initialChamberLoaded = initialAmmo > 0
+    const initialChamberLoaded =
+      typeof flareChamberLoaded === 'boolean'
+        ? flareChamberLoaded && initialAmmo > 0
+        : initialAmmo > 0
     return {
       equippedSlot: WEAPON_SLOTS.EMPTY_HANDS,
       state: WEAPON_STATES.EMPTY_HANDS,
@@ -519,6 +523,7 @@ function MazeViewport3D({
     battery,
     flareAmmo,
     maxFlareAmmo,
+    flareChamberLoaded,
     isGameOver,
     controlsEnabled,
     showDiagnosticsModal,
@@ -672,6 +677,7 @@ function MazeViewport3D({
       battery,
       flareAmmo,
       maxFlareAmmo,
+      flareChamberLoaded,
       restoredIncapacitatedEnemies,
       isGameOver,
       controlsEnabled,
@@ -717,6 +723,7 @@ function MazeViewport3D({
     battery,
     flareAmmo,
     maxFlareAmmo,
+    flareChamberLoaded,
     restoredIncapacitatedEnemies,
     isGameOver,
     controlsEnabled,
@@ -925,9 +932,14 @@ function MazeViewport3D({
             maxHealth: latestPropsRef.current.maxHealth,
             initialFlareAmmo: latestPropsRef.current.flareAmmo,
             maxFlareAmmo: latestPropsRef.current.maxFlareAmmo,
+            initialChamberLoaded: latestPropsRef.current.flareChamberLoaded,
             onFlareStateChange: (event) => {
               if (!event) return
-              if (event.type === FLARE_FEEDBACK_TYPES.FIRED) {
+              if (
+                event.type === FLARE_FEEDBACK_TYPES.FIRED ||
+                event.type === FLARE_FEEDBACK_TYPES.RELOAD_COMMITTED ||
+                event.type === FLARE_FEEDBACK_TYPES.RELOAD_COMPLETED
+              ) {
                 latestPropsRef.current.onFlareStateChange?.(event)
                 return
               }
@@ -1296,7 +1308,10 @@ function MazeViewport3D({
           }
           engine.setFlareAmmo?.(
             latestPropsRef.current.flareAmmo,
-            latestPropsRef.current.maxFlareAmmo
+            latestPropsRef.current.maxFlareAmmo,
+            typeof latestPropsRef.current.flareChamberLoaded === 'boolean'
+              ? { chamberLoaded: latestPropsRef.current.flareChamberLoaded }
+              : null
           )
           if (
             Array.isArray(latestPropsRef.current.restoredIncapacitatedEnemies) &&
@@ -1726,7 +1741,12 @@ function MazeViewport3D({
       engine.setFlareAmmo?.(
         latestPropsRef.current.flareAmmo,
         latestPropsRef.current.maxFlareAmmo,
-        { resetChamber: shouldResetWeaponChamber }
+        typeof latestPropsRef.current.flareChamberLoaded === 'boolean'
+          ? {
+              chamberLoaded: latestPropsRef.current.flareChamberLoaded,
+              cancelReload: true,
+            }
+          : { resetChamber: shouldResetWeaponChamber }
       )
       if (
         Array.isArray(latestPropsRef.current.restoredIncapacitatedEnemies) &&
