@@ -495,6 +495,8 @@ export const ENEMY_AUDIO_CATEGORIES = Object.freeze({
   ATTACK_HIT: 'attack_hit',
   STUN: 'stun',
   STUN_RECOVERY: 'stun_recovery',
+  INCAPACITATED: 'incapacitated',
+  INCAP_RECOVERY: 'incap_recovery',
   FOOTSTEP: 'footstep',
   VOCAL: 'vocal',
   BREATH: 'breath',
@@ -507,7 +509,9 @@ export const ENEMY_AUDIO_PRIORITIES = Object.freeze({
   [ENEMY_AUDIO_CATEGORIES.ALERT_CHASE]: 2,
   [ENEMY_AUDIO_CATEGORIES.VOCAL]: 3,
   [ENEMY_AUDIO_CATEGORIES.STUN_RECOVERY]: 3,
+  [ENEMY_AUDIO_CATEGORIES.INCAP_RECOVERY]: 4,
   [ENEMY_AUDIO_CATEGORIES.STUN]: 4,
+  [ENEMY_AUDIO_CATEGORIES.INCAPACITATED]: 5,
   [ENEMY_AUDIO_CATEGORIES.ATTACK_WINDUP]: 4,
   [ENEMY_AUDIO_CATEGORIES.ATTACK_HIT]: 5,
 })
@@ -3293,6 +3297,283 @@ export function triggerEnvironmentalDisturbanceCue(ctx, dest, noiseBuffer, varia
 
   return handle.finish()
 }
+
+export function triggerFlareShotCue(ctx, dest, noiseBuffer) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.7 })
+  // Crisply weighted flare breach pop + magnesium launch fizz + pressurized propellant whoosh
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 280,
+      freqEnd: 74,
+      duration: 0.14,
+      attack: 0.002,
+      gain: 0.34,
+      filterType: 'lowpass',
+      filterFreq: 880,
+    })
+  )
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'sawtooth',
+      freqStart: 920,
+      freqEnd: 340,
+      duration: 0.12,
+      attack: 0.003,
+      gain: 0.15,
+      filterType: 'bandpass',
+      filterFreq: 1350,
+      filterQ: 2.2,
+    })
+  )
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: 0.42,
+        attack: 0.004,
+        gain: 0.28,
+        filterType: 'bandpass',
+        filterFreq: 2100,
+        filterFreqEnd: 780,
+        filterQ: 1.4,
+        offset: 0.15,
+      })
+    )
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: 0.52,
+        attack: 0.02,
+        gain: 0.12,
+        filterType: 'highpass',
+        filterFreq: 2600,
+        delay: 0.06,
+        offset: 0.72,
+      })
+    )
+  }
+  return handle
+}
+
+export function triggerFlareEmptyCue(ctx, dest) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.16 })
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'square',
+      freqStart: 1320,
+      freqEnd: 680,
+      duration: 0.045,
+      attack: 0.001,
+      gain: 0.16,
+      filterType: 'bandpass',
+      filterFreq: 1650,
+      filterQ: 3.4,
+    })
+  )
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: 'triangle',
+      freqStart: 420,
+      freqEnd: 210,
+      duration: 0.055,
+      attack: 0.002,
+      gain: 0.14,
+      delay: 0.028,
+    })
+  )
+  return handle
+}
+
+export function triggerFlareImpactCue(ctx, dest, noiseBuffer, hitEnemy = false) {
+  if (!ctx || !dest) return null
+  const handle = createCueBusHandle(ctx, dest, { durationSec: 0.56 })
+  handle.track(
+    playToneBurst(ctx, handle.target, {
+      type: hitEnemy ? 'sawtooth' : 'triangle',
+      freqStart: hitEnemy ? 410 : 210,
+      freqEnd: hitEnemy ? 92 : 68,
+      duration: hitEnemy ? 0.22 : 0.15,
+      attack: 0.002,
+      gain: hitEnemy ? 0.28 : 0.2,
+      filterType: 'lowpass',
+      filterFreq: hitEnemy ? 1300 : 620,
+    })
+  )
+  if (noiseBuffer) {
+    handle.track(
+      playNoiseBurst(ctx, handle.target, noiseBuffer, {
+        duration: hitEnemy ? 0.36 : 0.26,
+        attack: 0.004,
+        gain: hitEnemy ? 0.3 : 0.2,
+        filterType: 'bandpass',
+        filterFreq: hitEnemy ? 2400 : 1500,
+        filterFreqEnd: 650,
+        filterQ: 1.6,
+        offset: 0.35,
+      })
+    )
+  }
+  return handle
+}
+
+export function triggerEnemyIncapacitatedCue(
+  ctx,
+  dest,
+  noiseBuffer,
+  isRecovery = false,
+  enemyType = 'wraith',
+  options = {}
+) {
+  if (!ctx || !dest) return null
+  const normalizedType = normalizeAlertEnemyType(enemyType)
+  const category = isRecovery
+    ? ENEMY_AUDIO_CATEGORIES.INCAP_RECOVERY
+    : ENEMY_AUDIO_CATEGORIES.INCAPACITATED
+  const durationSec = isRecovery ? 0.65 : 0.82
+
+  const handle = createEnemyCueHandle(ctx, dest, {
+    cueGainValue:
+      Number.isFinite(Number(options?.cueGainValue)) && Number(options.cueGainValue) > 0
+        ? Number(options.cueGainValue)
+        : 1,
+    durationSec,
+    kind: isRecovery ? 'enemy_incap_recovery' : 'enemy_incapacitated',
+    variant: normalizedType,
+    category,
+    enemyId: options?.enemyId ?? null,
+    enemyType: normalizedType,
+    priority: Number.isFinite(Number(options?.priority))
+      ? Number(options.priority)
+      : ENEMY_AUDIO_PRIORITIES[category],
+    onComplete: options?.onComplete,
+  })
+  handle.isRecovery = Boolean(isRecovery)
+
+  if (!isRecovery) {
+    if (normalizedType === 'phantom') {
+      handle.track(
+        playToneBurst(ctx, handle.target, {
+          type: 'sawtooth',
+          freqStart: 690,
+          freqEnd: 175,
+          duration: 0.44,
+          attack: 0.008,
+          gain: 0.24,
+          filterType: 'bandpass',
+          filterFreq: 1120,
+          filterFreqEnd: 380,
+          filterQ: 2.8,
+        })
+      )
+      handle.track(
+        playToneBurst(ctx, handle.target, {
+          type: 'triangle',
+          freqStart: 150,
+          freqEnd: 52,
+          duration: 0.28,
+          attack: 0.01,
+          gain: 0.22,
+          delay: 0.14,
+        })
+      )
+    } else if (normalizedType === 'revenant') {
+      handle.track(
+        playToneBurst(ctx, handle.target, {
+          type: 'sawtooth',
+          freqStart: 165,
+          freqEnd: 46,
+          duration: 0.62,
+          attack: 0.012,
+          gain: 0.3,
+          filterType: 'lowpass',
+          filterFreq: 420,
+        })
+      )
+      handle.track(
+        playToneBurst(ctx, handle.target, {
+          type: 'triangle',
+          freqStart: 88,
+          freqEnd: 34,
+          duration: 0.36,
+          attack: 0.01,
+          gain: 0.32,
+          delay: 0.18,
+        })
+      )
+    } else {
+      handle.track(
+        playToneBurst(ctx, handle.target, {
+          type: 'sine',
+          freqStart: 540,
+          freqEnd: 145,
+          duration: 0.48,
+          attack: 0.01,
+          gain: 0.22,
+        })
+      )
+      handle.track(
+        playToneBurst(ctx, handle.target, {
+          type: 'triangle',
+          freqStart: 860,
+          freqEnd: 290,
+          duration: 0.34,
+          attack: 0.006,
+          gain: 0.16,
+          filterType: 'bandpass',
+          filterFreq: 980,
+          filterQ: 2.2,
+        })
+      )
+    }
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.target, noiseBuffer, {
+          duration: 0.45,
+          attack: 0.01,
+          gain: 0.22,
+          filterType: 'bandpass',
+          filterFreq: normalizedType === 'revenant' ? 620 : 1480,
+          filterFreqEnd: 280,
+          filterQ: 1.5,
+          offset: 0.4,
+        })
+      )
+    }
+  } else {
+    // Recovery rise / mechanical & vocal stir
+    handle.track(
+      playToneBurst(ctx, handle.target, {
+        type: normalizedType === 'revenant' ? 'sawtooth' : 'triangle',
+        freqStart: normalizedType === 'revenant' ? 58 : 175,
+        freqEnd: normalizedType === 'revenant' ? 148 : 420,
+        duration: 0.46,
+        attack: 0.04,
+        gain: 0.2,
+        filterType: 'bandpass',
+        filterFreq: normalizedType === 'revenant' ? 320 : 740,
+        filterQ: 2.0,
+      })
+    )
+    if (noiseBuffer) {
+      handle.track(
+        playNoiseBurst(ctx, handle.target, noiseBuffer, {
+          duration: 0.36,
+          attack: 0.04,
+          gain: 0.14,
+          filterType: 'bandpass',
+          filterFreq: 680,
+          filterFreqEnd: 1200,
+          filterQ: 1.8,
+          offset: 0.85,
+        })
+      )
+    }
+  }
+
+  return handle
+}
+
 
 export function triggerLightFailureCue(ctx, dest, noiseBuffer, isBlackout = false) {
   const handle = createAmbientCueHandle(ctx, dest, isBlackout ? 1.05 : 0.65, {

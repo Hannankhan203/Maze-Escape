@@ -53,6 +53,10 @@ import {
   triggerExtractionLockPauseCue,
   triggerExtractionDepartCue,
   triggerEnvironmentalFurnitureCue,
+  triggerFlareShotCue,
+  triggerFlareEmptyCue,
+  triggerFlareImpactCue,
+  triggerEnemyIncapacitatedCue,
 } from './audioSynthesis.js'
 import {
   EXERTION_RELIEF_THRESHOLD_SEC,
@@ -100,6 +104,7 @@ export const ENEMY_AUDIO_LIMITS = Object.freeze({
   maxConcurrentVocals: 1,
   maxConcurrentBreaths: 2,
   maxConcurrentFootsteps: 3,
+  maxConcurrentIncap: 3,
   maxActiveEnemyCues: 6,
 })
 
@@ -3003,6 +3008,74 @@ export class HorrorAudioEngine {
     triggerFlashlightCue(this.ctx, this.effectsGain, this.noiseBuffer, active)
   }
 
+  onFlareFired() {
+    if (this.isDisposed) return
+    this._recordCue('flare_fired', {})
+    if (!this.isUnlocked || !this.ctx || !this.effectsGain || this.isPaused) return
+    triggerFlareShotCue(this.ctx, this.effectsGain, this.noiseBuffer)
+  }
+
+  onFlareEmpty() {
+    if (this.isDisposed) return
+    this._recordCue('flare_empty', {})
+    if (!this.isUnlocked || !this.ctx || !this.effectsGain || this.isPaused) return
+    triggerFlareEmptyCue(this.ctx, this.effectsGain)
+  }
+
+  onFlareImpact(worldPos = null, hitEnemy = false, enemyType = null) {
+    if (this.isDisposed || this.isPaused) return
+    if (!this.isUnlocked || !this.ctx || !this.effectsGain) return
+    const pos = worldPos || this._listenerPos
+    const { dest, attenuation, isSpatiallyAudible } = this._createPositionalDestination(pos, {
+      maxDistance: hitEnemy ? 24 : 20,
+      ttlMs: 700,
+      targetBus: this.effectsGain,
+      sendToReverb: true,
+    })
+    this._recordCue(hitEnemy ? 'flare_impact_enemy' : 'flare_impact_wall', {
+      hitEnemy,
+      enemyType,
+      gain: attenuation.gain,
+      distance: attenuation.distance,
+    })
+    if (dest) {
+      triggerFlareImpactCue(this.ctx, dest, this.noiseBuffer, hitEnemy)
+    }
+    if (hitEnemy && isSpatiallyAudible) {
+      this._emitSubtitle('Flare incapacitated enemy', 'player', attenuation.distance, 14, {
+        attenuation,
+        maxDistance: 24,
+      })
+    }
+  }
+
+  onEnemyIncapacitated(enemyType = 'wraith', worldPos = null, enemyId = null) {
+    if (this.isDisposed || this.isPaused) return
+    if (!this.isUnlocked || !this.ctx || (!this.enemyVocalGain && !this.effectsGain)) return
+    this._dispatchEnemyCue({
+      category: ENEMY_AUDIO_CATEGORIES.INCAPACITATED,
+      enemyId: enemyId || `${enemyType}-incap`,
+      enemyType,
+      worldPos: worldPos || this._listenerPos,
+      spatialOptions: {
+        refDistance: 2.0,
+        maxDistance: 22,
+        rolloff: 1.3,
+        ttlMs: 900,
+        targetBus: this.enemyVocalGain || this.effectsGain,
+        sendToReverb: true,
+      },
+      cueName: 'enemy_incapacitated',
+      cueMeta: { enemyId, enemyType },
+      priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.INCAPACITATED],
+      triggerCue: (dest, onComplete) =>
+        triggerEnemyIncapacitatedCue(this.ctx, dest, this.noiseBuffer, false, enemyType, {
+          enemyId,
+          onComplete,
+        }),
+    })
+  }
+
   getAuditionPresets() {
     return AUDITION_PRESETS
   }
@@ -4013,6 +4086,7 @@ export class HorrorAudioEngine {
           tracker = {
             lastState: state,
             wasStunned: false,
+            wasIncapacitated: state === 'incapacitated',
             lastStunEventId: null,
             lastStunAt: -10,
             lastStunRecoveryAt: -10,
@@ -4026,7 +4100,9 @@ export class HorrorAudioEngine {
           this._enemyStateMap.set(enemyId, tracker)
         }
 
-        const isCurrentlyStunned = Boolean(enemy.isStunned || (enemy.stunTimer || 0) > 0)
+        const isCurrentlyIncapacitated = state === 'incapacitated'
+        const isCurrentlyStunned =
+          !isCurrentlyIncapacitated && Boolean(enemy.isStunned || (enemy.stunTimer || 0) > 0)
         const incomingStunEventId = enemy._lastStunEventId ?? null
         const hasNewStunEvent =
           incomingStunEventId !== null &&
@@ -4046,6 +4122,34 @@ export class HorrorAudioEngine {
           anyChaseOrAttack = true
         } else if (state === 'investigate' || state === 'search') {
           anyInvestigateOrClose = true
+        }
+
+        if (isCurrentlyIncapacitated) {
+          tracker.wasIncapacitated = true
+        } else if (tracker.wasIncapacitated) {
+          tracker.wasIncapacitated = false
+          this._dispatchEnemyCue({
+            category: ENEMY_AUDIO_CATEGORIES.INCAP_RECOVERY,
+            enemyId,
+            enemyType,
+            worldPos,
+            spatialOptions: {
+              refDistance: 2.0,
+              maxDistance: 20,
+              rolloff: 1.35,
+              ttlMs: 800,
+              targetBus: this.enemyVocalGain || this.effectsGain,
+              sendToReverb: true,
+            },
+            cueName: 'enemy_incap_recovery',
+            cueMeta: { enemyId, enemyType },
+            priority: ENEMY_AUDIO_PRIORITIES[ENEMY_AUDIO_CATEGORIES.INCAP_RECOVERY],
+            triggerCue: (dest, onComplete) =>
+              triggerEnemyIncapacitatedCue(this.ctx, dest, this.noiseBuffer, true, enemyType, {
+                enemyId,
+                onComplete,
+              }),
+          })
         }
 
         // Edge-triggered Echo Pulse stun entry and single-shot recovery transition cues
@@ -4119,9 +4223,9 @@ export class HorrorAudioEngine {
           }
         }
 
-        // Edge-triggered state transition cues (never restarted every frame or fired while stunned)
+        // Edge-triggered state transition cues (never restarted every frame or fired while stunned/incapacitated)
         if (state !== tracker.lastState) {
-          if (!isCurrentlyStunned) {
+          if (!isCurrentlyStunned && !isCurrentlyIncapacitated) {
             if (
               state === 'chase' &&
               tracker.lastState !== 'attack' &&
@@ -4199,7 +4303,7 @@ export class HorrorAudioEngine {
         }
 
         // Positional enemy footsteps while patrolling, investigating, or chasing (only when genuinely moving)
-        const isAliveAndActive = !isCurrentlyStunned
+        const isAliveAndActive = !isCurrentlyStunned && !isCurrentlyIncapacitated
         let actuallyMoving = isAliveAndActive
         if (enemy._hasLiveUpdate && typeof enemy.isMovingThisFrame === 'boolean') {
           actuallyMoving = isAliveAndActive && enemy.isMovingThisFrame
@@ -4260,7 +4364,7 @@ export class HorrorAudioEngine {
             })
           }
         } else {
-          // Reset/damp step phase when stationary, stunned, or attacking so footsteps stop immediately
+          // Reset/damp step phase when stationary, stunned, incapacitated, or attacking so footsteps stop immediately
           tracker.stepTimer = 0
         }
 
@@ -4268,6 +4372,7 @@ export class HorrorAudioEngine {
         // No pre-dispatch active-count gate so _acquireEnemyCueSlot can evict distant/lower-priority cues.
         if (
           !isCurrentlyStunned &&
+          !isCurrentlyIncapacitated &&
           (state === 'investigate' || state === 'search' || state === 'chase' || state === 'attack') &&
           worldPos &&
           distToListener <= 20.0
@@ -4315,6 +4420,7 @@ export class HorrorAudioEngine {
         // No pre-dispatch active-count gate so _acquireEnemyCueSlot can evict distant/lower-priority cues.
         if (
           !isCurrentlyStunned &&
+          !isCurrentlyIncapacitated &&
           worldPos &&
           distToListener <= 16.0 &&
           (state === 'patrol' || state === 'investigate' || state === 'search' || state === 'chase')

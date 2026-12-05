@@ -52,6 +52,7 @@ import {
   gameReducer,
   generateFreshBaseSeed,
 } from './game/engine/gameReducer.js'
+import { STARTING_FLARE_AMMO } from './game/mechanics/flareGunConfig.js'
 import { reconstructGameStateFromCloudSave } from './game/engine/cloudSaveRestoration.js'
 import {
   AUTOSAVE_STATUS,
@@ -1626,7 +1627,8 @@ function DesktopMazeApp({
       (current.levelsCompleted || 0) > 0 ||
       (current.cumulativeScore || 0) > 0 ||
       (current.itemsCollected || 0) > 0 ||
-      (current.keysCollected || 0) > 0
+      (current.keysCollected || 0) > 0 ||
+      current.flareAmmo !== STARTING_FLARE_AMMO
     if (needsFreshRun) {
       dispatch(createNewGameAction(current))
     }
@@ -2153,6 +2155,15 @@ function DesktopMazeApp({
     }
   }, [])
 
+  const handleFireFlareSync = useCallback((payload) => {
+    if (levelTransitionRef.current.active || arrivalLockedRef.current) return
+    if (payload?.type !== 'flare_fired') return
+    dispatch({
+      type: 'FIRE_FLARE',
+      shotId: payload.shotId ?? null,
+    })
+  }, [])
+
   const handlePlayerDamage = useCallback((damagePayload) => {
     if (levelTransitionRef.current.active || arrivalLockedRef.current) return
     const damage = Number(damagePayload?.damage) || 10
@@ -2538,6 +2549,8 @@ function DesktopMazeApp({
                     health={state.health}
                     maxHealth={state.maxHealth}
                     battery={state.battery}
+                    flareAmmo={state.flareAmmo}
+                    maxFlareAmmo={state.maxFlareAmmo}
                     isGameOver={state.isGameOver}
                     audioPaused={audioPaused}
                     cameraMode={settings.gameplay.cameraMode}
@@ -2547,6 +2560,7 @@ function DesktopMazeApp({
                     onCollectItem={handleCollectItem}
                     onCollectKeycard={handleCollectKeycard}
                     onActivateAbility={handleActivateAbility}
+                    onFlareStateChange={handleFireFlareSync}
                     onPlayerDamage={handlePlayerDamage}
                     onGameOver={handleEngineGameOver}
                     onToggleCameraMode={handleToggleCameraMode}

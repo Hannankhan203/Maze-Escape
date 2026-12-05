@@ -1477,13 +1477,17 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
   if (!enemyGroup?.userData?.rig) return
 
   const resolvedState = state || 'patrol'
-  const isStunned = Boolean(statusOptions?.stunned)
-  const isSlowed = Boolean(statusOptions?.slowed) && !isStunned
-  const cacheKey = isStunned
-    ? `${resolvedState}:stunned`
-    : isSlowed
-      ? `${resolvedState}:slowed`
-      : resolvedState
+  const isIncapacitated =
+    Boolean(statusOptions?.incapacitated) || resolvedState === 'incapacitated'
+  const isStunned = !isIncapacitated && Boolean(statusOptions?.stunned)
+  const isSlowed = Boolean(statusOptions?.slowed) && !isStunned && !isIncapacitated
+  const cacheKey = isIncapacitated
+    ? `${resolvedState}:incapacitated`
+    : isStunned
+      ? `${resolvedState}:stunned`
+      : isSlowed
+        ? `${resolvedState}:slowed`
+        : resolvedState
   if (enemyGroup.userData._visualState === cacheKey) {
     return
   }
@@ -1502,7 +1506,14 @@ export function updateEnemyVisualState(enemyGroup, state, statusOptions = null) 
   let deadEyeEmissiveIntensity
   let revenantEyeEmissiveIntensity
 
-  if (isStunned) {
+  if (isIncapacitated) {
+    color = 0x5c3624
+    emissive = 0x3b1d12
+    intensity = 0.08
+    eyeEmissiveIntensity = 0.14
+    deadEyeEmissiveIntensity = 0.09
+    revenantEyeEmissiveIntensity = 0.14
+  } else if (isStunned) {
     color = 0x38bdf8
     emissive = 0x0284c7
     intensity = 0.25

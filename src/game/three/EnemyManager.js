@@ -594,6 +594,9 @@ export class EnemyManager {
     }
 
     const getInverseMass = (agent) => {
+      if (agent.state === ENEMY_STATES.INCAPACITATED || agent.isIncapacitated?.()) {
+        return 0.15
+      }
       if (agent.isStunned || agent.stunTimer > 0 || agent.state === ENEMY_STATES.ATTACK) {
         return 0.25
       }

@@ -20,6 +20,13 @@ import {
   COLLECTIBLE_TYPES,
   MANUAL_COLLECTIBLE_TYPES,
 } from '../../game/mechanics/collectiblesConfig.js'
+import {
+  FLARE_FEEDBACK_TYPES,
+  MAX_FLARE_AMMO,
+  STARTING_FLARE_AMMO,
+  normalizeFlareAmmo,
+  resolveFlareAmmoCap,
+} from '../../game/mechanics/flareGunConfig.js'
 import { useContinuousInput } from '../../hooks/useContinuousInput.js'
 import LazyChunkBoundary from '../common/LazyChunkBoundary.jsx'
 import Minimap3D from './Minimap3D.jsx'
@@ -67,6 +74,8 @@ function MazeViewport3D({
   health = 100,
   maxHealth = 100,
   battery = undefined,
+  flareAmmo = STARTING_FLARE_AMMO,
+  maxFlareAmmo = MAX_FLARE_AMMO,
   isGameOver = false,
   audioPaused = false,
   cameraMode = 'first-person',
@@ -76,6 +85,7 @@ function MazeViewport3D({
   onCollectItem = null,
   onCollectKeycard = null,
   onActivateAbility = null,
+  onFlareStateChange = null,
   onInteract = null,
   onPlayerDamage = null,
   onGameOver = null,
@@ -173,6 +183,8 @@ function MazeViewport3D({
   const horrorPulseTimeoutRef = useRef(null)
   const [hidingDeniedNotice, setHidingDeniedNotice] = useState(null)
   const hidingDeniedNoticeTimeoutRef = useRef(null)
+  const [flareNotice, setFlareNotice] = useState(null)
+  const flareNoticeTimeoutRef = useRef(null)
 
   const damageFlash = damageFlashState.runId === runId && damageFlashState.active
   const floatingDamage =
@@ -418,6 +430,21 @@ function MazeViewport3D({
     }
     return minimapRef.current?.triggerHint?.() || null
   }, [wayfinderEnabled, isInteractive])
+  const handleFireFlare = useCallback(() => {
+    const engine = engineRef.current
+    if (!engine || !isInteractive) return null
+    if (
+      engine.isSpawnSequenceActive?.() ||
+      engine.isExtractionSequenceActive?.() ||
+      engine.isLevelTransitionActive?.() ||
+      engine.isArrivalActive?.()
+    ) {
+      return null
+    }
+    engine.unlockAudio?.()
+    return engine.fireFlare?.() || null
+  }, [isInteractive])
+
   const {
     inputRef,
     reset: resetContinuousInput,
@@ -425,6 +452,7 @@ function MazeViewport3D({
     enabled: isInteractive,
     keyBindings: engineConfig?.keyBindings,
     onActivateAbility: handleEngineActivateAbility,
+    onFireFlare: handleFireFlare,
     onToggleFlashlight: handleToggleFlashlight,
     onTriggerWayfinder: handleTriggerWayfinder,
     onCycleCameraDistance: handleCycleCameraDistance,
@@ -456,6 +484,8 @@ function MazeViewport3D({
     health,
     maxHealth,
     battery,
+    flareAmmo,
+    maxFlareAmmo,
     isGameOver,
     controlsEnabled,
     showDiagnosticsModal,
@@ -472,6 +502,7 @@ function MazeViewport3D({
     onPlayerCellChange,
     onCollectItem,
     onCollectKeycard,
+    onFlareStateChange,
     onInteract,
     onPlayerDamage,
     onGameOver,
@@ -515,6 +546,8 @@ function MazeViewport3D({
       if (immunityTimeoutRef.current) clearTimeout(immunityTimeoutRef.current)
       if (floatingDamageTimeoutRef.current) clearTimeout(floatingDamageTimeoutRef.current)
       if (horrorPulseTimeoutRef.current) clearTimeout(horrorPulseTimeoutRef.current)
+      if (hidingDeniedNoticeTimeoutRef.current) clearTimeout(hidingDeniedNoticeTimeoutRef.current)
+      if (flareNoticeTimeoutRef.current) clearTimeout(flareNoticeTimeoutRef.current)
       if (auditionResetTimerRef.current) clearTimeout(auditionResetTimerRef.current)
     }
   }, [])
@@ -595,6 +628,8 @@ function MazeViewport3D({
       health,
       maxHealth,
       battery,
+      flareAmmo,
+      maxFlareAmmo,
       isGameOver,
       controlsEnabled,
       showDiagnosticsModal,
@@ -612,6 +647,7 @@ function MazeViewport3D({
       onPlayerCellChange,
       onCollectItem,
       onCollectKeycard,
+      onFlareStateChange,
       onInteract,
       onPlayerDamage,
       onGameOver,
@@ -636,6 +672,8 @@ function MazeViewport3D({
     health,
     maxHealth,
     battery,
+    flareAmmo,
+    maxFlareAmmo,
     isGameOver,
     controlsEnabled,
     showDiagnosticsModal,
@@ -653,6 +691,7 @@ function MazeViewport3D({
     onPlayerCellChange,
     onCollectItem,
     onCollectKeycard,
+    onFlareStateChange,
     onInteract,
     onPlayerDamage,
     onGameOver,
@@ -840,6 +879,65 @@ function MazeViewport3D({
             thirdPersonCameraMode: latestPropsRef.current.thirdPersonCameraMode,
             initialHealth: latestPropsRef.current.health,
             maxHealth: latestPropsRef.current.maxHealth,
+            initialFlareAmmo: latestPropsRef.current.flareAmmo,
+            maxFlareAmmo: latestPropsRef.current.maxFlareAmmo,
+            onFlareStateChange: (event) => {
+              if (!event) return
+              if (event.type === FLARE_FEEDBACK_TYPES.FIRED) {
+                latestPropsRef.current.onFlareStateChange?.(event)
+                return
+              }
+              let notice = null
+              let durationMs = 1500
+              if (event.type === FLARE_FEEDBACK_TYPES.HIT) {
+                const rawName = String(event.enemyType || 'enemy')
+                const label = rawName.charAt(0).toUpperCase() + rawName.slice(1)
+                notice = {
+                  kind: 'hit',
+                  text: event.incapacitated
+                    ? `Flare Hit — ${label} Incapacitated`
+                    : `Flare Hit — ${label} Already Down`,
+                }
+                durationMs = 1900
+              } else if (event.type === FLARE_FEEDBACK_TYPES.MISS) {
+                notice = {
+                  kind: 'miss',
+                  text: 'Flare Impacted Surface',
+                }
+                durationMs = 1050
+              } else if (event.type === FLARE_FEEDBACK_TYPES.EMPTY) {
+                notice = {
+                  kind: 'empty',
+                  text: 'Flare Gun Empty',
+                }
+                durationMs = 1400
+              } else if (event.type === FLARE_FEEDBACK_TYPES.BLOCKED_HIDING) {
+                notice = {
+                  kind: 'blocked',
+                  text: 'Cannot Fire While Hiding',
+                }
+                durationMs = 1400
+              } else if (event.type === FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD) {
+                notice = {
+                  kind: 'blocked',
+                  text: 'Hands Occupied',
+                }
+                durationMs = 1300
+              }
+              if (notice) {
+                if (flareNoticeTimeoutRef.current) {
+                  clearTimeout(flareNoticeTimeoutRef.current)
+                }
+                setFlareNotice({
+                  id: Date.now() + Math.random(),
+                  ...notice,
+                })
+                flareNoticeTimeoutRef.current = setTimeout(() => {
+                  setFlareNotice(null)
+                  flareNoticeTimeoutRef.current = null
+                }, durationMs)
+              }
+            },
             onPlayerDamage: (event) => {
               if (!event?.absorbedByWardingCharm) {
                 triggerDamageFeedbackRef.current?.(event.damage)
@@ -1038,6 +1136,10 @@ function MazeViewport3D({
           if (Number.isFinite(latestPropsRef.current.battery)) {
             engine.setBattery?.(latestPropsRef.current.battery)
           }
+          engine.setFlareAmmo?.(
+            latestPropsRef.current.flareAmmo,
+            latestPropsRef.current.maxFlareAmmo
+          )
           const initialSpawnActive = Boolean(engine.isSpawnSequenceActive?.())
           const initialArrivalLocked = Boolean(
             latestPropsRef.current.isArrivalLocked || initialSpawnActive
@@ -1407,7 +1509,12 @@ function MazeViewport3D({
         clearTimeout(hidingDeniedNoticeTimeoutRef.current)
         hidingDeniedNoticeTimeoutRef.current = null
       }
+      if (flareNoticeTimeoutRef.current) {
+        clearTimeout(flareNoticeTimeoutRef.current)
+        flareNoticeTimeoutRef.current = null
+      }
       setHidingDeniedNotice(null)
+      setFlareNotice(null)
       if (!isMazeChange && isRunChange) {
         engine.resetCombat({
           preserveSpawnSequence: true,
@@ -1437,6 +1544,10 @@ function MazeViewport3D({
       if (Number.isFinite(latestPropsRef.current.battery)) {
         engine.setBattery?.(latestPropsRef.current.battery)
       }
+      engine.setFlareAmmo?.(
+        latestPropsRef.current.flareAmmo,
+        latestPropsRef.current.maxFlareAmmo
+      )
       if (isMazeChange && engine.isLevelTransitionActive?.()) {
         engine.renderFrame?.()
       }
@@ -1632,6 +1743,10 @@ function MazeViewport3D({
       engineRef.current?.updateMovementConfig(moveConfig)
     }
   }, [moveConfig])
+
+  useEffect(() => {
+    engineRef.current?.setFlareAmmo?.(flareAmmo, maxFlareAmmo)
+  }, [flareAmmo, maxFlareAmmo])
 
   const audioVolumesConfig = engineConfig?.audio?.volumes
   useEffect(() => {
@@ -1887,6 +2002,9 @@ function MazeViewport3D({
       isExtractionSequenceActive,
     ]
   )
+  const resolvedMaxFlareAmmo = resolveFlareAmmoCap(maxFlareAmmo)
+  const resolvedFlareAmmo = normalizeFlareAmmo(flareAmmo, resolvedMaxFlareAmmo)
+  const fireFlareKeyLabel = formatKeyTokenLabel(resolvedKeyBindings.fireFlare)
   const resolvedCurrentLevel = resolveAuthoritativeHudLevel({
     currentLevel,
     maze,
@@ -2221,6 +2339,43 @@ function MazeViewport3D({
                     </span>
                   </div>
 
+                  <div
+                    className={[
+                      'maze-vitals-hud__item',
+                      'maze-vitals-hud__item--flares',
+                      resolvedFlareAmmo <= 0 ? 'maze-vitals-hud__item--flare-empty' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    data-testid="maze-flare-hud"
+                    data-flare-ammo={String(resolvedFlareAmmo)}
+                    data-max-flare-ammo={String(resolvedMaxFlareAmmo)}
+                    aria-label={`Flare Gun ${resolvedFlareAmmo} of ${resolvedMaxFlareAmmo} rounds, press ${fireFlareKeyLabel} to fire`}
+                  >
+                    <span className="maze-vitals-hud__icon maze-vitals-hud__icon--flare" aria-hidden="true">
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M3 10h12l3 3-3 3H9l-2 5H3l1-5H3z" />
+                        <path d="M18 8l3-2" />
+                        <path d="M19 12h3" />
+                      </svg>
+                    </span>
+                    <span className="maze-vitals-hud__numeric" data-testid="maze-flare-hud-count">
+                      {resolvedFlareAmmo}/{resolvedMaxFlareAmmo}
+                    </span>
+                    {fireFlareKeyLabel ? (
+                      <kbd className="maze-vitals-hud__keybind">{fireFlareKeyLabel}</kbd>
+                    ) : null}
+                  </div>
+
                   {objectivesEnabled && totalKeys > 0 ? (
                     <div
                       className={[
@@ -2435,6 +2590,21 @@ function MazeViewport3D({
                     data-pickup-notice={pickupNotice.kind}
                   >
                     {pickupNotice.text}
+                  </div>
+                ) : null}
+
+                {flareNotice && !hidingDeniedNotice && !isGameOver && !hasWon ? (
+                  <div
+                    key={`flare-${flareNotice.id}`}
+                    className={[
+                      'maze-flare-notice',
+                      `maze-flare-notice--${flareNotice.kind}`,
+                    ].join(' ')}
+                    role="status"
+                    aria-live="polite"
+                    data-flare-notice={flareNotice.kind}
+                  >
+                    {flareNotice.text}
                   </div>
                 ) : null}
               </div>

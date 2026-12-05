@@ -174,7 +174,8 @@ export const DEFAULT_KEY_BINDINGS = {
   sprint: 'shift',
   flashlight: 'l',
   wayfinder: 'h',
-  // Safe conflict-free defaults: T/R are free; Q avoids preserved V (cycleCameraDistance) and E has no interact collision
+  fireFlare: 'f',
+  // Safe conflict-free defaults: T/R/F are free; Q avoids preserved V (cycleCameraDistance) and E has no interact collision
   phantomVeil: 'q',
   timeFragment: 't',
   watchersEye: 'r',
@@ -198,6 +199,7 @@ export const KEY_BINDING_ACTION_ORDER = [
   'sprint',
   'flashlight',
   'wayfinder',
+  'fireFlare',
   'phantomVeil',
   'timeFragment',
   'watchersEye',
@@ -214,6 +216,7 @@ export const KEY_BINDING_DEFINITIONS = [
   { id: 'sprint', action: 'Sprint / Dash', category: 'Movement' },
   { id: 'flashlight', action: 'Toggle Flashlight', category: 'Actions' },
   { id: 'wayfinder', action: 'Wayfinder Beacon', category: 'Actions' },
+  { id: 'fireFlare', action: 'Fire Flare Gun', category: 'Actions' },
   { id: 'phantomVeil', action: 'Phantom Veil', category: 'Collectibles' },
   { id: 'timeFragment', action: 'Time Fragment', category: 'Collectibles' },
   { id: 'watchersEye', action: "Watcher's Eye", category: 'Collectibles' },

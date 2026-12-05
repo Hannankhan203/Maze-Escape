@@ -5,6 +5,7 @@ import {
   getEnemyArchetypeConfig,
   normalizeEnemyType,
 } from '../generation/enemyPlacement.js'
+import { BASE_INCAPACITATION_DURATION_SECONDS } from '../mechanics/flareGunConfig.js'
 import {
   findCollisionAwarePath,
   findShortestPath,
@@ -45,6 +46,7 @@ export const ENEMY_STATES = {
   CHASE: 'chase',
   SEARCH: 'search',
   ATTACK: 'attack',
+  INCAPACITATED: 'incapacitated',
 }
 
 export const DEFAULT_ENEMY_CONFIG = ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH]
@@ -1269,6 +1271,11 @@ export class EnemyAgent {
     this._preStunState = null
     this._lastStunEventId = null
 
+    // Flare Gun incapacitation state (authoritative, non-stacking)
+    this.incapacitationTimer = 0
+    this.incapacitationDuration = 0
+    this._incapElapsed = 0
+
     // Runtime visual & accessibility settings + zero-allocation attack transition cache
     this._particlesEnabled =
       typeof options?.particlesEnabled === 'boolean' ? options.particlesEnabled : true
@@ -1283,6 +1290,12 @@ export class EnemyAgent {
     this._attackStartPose = {
       ...createEmptyAttackPoseScratch(),
       upperY: 0,
+    }
+    this._incapStartPose = {
+      ...createEmptyAttackPoseScratch(),
+      upperY: 0,
+      lLegY: 0,
+      rLegY: 0,
     }
 
     // Procedural 3D Mesh
@@ -1439,8 +1452,16 @@ export class EnemyAgent {
     }
   }
 
+  isIncapacitated() {
+    return Boolean(
+      !this.isDisposed &&
+        this.state === ENEMY_STATES.INCAPACITATED &&
+        this.incapacitationTimer > 0
+    )
+  }
+
   applyStun(durationSec = ECHO_PULSE_STUN_DURATION_SEC, eventId = null) {
-    if (this.isDisposed) return false
+    if (this.isDisposed || this.isIncapacitated()) return false
     if (
       eventId !== null &&
       eventId !== undefined &&
@@ -1479,6 +1500,402 @@ export class EnemyAgent {
     return true
   }
 
+  _captureIncapStartPose() {
+    const rig = this.mesh?.userData?.rig
+    const p = this._incapStartPose
+    if (!rig || !p) return
+
+    const hipY = rig.restPose?.hipHeight ?? 1.0
+    p.upperY = rig.upperBodyPivot?.position?.y ?? hipY
+    p.lLegY = rig.leftLegPivot?.position?.y ?? hipY
+    p.rLegY = rig.rightLegPivot?.position?.y ?? hipY
+    p.uRx = rig.upperBodyPivot?.rotation?.x ?? 0
+    p.uRy = rig.upperBodyPivot?.rotation?.y ?? 0
+    p.uRz = rig.upperBodyPivot?.rotation?.z ?? 0
+    p.lowerRobeRx = rig.lowerRobePivot?.rotation?.x ?? 0
+    p.lowerRobeRz = rig.lowerRobePivot?.rotation?.z ?? 0
+    p.nRx = rig.neckPivot?.rotation?.x ?? 0
+    p.nRy = rig.neckPivot?.rotation?.y ?? 0
+    p.nRz = rig.neckPivot?.rotation?.z ?? 0
+    p.hRx = rig.headPivot?.rotation?.x ?? 0
+    p.hRy = rig.headPivot?.rotation?.y ?? 0
+    p.hRz = rig.headPivot?.rotation?.z ?? 0
+    p.lArmRx = rig.leftArmPivot?.rotation?.x ?? 0
+    p.lArmRy = rig.leftArmPivot?.rotation?.y ?? 0
+    p.lArmRz = rig.leftArmPivot?.rotation?.z ?? 0
+    p.rArmRx = rig.rightArmPivot?.rotation?.x ?? 0
+    p.rArmRy = rig.rightArmPivot?.rotation?.y ?? 0
+    p.rArmRz = rig.rightArmPivot?.rotation?.z ?? 0
+    p.lElbRx = rig.leftElbowPivot?.rotation?.x ?? 0
+    p.lElbRy = rig.leftElbowPivot?.rotation?.y ?? 0
+    p.lElbRz = rig.leftElbowPivot?.rotation?.z ?? 0
+    p.rElbRx = rig.rightElbowPivot?.rotation?.x ?? 0
+    p.rElbRy = rig.rightElbowPivot?.rotation?.y ?? 0
+    p.rElbRz = rig.rightElbowPivot?.rotation?.z ?? 0
+    p.lWrRx = rig.leftWristPivot?.rotation?.x ?? 0
+    p.lWrRy = rig.leftWristPivot?.rotation?.y ?? 0
+    p.lWrRz = rig.leftWristPivot?.rotation?.z ?? 0
+    p.rWrRx = rig.rightWristPivot?.rotation?.x ?? 0
+    p.rWrRy = rig.rightWristPivot?.rotation?.y ?? 0
+    p.rWrRz = rig.rightWristPivot?.rotation?.z ?? 0
+    p.lLegRx = rig.leftLegPivot?.rotation?.x ?? 0
+    p.lLegRz = rig.leftLegPivot?.rotation?.z ?? 0
+    p.rLegRx = rig.rightLegPivot?.rotation?.x ?? 0
+    p.rLegRz = rig.rightLegPivot?.rotation?.z ?? 0
+    p.lKneeRx = rig.leftKneePivot?.rotation?.x ?? 0
+    p.rKneeRx = rig.rightKneePivot?.rotation?.x ?? 0
+  }
+
+  _restoreRigRestHeightAndStance() {
+    const rig = this.mesh?.userData?.rig
+    if (!rig) return
+    const hipY = rig.restPose?.hipHeight ?? 1.0
+    if (rig.upperBodyPivot) {
+      rig.upperBodyPivot.rotation.set(0, 0, 0)
+      if (rig.restPose?.hipHeight !== undefined) {
+        rig.upperBodyPivot.position.y = hipY
+      }
+    }
+    if (rig.lowerRobePivot) rig.lowerRobePivot.rotation.set(0, 0, 0)
+    if (rig.shroudPivot) {
+      rig.shroudPivot.rotation.set(0, 0, 0)
+      rig.shroudPivot.scale.set(1, 1, 1)
+    }
+    if (rig.neckPivot) rig.neckPivot.rotation.set(0, 0, 0)
+    if (rig.headPivot) rig.headPivot.rotation.set(0, 0, 0)
+    if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.set(0, 0, 0)
+    if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.set(0, 0, 0)
+    if (rig.leftWristPivot) rig.leftWristPivot.rotation.set(0, 0, 0)
+    if (rig.rightWristPivot) rig.rightWristPivot.rotation.set(0, 0, 0)
+    if (rig.leftKneePivot) rig.leftKneePivot.rotation.set(0, 0, 0)
+    if (rig.rightKneePivot) rig.rightKneePivot.rotation.set(0, 0, 0)
+    if (rig.leftArmPivot) rig.leftArmPivot.rotation.set(0, 0, 0)
+    if (rig.rightArmPivot) rig.rightArmPivot.rotation.set(0, 0, 0)
+    if (rig.leftLegPivot) {
+      rig.leftLegPivot.rotation.set(0, 0, 0)
+      if (this.type === ENEMY_TYPES.PHANTOM && rig.restPose?.hipHeight !== undefined) {
+        rig.leftLegPivot.position.y = hipY
+      }
+    }
+    if (rig.rightLegPivot) {
+      rig.rightLegPivot.rotation.set(0, 0, 0)
+      if (this.type === ENEMY_TYPES.PHANTOM && rig.restPose?.hipHeight !== undefined) {
+        rig.rightLegPivot.position.y = hipY
+      }
+    }
+    this._dampLimbs(10)
+  }
+
+  /**
+   * Transitions the enemy into the non-lethal Flare Gun INCAPACITATED state.
+   * Rejects duplicate hits while already incapacitated so remaining duration is never reset or extended.
+   */
+  applyIncapacitation(durationSec = BASE_INCAPACITATION_DURATION_SECONDS) {
+    if (this.isDisposed) return false
+    if (this.state === ENEMY_STATES.INCAPACITATED || this.incapacitationTimer > 0) {
+      return false
+    }
+
+    const safeDuration = Number(durationSec)
+    if (!Number.isFinite(safeDuration) || safeDuration <= 0) {
+      return false
+    }
+
+    // Cancel any active attack or Echo Pulse stun cleanly
+    this.attackTimer = 0
+    this.hasDealtDamageInAttack = false
+    this._activeAttackVariation = null
+    this.isStunned = false
+    this.stunTimer = 0
+    this._preStunState = null
+
+    // Clear pursuit awareness, targets, and navigation memory
+    this.awareness = 0
+    this.loseSightTimer = 0
+    this.idleTimer = 0
+    this.searchTimer = 0
+    this.lastKnownPlayerPos = null
+    this.lastKnownPlayerCell = null
+    this.investigateTarget = null
+    this._lastHeardWorldPos = null
+    this._lastInvestigatedSoundEvent = null
+    this._lastInvestigatedSoundKey = null
+    this.currentPathWaypoints = []
+    this.currentPathIndex = 0
+    this.targetGridCell = null
+    this.repathCooldown = 0
+    this._needsImmediateRepath = false
+    this._deferredRepathFrames = 0
+    this._hadChaseSightLastFrame = false
+    this._postAttackThreatTimer = 0
+    this._postExitThreatTimer = 0
+    this._stuckTimer = 0
+    this._stuckAnchorTimer = 0
+    this._stuckRecoveryTimer = 0
+    this.isMovingThisFrame = false
+
+    this._captureIncapStartPose()
+
+    this.state = ENEMY_STATES.INCAPACITATED
+    this.incapacitationDuration = safeDuration
+    this.incapacitationTimer = safeDuration
+    this._incapElapsed = 0
+
+    if (this.mesh) {
+      updateEnemyVisualState(this.mesh, this.state, {
+        incapacitated: true,
+        stunned: false,
+        slowed: this.isTimeSlowed,
+      })
+    }
+
+    return true
+  }
+
+  _recoverFromIncapacitation() {
+    this.incapacitationTimer = 0
+    this.incapacitationDuration = 0
+    this._incapElapsed = 0
+    this.isStunned = false
+    this.stunTimer = 0
+    this._preStunState = null
+    this.awareness = 0
+    this.loseSightTimer = 0
+    this.idleTimer = 0
+    this.searchTimer = 0
+    this.lastKnownPlayerPos = null
+    this.lastKnownPlayerCell = null
+    this.investigateTarget = null
+    this._lastHeardWorldPos = null
+    this.currentPathWaypoints = []
+    this.currentPathIndex = 0
+    this.targetGridCell = null
+    this.repathCooldown = 0
+    this._needsImmediateRepath = true
+    this.isMovingThisFrame = false
+    this._lastWorldPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this._stuckAnchorPos = { x: this.worldPos.x, z: this.worldPos.z }
+    this.state = ENEMY_STATES.PATROL
+
+    this._restoreRigRestHeightAndStance()
+    if (this.mesh) {
+      updateEnemyVisualState(this.mesh, this.state, {
+        incapacitated: false,
+        stunned: false,
+        slowed: this.isTimeSlowed,
+      })
+    }
+    this._captureAttackStartPose()
+  }
+
+  _animateIncapacitated() {
+    const rig = this.mesh?.userData?.rig
+    if (!rig) return
+
+    const total = Math.max(0.2, this.incapacitationDuration || BASE_INCAPACITATION_DURATION_SECONDS)
+    const elapsed = clampUnit(this._incapElapsed / total) * total
+    const collapseDur = Math.min(0.42, total * 0.22)
+    const recoverDur = Math.min(0.75, total * 0.25)
+    const recoverStart = Math.max(collapseDur, total - recoverDur)
+    const motionScale = this._reducedMotion ? 0.3 : 1.0
+    const sp = this._incapStartPose || createEmptyAttackPoseScratch()
+    const hipY = rig.restPose?.hipHeight ?? 1.0
+
+    let downUpperY
+    let downLegY = hipY
+    let uRx
+    let uRy
+    let uRz
+    let lowerRobeRx = 0
+    let lowerRobeRz = 0
+    let nRx
+    let nRz
+    let hRx
+    let hRy
+    let hRz
+    let lArmRx
+    let lArmRz
+    let rArmRx
+    let rArmRz
+    let lElbRx
+    let rElbRx
+    let lLegRx
+    let rLegRx
+    let lKneeRx = 0
+    let rKneeRx = 0
+    let shroudScaleX = 1.0
+    let shroudScaleY = 1.0
+    let shroudScaleZ = 1.0
+    let shroudRx = 0
+
+    const twitchSlow = Math.sin(this._incapElapsed * 11.5) * motionScale
+    const twitchFast = Math.sin(this._incapElapsed * 21.0 + 1.3) * motionScale
+
+    if (this.type === ENEMY_TYPES.PHANTOM) {
+      downUpperY = 0.48
+      downLegY = 0.48
+      uRx = -0.78 + twitchSlow * 0.04
+      uRy = 0.14 + twitchFast * 0.03
+      uRz = -0.22 + twitchSlow * 0.04
+      nRx = 0.42 + twitchSlow * 0.05
+      nRz = 0.18
+      hRx = 0.58 + twitchFast * 0.08
+      hRy = twitchSlow * 0.18
+      hRz = 0.32 - twitchFast * 0.06
+      lArmRx = 1.02 + twitchFast * 0.06
+      lArmRz = -0.24
+      rArmRx = 0.88 - twitchFast * 0.06
+      rArmRz = 0.26
+      lElbRx = -0.58
+      rElbRx = -0.42
+      lLegRx = 0.96
+      rLegRx = 0.82
+      lKneeRx = -1.78
+      rKneeRx = -1.62
+    } else if (this.type === ENEMY_TYPES.REVENANT) {
+      downUpperY = 0.40
+      uRx = -0.82 + twitchSlow * 0.03
+      uRy = -0.10 + twitchFast * 0.02
+      uRz = 0.24 + twitchSlow * 0.03
+      nRx = 0.36 + twitchSlow * 0.04
+      nRz = -0.14
+      hRx = 0.52 + twitchFast * 0.05
+      hRy = twitchSlow * 0.12
+      hRz = -0.26 + twitchFast * 0.05
+      lArmRx = 1.12 + twitchFast * 0.04
+      lArmRz = -0.26
+      rArmRx = 1.04 - twitchFast * 0.04
+      rArmRz = 0.28
+      lElbRx = -0.45
+      rElbRx = -0.42
+      lLegRx = 0.65
+      rLegRx = 0.54
+      shroudScaleX = 1.24
+      shroudScaleY = 0.72
+      shroudScaleZ = 1.24
+      shroudRx = 0.44
+    } else {
+      // Wraith: collapsed spectral drop keeping shredded robe above ground
+      downUpperY = 0.38
+      uRx = -0.66 + twitchSlow * 0.045
+      uRy = 0.14 + twitchFast * 0.03
+      uRz = 0.22 - twitchSlow * 0.035
+      lowerRobeRx = 0.56
+      lowerRobeRz = -0.14
+      nRx = 0.42 + twitchSlow * 0.05
+      nRz = -0.12
+      hRx = 0.55 + twitchFast * 0.07
+      hRy = twitchSlow * 0.16
+      hRz = -0.24 + twitchFast * 0.06
+      lArmRx = 0.92 + twitchFast * 0.05
+      lArmRz = -0.28
+      rArmRx = 0.86 - twitchFast * 0.05
+      rArmRz = 0.28
+      lElbRx = -0.65
+      rElbRx = -0.58
+      lLegRx = 0.72
+      rLegRx = 0.58
+    }
+
+    const collapseT = collapseDur > 0 ? smoothstep01(elapsed / collapseDur) : 1
+    const recoverT =
+      elapsed > recoverStart && recoverDur > 0
+        ? smoothstep01((elapsed - recoverStart) / recoverDur)
+        : 0
+
+    const blendPose = (startVal, downVal, restVal = 0) => {
+      if (elapsed <= collapseDur) {
+        return startVal + (downVal - startVal) * collapseT
+      }
+      if (elapsed >= recoverStart) {
+        return downVal + (restVal - downVal) * recoverT
+      }
+      return downVal
+    }
+
+    if (rig.upperBodyPivot) {
+      rig.upperBodyPivot.position.y = Math.max(0.32, blendPose(sp.upperY ?? hipY, downUpperY, hipY))
+      rig.upperBodyPivot.rotation.x = blendPose(sp.uRx ?? 0, uRx, 0)
+      rig.upperBodyPivot.rotation.y = blendPose(sp.uRy ?? 0, uRy, 0)
+      rig.upperBodyPivot.rotation.z = blendPose(sp.uRz ?? 0, uRz, 0)
+    }
+    if (rig.lowerRobePivot) {
+      rig.lowerRobePivot.rotation.x = blendPose(sp.lowerRobeRx ?? 0, lowerRobeRx, 0)
+      rig.lowerRobePivot.rotation.z = blendPose(sp.lowerRobeRz ?? 0, lowerRobeRz, 0)
+    }
+    if (rig.shroudPivot) {
+      rig.shroudPivot.rotation.x = blendPose(0, shroudRx, 0)
+      rig.shroudPivot.scale.set(
+        blendPose(1, shroudScaleX, 1),
+        blendPose(1, shroudScaleY, 1),
+        blendPose(1, shroudScaleZ, 1)
+      )
+    }
+    if (rig.neckPivot) {
+      rig.neckPivot.rotation.x = blendPose(sp.nRx ?? 0, nRx, 0)
+      rig.neckPivot.rotation.y = blendPose(sp.nRy ?? 0, 0, 0)
+      rig.neckPivot.rotation.z = blendPose(sp.nRz ?? 0, nRz, 0)
+    }
+    if (rig.headPivot) {
+      rig.headPivot.rotation.x = blendPose(sp.hRx ?? 0, hRx, 0)
+      rig.headPivot.rotation.y = blendPose(sp.hRy ?? 0, hRy, 0)
+      rig.headPivot.rotation.z = blendPose(sp.hRz ?? 0, hRz, 0)
+    }
+    if (rig.leftArmPivot) {
+      rig.leftArmPivot.rotation.x = blendPose(sp.lArmRx ?? 0, lArmRx, 0)
+      rig.leftArmPivot.rotation.y = blendPose(sp.lArmRy ?? 0, 0, 0)
+      rig.leftArmPivot.rotation.z = blendPose(sp.lArmRz ?? 0, lArmRz, 0)
+    }
+    if (rig.rightArmPivot) {
+      rig.rightArmPivot.rotation.x = blendPose(sp.rArmRx ?? 0, rArmRx, 0)
+      rig.rightArmPivot.rotation.y = blendPose(sp.rArmRy ?? 0, 0, 0)
+      rig.rightArmPivot.rotation.z = blendPose(sp.rArmRz ?? 0, rArmRz, 0)
+    }
+    if (rig.leftElbowPivot) {
+      rig.leftElbowPivot.rotation.x = blendPose(sp.lElbRx ?? 0, lElbRx, 0)
+      rig.leftElbowPivot.rotation.y = blendPose(sp.lElbRy ?? 0, 0, 0)
+      rig.leftElbowPivot.rotation.z = blendPose(sp.lElbRz ?? 0, 0, 0)
+    }
+    if (rig.rightElbowPivot) {
+      rig.rightElbowPivot.rotation.x = blendPose(sp.rElbRx ?? 0, rElbRx, 0)
+      rig.rightElbowPivot.rotation.y = blendPose(sp.rElbRy ?? 0, 0, 0)
+      rig.rightElbowPivot.rotation.z = blendPose(sp.rElbRz ?? 0, 0, 0)
+    }
+    if (rig.leftWristPivot) {
+      rig.leftWristPivot.rotation.x = blendPose(sp.lWrRx ?? 0, 0.28, 0)
+      rig.leftWristPivot.rotation.y = blendPose(sp.lWrRy ?? 0, 0, 0)
+      rig.leftWristPivot.rotation.z = blendPose(sp.lWrRz ?? 0, 0, 0)
+    }
+    if (rig.rightWristPivot) {
+      rig.rightWristPivot.rotation.x = blendPose(sp.rWrRx ?? 0, 0.28, 0)
+      rig.rightWristPivot.rotation.y = blendPose(sp.rWrRy ?? 0, 0, 0)
+      rig.rightWristPivot.rotation.z = blendPose(sp.rWrRz ?? 0, 0, 0)
+    }
+    if (rig.leftLegPivot) {
+      if (this.type === ENEMY_TYPES.PHANTOM) {
+        rig.leftLegPivot.position.y = Math.max(0.32, blendPose(sp.lLegY ?? hipY, downLegY, hipY))
+      }
+      rig.leftLegPivot.rotation.x = blendPose(sp.lLegRx ?? 0, lLegRx, 0)
+      rig.leftLegPivot.rotation.z = blendPose(sp.lLegRz ?? 0, 0, 0)
+    }
+    if (rig.rightLegPivot) {
+      if (this.type === ENEMY_TYPES.PHANTOM) {
+        rig.rightLegPivot.position.y = Math.max(0.32, blendPose(sp.rLegY ?? hipY, downLegY, hipY))
+      }
+      rig.rightLegPivot.rotation.x = blendPose(sp.rLegRx ?? 0, rLegRx, 0)
+      rig.rightLegPivot.rotation.z = blendPose(sp.rLegRz ?? 0, 0, 0)
+    }
+    if (rig.leftKneePivot) {
+      rig.leftKneePivot.rotation.x = Math.min(0, blendPose(sp.lKneeRx ?? 0, lKneeRx, 0))
+    }
+    if (rig.rightKneePivot) {
+      rig.rightKneePivot.rotation.x = Math.min(0, blendPose(sp.rKneeRx ?? 0, rKneeRx, 0))
+    }
+    if (rig.particleUniforms) {
+      rig.particleUniforms.uAlertBoost.value = 0
+    }
+  }
+
   resetAttackState() {
     this.attackTimer = 0
     this.attackCooldownTimer = 0
@@ -1507,22 +1924,17 @@ export class EnemyAgent {
     this._lastInvestigatedSoundKey = null
     this._spectralTime = 0
     this._alertBoost = 0
-    if (this.state === ENEMY_STATES.ATTACK) {
+    this.incapacitationTimer = 0
+    this.incapacitationDuration = 0
+    this._incapElapsed = 0
+    if (
+      this.state === ENEMY_STATES.ATTACK ||
+      this.state === ENEMY_STATES.INCAPACITATED
+    ) {
       this.state = ENEMY_STATES.PATROL
     }
     this.clearTemporaryEffects()
     const rig = this.mesh?.userData?.rig
-    if (rig?.upperBodyPivot) {
-      rig.upperBodyPivot.rotation.set(0, 0, 0)
-      if (rig.restPose?.hipHeight !== undefined) {
-        rig.upperBodyPivot.position.y = rig.restPose.hipHeight
-      }
-    }
-    if (rig?.lowerRobePivot) rig.lowerRobePivot.rotation.set(0, 0, 0)
-    if (rig?.shroudPivot) {
-      rig.shroudPivot.rotation.set(0, 0, 0)
-      rig.shroudPivot.scale.set(1, 1, 1)
-    }
     if (rig?.particleInner) {
       rig.particleInner.rotation.set(0, 0, 0)
       rig.particleInner.position.set(0, 0, 0)
@@ -1535,22 +1947,14 @@ export class EnemyAgent {
       rig.particleUniforms.uTime.value = 0
       rig.particleUniforms.uAlertBoost.value = 0
     }
-    if (rig?.neckPivot) rig.neckPivot.rotation.set(0, 0, 0)
-    if (rig?.headPivot) rig.headPivot.rotation.set(0, 0, 0)
-    if (rig?.leftElbowPivot) rig.leftElbowPivot.rotation.set(0, 0, 0)
-    if (rig?.rightElbowPivot) rig.rightElbowPivot.rotation.set(0, 0, 0)
-    if (rig?.leftWristPivot) rig.leftWristPivot.rotation.set(0, 0, 0)
-    if (rig?.rightWristPivot) rig.rightWristPivot.rotation.set(0, 0, 0)
-    if (rig?.leftKneePivot) rig.leftKneePivot.rotation.set(0, 0, 0)
-    if (rig?.rightKneePivot) rig.rightKneePivot.rotation.set(0, 0, 0)
-    if (rig?.leftArmPivot) rig.leftArmPivot.rotation.set(0, 0, 0)
-    if (rig?.rightArmPivot) rig.rightArmPivot.rotation.set(0, 0, 0)
-    if (rig?.leftLegPivot) rig.leftLegPivot.rotation.set(0, 0, 0)
-    if (rig?.rightLegPivot) rig.rightLegPivot.rotation.set(0, 0, 0)
+    this._restoreRigRestHeightAndStance()
     this._applyRuntimeVisualSettings()
-    this._dampLimbs(10)
     if (this.mesh) {
-      updateEnemyVisualState(this.mesh, this.state, { stunned: false, slowed: false })
+      updateEnemyVisualState(this.mesh, this.state, {
+        incapacitated: false,
+        stunned: false,
+        slowed: false,
+      })
     }
     this._captureAttackStartPose()
   }
@@ -1722,7 +2126,7 @@ export class EnemyAgent {
    * enemies cleanly retain/reacquire pursuit instead of stalling on stale spot state.
    */
   onPlayerExitedHiding(playerWorldPos, playerGridCell = null, options = {}) {
-    if (this.isDisposed || !this.maze || !playerWorldPos) return false
+    if (this.isDisposed || !this.maze || !playerWorldPos || this.isIncapacitated()) return false
     const dx = playerWorldPos.x - this.worldPos.x
     const dz = playerWorldPos.z - this.worldPos.z
     const dist = Math.hypot(dx, dz)
@@ -4547,6 +4951,59 @@ export class EnemyAgent {
 
     this._hasLiveUpdate = true
     this.isMovingThisFrame = false
+
+    const watchersEyeRevealedEarly =
+      Boolean(playerContext?.playerWorldPos) &&
+      (activeEffects?.watchersEyeRemainingMs || 0) > 0 &&
+      distToPlayer <= WATCHERS_EYE_RADIUS_TILES * CELL_SIZE
+
+    if (this.state === ENEMY_STATES.INCAPACITATED) {
+      this.setWatchersEyeReveal(watchersEyeRevealedEarly, this._spectralTime)
+      this.awareness = 0
+      this.loseSightTimer = 0
+      this.isStunned = false
+      this.stunTimer = 0
+      this.incapacitationTimer = Math.max(0, this.incapacitationTimer - delta)
+      this._incapElapsed += delta
+
+      if (this.incapacitationTimer <= 0) {
+        this._recoverFromIncapacitation()
+        return {
+          attackHit: null,
+          state: this.state,
+          enemyType: this.type,
+          worldPos: { ...this.worldPos },
+          isStunned: false,
+          isIncapacitated: false,
+          recoveredFromIncapacitation: true,
+          isTimeSlowed: this.isTimeSlowed,
+          speedMultiplier: this.speedMultiplier,
+          isWatchersEyeRevealed: this.isWatchersEyeRevealed,
+        }
+      }
+
+      this._animateIncapacitated()
+      updateEnemyVisualState(this.mesh, this.state, {
+        incapacitated: true,
+        stunned: false,
+        slowed: this.isTimeSlowed,
+      })
+      this._skipFarVisualArticulation = false
+
+      return {
+        attackHit: null,
+        state: this.state,
+        enemyType: this.type,
+        worldPos: { ...this.worldPos },
+        isStunned: false,
+        isIncapacitated: true,
+        incapacitationRemaining: this.incapacitationTimer,
+        isTimeSlowed: this.isTimeSlowed,
+        speedMultiplier: this.speedMultiplier,
+        isWatchersEyeRevealed: this.isWatchersEyeRevealed,
+      }
+    }
+
     const motionScale = this._reducedMotion ? 0.35 : 1.0
     this.hoverPhase = (this.hoverPhase + delta * 2.1 * motionScale * attackTimeScale) % (Math.PI * 2)
     this.repathCooldown -= delta

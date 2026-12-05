@@ -37,6 +37,9 @@ function buildTokenActionMap(bindings) {
   if (bindings.wayfinder) {
     map.set(bindings.wayfinder, { kind: 'wayfinder' })
   }
+  if (bindings.fireFlare) {
+    map.set(bindings.fireFlare, { kind: 'fireFlare' })
+  }
   if (bindings.phantomVeil) {
     map.set(bindings.phantomVeil, {
       kind: 'ability',
@@ -128,6 +131,7 @@ export function createContinuousInputController({
   onInteract,
   onToggleFlashlight,
   onTriggerWayfinder,
+  onFireFlare,
   onCycleCameraDistance,
   onToggleCameraMode,
 } = {}) {
@@ -242,6 +246,10 @@ export function createContinuousInputController({
     onToggleFlashlight?.()
   }
 
+  function triggerFireFlare() {
+    onFireFlare?.()
+  }
+
   function setKeyBindings(nextBindings) {
     activeKeyBindings = normalizeKeyBindings(nextBindings)
     tokenActionMap = buildTokenActionMap(activeKeyBindings)
@@ -324,6 +332,13 @@ export function createContinuousInputController({
       return
     }
 
+    if (action.kind === 'fireFlare') {
+      event.preventDefault?.()
+      if (event.repeat) return
+      onFireFlare?.()
+      return
+    }
+
     if (action.kind === 'sprint') {
       if (!isShiftToken(token)) {
         event.preventDefault?.()
@@ -395,6 +410,7 @@ export function createContinuousInputController({
     triggerAbility,
     triggerInteract,
     toggleFlashlight,
+    triggerFireFlare,
     reset,
     getInputState,
   }
@@ -413,6 +429,7 @@ export function useContinuousInput({
   onInteract,
   onToggleFlashlight,
   onTriggerWayfinder,
+  onFireFlare,
   onCycleCameraDistance,
   onToggleCameraMode,
 } = {}) {
@@ -423,6 +440,7 @@ export function useContinuousInput({
   const onInteractRef = useRef(onInteract)
   const onToggleFlashlightRef = useRef(onToggleFlashlight)
   const onTriggerWayfinderRef = useRef(onTriggerWayfinder)
+  const onFireFlareRef = useRef(onFireFlare)
   const onCycleCameraDistanceRef = useRef(onCycleCameraDistance)
   const onToggleCameraModeRef = useRef(onToggleCameraMode)
 
@@ -449,6 +467,10 @@ export function useContinuousInput({
   }, [onTriggerWayfinder])
 
   useEffect(() => {
+    onFireFlareRef.current = onFireFlare
+  }, [onFireFlare])
+
+  useEffect(() => {
     onCycleCameraDistanceRef.current = onCycleCameraDistance
   }, [onCycleCameraDistance])
 
@@ -464,6 +486,7 @@ export function useContinuousInput({
       onInteract: () => onInteractRef.current?.(),
       onToggleFlashlight: () => onToggleFlashlightRef.current?.(),
       onTriggerWayfinder: () => onTriggerWayfinderRef.current?.(),
+      onFireFlare: () => onFireFlareRef.current?.(),
       onCycleCameraDistance: () => onCycleCameraDistanceRef.current?.(),
       onToggleCameraMode: () => onToggleCameraModeRef.current?.(),
     })
@@ -513,6 +536,10 @@ export function useContinuousInput({
     controllerRef.current?.toggleFlashlight?.()
   }, [])
 
+  const triggerFireFlare = useCallback(() => {
+    controllerRef.current?.triggerFireFlare?.()
+  }, [])
+
   const reset = useCallback(() => {
     controllerRef.current?.reset()
   }, [])
@@ -523,6 +550,7 @@ export function useContinuousInput({
     triggerAbility,
     triggerInteract,
     toggleFlashlight,
+    triggerFireFlare,
     reset,
   }
 }
