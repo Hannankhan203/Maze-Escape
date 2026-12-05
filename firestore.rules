@@ -415,10 +415,22 @@ service cloud.firestore {
         && isValidMetadata(data.metadata, data.gameState);
     }
 
-    function isImmutableSlotIdentityPreserved() {
-      return request.resource.data.slotId == resource.data.slotId
-        && request.resource.data.slotType == resource.data.slotType
-        && request.resource.data.slotNumber == resource.data.slotNumber;
+    function isImmutableSlotIdentityPreserved(slotId) {
+      let incoming = request.resource.data;
+      let existing = resource.data;
+      let expectedType = isAutosaveSlotId(slotId) ? 'autosave' : 'manual';
+      let expectedNum = expectedSlotNumber(slotId);
+
+      let hasValidExistingSlotId = ('slotId' in existing) && existing.slotId == slotId;
+      let hasValidExistingSlotType = ('slotType' in existing) && existing.slotType == expectedType;
+      let hasValidExistingSlotNumber = ('slotNumber' in existing) && existing.slotNumber == expectedNum;
+
+      return incoming.slotId == slotId
+        && incoming.slotType == expectedType
+        && incoming.slotNumber == expectedNum
+        && (hasValidExistingSlotId ? incoming.slotId == existing.slotId : incoming.slotId == slotId)
+        && (hasValidExistingSlotType ? incoming.slotType == existing.slotType : incoming.slotType == expectedType)
+        && (hasValidExistingSlotNumber ? incoming.slotNumber == existing.slotNumber : incoming.slotNumber == expectedNum);
     }
 
     function isValidUpdatedCreatedAt() {
@@ -727,7 +739,7 @@ service cloud.firestore {
         allow update: if isOwner(uid)
           && isValidSlotId(slotId)
           && isValidSaveDoc(slotId)
-          && isImmutableSlotIdentityPreserved()
+          && isImmutableSlotIdentityPreserved(slotId)
           && isValidUpdatedCreatedAt();
 
         // Deletion is strictly restricted to the owner's manual save slots ('slot_1'..'slot_5').

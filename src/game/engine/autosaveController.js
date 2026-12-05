@@ -56,7 +56,7 @@ export function mapAutosaveErrorMessage(error) {
     case CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED:
       return 'Sign in or use Guest Mode to enable cloud autosave.'
     case CLOUD_SAVE_ERROR_CODES.PERMISSION_DENIED:
-      return 'Cloud autosave was denied for this account. Check your sign-in session.'
+      return 'Cloud autosave was rejected by server security rules for the current session or save data.'
     case CLOUD_SAVE_ERROR_CODES.QUOTA_EXCEEDED:
       return 'Cloud save quota limit reached. Try again later or use manual save.'
     case CLOUD_SAVE_ERROR_CODES.NETWORK_OFFLINE:
@@ -167,6 +167,7 @@ export function createAutosaveController({
   let sessionEpoch = 0
   let inFlight = false
   let completedCheckpointKeys = new Set()
+  let pendingRetryCheckpointKey = null
   let lastConfirmedFingerprint = null
   let lastConfirmedAutosave = null
   let lastPeriodicAnchorMs = nowFn()
@@ -198,11 +199,19 @@ export function createAutosaveController({
     onStatusChange?.({ ...statusState })
   }
 
+  function hasUnconfirmedCheckpoint() {
+    return Boolean(
+      pendingRetryCheckpointKey &&
+        !completedCheckpointKeys.has(pendingRetryCheckpointKey)
+    )
+  }
+
   function getStatus() {
     return {
       ...statusState,
       requiresExistingAutosaveCheck,
       autosaveCollisionProtected,
+      hasUnconfirmedCheckpoint: hasUnconfirmedCheckpoint(),
       lastConfirmedAutosave: lastConfirmedAutosave
         ? { ...lastConfirmedAutosave }
         : null,
@@ -254,6 +263,7 @@ export function createAutosaveController({
     activeUid = normalizedUid
     sessionEpoch += 1
     completedCheckpointKeys = new Set()
+    pendingRetryCheckpointKey = null
     lastConfirmedFingerprint = null
     lastConfirmedAutosave = null
     queuedLevelTransition = null
@@ -272,6 +282,7 @@ export function createAutosaveController({
   function markSessionBoundary({ resetCheckpointHistory = true } = {}) {
     sessionEpoch += 1
     queuedLevelTransition = null
+    pendingRetryCheckpointKey = null
     requiresExistingAutosaveCheck = false
     autosaveCollisionProtected = false
     lastPeriodicAnchorMs = nowFn()
@@ -284,6 +295,7 @@ export function createAutosaveController({
   function markRestoredSaveBaseline({ fingerprint = null } = {}) {
     sessionEpoch += 1
     queuedLevelTransition = null
+    pendingRetryCheckpointKey = null
     requiresExistingAutosaveCheck = false
     autosaveCollisionProtected = false
     lastConfirmedFingerprint = typeof fingerprint === 'string' ? fingerprint : null
@@ -294,6 +306,7 @@ export function createAutosaveController({
     if (typeof fingerprint === 'string' && fingerprint) {
       lastConfirmedFingerprint = fingerprint
     }
+    pendingRetryCheckpointKey = null
     lastPeriodicAnchorMs = nowFn()
   }
 
@@ -363,37 +376,17 @@ export function createAutosaveController({
       return { ok: false, skipped: true, reason: 'not_eligible' }
     }
 
-    // 3. Re-check live Firebase configuration & authenticated UID before write
+    // 3. Re-check live Firebase configuration & authenticated UID before write.
+    // Offline and local-only / unauthenticated sessions skip cloud autosave cleanly
+    // without attempting a cloud write or emitting a misleading failure notification.
     const preAuth = getLiveAuthContext()
     if (!preAuth?.isConfigured) {
-      if (trigger === AUTOSAVE_TRIGGERS.LEVEL_TRANSITION) {
-        emitStatus({
-          status: AUTOSAVE_STATUS.FAILED,
-          label: 'Autosave failed',
-          detail: mapAutosaveErrorMessage({
-            code: CLOUD_SAVE_ERROR_CODES.NOT_CONFIGURED,
-          }),
-          trigger,
-          level: resolvedSnapshot.gameState.currentLevel ?? null,
-        })
-      }
       return { ok: false, skipped: true, reason: 'unconfigured' }
     }
 
     if (!preAuth.uid) {
       if (activeUid !== null) {
         syncAccount(null)
-      }
-      if (trigger === AUTOSAVE_TRIGGERS.LEVEL_TRANSITION) {
-        emitStatus({
-          status: AUTOSAVE_STATUS.FAILED,
-          label: 'Autosave failed',
-          detail: mapAutosaveErrorMessage({
-            code: CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
-          }),
-          trigger,
-          level: resolvedSnapshot.gameState.currentLevel ?? null,
-        })
       }
       return { ok: false, skipped: true, reason: 'unauthenticated' }
     }
@@ -419,13 +412,15 @@ export function createAutosaveController({
 
     // 5. Enforce minimum 60s interval and dirty-state requirement for periodic saves
     const now = nowFn()
+    const isRetryingFailedCheckpoint = hasUnconfirmedCheckpoint()
     if (trigger === AUTOSAVE_TRIGGERS.PERIODIC) {
       if (now - lastPeriodicAnchorMs < safeMinIntervalMs) {
         return { ok: false, skipped: true, reason: 'throttled' }
       }
       if (
-        !hasUnsavedChanges ||
-        (lastConfirmedFingerprint && currentFingerprint === lastConfirmedFingerprint)
+        !isRetryingFailedCheckpoint &&
+        (!hasUnsavedChanges ||
+          (lastConfirmedFingerprint && currentFingerprint === lastConfirmedFingerprint))
       ) {
         return { ok: false, skipped: true, reason: 'unchanged' }
       }
@@ -472,6 +467,12 @@ export function createAutosaveController({
     const writeEpoch = sessionEpoch
     const writeUid = preAuth.uid
     const writeLevel = resolvedSnapshot.gameState.currentLevel ?? 1
+    const effectiveCheckpointKey =
+      checkpointKey || (isRetryingFailedCheckpoint ? pendingRetryCheckpointKey : null)
+
+    if (trigger === AUTOSAVE_TRIGGERS.LEVEL_TRANSITION && checkpointKey) {
+      pendingRetryCheckpointKey = checkpointKey
+    }
 
     inFlight = true
     lastPeriodicAnchorMs = now
@@ -525,6 +526,7 @@ export function createAutosaveController({
         inFlight = false
         requiresExistingAutosaveCheck = false
         autosaveCollisionProtected = true
+        pendingRetryCheckpointKey = null
         lastPeriodicAnchorMs = nowFn()
         emitStatus({
           status: AUTOSAVE_STATUS.FAILED,
@@ -590,8 +592,16 @@ export function createAutosaveController({
     }
 
     if (result?.ok) {
-      if (checkpointKey) {
-        completedCheckpointKeys.add(checkpointKey)
+      if (effectiveCheckpointKey) {
+        completedCheckpointKeys.add(effectiveCheckpointKey)
+      }
+      if (
+        pendingRetryCheckpointKey &&
+        (!effectiveCheckpointKey ||
+          pendingRetryCheckpointKey === effectiveCheckpointKey)
+      ) {
+        completedCheckpointKeys.add(pendingRetryCheckpointKey)
+        pendingRetryCheckpointKey = null
       }
       lastConfirmedFingerprint = currentFingerprint
       lastConfirmedAutosave = {
@@ -599,7 +609,7 @@ export function createAutosaveController({
         slotId: AUTOSAVE_SLOT_ID,
         level: writeLevel,
         savedAtMs: nowFn(),
-        checkpointKey: checkpointKey || null,
+        checkpointKey: effectiveCheckpointKey || null,
       }
       lastPeriodicAnchorMs = nowFn()
 
@@ -616,12 +626,16 @@ export function createAutosaveController({
         snapshot: resolvedSnapshot,
         fingerprint: currentFingerprint,
         result,
-        checkpointKey,
+        checkpointKey: effectiveCheckpointKey,
         trigger,
       })
     } else {
       // Failed autosave must NOT mark checkpoint completed, must NOT update baseline,
-      // and must NOT erase lastConfirmedAutosave.
+      // and must NOT erase lastConfirmedAutosave. It retains pendingRetryCheckpointKey
+      // so the periodic/online recovery cycle can retry saving the transition checkpoint.
+      if (effectiveCheckpointKey) {
+        pendingRetryCheckpointKey = effectiveCheckpointKey
+      }
       lastPeriodicAnchorMs = nowFn()
       emitStatus({
         status: AUTOSAVE_STATUS.FAILED,
@@ -641,6 +655,7 @@ export function createAutosaveController({
   return {
     getStatus,
     isInFlight,
+    hasUnconfirmedCheckpoint,
     setEnabled,
     syncAccount,
     markSessionBoundary,

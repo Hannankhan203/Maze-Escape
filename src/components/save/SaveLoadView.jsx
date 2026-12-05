@@ -16,6 +16,8 @@ const EMPTY_SLOTS_STATE = Object.freeze({
   autosave: null,
   manualSaves: [],
   bySlotId: {},
+  incompatibleBySlotId: {},
+  incompatibleSaves: [],
   loadedForUid: null,
   skippedInvalidCount: 0,
 })
@@ -202,6 +204,8 @@ function SaveLoadSessionPanel({
       autosave: result.data.autosave || null,
       manualSaves: result.data.manualSaves || [],
       bySlotId: result.data.bySlotId || {},
+      incompatibleBySlotId: result.data.incompatibleBySlotId || {},
+      incompatibleSaves: result.data.incompatibleSaves || [],
       loadedForUid: userId,
       skippedInvalidCount: result.data.skippedInvalidCount || 0,
     })
@@ -229,6 +233,8 @@ function SaveLoadSessionPanel({
         autosave: result.data.autosave || null,
         manualSaves: result.data.manualSaves || [],
         bySlotId: result.data.bySlotId || {},
+        incompatibleBySlotId: result.data.incompatibleBySlotId || {},
+        incompatibleSaves: result.data.incompatibleSaves || [],
         loadedForUid: userId,
         skippedInvalidCount: result.data.skippedInvalidCount || 0,
       })
@@ -277,6 +283,7 @@ function SaveLoadSessionPanel({
     (slotId) => {
       if (isBusy) return
       const existing = slotsState.bySlotId[slotId] || null
+      const incompatible = slotsState.incompatibleBySlotId?.[slotId] || null
       if (!isSaveMode && !existing) {
         return
       }
@@ -285,10 +292,14 @@ function SaveLoadSessionPanel({
       setUnsavedConfirmTarget(null)
       setFeedback(null)
       if (isSaveMode) {
-        setCustomSlotName(existing?.slotName || getDefaultSlotName(slotId))
+        setCustomSlotName(
+          existing?.slotName ||
+            incompatible?.slotName ||
+            getDefaultSlotName(slotId)
+        )
       }
     },
-    [isBusy, isSaveMode, slotsState.bySlotId]
+    [isBusy, isSaveMode, slotsState.bySlotId, slotsState.incompatibleBySlotId]
   )
 
   const executeManualSave = useCallback(
@@ -316,7 +327,10 @@ function SaveLoadSessionPanel({
         return
       }
 
-      const existingSlot = slotsState.bySlotId[slotId] || null
+      const existingSlot =
+        slotsState.bySlotId[slotId] ||
+        slotsState.incompatibleBySlotId?.[slotId] ||
+        null
       const resolvedName =
         typeof slotNameOverride === 'string' && slotNameOverride.trim()
           ? slotNameOverride.trim()
@@ -385,6 +399,7 @@ function SaveLoadSessionPanel({
       getSaveSnapshot,
       isSandbox,
       slotsState.bySlotId,
+      slotsState.incompatibleBySlotId,
       onManualSaveConfirmed,
       pendingLoadAfterSave,
       refreshSlotsFromCloud,
@@ -395,19 +410,34 @@ function SaveLoadSessionPanel({
     (slotId) => {
       if (isBusy || !canSaveCurrentSession) return
       const existing = slotsState.bySlotId[slotId] || null
+      const incompatible = slotsState.incompatibleBySlotId?.[slotId] || null
+      const occupiedRecord = existing || incompatible
       const candidateName =
         selectedSlotId === slotId && customSlotName.trim()
           ? customSlotName.trim()
-          : existing?.slotName || getDefaultSlotName(slotId)
+          : occupiedRecord?.slotName || getDefaultSlotName(slotId)
 
       setSelectedSlotId(slotId)
       setCustomSlotName(candidateName)
       setFeedback(null)
 
-      if (existing) {
+      if (occupiedRecord) {
         setOverwriteTarget({
           slotId,
-          existingSave: existing,
+          existingSave: existing
+            ? existing
+            : {
+                slotId,
+                slotName: incompatible.slotName || getDefaultSlotName(slotId),
+                updatedAt: incompatible.updatedAt,
+                isIncompatible: true,
+                reason: incompatible.reason,
+                metadata: {
+                  level: incompatible.level ?? '—',
+                  playtimeMs: 0,
+                  score: 0,
+                },
+              },
           nextSlotName: candidateName,
         })
         return
@@ -419,6 +449,7 @@ function SaveLoadSessionPanel({
       isBusy,
       canSaveCurrentSession,
       slotsState.bySlotId,
+      slotsState.incompatibleBySlotId,
       selectedSlotId,
       customSlotName,
       executeManualSave,
@@ -576,21 +607,45 @@ function SaveLoadSessionPanel({
 
   const renderSlotCard = (slotId, { isAutosave = false } = {}) => {
     const record = slotsState.bySlotId[slotId] || null
-    const isOccupied = Boolean(record)
+    const incompatibleRecord = !record
+      ? slotsState.incompatibleBySlotId?.[slotId] || null
+      : null
+    const isReadableOccupied = Boolean(record)
+    const isIncompatibleOccupied = Boolean(incompatibleRecord)
+    const isOccupied = isReadableOccupied || isIncompatibleOccupied
     const isSelected = selectedSlotId === slotId
-    const isLoadEmptyDisabled = !isSaveMode && !isOccupied
+    const isLoadEmptyDisabled = !isSaveMode && !isReadableOccupied
     const isSaveBlocked = isSaveMode && (!canSaveCurrentSession || isAutosave)
     const isCardDisabled = isBusy || isLoadEmptyDisabled || isSaveBlocked
 
-    const displayName = record?.slotName || getDefaultSlotName(slotId)
+    const displayName =
+      record?.slotName ||
+      incompatibleRecord?.slotName ||
+      getDefaultSlotName(slotId)
     const slotTypeLabel = isAutosave
       ? 'Dedicated Autosave Slot'
       : `Manual Slot ${slotId.slice('slot_'.length)}`
 
-    const healthPct = isOccupied ? getSlotHealthPercent(record) : null
-    const batteryPct = isOccupied ? getSlotBatteryPercent(record) : null
-    const keycardsText = isOccupied ? getSlotKeycardsText(record) : null
-    const shardsText = isOccupied ? getSlotShardsText(record) : null
+    const healthPct = isReadableOccupied ? getSlotHealthPercent(record) : null
+    const batteryPct = isReadableOccupied ? getSlotBatteryPercent(record) : null
+    const keycardsText = isReadableOccupied ? getSlotKeycardsText(record) : null
+    const shardsText = isReadableOccupied ? getSlotShardsText(record) : null
+
+    const statusBadgeClass = isIncompatibleOccupied
+      ? 'lv-save-slot__status--incompatible'
+      : isReadableOccupied
+        ? isAutosave
+          ? 'lv-save-slot__status--autosave'
+          : 'lv-save-slot__status--occupied'
+        : 'lv-save-slot__status--empty'
+
+    const statusBadgeLabel = isIncompatibleOccupied
+      ? 'Incompatible'
+      : isReadableOccupied
+        ? isAutosave
+          ? 'Autosave'
+          : 'Occupied'
+        : 'Empty'
 
     return (
       <div
@@ -599,6 +654,7 @@ function SaveLoadSessionPanel({
           'lv-save-slot',
           isAutosave ? 'lv-save-slot--autosave' : '',
           isOccupied ? 'lv-save-slot--occupied' : 'lv-save-slot--empty',
+          isIncompatibleOccupied ? 'lv-save-slot--incompatible' : '',
           isSelected ? 'lv-save-slot--selected' : '',
           !isCardDisabled ? 'lv-save-slot--selectable' : 'lv-save-slot--disabled',
         ]
@@ -613,27 +669,19 @@ function SaveLoadSessionPanel({
         aria-label={`${slotTypeLabel}: ${displayName}`}
         data-testid={`save-slot-${slotId}`}
         data-slot-occupied={isOccupied ? 'true' : 'false'}
+        data-slot-incompatible={isIncompatibleOccupied ? 'true' : 'false'}
       >
         <div className="lv-save-slot__head">
           <div className="lv-save-slot__identity">
             <span className="lv-save-slot__type">{slotTypeLabel}</span>
             <span className="lv-save-slot__name">{displayName}</span>
           </div>
-          <span
-            className={[
-              'lv-save-slot__status',
-              isOccupied
-                ? isAutosave
-                  ? 'lv-save-slot__status--autosave'
-                  : 'lv-save-slot__status--occupied'
-                : 'lv-save-slot__status--empty',
-            ].join(' ')}
-          >
-            {isOccupied ? (isAutosave ? 'Autosave' : 'Occupied') : 'Empty'}
+          <span className={['lv-save-slot__status', statusBadgeClass].join(' ')}>
+            {statusBadgeLabel}
           </span>
         </div>
 
-        {isOccupied ? (
+        {isReadableOccupied ? (
           <div className="lv-save-slot__metrics">
             <div className="lv-save-slot__metric">
               <span className="lv-save-slot__metric-label">Level</span>
@@ -675,6 +723,17 @@ function SaveLoadSessionPanel({
               </div>
             ) : null}
           </div>
+        ) : isIncompatibleOccupied ? (
+          <div className="lv-save-slot__incompatible-box">
+            <p className="lv-save-slot__incompatible-copy">
+              {incompatibleRecord.reason}
+            </p>
+            <span className="lv-save-slot__incompatible-hint">
+              {isSaveMode && !isAutosave
+                ? 'Existing slot data is preserved until you explicitly confirm an overwrite.'
+                : 'Occupied slot cannot be loaded directly. You can replace it in Save Game.'}
+            </span>
+          </div>
         ) : (
           <p className="lv-save-slot__empty-copy">
             {isAutosave
@@ -687,9 +746,13 @@ function SaveLoadSessionPanel({
 
         <div className="lv-save-slot__footer">
           <span className="lv-save-slot__timestamp">
-            {isOccupied
+            {isReadableOccupied
               ? `Saved ${formatSavedTimestamp(record.updatedAt)}`
-              : 'No save recorded'}
+              : isIncompatibleOccupied
+                ? incompatibleRecord.updatedAt
+                  ? `Stored ${formatSavedTimestamp(incompatibleRecord.updatedAt)}`
+                  : 'Occupied (legacy / incompatible data)'
+                : 'No save recorded'}
           </span>
 
           {isSaveMode && !isAutosave ? (
@@ -703,7 +766,11 @@ function SaveLoadSessionPanel({
               }}
               data-testid={`save-slot-action-${slotId}`}
             >
-              {isOccupied ? 'Overwrite' : 'Save Here'}
+              {isIncompatibleOccupied
+                ? 'Replace Slot'
+                : isReadableOccupied
+                  ? 'Overwrite'
+                  : 'Save Here'}
             </Button>
           ) : !isSaveMode ? (
             <Button
@@ -716,7 +783,11 @@ function SaveLoadSessionPanel({
               }}
               data-testid={`load-slot-action-${slotId}`}
             >
-              {isOccupied ? 'Load Save' : 'Empty'}
+              {isIncompatibleOccupied
+                ? 'Incompatible'
+                : isReadableOccupied
+                  ? 'Load Save'
+                  : 'Empty'}
             </Button>
           ) : null}
         </div>
@@ -983,6 +1054,38 @@ function SaveLoadSessionPanel({
         </div>
       ) : null}
 
+      {/* Occupied-but-Incompatible Slot Notice */}
+      {isConfigured &&
+      isAuthenticated &&
+      !isLoadingSlots &&
+      (slotsState.incompatibleSaves?.length > 0 ||
+        slotsState.skippedInvalidCount > 0) ? (
+        <div
+          className="lv-saveload__banner lv-saveload__banner--warning"
+          role="status"
+          data-testid="saveload-incompatible-notice"
+        >
+          <div className="lv-saveload__banner-body">
+            <span className="lv-saveload__banner-title">
+              Incompatible Cloud Save Data Detected (
+              {slotsState.incompatibleSaves?.length ||
+                slotsState.skippedInvalidCount}{' '}
+              {(slotsState.incompatibleSaves?.length ||
+                slotsState.skippedInvalidCount) === 1
+                ? 'slot'
+                : 'slots'}
+              )
+            </span>
+            <span>
+              One or more occupied cloud slots contain legacy or malformed data
+              that could not be normalized for loading. Existing data has not been
+              modified—you can replace an incompatible manual slot by confirming
+              an overwrite in Save Game.
+            </span>
+          </div>
+        </div>
+      ) : null}
+
       {/* Gate 1: Firebase Not Configured / Offline Mode */}
       {!isConfigured ? (
         <div className="lv-saveload__gate" data-testid="saveload-offline-gate">
@@ -1064,8 +1167,9 @@ function SaveLoadSessionPanel({
                   Overwrite {getDefaultSlotName(overwriteTarget.slotId)}?
                 </h2>
                 <p className="lv-saveload__confirm-copy">
-                  This manual slot already contains a saved run. Overwriting it will
-                  permanently replace the existing cloud save below.
+                  {overwriteTarget.existingSave.isIncompatible
+                    ? 'This manual slot contains existing incompatible save data. Confirming will permanently replace that stored document with your current session.'
+                    : 'This manual slot already contains a saved run. Overwriting it will permanently replace the existing cloud save below.'}
                 </p>
               </div>
               <div className="lv-saveload__confirm-summary">
@@ -1082,7 +1186,10 @@ function SaveLoadSessionPanel({
                     Saved Level
                   </span>
                   <span className="lv-saveload__confirm-field-value">
-                    Level {overwriteTarget.existingSave.metadata?.level ?? 1}
+                    {overwriteTarget.existingSave.isIncompatible &&
+                    !Number.isInteger(overwriteTarget.existingSave.metadata?.level)
+                      ? 'Incompatible'
+                      : `Level ${overwriteTarget.existingSave.metadata?.level ?? 1}`}
                   </span>
                 </div>
                 <div className="lv-saveload__confirm-field">
@@ -1090,15 +1197,19 @@ function SaveLoadSessionPanel({
                     Playtime
                   </span>
                   <span className="lv-saveload__confirm-field-value">
-                    {formatElapsedTime(
-                      overwriteTarget.existingSave.metadata?.playtimeMs ?? 0
-                    )}
+                    {overwriteTarget.existingSave.isIncompatible
+                      ? 'Unavailable'
+                      : formatElapsedTime(
+                          overwriteTarget.existingSave.metadata?.playtimeMs ?? 0
+                        )}
                   </span>
                 </div>
                 <div className="lv-saveload__confirm-field">
                   <span className="lv-saveload__confirm-field-label">Score</span>
                   <span className="lv-saveload__confirm-field-value">
-                    {formatScore(overwriteTarget.existingSave.metadata?.score ?? 0)}
+                    {overwriteTarget.existingSave.isIncompatible
+                      ? 'Unavailable'
+                      : formatScore(overwriteTarget.existingSave.metadata?.score ?? 0)}
                   </span>
                 </div>
                 <div className="lv-saveload__confirm-field">
@@ -1238,7 +1349,8 @@ function SaveLoadSessionPanel({
                       onClick={() => handleRequestManualSave(selectedSlotId)}
                       data-testid="saveload-confirm-selected-btn"
                     >
-                      {slotsState.bySlotId[selectedSlotId]
+                      {slotsState.bySlotId[selectedSlotId] ||
+                      slotsState.incompatibleBySlotId?.[selectedSlotId]
                         ? `Overwrite ${getDefaultSlotName(selectedSlotId)}`
                         : `Save to ${getDefaultSlotName(selectedSlotId)}`}
                     </Button>

@@ -256,85 +256,153 @@ function isOfflineNavigator() {
   return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
+function logSafeCloudSaveDiagnostic({
+  operationType,
+  slotCategory,
+  errorCode,
+  firestoreCode,
+  hasAuthenticatedContext,
+  authMode,
+}) {
+  if (!import.meta.env?.DEV || typeof console === 'undefined') {
+    return
+  }
+  console.warn('[The Abyss CloudSave] Firestore operation rejected:', {
+    operationType: operationType || 'unknown',
+    slotCategory: slotCategory || 'unknown',
+    errorCode: errorCode || 'unknown',
+    firestoreCode: firestoreCode || 'unknown',
+    hasAuthenticatedContext: Boolean(hasAuthenticatedContext),
+    authMode: authMode || 'none',
+  })
+}
+
 /**
  * Maps Firestore SDK / runtime errors to safe, user-facing cloud save error
- * objects without exposing internal stack traces or credential details.
+ * objects without exposing internal stack traces, UIDs, or credential details.
  */
-export function mapFirestoreSaveError(error, operation = 'cloud save operation') {
+export function mapFirestoreSaveError(
+  error,
+  operation = 'cloud save operation',
+  context = {}
+) {
   const rawCode =
     typeof error?.code === 'string' ? error.code.toLowerCase().trim() : ''
   const normalizedCode = rawCode.startsWith('firestore/')
     ? rawCode.slice('firestore/'.length)
     : rawCode
 
+  const currentUser = auth?.currentUser || null
+  const hasAuthenticatedContext = Boolean(
+    isFirebaseConfigured &&
+      typeof currentUser?.uid === 'string' &&
+      currentUser.uid.trim().length > 0
+  )
+  const authMode = hasAuthenticatedContext
+    ? currentUser.isAnonymous
+      ? 'guest'
+      : 'account'
+    : 'none'
+  const operationType =
+    typeof context?.operationType === 'string' && context.operationType
+      ? context.operationType
+      : operation
+  const slotCategory =
+    typeof context?.slotCategory === 'string' && context.slotCategory
+      ? context.slotCategory
+      : 'unspecified'
+
+  const diagnosticDetails = {
+    operationType,
+    slotCategory,
+    hasAuthenticatedContext,
+    authMode,
+  }
+
+  const recordAndFail = (code, message, retryable) => {
+    logSafeCloudSaveDiagnostic({
+      operationType,
+      slotCategory,
+      errorCode: code,
+      firestoreCode: normalizedCode || undefined,
+      hasAuthenticatedContext,
+      authMode,
+    })
+    return createFailure(code, message, {
+      retryable,
+      firestoreCode: normalizedCode || undefined,
+      details: diagnosticDetails,
+    })
+  }
+
   if (normalizedCode === 'permission-denied') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.PERMISSION_DENIED,
-      'You do not have permission to access this cloud save slot. Please verify you are signed in to the owning account.',
-      { retryable: false, firestoreCode: normalizedCode }
+      'Cloud Firestore rejected this operation because the current account session or save data was not accepted by the server security rules.',
+      false
     )
   }
 
   if (normalizedCode === 'unauthenticated') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
       'Your sign-in session is no longer active. Sign in again to access cloud saves.',
-      { retryable: false, firestoreCode: normalizedCode }
+      false
     )
   }
 
   if (normalizedCode === 'unavailable' || normalizedCode === 'deadline-exceeded') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.NETWORK_OFFLINE,
       'Unable to reach cloud save storage right now. Check your network connection and try again.',
-      { retryable: true, firestoreCode: normalizedCode }
+      true
     )
   }
 
   if (normalizedCode === 'resource-exhausted') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.QUOTA_EXCEEDED,
       'Cloud save service quota has been reached temporarily. Please try again later.',
-      { retryable: true, firestoreCode: normalizedCode }
+      true
     )
   }
 
   if (normalizedCode === 'not-found') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.MISSING_SAVE,
       'The requested cloud save slot does not exist.',
-      { retryable: false, firestoreCode: normalizedCode }
+      false
     )
   }
 
   if (normalizedCode === 'invalid-argument') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
       'The cloud save data could not be accepted because it failed validation.',
-      { retryable: false, firestoreCode: normalizedCode }
+      false
     )
   }
 
   if (normalizedCode === 'aborted' || normalizedCode === 'cancelled') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.UNEXPECTED,
       `The ${operation} was interrupted before completion. Please try again.`,
-      { retryable: true, firestoreCode: normalizedCode }
+      true
     )
   }
 
   if (isOfflineNavigator()) {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SAVE_ERROR_CODES.NETWORK_OFFLINE,
       'You appear to be offline. Reconnect to the internet to use cloud saves.',
-      { retryable: true, firestoreCode: normalizedCode || undefined }
+      true
     )
   }
 
-  return createFailure(
+  return recordAndFail(
     CLOUD_SAVE_ERROR_CODES.UNEXPECTED,
     `Cloud save failed during ${operation}. Please try again.`,
-    { retryable: true, firestoreCode: normalizedCode || undefined }
+    true
   )
 }
 
@@ -1651,8 +1719,85 @@ function normalizeTimestampToIso(value) {
 }
 
 /**
+ * Deterministically normalizes legacy metadata or reconstructs missing
+ * required metadata fields from a validated gameState snapshot.
+ */
+function buildNormalizedReadMetadata(rawMetadata, cleanGameState) {
+  const metaObj = isPlainObject(rawMetadata) ? rawMetadata : {}
+
+  const level = toFiniteNonNegativeInt(
+    metaObj.level ?? cleanGameState.currentLevel,
+    cleanGameState.currentLevel
+  )
+  const playtimeMs = toFiniteNonNegativeInt(
+    cleanGameState.playtimeMs ?? metaObj.playtimeMs ?? 0,
+    0
+  )
+  const fallbackScore = toFiniteNonNegativeInt(
+    resolveAuthoritativeHudScore({ state: cleanGameState }),
+    0
+  )
+  const score = toFiniteNonNegativeInt(metaObj.score ?? fallbackScore, fallbackScore)
+  const fallbackHealth = normalizeHealthForMetadata(
+    cleanGameState.health,
+    cleanGameState.maxHealth
+  )
+  const rawHealth = toFiniteNonNegativeInt(metaObj.health, null)
+  const health =
+    rawHealth !== null && rawHealth >= 0 && rawHealth <= 100
+      ? rawHealth
+      : fallbackHealth
+
+  const fallbackBattery = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round((cleanGameState.battery / cleanGameState.maxBattery) * 100)
+    )
+  )
+  const rawBattery = toFiniteNonNegativeInt(metaObj.battery, null)
+  const battery =
+    rawBattery !== null && rawBattery >= 0 && rawBattery <= 100
+      ? rawBattery
+      : fallbackBattery
+
+  return {
+    level: Math.max(1, level),
+    playtimeMs,
+    score,
+    health,
+    battery,
+    keysCollected: toFiniteNonNegativeInt(
+      metaObj.keysCollected ?? cleanGameState.keysCollected,
+      cleanGameState.keysCollected
+    ),
+    totalKeys: toFiniteNonNegativeInt(
+      metaObj.totalKeys ?? cleanGameState.totalKeys,
+      cleanGameState.totalKeys
+    ),
+    shardsCollected: toFiniteNonNegativeInt(
+      metaObj.shardsCollected ?? cleanGameState.shardsCollected,
+      cleanGameState.shardsCollected
+    ),
+    totalShards: toFiniteNonNegativeInt(
+      metaObj.totalShards ?? cleanGameState.totalShards,
+      cleanGameState.totalShards
+    ),
+    levelsCompleted: toFiniteNonNegativeInt(
+      metaObj.levelsCompleted ?? cleanGameState.levelsCompleted,
+      cleanGameState.levelsCompleted
+    ),
+  }
+}
+
+/**
  * Normalizes a raw Firestore document snapshot's data into a clean, validated
  * client save record with ISO timestamp strings.
+ *
+ * Safely and deterministically normalizes legacy documents (e.g. saves created
+ * before `slotNumber`, `slotType`, `chamberLoaded`, `flareAmmo`, or
+ * `incapacitatedEnemies` were introduced) without mutating Firestore records
+ * or inventing non-deterministic state.
  */
 export function normalizeReadSaveDocument(slotId, rawData) {
   if (!isValidSlotId(slotId) || !isPlainObject(rawData)) {
@@ -1660,32 +1805,199 @@ export function normalizeReadSaveDocument(slotId, rawData) {
   }
 
   const expectedSlotType = getExpectedSlotType(slotId)
+  const expectedSlotNum = getSlotNumber(slotId)
   const updatedAtIso = normalizeTimestampToIso(rawData.updatedAt)
   const createdAtIso = normalizeTimestampToIso(rawData.createdAt)
+  const resolvedUpdatedAtIso = updatedAtIso || createdAtIso
 
-  const normalized = {
+  // Fast path: document already satisfies current schema without migration
+  const directCandidate = {
     schemaVersion: rawData.schemaVersion,
     slotId: rawData.slotId,
     slotType: rawData.slotType,
     slotNumber:
-      'slotNumber' in rawData ? rawData.slotNumber : getSlotNumber(slotId),
+      'slotNumber' in rawData && rawData.slotNumber !== undefined
+        ? rawData.slotNumber
+        : expectedSlotNum,
     slotName: rawData.slotName,
     ...(createdAtIso ? { createdAt: createdAtIso } : {}),
-    updatedAt: updatedAtIso,
+    updatedAt: resolvedUpdatedAtIso,
     metadata: rawData.metadata,
     gameState: rawData.gameState,
   }
 
-  const validation = validateCloudSaveDocument(
-    normalized,
+  const directValidation = validateCloudSaveDocument(
+    directCandidate,
     slotId,
     expectedSlotType
   )
-  if (!validation.ok) {
+  if (directValidation.ok) {
+    return directCandidate
+  }
+
+  // Deterministic legacy migration path:
+  // 1. Reject unsupported future schema versions or explicit cross-slot mismatches.
+  const hasExplicitSchemaVersion =
+    rawData.schemaVersion !== undefined && rawData.schemaVersion !== null
+  if (
+    hasExplicitSchemaVersion &&
+    (!Number.isInteger(rawData.schemaVersion) ||
+      rawData.schemaVersion !== CLOUD_SAVE_SCHEMA_VERSION)
+  ) {
     return null
   }
 
-  return normalized
+  if (
+    rawData.slotId !== undefined &&
+    rawData.slotId !== null &&
+    rawData.slotId !== slotId
+  ) {
+    return null
+  }
+
+  if (
+    rawData.slotType !== undefined &&
+    rawData.slotType !== null &&
+    rawData.slotType !== expectedSlotType
+  ) {
+    return null
+  }
+
+  if (
+    rawData.slotNumber !== undefined &&
+    rawData.slotNumber !== null &&
+    rawData.slotNumber !== expectedSlotNum
+  ) {
+    return null
+  }
+
+  // 2. Require a recoverable gameState object (either at rawData.gameState or legacy root).
+  const rawGameStateCandidate = isPlainObject(rawData.gameState)
+    ? rawData.gameState
+    : null
+  if (!rawGameStateCandidate) {
+    return null
+  }
+
+  // If a legacy save only recorded `seed` or `baseSeed`, derive the counterpart deterministically.
+  const legacyGameStateInput = {
+    ...rawGameStateCandidate,
+    ...(rawGameStateCandidate.baseSeed === undefined &&
+    rawGameStateCandidate.seed !== undefined
+      ? { baseSeed: rawGameStateCandidate.seed }
+      : {}),
+    ...(rawGameStateCandidate.seed === undefined &&
+    rawGameStateCandidate.baseSeed !== undefined
+      ? { seed: rawGameStateCandidate.baseSeed }
+      : {}),
+  }
+
+  const playtimeHint =
+    rawGameStateCandidate.playtimeMs !== undefined
+      ? rawGameStateCandidate.playtimeMs
+      : isPlainObject(rawData.metadata) && rawData.metadata.playtimeMs !== undefined
+        ? rawData.metadata.playtimeMs
+        : 0
+
+  const migratedStateResult = buildCloudSaveGameState(legacyGameStateInput, {
+    playtimeMs: playtimeHint,
+  })
+  if (!migratedStateResult.ok) {
+    return null
+  }
+
+  const cleanGameState = migratedStateResult.data
+  const resolvedSlotName =
+    sanitizeSlotName(rawData.slotName, slotId) || getDefaultSlotName(slotId)
+  const migratedMetadata = buildNormalizedReadMetadata(
+    rawData.metadata,
+    cleanGameState
+  )
+
+  const migratedCandidate = {
+    schemaVersion: CLOUD_SAVE_SCHEMA_VERSION,
+    slotId,
+    slotType: expectedSlotType,
+    slotNumber: expectedSlotNum,
+    slotName: resolvedSlotName,
+    ...(createdAtIso ? { createdAt: createdAtIso } : {}),
+    updatedAt: resolvedUpdatedAtIso || '1970-01-01T00:00:00.000Z',
+    metadata: migratedMetadata,
+    gameState: cleanGameState,
+  }
+
+  const migratedValidation = validateCloudSaveDocument(
+    migratedCandidate,
+    slotId,
+    expectedSlotType
+  )
+  if (!migratedValidation.ok) {
+    return null
+  }
+
+  return migratedCandidate
+}
+
+/**
+ * Produces a non-destructive diagnostic record for an occupied Firestore slot
+ * whose stored document cannot be safely normalized into a playable save.
+ * Ensures occupied-but-incompatible slots are never silently hidden as "Empty".
+ */
+export function inspectIncompatibleSaveDocument(slotId, rawData) {
+  const expectedSlotType = getExpectedSlotType(slotId)
+  const expectedSlotNum = getSlotNumber(slotId)
+  const isObj = isPlainObject(rawData)
+
+  const slotName =
+    (isObj && sanitizeSlotName(rawData.slotName, slotId)) ||
+    getDefaultSlotName(slotId)
+  const updatedAt = isObj
+    ? normalizeTimestampToIso(rawData.updatedAt) ||
+      normalizeTimestampToIso(rawData.createdAt)
+    : null
+  const rawSchemaVersion =
+    isObj && typeof rawData.schemaVersion === 'number'
+      ? rawData.schemaVersion
+      : null
+  const level =
+    isObj && isPlainObject(rawData.metadata) && Number.isInteger(rawData.metadata.level)
+      ? rawData.metadata.level
+      : isObj &&
+          isPlainObject(rawData.gameState) &&
+          Number.isInteger(rawData.gameState.currentLevel)
+        ? rawData.gameState.currentLevel
+        : null
+
+  let reason =
+    'This cloud slot contains existing data in an incompatible or incomplete format and cannot be loaded.'
+  if (!isObj) {
+    reason = 'Stored slot document is empty or not a valid object.'
+  } else if (
+    rawSchemaVersion !== null &&
+    rawSchemaVersion !== CLOUD_SAVE_SCHEMA_VERSION
+  ) {
+    reason = `Stored save uses unsupported schema version (v${rawSchemaVersion}).`
+  } else if (
+    rawData.slotId !== undefined &&
+    rawData.slotId !== null &&
+    rawData.slotId !== slotId
+  ) {
+    reason = `Stored slot identifier does not match slot "${slotId}".`
+  } else if (!isPlainObject(rawData.gameState)) {
+    reason = 'Stored save document is missing required gameplay state.'
+  }
+
+  return Object.freeze({
+    slotId,
+    slotType: expectedSlotType,
+    slotNumber: expectedSlotNum,
+    slotName,
+    updatedAt,
+    schemaVersion: rawSchemaVersion,
+    level,
+    isIncompatible: true,
+    reason,
+  })
 }
 
 // ============================================================================
@@ -1693,8 +2005,12 @@ export function normalizeReadSaveDocument(slotId, rawData) {
 // ============================================================================
 
 /**
- * 1. Lists all existing valid cloud saves for the currently authenticated user.
+ * 1. Lists all existing cloud saves for the currently authenticated user.
  * Uses a single explicit Firestore getDocs() query (no realtime listeners).
+ *
+ * Returns both valid/migrated saves (`bySlotId`) and occupied-but-incompatible
+ * slot descriptors (`incompatibleBySlotId`, `incompatibleSaves`) so the UI never
+ * silently presents an occupied Firestore slot as empty.
  *
  * @returns {Promise<{
  *   ok: boolean,
@@ -1703,6 +2019,8 @@ export function normalizeReadSaveDocument(slotId, rawData) {
  *     autosave: object | null,
  *     manualSaves: Array<object>,
  *     bySlotId: Record<string, object>,
+ *     incompatibleBySlotId: Record<string, object>,
+ *     incompatibleSaves: Array<object>,
  *     skippedInvalidCount: number
  *   },
  *   error?: { code: string, message: string, retryable: boolean }
@@ -1717,6 +2035,8 @@ export async function listPlayerSaves() {
   try {
     const snapshot = await getDocs(getPlayerSavesCollectionRef(uid))
     const bySlotId = {}
+    const incompatibleBySlotId = {}
+    const incompatibleSaves = []
     const manualSaves = []
     let autosave = null
     let skippedInvalidCount = 0
@@ -1727,9 +2047,13 @@ export async function listPlayerSaves() {
         skippedInvalidCount += 1
         return
       }
-      const normalized = normalizeReadSaveDocument(slotId, docSnap.data())
+      const rawData = docSnap.data()
+      const normalized = normalizeReadSaveDocument(slotId, rawData)
       if (!normalized) {
         skippedInvalidCount += 1
+        const incompatibleInfo = inspectIncompatibleSaveDocument(slotId, rawData)
+        incompatibleBySlotId[slotId] = incompatibleInfo
+        incompatibleSaves.push(incompatibleInfo)
         return
       }
       bySlotId[slotId] = normalized
@@ -1748,10 +2072,15 @@ export async function listPlayerSaves() {
       autosave,
       manualSaves,
       bySlotId,
+      incompatibleBySlotId,
+      incompatibleSaves,
       skippedInvalidCount,
     })
   } catch (error) {
-    return mapFirestoreSaveError(error, 'listing saves')
+    return mapFirestoreSaveError(error, 'listing saves', {
+      operationType: 'list_saves',
+      slotCategory: 'collection',
+    })
   }
 }
 
@@ -1774,6 +2103,9 @@ export async function readSaveSlot(slotId) {
   if (!authResult.ok) return authResult
 
   const { uid } = authResult.data
+  const slotCategory = isAutosaveSlotId(slotId)
+    ? SLOT_TYPES.AUTOSAVE
+    : SLOT_TYPES.MANUAL
 
   try {
     const docSnap = await getDoc(getSaveSlotDocRef(uid, slotId))
@@ -1784,17 +2116,30 @@ export async function readSaveSlot(slotId) {
       )
     }
 
-    const normalized = normalizeReadSaveDocument(slotId, docSnap.data())
+    const rawData = docSnap.data()
+    const normalized = normalizeReadSaveDocument(slotId, rawData)
     if (!normalized) {
+      const incompatibleInfo = inspectIncompatibleSaveDocument(slotId, rawData)
       return createFailure(
         CLOUD_SAVE_ERROR_CODES.CORRUPTED_SAVE,
-        `The cloud save in slot "${slotId}" is malformed or incompatible with schema v${CLOUD_SAVE_SCHEMA_VERSION}.`
+        incompatibleInfo.reason ||
+          `The cloud save in slot "${slotId}" is malformed or incompatible with schema v${CLOUD_SAVE_SCHEMA_VERSION}.`,
+        {
+          details: {
+            slotId,
+            slotCategory,
+            isIncompatible: true,
+          },
+        }
       )
     }
 
     return createSuccess(normalized)
   } catch (error) {
-    return mapFirestoreSaveError(error, `reading slot "${slotId}"`)
+    return mapFirestoreSaveError(error, `reading slot "${slotId}"`, {
+      operationType: 'read_slot',
+      slotCategory,
+    })
   }
 }
 
@@ -1860,7 +2205,10 @@ export async function writeManualSave(slotId, gameStateInput, options = {}) {
       metadata: built.data.document.metadata,
     })
   } catch (error) {
-    return mapFirestoreSaveError(error, `saving to slot "${slotId}"`)
+    return mapFirestoreSaveError(error, `saving to slot "${slotId}"`, {
+      operationType: 'manual_save',
+      slotCategory: SLOT_TYPES.MANUAL,
+    })
   } finally {
     inFlightSlotOperations.delete(lockKey)
   }
@@ -1938,7 +2286,10 @@ export async function writeAutosave(gameStateInput, options = {}) {
       metadata: built.data.document.metadata,
     })
   } catch (error) {
-    return mapFirestoreSaveError(error, 'writing autosave')
+    return mapFirestoreSaveError(error, 'writing autosave', {
+      operationType: 'autosave',
+      slotCategory: SLOT_TYPES.AUTOSAVE,
+    })
   } finally {
     inFlightSlotOperations.delete(lockKey)
   }
@@ -1988,7 +2339,10 @@ export async function deleteManualSave(slotId) {
       deleted: true,
     })
   } catch (error) {
-    return mapFirestoreSaveError(error, `deleting slot "${slotId}"`)
+    return mapFirestoreSaveError(error, `deleting slot "${slotId}"`, {
+      operationType: 'delete_slot',
+      slotCategory: SLOT_TYPES.MANUAL,
+    })
   } finally {
     inFlightSlotOperations.delete(lockKey)
   }
@@ -2013,6 +2367,9 @@ export async function hasSaveInSlot(slotId) {
   if (!authResult.ok) return authResult
 
   const { uid } = authResult.data
+  const slotCategory = isAutosaveSlotId(slotId)
+    ? SLOT_TYPES.AUTOSAVE
+    : SLOT_TYPES.MANUAL
 
   try {
     const docSnap = await getDoc(getSaveSlotDocRef(uid, slotId))
@@ -2022,6 +2379,9 @@ export async function hasSaveInSlot(slotId) {
       exists: docSnap.exists(),
     })
   } catch (error) {
-    return mapFirestoreSaveError(error, `checking slot "${slotId}"`)
+    return mapFirestoreSaveError(error, `checking slot "${slotId}"`, {
+      operationType: 'check_slot',
+      slotCategory,
+    })
   }
 }

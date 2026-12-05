@@ -432,6 +432,39 @@
   color: #94a3b8;
 }
 
+.lv-save-slot--incompatible {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.lv-save-slot__status--incompatible {
+  background-color: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fde68a;
+}
+
+.lv-save-slot__incompatible-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 0.55rem 0.7rem;
+  background-color: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  border-radius: var(--radius-sm, 6px);
+}
+
+.lv-save-slot__incompatible-copy {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: #fde68a;
+}
+
+.lv-save-slot__incompatible-hint {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--color-text-secondary, #94a3b8);
+}
+
 .lv-save-slot__metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

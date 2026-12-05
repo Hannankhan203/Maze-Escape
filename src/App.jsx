@@ -1887,12 +1887,25 @@ function DesktopMazeApp({
       return undefined
     }
 
-    // Consume pending transition immediately so re-renders cannot re-trigger it
-    pendingLevelAutosaveRef.current = null
-
-    if (!autosaveEnabled) {
+    // Never attempt cloud autosaves when autosave is disabled or Firebase is not configured.
+    if (!autosaveEnabled || !auth.isConfigured) {
+      pendingLevelAutosaveRef.current = null
       return undefined
     }
+
+    // If Firebase Auth is still resolving initial session state, wait without consuming the checkpoint.
+    if (auth.loading) {
+      return undefined
+    }
+
+    // Unauthenticated / local-only guest sessions must not attempt cloud writes or trigger failure banners.
+    // Retain the pending ref for the current level in case the player signs in while still on this level.
+    if (!auth.userId) {
+      return undefined
+    }
+
+    // Consume pending transition immediately once an authenticated cloud write is dispatched
+    pendingLevelAutosaveRef.current = null
 
     const checkpointKey = buildLevelTransitionCheckpointKey({
       transitionId: pending.transitionId,
@@ -1921,13 +1934,17 @@ function DesktopMazeApp({
     viewportError,
     state,
     autosaveEnabled,
+    auth.isConfigured,
+    auth.loading,
+    auth.userId,
     getAutosaveController,
     getSaveSnapshot,
     checkLiveAutosaveEligibility,
   ])
 
   // Secondary Safety Checkpoint: periodic autosave no more frequently than once every 60s
-  // while actively playing a standard level with unsaved progress (zero Firestore polling).
+  // while actively playing a standard level with unsaved progress or an unconfirmed transition
+  // checkpoint awaiting retry (zero Firestore polling).
   useEffect(() => {
     if (
       typeof window === 'undefined' ||
@@ -1942,12 +1959,13 @@ function DesktopMazeApp({
       isExtractionActive ||
       viewportError ||
       !auth.isConfigured ||
+      auth.loading ||
       !auth.userId
     ) {
       return undefined
     }
 
-    const intervalId = window.setInterval(() => {
+    const attemptPeriodicOrRetryAutosave = () => {
       if (
         typeof document !== 'undefined' &&
         (document.hidden || document.visibilityState === 'hidden')
@@ -1957,20 +1975,39 @@ function DesktopMazeApp({
       if (!checkLiveAutosaveEligibility()) {
         return
       }
-      if (!hasUnsavedProgress()) {
+      const controller = getAutosaveController()
+      const hasPendingCheckpointRetry =
+        typeof controller.hasUnconfirmedCheckpoint === 'function' &&
+        controller.hasUnconfirmedCheckpoint()
+      if (!hasUnsavedProgress() && !hasPendingCheckpointRetry) {
         return
       }
-      void getAutosaveController().requestAutosave({
+      void controller.requestAutosave({
         trigger: AUTOSAVE_TRIGGERS.PERIODIC,
         getSnapshot: getSaveSnapshot,
         checkEligibility: checkLiveAutosaveEligibility,
         hasUnsavedChanges: true,
         enabledOverride: liveAutosaveGateRef.current.autosaveEnabled,
       })
-    }, 15_000)
+    }
+
+    const intervalId = window.setInterval(attemptPeriodicOrRetryAutosave, 15_000)
+
+    const handleWindowOnline = () => {
+      const controller = getAutosaveController()
+      if (
+        typeof controller.hasUnconfirmedCheckpoint === 'function' &&
+        controller.hasUnconfirmedCheckpoint()
+      ) {
+        attemptPeriodicOrRetryAutosave()
+      }
+    }
+
+    window.addEventListener('online', handleWindowOnline)
 
     return () => {
       window.clearInterval(intervalId)
+      window.removeEventListener('online', handleWindowOnline)
     }
   }, [
     isPlaying,
@@ -1984,6 +2021,7 @@ function DesktopMazeApp({
     isExtractionActive,
     viewportError,
     auth.isConfigured,
+    auth.loading,
     auth.userId,
     checkLiveAutosaveEligibility,
     hasUnsavedProgress,
