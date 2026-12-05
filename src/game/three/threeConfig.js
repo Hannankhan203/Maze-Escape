@@ -174,11 +174,11 @@ export const DEFAULT_KEY_BINDINGS = {
   sprint: 'shift',
   flashlight: 'l',
   wayfinder: 'h',
-  fireFlare: 'f',
-  // Safe conflict-free defaults: T/R/F are free; Q avoids preserved V (cycleCameraDistance) and E has no interact collision
+  reloadFlare: 'r',
+  // Safe conflict-free defaults: F replaces retired keyboard flare firing for Watcher's Eye; R is dedicated to manual flare reload
   phantomVeil: 'q',
   timeFragment: 't',
-  watchersEye: 'r',
+  watchersEye: 'f',
   echoPulse: 'e',
   cycleCameraDistance: 'v',
   pause: 'p',
@@ -199,7 +199,7 @@ export const KEY_BINDING_ACTION_ORDER = [
   'sprint',
   'flashlight',
   'wayfinder',
-  'fireFlare',
+  'reloadFlare',
   'phantomVeil',
   'timeFragment',
   'watchersEye',
@@ -216,7 +216,7 @@ export const KEY_BINDING_DEFINITIONS = [
   { id: 'sprint', action: 'Sprint / Dash', category: 'Movement' },
   { id: 'flashlight', action: 'Toggle Flashlight', category: 'Actions' },
   { id: 'wayfinder', action: 'Wayfinder Beacon', category: 'Actions' },
-  { id: 'fireFlare', action: 'Fire Flare Gun', category: 'Actions' },
+  { id: 'reloadFlare', action: 'Reload Flare Gun', category: 'Actions' },
   { id: 'phantomVeil', action: 'Phantom Veil', category: 'Collectibles' },
   { id: 'timeFragment', action: 'Time Fragment', category: 'Collectibles' },
   { id: 'watchersEye', action: "Watcher's Eye", category: 'Collectibles' },
@@ -386,12 +386,80 @@ export function isValidCustomKeyToken(token) {
 }
 
 export function normalizeKeyBindings(raw = null) {
-  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const rawObj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const src = { ...rawObj }
+  // Drop retired keyboard flare firing action cleanly
+  if (Object.prototype.hasOwnProperty.call(src, 'fireFlare')) {
+    delete src.fireFlare
+  }
+
+  // Deterministic, idempotent migration for pre-Prompt-2 persisted bindings:
+  // If `reloadFlare` has never been saved yet and `watchersEye` still holds its legacy default `r`,
+  // migrate `watchersEye` to `f` (when free) and assign `r` to `reloadFlare`, without overwriting
+  // unrelated valid custom keybindings.
+  const rawReloadToken =
+    typeof src.reloadFlare === 'string'
+      ? normalizeBindingKeyToken(src.reloadFlare)
+      : ''
+  const hasExplicitReload = Boolean(rawReloadToken && isValidCustomKeyToken(rawReloadToken))
+  const rawWatchersToken =
+    typeof src.watchersEye === 'string'
+      ? normalizeBindingKeyToken(src.watchersEye)
+      : ''
+
+  if (!hasExplicitReload) {
+    let anotherActionClaimsR = false
+    let anotherActionClaimsF = false
+    for (const actionId of KEY_BINDING_ACTION_ORDER) {
+      if (actionId === 'reloadFlare' || actionId === 'watchersEye') continue
+      const candidate =
+        typeof src[actionId] === 'string'
+          ? normalizeBindingKeyToken(src[actionId])
+          : ''
+      if (!candidate || !isValidCustomKeyToken(candidate)) continue
+      if (candidate === 'r') anotherActionClaimsR = true
+      if (candidate === 'f') anotherActionClaimsF = true
+    }
+
+    if (rawWatchersToken === 'r') {
+      if (!anotherActionClaimsF) {
+        src.watchersEye = 'f'
+      } else {
+        delete src.watchersEye
+      }
+      if (!anotherActionClaimsR) {
+        src.reloadFlare = 'r'
+      }
+    } else if (anotherActionClaimsR) {
+      // Preserve an unrelated custom action that explicitly claimed `r` by letting reloadFlare
+      // take `f` if free (or fall back in Pass 3) rather than clobbering that custom override.
+      if (!anotherActionClaimsF && rawWatchersToken !== 'f') {
+        src.reloadFlare = 'f'
+      }
+    }
+  }
+
   const resolved = {}
   const usedTokens = new Set()
 
   // Pass 1: Lock defaults for actions not explicitly overridden (or overridden with invalid tokens),
-  // as well as actions explicitly keeping their own default token.
+  // as well as actions explicitly keeping their own default token — except do not steal a token
+  // explicitly claimed by another action's valid custom override.
+  const explicitlyClaimedCustomTokens = new Set()
+  for (const actionId of KEY_BINDING_ACTION_ORDER) {
+    const rawCandidate =
+      typeof src[actionId] === 'string'
+        ? normalizeBindingKeyToken(src[actionId])
+        : ''
+    if (
+      rawCandidate &&
+      isValidCustomKeyToken(rawCandidate) &&
+      rawCandidate !== DEFAULT_KEY_BINDINGS[actionId]
+    ) {
+      explicitlyClaimedCustomTokens.add(rawCandidate)
+    }
+  }
+
   for (const actionId of KEY_BINDING_ACTION_ORDER) {
     const rawCandidate =
       typeof src[actionId] === 'string'
@@ -401,7 +469,10 @@ export function normalizeKeyBindings(raw = null) {
     const defaultToken = DEFAULT_KEY_BINDINGS[actionId]
 
     if (!hasValidOverride || rawCandidate === defaultToken) {
-      if (!usedTokens.has(defaultToken)) {
+      if (
+        !usedTokens.has(defaultToken) &&
+        (hasValidOverride || !explicitlyClaimedCustomTokens.has(defaultToken))
+      ) {
         resolved[actionId] = defaultToken
         usedTokens.add(defaultToken)
       }

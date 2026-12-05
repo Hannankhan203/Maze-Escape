@@ -8,13 +8,40 @@
  * when Pointer Lock is active, transitioning, or when synthetic/inactive pointer IDs occur.
  */
 
+import { WEAPON_SLOTS } from '../mechanics/flareGunConfig.js'
+
 const UI_CONTROL_SELECTOR =
   '[data-touch-control="true"], [data-viewport-control="true"], button, input, select, textarea, a'
 
+const MODAL_OVERLAY_SELECTOR =
+  '[role="dialog"], [data-auth-overlay="true"], [data-modal="true"]'
+
 const CLICK_DRAG_THRESHOLD_PX = 6
+const WHEEL_SWITCH_THRESHOLD = 20
+const WHEEL_ACCUM_RESET_MS = 140
+const WHEEL_SWITCH_COOLDOWN_MS = 180
 
 export function isViewportUiControlTarget(target) {
   return Boolean(target?.closest?.(UI_CONTROL_SELECTOR))
+}
+
+function isModalOrOverlayTarget(target) {
+  return Boolean(target?.closest?.(MODAL_OVERLAY_SELECTOR))
+}
+
+function getMonotonicTimeMs() {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now()
+  }
+  return Date.now()
+}
+
+function normalizeWheelDeltaY(event) {
+  const rawY = Number(event?.deltaY)
+  if (!Number.isFinite(rawY) || rawY === 0) return 0
+  if (event.deltaMode === 1) return rawY * 16
+  if (event.deltaMode === 2) return rawY * 100
+  return rawY
 }
 
 /**
@@ -181,11 +208,14 @@ export function trySafeReleasePointerCapture(element, pointerId, options = {}) {
 
 /**
  * Creates a self-contained viewport pointer interaction controller that coordinates:
- * - Left-click primary interaction (rubble pickup, furniture/pipes grip, steam pipe repair/valve, hiding entry, hazards, exit)
- * - Right-click secondary interaction (hiding exit, rubble placement, furniture/pipes release) + contextmenu suppression
+ * - Directional mouse-wheel weapon selection between EMPTY_HANDS and FLARE_GUN
+ * - Left-click arbitration: EMPTY_HANDS -> primary world interaction; FLARE_GUN -> fireFlare()
+ *   with Pointer-Lock first-click protection (first click acquires lock without firing)
+ * - Right-click arbitration: FLARE_GUN (free gameplay) -> hold to aim with guaranteed release;
+ *   EMPTY_HANDS or active hiding/hazard -> secondary world interaction + contextmenu suppression
  * - Unlocked drag-look camera rotation with safe pointer capture
- * - Automatic drag-state cleanup on `pointerup`, `pointercancel`, `lostpointercapture`,
- *   and `pointerlockchange` so drag-look can never become stuck.
+ * - Automatic drag & aim cleanup on `pointerup`, `pointercancel`, `lostpointercapture`,
+ *   `blur`, `visibilitychange`, and `pointerlockchange`.
  */
 export function createViewportPointerController({
   canvasHost,
@@ -200,6 +230,9 @@ export function createViewportPointerController({
     doc ||
     canvasHost?.ownerDocument ||
     (typeof document !== 'undefined' ? document : null)
+  const resolvedWin =
+    resolvedDoc?.defaultView ||
+    (typeof window !== 'undefined' ? window : null)
 
   let draggingPointerId = null
   let draggingPointerType = null
@@ -211,6 +244,15 @@ export function createViewportPointerController({
   let dragDistance = 0
   let handledPrimaryOnDown = false
 
+  // Right-click hold-to-aim tracking
+  let isSecondaryAimHeld = false
+  let secondaryAimPointerId = null
+
+  // Mouse-wheel anti-inertia tracking
+  let wheelAccum = 0
+  let lastWheelEventTime = 0
+  let lastWheelSwitchTime = 0
+
   function isGameplayInteractive(props = getLatestProps()) {
     if (!props) return false
     return Boolean(
@@ -218,8 +260,23 @@ export function createViewportPointerController({
         !props.showDiagnosticsModal &&
         !props.hasWon &&
         !props.isGameOver &&
-        !props.isArrivalLocked
+        !props.isArrivalLocked &&
+        !props.isLevelTransitioning &&
+        !props.isExtractionSequenceActive
     )
+  }
+
+  function isFlareGunActive(engine) {
+    if (!engine) return false
+    const slot =
+      typeof engine.getEquippedWeaponSlot === 'function'
+        ? engine.getEquippedWeaponSlot()
+        : WEAPON_SLOTS.EMPTY_HANDS
+    if (slot !== WEAPON_SLOTS.FLARE_GUN) return false
+    if (typeof engine.isWeaponGameplayBlocked === 'function' && engine.isWeaponGameplayBlocked()) {
+      return false
+    }
+    return true
   }
 
   function clearDragState({ releaseCapture = true } = {}) {
@@ -234,6 +291,15 @@ export function createViewportPointerController({
     }
   }
 
+  function releaseSecondaryAim() {
+    if (!isSecondaryAimHeld && secondaryAimPointerId === null) {
+      return
+    }
+    isSecondaryAimHeld = false
+    secondaryAimPointerId = null
+    getEngine()?.setWeaponAiming?.(false)
+  }
+
   function dispatchPrimaryAction(ndc = { x: 0, y: 0 }) {
     const engine = getEngine()
     if (!engine || typeof engine.handlePrimaryAction !== 'function') {
@@ -243,10 +309,63 @@ export function createViewportPointerController({
     return engine.handlePrimaryAction({ ndc }) || { handled: false }
   }
 
+  function dispatchFlareFire(engine = getEngine()) {
+    if (!engine || typeof engine.fireFlare !== 'function') {
+      return { fired: false, reason: 'no_engine' }
+    }
+    engine.unlockAudio?.()
+    return engine.fireFlare() || { fired: false }
+  }
+
   function handleContextMenu(event) {
     if (!isGameplayInteractive()) return
     if (isViewportUiControlTarget(event?.target)) return
     event?.preventDefault?.()
+  }
+
+  function handleWheel(event) {
+    if (!event) return
+    if (!isGameplayInteractive()) return
+    if (isViewportUiControlTarget(event.target) || isModalOrOverlayTarget(event.target)) {
+      return
+    }
+
+    const engine = getEngine()
+    if (!engine || typeof engine.selectWeaponSlot !== 'function') {
+      return
+    }
+
+    // Prevent viewport or page scrolling during active gameplay wheel input
+    event.preventDefault?.()
+
+    const normalizedDelta = normalizeWheelDeltaY(event)
+    if (normalizedDelta === 0) return
+
+    const now = getMonotonicTimeMs()
+    if (
+      now - lastWheelEventTime > WHEEL_ACCUM_RESET_MS ||
+      (wheelAccum > 0 && normalizedDelta < 0) ||
+      (wheelAccum < 0 && normalizedDelta > 0)
+    ) {
+      wheelAccum = 0
+    }
+    lastWheelEventTime = now
+
+    if (now - lastWheelSwitchTime < WHEEL_SWITCH_COOLDOWN_MS) {
+      return
+    }
+
+    wheelAccum += normalizedDelta
+    if (Math.abs(wheelAccum) < WHEEL_SWITCH_THRESHOLD) {
+      return
+    }
+
+    const targetSlot =
+      wheelAccum < 0 ? WEAPON_SLOTS.FLARE_GUN : WEAPON_SLOTS.EMPTY_HANDS
+    wheelAccum = 0
+    lastWheelSwitchTime = now
+
+    engine.selectWeaponSlot(targetSlot)
   }
 
   function handlePointerDown(event) {
@@ -262,17 +381,28 @@ export function createViewportPointerController({
     }
 
     if (!isGameplayInteractive()) {
+      releaseSecondaryAim()
       return
     }
-    if (isViewportUiControlTarget(event.target)) {
+    if (isViewportUiControlTarget(event.target) || isModalOrOverlayTarget(event.target)) {
       return
     }
 
-    // Right-click (button 2): exit active hiding spot, place carried rubble, or release pipes/furniture
+    const engine = getEngine()
+
+    // Right-click (button 2):
+    // - When Flare Gun is actively selected in free gameplay: hold RMB to aim
+    // - When Empty Hands OR hiding/carrying hazard: preserve existing secondary interaction
     if (event.button === 2) {
       event.preventDefault?.()
-      const engine = getEngine()
       engine?.unlockAudio?.()
+      if (isFlareGunActive(engine)) {
+        isSecondaryAimHeld = true
+        secondaryAimPointerId = Number.isInteger(event.pointerId) ? event.pointerId : null
+        engine.setWeaponAiming?.(true)
+        return
+      }
+      releaseSecondaryAim()
       engine?.handleSecondaryAction?.()
       return
     }
@@ -281,29 +411,76 @@ export function createViewportPointerController({
       return
     }
 
+    const flareGunEquipped = isFlareGunActive(engine)
+    const isLocked =
+      isElementPointerLocked(canvasHost, resolvedDoc) ||
+      isDocumentPointerLocked(canvasHost, resolvedDoc)
+
+    // Left-click with Flare Gun selected: routes exclusively to weapon firing
+    // and never triggers world interaction (`handlePrimaryAction`).
+    if (flareGunEquipped) {
+      if (isLocked) {
+        clearDragState({ releaseCapture: true })
+        handledPrimaryOnDown = true
+        dispatchFlareFire(engine)
+        return
+      }
+
+      const props = getLatestProps() || {}
+      const pointerLockEnabled = props.engineConfig?.pointerLockEnabled !== false
+      if (pointerLockEnabled) {
+        // Pointer-Lock first-click protection: allow the canvas click handler to acquire
+        // Pointer Lock without consuming ammo or firing a flare on the lock-acquisition click.
+        clearDragState({ releaseCapture: true })
+        handledPrimaryOnDown = true
+        return
+      }
+
+      // Unlocked mode (pointerLockEnabled === false): allow drag-look and fire on non-drag pointerup.
+      handledPrimaryOnDown = false
+      const pointerType = event.pointerType || 'mouse'
+      const pointerId = Number.isInteger(event.pointerId) ? event.pointerId : 0
+      draggingPointerId = pointerId
+      draggingPointerType = pointerType
+      lastX = Number.isFinite(event.clientX) ? event.clientX : 0
+      lastY = Number.isFinite(event.clientY) ? event.clientY : 0
+      downX = lastX
+      downY = lastY
+      dragDistance = 0
+
+      const captureRes = trySafeSetPointerCapture(canvasHost, event, {
+        doc: resolvedDoc,
+        onDiagnostic,
+      })
+      hasActiveCapture = Boolean(captureRes.captured)
+      return
+    }
+
     const rect = canvasHost?.getBoundingClientRect?.()
     const hasRect = rect && rect.width > 0 && rect.height > 0
-    const ndcX = hasRect && Number.isFinite(event.clientX) ? ((event.clientX - rect.left) / rect.width) * 2 - 1 : 0
-    const ndcY = hasRect && Number.isFinite(event.clientY) ? -((event.clientY - rect.top) / rect.height) * 2 + 1 : 0
+    const ndcX =
+      hasRect && Number.isFinite(event.clientX)
+        ? ((event.clientX - rect.left) / rect.width) * 2 - 1
+        : 0
+    const ndcY =
+      hasRect && Number.isFinite(event.clientY)
+        ? -((event.clientY - rect.top) / rect.height) * 2 + 1
+        : 0
     const clickNdc = { x: ndcX, y: ndcY }
 
     // When Pointer Lock is active on the document/viewport, never start drag-look or
     // call setPointerCapture (which throws InvalidStateError under Pointer Lock).
-    if (
-      isElementPointerLocked(canvasHost, resolvedDoc) ||
-      isDocumentPointerLocked(canvasHost, resolvedDoc)
-    ) {
+    if (isLocked) {
       clearDragState({ releaseCapture: true })
       handledPrimaryOnDown = true
       dispatchPrimaryAction({ x: 0, y: 0 })
       return
     }
 
-    // When unlocked, if the center or clicked position targets a valid reachable
+    // When unlocked with Empty Hands, if the center or clicked position targets a valid reachable
     // rubble piece, fallen furniture, or fallen pipes on a mouse left-click, trigger primary action immediately
     const pointerType = event.pointerType || 'mouse'
     if (pointerType === 'mouse') {
-      const engine = getEngine()
       const rubbleCtrl = engine?.getRubbleController?.()
       if (rubbleCtrl && rubbleCtrl.getStateName?.() === 'idle') {
         const centerTarget = rubbleCtrl.updateTargeting?.(clickNdc)
@@ -456,6 +633,18 @@ export function createViewportPointerController({
   }
 
   function handlePointerUp(event) {
+    if (
+      isSecondaryAimHeld &&
+      (event?.button === 2 ||
+        (secondaryAimPointerId !== null && event?.pointerId === secondaryAimPointerId) ||
+        (typeof event?.buttons === 'number' && (event.buttons & 2) === 0))
+    ) {
+      releaseSecondaryAim()
+      if (event?.button === 2) {
+        return
+      }
+    }
+
     if (handledPrimaryOnDown) {
       handledPrimaryOnDown = false
       clearDragState({ releaseCapture: true })
@@ -482,8 +671,19 @@ export function createViewportPointerController({
     if (
       wasMouseClick &&
       isGameplayInteractive() &&
-      !isViewportUiControlTarget(event?.target)
+      !isViewportUiControlTarget(event?.target) &&
+      !isModalOrOverlayTarget(event?.target)
     ) {
+      const engine = getEngine()
+      if (isFlareGunActive(engine)) {
+        const props = getLatestProps() || {}
+        const pointerLockEnabled = props.engineConfig?.pointerLockEnabled !== false
+        if (!pointerLockEnabled || isElementPointerLocked(canvasHost, resolvedDoc)) {
+          dispatchFlareFire(engine)
+        }
+        return
+      }
+
       const rect = canvasHost?.getBoundingClientRect?.()
       const hasRect = rect && rect.width > 0 && rect.height > 0
       const ndcX =
@@ -498,8 +698,25 @@ export function createViewportPointerController({
     }
   }
 
+  function handleWindowPointerUp(event) {
+    if (!isSecondaryAimHeld) return
+    if (
+      event?.button === 2 ||
+      (secondaryAimPointerId !== null && event?.pointerId === secondaryAimPointerId) ||
+      (typeof event?.buttons === 'number' && (event.buttons & 2) === 0)
+    ) {
+      releaseSecondaryAim()
+    }
+  }
+
   function handlePointerCancel(event) {
     handledPrimaryOnDown = false
+    if (
+      isSecondaryAimHeld &&
+      (secondaryAimPointerId === null || event?.pointerId === secondaryAimPointerId)
+    ) {
+      releaseSecondaryAim()
+    }
     if (draggingPointerId === null) return
     if (
       event?.pointerId !== undefined &&
@@ -508,6 +725,26 @@ export function createViewportPointerController({
       return
     }
     clearDragState({ releaseCapture: true })
+  }
+
+  function handleWindowPointerCancel() {
+    if (isSecondaryAimHeld) {
+      releaseSecondaryAim()
+    }
+  }
+
+  function handleWindowBlur() {
+    releaseSecondaryAim()
+    clearDragState({ releaseCapture: true })
+    handledPrimaryOnDown = false
+  }
+
+  function handleVisibilityChange() {
+    if (resolvedDoc?.hidden || resolvedDoc?.visibilityState !== 'visible') {
+      releaseSecondaryAim()
+      clearDragState({ releaseCapture: true })
+      handledPrimaryOnDown = false
+    }
   }
 
   function handleLostPointerCapture(event) {
@@ -528,6 +765,10 @@ export function createViewportPointerController({
     if (draggingPointerId !== null) {
       clearDragState({ releaseCapture: true })
     }
+    // If Pointer Lock exits, guarantee held RMB aim cannot remain stuck
+    if (!isElementPointerLocked(canvasHost, resolvedDoc)) {
+      releaseSecondaryAim()
+    }
   }
 
   function attach() {
@@ -535,27 +776,39 @@ export function createViewportPointerController({
       return
     }
     canvasHost.addEventListener('contextmenu', handleContextMenu)
+    canvasHost.addEventListener('wheel', handleWheel, { passive: false })
     canvasHost.addEventListener('pointerdown', handlePointerDown)
     canvasHost.addEventListener('pointermove', handlePointerMove)
     canvasHost.addEventListener('pointerup', handlePointerUp)
     canvasHost.addEventListener('pointercancel', handlePointerCancel)
     canvasHost.addEventListener('lostpointercapture', handleLostPointerCapture)
     resolvedDoc?.addEventListener?.('pointerlockchange', handlePointerLockChange)
+    resolvedDoc?.addEventListener?.('visibilitychange', handleVisibilityChange)
+    resolvedWin?.addEventListener?.('pointerup', handleWindowPointerUp)
+    resolvedWin?.addEventListener?.('pointercancel', handleWindowPointerCancel)
+    resolvedWin?.addEventListener?.('blur', handleWindowBlur)
   }
 
   function detach() {
+    releaseSecondaryAim()
     clearDragState({ releaseCapture: true })
     handledPrimaryOnDown = false
+    wheelAccum = 0
     if (!canvasHost || typeof canvasHost.removeEventListener !== 'function') {
       return
     }
     canvasHost.removeEventListener('contextmenu', handleContextMenu)
+    canvasHost.removeEventListener('wheel', handleWheel)
     canvasHost.removeEventListener('pointerdown', handlePointerDown)
     canvasHost.removeEventListener('pointermove', handlePointerMove)
     canvasHost.removeEventListener('pointerup', handlePointerUp)
     canvasHost.removeEventListener('pointercancel', handlePointerCancel)
     canvasHost.removeEventListener('lostpointercapture', handleLostPointerCapture)
     resolvedDoc?.removeEventListener?.('pointerlockchange', handlePointerLockChange)
+    resolvedDoc?.removeEventListener?.('visibilitychange', handleVisibilityChange)
+    resolvedWin?.removeEventListener?.('pointerup', handleWindowPointerUp)
+    resolvedWin?.removeEventListener?.('pointercancel', handleWindowPointerCancel)
+    resolvedWin?.removeEventListener?.('blur', handleWindowBlur)
   }
 
   function getState() {
@@ -566,6 +819,8 @@ export function createViewportPointerController({
       dragDistance,
       lastX,
       lastY,
+      isSecondaryAimHeld,
+      secondaryAimPointerId,
     }
   }
 
@@ -574,7 +829,9 @@ export function createViewportPointerController({
     detach,
     getState,
     clearDragState,
+    releaseSecondaryAim,
     handleContextMenu,
+    handleWheel,
     handlePointerDown,
     handlePointerMove,
     handlePointerUp,

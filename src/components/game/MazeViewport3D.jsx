@@ -24,6 +24,9 @@ import {
   FLARE_FEEDBACK_TYPES,
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
+  WEAPON_SLOTS,
+  WEAPON_STATES,
+  computeFlareReserveAmmo,
   formatEnemyWakeNotificationText,
   formatIncapacitationCountdown,
   formatIncapacitationNotificationText,
@@ -190,6 +193,27 @@ function MazeViewport3D({
   const hidingDeniedNoticeTimeoutRef = useRef(null)
   const [flareNotice, setFlareNotice] = useState(null)
   const flareNoticeTimeoutRef = useRef(null)
+  const [weaponState, setWeaponState] = useState(() => {
+    const initialCap = resolveFlareAmmoCap(maxFlareAmmo)
+    const initialAmmo = normalizeFlareAmmo(flareAmmo, initialCap)
+    const initialChamberLoaded = initialAmmo > 0
+    return {
+      equippedSlot: WEAPON_SLOTS.EMPTY_HANDS,
+      state: WEAPON_STATES.EMPTY_HANDS,
+      isAiming: false,
+      aimWeight: 0,
+      chamberLoaded: initialChamberLoaded,
+      flareAmmo: initialAmmo,
+      maxFlareAmmo: initialCap,
+      reserveAmmo: computeFlareReserveAmmo(initialAmmo, initialChamberLoaded),
+      isReloading: false,
+      reloadProgress: 0,
+      reloadRemainingSec: 0,
+      isBlocked: false,
+      canFire: false,
+      canReload: false,
+    }
+  })
   const [incapacitatedEnemies, setIncapacitatedEnemies] = useState([])
   const [enemyWakeNotices, setEnemyWakeNotices] = useState([])
   const wakeNoticeTimeoutsRef = useRef(new Map())
@@ -439,7 +463,7 @@ function MazeViewport3D({
     }
     return minimapRef.current?.triggerHint?.() || null
   }, [wayfinderEnabled, isInteractive])
-  const handleFireFlare = useCallback(() => {
+  const handleReloadFlare = useCallback(() => {
     const engine = engineRef.current
     if (!engine || !isInteractive) return null
     if (
@@ -451,7 +475,7 @@ function MazeViewport3D({
       return null
     }
     engine.unlockAudio?.()
-    return engine.fireFlare?.() || null
+    return engine.startFlareReload?.() || null
   }, [isInteractive])
 
   const {
@@ -461,7 +485,7 @@ function MazeViewport3D({
     enabled: isInteractive,
     keyBindings: engineConfig?.keyBindings,
     onActivateAbility: handleEngineActivateAbility,
-    onFireFlare: handleFireFlare,
+    onReloadFlare: handleReloadFlare,
     onToggleFlashlight: handleToggleFlashlight,
     onTriggerWayfinder: handleTriggerWayfinder,
     onCycleCameraDistance: handleCycleCameraDistance,
@@ -499,6 +523,8 @@ function MazeViewport3D({
     controlsEnabled,
     showDiagnosticsModal,
     isArrivalLocked,
+    isLevelTransitioning,
+    isExtractionSequenceActive,
     isEngineAnimatedSequence,
     arrivalPhase,
     arrivalEntryPath,
@@ -1018,6 +1044,16 @@ function MazeViewport3D({
                   text: 'Flare Impacted Surface',
                 }
                 durationMs = 1050
+              } else if (event.type === FLARE_FEEDBACK_TYPES.NEEDS_RELOAD) {
+                const activeBindings = normalizeKeyBindings(
+                  latestPropsRef.current.engineConfig?.keyBindings
+                )
+                const reloadKey = formatKeyTokenLabel(activeBindings.reloadFlare) || 'R'
+                notice = {
+                  kind: 'reload',
+                  text: `Press ${reloadKey} to Reload`,
+                }
+                durationMs = 1500
               } else if (event.type === FLARE_FEEDBACK_TYPES.EMPTY) {
                 notice = {
                   kind: 'empty',
@@ -1080,6 +1116,11 @@ function MazeViewport3D({
             },
             onStealthChange: (nextStealth) => {
               setStealthState(nextStealth)
+            },
+            onWeaponStateChange: (nextWeaponState) => {
+              if (nextWeaponState) {
+                setWeaponState({ ...nextWeaponState })
+              }
             },
             onFlashlightChange: (isActive) => {
               setFlashlightActive(isActive)
@@ -1152,6 +1193,10 @@ function MazeViewport3D({
             void requestSafePointerLock(canvasHost)
           }
           setAudioEngineState(engine.audioEngine || null)
+          const initialWeaponState = engine.getWeaponState?.()
+          if (initialWeaponState) {
+            setWeaponState({ ...initialWeaponState })
+          }
           setCameraDistancePreset(
             engine.getCameraDistancePreset() || DEFAULT_THIRD_PERSON_CAMERA_DISTANCE
           )
@@ -1484,6 +1529,9 @@ function MazeViewport3D({
   }, [engineConfig?.pointerLockEnabled])
 
   useEffect(() => {
+    if (!isInteractive) {
+      engineRef.current?.setWeaponAiming?.(false)
+    }
     if (
       !isInteractive &&
       typeof document !== 'undefined' &&
@@ -1643,6 +1691,9 @@ function MazeViewport3D({
       setFlareNotice(null)
       setIncapacitatedEnemies([])
       setEnemyWakeNotices([])
+      const entryPath = latestPropsRef.current.arrivalEntryPath
+      const shouldResetWeaponChamber =
+        entryPath !== 'next_level' && entryPath !== 'replay_level'
       if (!isMazeChange && isRunChange) {
         engine.resetCombat({
           preserveSpawnSequence: true,
@@ -1674,7 +1725,8 @@ function MazeViewport3D({
       }
       engine.setFlareAmmo?.(
         latestPropsRef.current.flareAmmo,
-        latestPropsRef.current.maxFlareAmmo
+        latestPropsRef.current.maxFlareAmmo,
+        { resetChamber: shouldResetWeaponChamber }
       )
       if (
         Array.isArray(latestPropsRef.current.restoredIncapacitatedEnemies) &&
@@ -2148,7 +2200,31 @@ function MazeViewport3D({
   )
   const resolvedMaxFlareAmmo = resolveFlareAmmoCap(maxFlareAmmo)
   const resolvedFlareAmmo = normalizeFlareAmmo(flareAmmo, resolvedMaxFlareAmmo)
-  const fireFlareKeyLabel = formatKeyTokenLabel(resolvedKeyBindings.fireFlare)
+  const reloadFlareKeyLabel =
+    formatKeyTokenLabel(resolvedKeyBindings.reloadFlare) || 'R'
+  const isFlareGunSelected = weaponState.equippedSlot === WEAPON_SLOTS.FLARE_GUN
+  const resolvedChamberLoaded = Boolean(
+    weaponState.chamberLoaded && resolvedFlareAmmo > 0
+  )
+  const resolvedReserveAmmo = computeFlareReserveAmmo(
+    resolvedFlareAmmo,
+    resolvedChamberLoaded
+  )
+  const isWeaponReloading = Boolean(
+    weaponState.isReloading || weaponState.state === WEAPON_STATES.RELOADING
+  )
+  const weaponReloadPct = Math.round(
+    Math.max(0, Math.min(1, Number(weaponState.reloadProgress) || 0)) * 100
+  )
+  const showEquipmentHud = Boolean(
+    !hasWon &&
+      !isGameOver &&
+      !isTransitioning &&
+      !isLevelTransitioning &&
+      !isArrivalLocked &&
+      !isSpawnSequenceActive &&
+      !isExtractionSequenceActive
+  )
   const resolvedCurrentLevel = resolveAuthoritativeHudLevel({
     currentLevel,
     maze,
@@ -2494,7 +2570,7 @@ function MazeViewport3D({
                     data-testid="maze-flare-hud"
                     data-flare-ammo={String(resolvedFlareAmmo)}
                     data-max-flare-ammo={String(resolvedMaxFlareAmmo)}
-                    aria-label={`Flare Gun ${resolvedFlareAmmo} of ${resolvedMaxFlareAmmo} rounds, press ${fireFlareKeyLabel} to fire`}
+                    aria-label={`Flare Gun ${resolvedFlareAmmo} of ${resolvedMaxFlareAmmo} rounds`}
                   >
                     <span className="maze-vitals-hud__icon maze-vitals-hud__icon--flare" aria-hidden="true">
                       <svg
@@ -2515,9 +2591,6 @@ function MazeViewport3D({
                     <span className="maze-vitals-hud__numeric" data-testid="maze-flare-hud-count">
                       {resolvedFlareAmmo}/{resolvedMaxFlareAmmo}
                     </span>
-                    {fireFlareKeyLabel ? (
-                      <kbd className="maze-vitals-hud__keybind">{fireFlareKeyLabel}</kbd>
-                    ) : null}
                   </div>
 
                   {objectivesEnabled && totalKeys > 0 ? (
@@ -2957,7 +3030,8 @@ function MazeViewport3D({
                 {stealthState.canInteract &&
                 isInteractive &&
                 !isSpawnSequenceActive &&
-                !isExtractionSequenceActive ? (
+                !isExtractionSequenceActive &&
+                (stealthState.isHiding || !isFlareGunSelected) ? (
                   <div
                     className="maze-interact-prompt"
                     role="status"
@@ -2975,7 +3049,7 @@ function MazeViewport3D({
                 ) : null}
               </div>
 
-              {/* Bottom-Right: Audio Subtitles */}
+              {/* Bottom-Right: Audio Subtitles & Compact Equipment Selector */}
               <div className="maze-hud-bottom-right">
                 <AudioSubtitlesOverlay
                   audioEngine={audioEngineState}
@@ -2984,6 +3058,144 @@ function MazeViewport3D({
                   gameOver={Boolean(isGameOver)}
                   won={Boolean(hasWon)}
                 />
+
+                {showEquipmentHud ? (
+                  <div
+                    className={[
+                      'maze-equipment-hud',
+                      isFlareGunSelected ? 'maze-equipment-hud--flare-active' : '',
+                      weaponState.isAiming ? 'maze-equipment-hud--aiming' : '',
+                      isWeaponReloading ? 'maze-equipment-hud--reloading' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    role="status"
+                    aria-live="polite"
+                    aria-label={
+                      isFlareGunSelected
+                        ? `Equipped Flare Gun, ${resolvedChamberLoaded ? '1 chambered' : 'chamber empty'}, ${resolvedReserveAmmo} reserve, ${resolvedFlareAmmo} of ${resolvedMaxFlareAmmo} total`
+                        : `Equipped Empty Hands, Flare Gun holstered with ${resolvedFlareAmmo} of ${resolvedMaxFlareAmmo} rounds`
+                    }
+                    data-testid="maze-equipment-hud"
+                    data-equipped-slot={weaponState.equippedSlot}
+                    data-weapon-state={weaponState.state}
+                    data-chamber-loaded={String(resolvedChamberLoaded)}
+                  >
+                    <div className="maze-equipment-hud__slots">
+                      <div
+                        className={[
+                          'maze-equipment-hud__slot',
+                          !isFlareGunSelected ? 'maze-equipment-hud__slot--active' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        data-equipment-slot={WEAPON_SLOTS.EMPTY_HANDS}
+                        data-active={String(!isFlareGunSelected)}
+                      >
+                        <span className="maze-equipment-hud__icon" aria-hidden="true">
+                          <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
+                            <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v6" />
+                            <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
+                            <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+                          </svg>
+                        </span>
+                        <span className="maze-equipment-hud__label">Hands</span>
+                      </div>
+
+                      <div
+                        className={[
+                          'maze-equipment-hud__slot',
+                          'maze-equipment-hud__slot--flare',
+                          isFlareGunSelected ? 'maze-equipment-hud__slot--active' : '',
+                          resolvedFlareAmmo <= 0 ? 'maze-equipment-hud__slot--empty' : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' ')}
+                        data-equipment-slot={WEAPON_SLOTS.FLARE_GUN}
+                        data-active={String(isFlareGunSelected)}
+                      >
+                        <span className="maze-equipment-hud__icon" aria-hidden="true">
+                          <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.1"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          >
+                            <path d="M3 10h12l3 3-3 3H9l-2 5H3l1-5H3z" />
+                            <path d="M18 8l3-2" />
+                            <path d="M19 12h3" />
+                          </svg>
+                        </span>
+                        <span className="maze-equipment-hud__label">Flare</span>
+                        <span
+                          className="maze-equipment-hud__ammo"
+                          data-testid="maze-equipment-hud-ammo"
+                        >
+                          {isFlareGunSelected
+                            ? `${resolvedChamberLoaded ? 1 : 0}+${resolvedReserveAmmo}`
+                            : `${resolvedFlareAmmo}/${resolvedMaxFlareAmmo}`}
+                        </span>
+                      </div>
+                    </div>
+
+                    {isFlareGunSelected ? (
+                      <div className="maze-equipment-hud__status">
+                        {isWeaponReloading ? (
+                          <div
+                            className="maze-equipment-hud__reload"
+                            role="progressbar"
+                            aria-label="Reloading Flare Gun"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={weaponReloadPct}
+                            data-testid="maze-equipment-hud-reload"
+                          >
+                            <div className="maze-equipment-hud__reload-head">
+                              <span>Reloading</span>
+                              <span>{weaponReloadPct}%</span>
+                            </div>
+                            <div className="maze-equipment-hud__reload-track">
+                              <div
+                                className="maze-equipment-hud__reload-fill"
+                                style={{ width: `${weaponReloadPct}%` }}
+                              />
+                            </div>
+                          </div>
+                        ) : !resolvedChamberLoaded && resolvedFlareAmmo > 0 ? (
+                          <span className="maze-equipment-hud__cue maze-equipment-hud__cue--reload">
+                            Chamber Empty · Press <kbd>{reloadFlareKeyLabel}</kbd>
+                          </span>
+                        ) : resolvedFlareAmmo <= 0 ? (
+                          <span className="maze-equipment-hud__cue maze-equipment-hud__cue--empty">
+                            No Flares Remaining
+                          </span>
+                        ) : weaponState.isAiming ? (
+                          <span className="maze-equipment-hud__cue maze-equipment-hud__cue--aim">
+                            Aiming · Chamber Ready ({resolvedFlareAmmo}/{resolvedMaxFlareAmmo})
+                          </span>
+                        ) : (
+                          <span className="maze-equipment-hud__cue">
+                            Ready ({resolvedFlareAmmo}/{resolvedMaxFlareAmmo}) · RMB Aim
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             </div>
           </div>
@@ -3007,6 +3219,8 @@ function MazeViewport3D({
             showDiagnosticsModal,
           })}
           stealthState={stealthState}
+          weaponState={weaponState}
+          reloadKeyLabel={reloadFlareKeyLabel}
           cameraMode={resolvedCameraMode}
           thirdPersonCameraMode={resolvedThirdPersonMode}
           pointerLocked={isPointerLocked}

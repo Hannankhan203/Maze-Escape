@@ -77,6 +77,9 @@ export const DEFAULT_FLARE_AMMO_SPAWN_SCHEDULE = Object.freeze([
 ])
 
 export const FLARE_FIRE_COOLDOWN_SEC = 0.45
+export const FLARE_DRAW_DURATION_SEC = 0.28
+export const FLARE_HOLSTER_DURATION_SEC = 0.22
+export const FLARE_RELOAD_DURATION_SEC = 1.65
 export const FLARE_PROJECTILE_SPEED = 24.0
 export const FLARE_PROJECTILE_GRAVITY = 2.6
 export const FLARE_PROJECTILE_RADIUS = 0.08
@@ -88,6 +91,21 @@ export const FLARE_MUZZLE_RIGHT_OFFSET = 0.13
 export const FLARE_MUZZLE_DOWN_OFFSET = 0.09
 export const FLARE_AIM_LOOKAHEAD_DISTANCE = 18.0
 export const MAX_ACTIVE_FLARE_LIGHTS = 2
+
+export const WEAPON_SLOTS = Object.freeze({
+  EMPTY_HANDS: 'empty_hands',
+  FLARE_GUN: 'flare_gun',
+})
+
+export const WEAPON_STATES = Object.freeze({
+  EMPTY_HANDS: 'empty_hands',
+  DRAWING: 'drawing',
+  READY: 'ready',
+  AIMING: 'aiming',
+  RELOADING: 'reloading',
+  HOLSTERING: 'holstering',
+  BLOCKED: 'blocked',
+})
 
 export const BASE_INCAPACITATION_DURATION_SECONDS = 90
 export const MAX_INCAPACITATION_DURATION_SECONDS = 90
@@ -164,6 +182,10 @@ export const FLARE_FEEDBACK_TYPES = Object.freeze({
   HIT: 'flare_hit',
   MISS: 'flare_miss',
   EMPTY: 'flare_empty',
+  NEEDS_RELOAD: 'flare_needs_reload',
+  RELOAD_STARTED: 'flare_reload_started',
+  RELOAD_COMPLETED: 'flare_reload_completed',
+  RELOAD_CANCELED: 'flare_reload_canceled',
   BLOCKED_HIDING: 'flare_blocked_hiding',
   BLOCKED_HAZARD: 'flare_blocked_hazard',
   ENEMY_INCAPACITATED: 'enemy_incapacitated',
@@ -303,6 +325,18 @@ export function normalizeFlareAmmo(
     return resolveFallback()
   }
   return Math.max(0, Math.min(cap, Math.floor(numeric)))
+}
+
+/**
+ * Derives carried reserve flare rounds from total carried flares and chamber state.
+ * Never mutates or creates ammunition; `flareAmmo` remains the authoritative total.
+ */
+export function computeFlareReserveAmmo(flareAmmo = 0, chamberLoaded = false) {
+  const total = Number.isFinite(Number(flareAmmo))
+    ? Math.max(0, Math.floor(Number(flareAmmo)))
+    : 0
+  const isLoaded = Boolean(chamberLoaded) && total > 0
+  return isLoaded ? Math.max(0, total - 1) : total
 }
 
 /**

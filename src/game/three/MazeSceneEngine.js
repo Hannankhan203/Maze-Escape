@@ -34,8 +34,10 @@ import {
 import { ENEMY_STATES, ENEMY_TYPES } from './EnemyAgent.js'
 import {
   FLARE_AIM_LOOKAHEAD_DISTANCE,
+  FLARE_DRAW_DURATION_SEC,
   FLARE_FEEDBACK_TYPES,
   FLARE_FIRE_COOLDOWN_SEC,
+  FLARE_HOLSTER_DURATION_SEC,
   FLARE_MUZZLE_DOWN_OFFSET,
   FLARE_MUZZLE_FORWARD_OFFSET,
   FLARE_MUZZLE_RIGHT_OFFSET,
@@ -44,9 +46,13 @@ import {
   FLARE_PROJECTILE_MAX_LIFETIME_SEC,
   FLARE_PROJECTILE_RADIUS,
   FLARE_PROJECTILE_SPEED,
+  FLARE_RELOAD_DURATION_SEC,
   MAX_ACTIVE_FLARE_LIGHTS,
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
+  WEAPON_SLOTS,
+  WEAPON_STATES,
+  computeFlareReserveAmmo,
   normalizeFlareAmmo,
   normalizeFlareEnemyType,
   resolveEnemyIncapacitationDuration,
@@ -815,13 +821,51 @@ export class MazeSceneEngine {
     this._onGameOver =
       typeof this.config.onGameOver === 'function' ? this.config.onGameOver : null
 
-    // Flare Gun state & reusable projectile math scratch vectors
+    // Flare Gun & authoritative equipment/weapon state machine
     this.maxFlareAmmo = resolveFlareAmmoCap(this.config.maxFlareAmmo ?? MAX_FLARE_AMMO)
     this.flareAmmo = normalizeFlareAmmo(
       this.config.initialFlareAmmo,
       this.maxFlareAmmo,
       STARTING_FLARE_AMMO
     )
+    this._weaponSlot = WEAPON_SLOTS.EMPTY_HANDS
+    this._weaponState = WEAPON_STATES.EMPTY_HANDS
+    this._weaponChamberLoaded =
+      typeof this.config.initialChamberLoaded === 'boolean'
+        ? this.config.initialChamberLoaded && this.flareAmmo > 0
+        : this.flareAmmo > 0
+    this._weaponAimHeld = false
+    this._weaponAimWeight = 0
+    this._weaponTransitionElapsed = 0
+    this._weaponTransitionDuration = 0
+    this._weaponReloadElapsed = 0
+    this._weaponReloadDuration = FLARE_RELOAD_DURATION_SEC
+    this._weaponReloadSeq = 0
+    this._weaponBlockedByGameplay = false
+    this._onWeaponStateChange =
+      typeof this.config.onWeaponStateChange === 'function'
+        ? this.config.onWeaponStateChange
+        : null
+    this._weaponStateSnapshot = {
+      equippedSlot: this._weaponSlot,
+      weaponState: this._weaponState,
+      chamberLoaded: this._weaponChamberLoaded,
+      flareAmmo: this.flareAmmo,
+      maxFlareAmmo: this.maxFlareAmmo,
+      reserveAmmo: computeFlareReserveAmmo(this.flareAmmo, this._weaponChamberLoaded),
+      aimHeld: false,
+      aimWeight: 0,
+      isAiming: false,
+      isDrawing: false,
+      isHolstering: false,
+      isReloading: false,
+      isBlocked: false,
+      transitionProgress: 0,
+      reloadProgress: 0,
+      reloadRemainingSec: 0,
+      canFire: false,
+      canReload: false,
+    }
     this._flareCooldownTimer = 0
     this._flareShotSeq = 0
     this._flareProjectileSeq = 0
@@ -2368,6 +2412,7 @@ export class MazeSceneEngine {
     }
     this.audioEngine?.setHasWon?.(this.hasWon)
     if (this.hasWon) {
+      this.forceHolsterWeapon('won', { markBlocked: true })
       this._activeHorrorEventType = null
       this._activeEffects = null
       this._syncSpiritLanternLighting(0, { immediate: true })
@@ -2680,6 +2725,7 @@ export class MazeSceneEngine {
     const wasPaused = Boolean(this.isPaused)
     this.isPaused = nextPaused
     if (nextPaused) {
+      this.setWeaponAiming(false)
       this._motionSample.moved = false
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
@@ -4729,6 +4775,7 @@ export class MazeSceneEngine {
     }
 
     if (nextActive && !prevActive) {
+      this.forceHolsterWeapon('arrival', { markBlocked: true })
       this._motionSample.moved = false
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
@@ -4775,6 +4822,7 @@ export class MazeSceneEngine {
     }
 
     if (nextActive && !prevActive) {
+      this.forceHolsterWeapon('level_transition', { markBlocked: true })
       this._motionSample.moved = false
       this._motionSample.isSprinting = false
       this._motionSample.actualSpeed = 0
@@ -6232,6 +6280,7 @@ export class MazeSceneEngine {
         this._motionSample.floorHatch = null
         this._motionSample.storageShelves = null
       }
+      this.forceHolsterWeapon('game_over', { markBlocked: true })
       this._playerAnimator?.reset?.()
       this._activeHorrorEventType = null
       this._activeEffects = null
@@ -6294,6 +6343,11 @@ export class MazeSceneEngine {
     this._updateFlashlightShadowCache()
     this._onFlashlightChange?.(false)
     this._clearFlareProjectiles()
+    if (options?.resetWeaponChamber) {
+      this.resetWeaponForNewRun()
+    } else {
+      this.forceHolsterWeapon('combat_reset', { markBlocked: false })
+    }
     this._pendingRestoredIncapacitatedEnemies = null
     this.cameraRig?.setShakePitch?.(0)
     this.cameraRig?.setShakeRoll?.(0)
@@ -6716,11 +6770,33 @@ export class MazeSceneEngine {
     this._onFlareStateChange = typeof callback === 'function' ? callback : null
   }
 
-  setFlareAmmo(nextAmmo, nextMaxAmmo = this.maxFlareAmmo) {
+  setOnWeaponStateChange(callback) {
+    this._onWeaponStateChange = typeof callback === 'function' ? callback : null
+    if (this._onWeaponStateChange) {
+      this._syncWeaponStateToHud(true)
+    }
+  }
+
+  setFlareAmmo(nextAmmo, nextMaxAmmo = this.maxFlareAmmo, options = null) {
     if (this.isDisposed) return this.flareAmmo
     const cap = resolveFlareAmmoCap(nextMaxAmmo ?? this.maxFlareAmmo ?? MAX_FLARE_AMMO)
     this.maxFlareAmmo = cap
     this.flareAmmo = normalizeFlareAmmo(nextAmmo, cap, this.flareAmmo)
+    if (options?.resetChamber) {
+      this._weaponChamberLoaded = this.flareAmmo > 0
+    } else if (typeof options?.chamberLoaded === 'boolean') {
+      this._weaponChamberLoaded = options.chamberLoaded && this.flareAmmo > 0
+    } else if (this.flareAmmo <= 0) {
+      this._weaponChamberLoaded = false
+      if (this._weaponState === WEAPON_STATES.RELOADING) {
+        this._cancelFlareReload('ammo_empty')
+        this._weaponState =
+          this._weaponSlot === WEAPON_SLOTS.FLARE_GUN
+            ? WEAPON_STATES.READY
+            : WEAPON_STATES.EMPTY_HANDS
+      }
+    }
+    this._syncWeaponStateToHud(false)
     return this.flareAmmo
   }
 
@@ -6728,7 +6804,449 @@ export class MazeSceneEngine {
     return {
       flareAmmo: this.flareAmmo,
       maxFlareAmmo: this.maxFlareAmmo,
+      chamberLoaded: Boolean(this._weaponChamberLoaded && this.flareAmmo > 0),
+      reserveAmmo: computeFlareReserveAmmo(this.flareAmmo, this._weaponChamberLoaded),
     }
+  }
+
+  getEquippedWeaponSlot() {
+    return this._weaponSlot
+  }
+
+  isWeaponGameplayBlocked() {
+    return Boolean(
+      this.isDisposed ||
+        !this._currentMaze ||
+        !this.scene ||
+        this.isGameOver ||
+        this.hasWon ||
+        this.isSpawnSequenceActive() ||
+        this.isExtractionSequenceActive() ||
+        this.isLevelTransitionActive() ||
+        this._arrivalActive ||
+        this.hidingSpotManager?.isPlayerHiding?.() ||
+        this.isPlayerInActiveHidingController() ||
+        this.isPlayerTransitioningHidingController() ||
+        this.isFirstPersonCameraSettling() ||
+        this.isAnyHazardInteractionActive() ||
+        this.isCarryingHazardObject()
+    )
+  }
+
+  isWeaponSelectionBlocked() {
+    return Boolean(this.isPaused || this.isWeaponGameplayBlocked())
+  }
+
+  getWeaponState() {
+    this._updateWeaponSnapshotInPlace()
+    return { ...this._weaponStateSnapshot }
+  }
+
+  _updateWeaponSnapshotInPlace() {
+    const snap = this._weaponStateSnapshot
+    const chamberLoaded = Boolean(this._weaponChamberLoaded && this.flareAmmo > 0)
+    const reserveAmmo = computeFlareReserveAmmo(this.flareAmmo, chamberLoaded)
+    const isDrawing = this._weaponState === WEAPON_STATES.DRAWING
+    const isHolstering = this._weaponState === WEAPON_STATES.HOLSTERING
+    const isReloading = this._weaponState === WEAPON_STATES.RELOADING
+    const isAiming = this._weaponState === WEAPON_STATES.AIMING
+    const isBlocked =
+      this._weaponState === WEAPON_STATES.BLOCKED || this._weaponBlockedByGameplay
+    const rawTransitionProgress =
+      (isDrawing || isHolstering) && this._weaponTransitionDuration > 0
+        ? Math.max(0, Math.min(1, this._weaponTransitionElapsed / this._weaponTransitionDuration))
+        : this._weaponSlot === WEAPON_SLOTS.FLARE_GUN
+          ? 1
+          : 0
+    const rawReloadProgress =
+      isReloading && this._weaponReloadDuration > 0
+        ? Math.max(0, Math.min(1, this._weaponReloadElapsed / this._weaponReloadDuration))
+        : 0
+    const reloadRemainingSec = isReloading
+      ? Math.max(0, Math.round((this._weaponReloadDuration - this._weaponReloadElapsed) * 10) / 10)
+      : 0
+    const canFire = Boolean(
+      !this.isPaused &&
+        !this._weaponBlockedByGameplay &&
+        this._weaponSlot === WEAPON_SLOTS.FLARE_GUN &&
+        (this._weaponState === WEAPON_STATES.READY ||
+          this._weaponState === WEAPON_STATES.AIMING) &&
+        chamberLoaded &&
+        this.flareAmmo > 0 &&
+        this._flareCooldownTimer <= 0
+    )
+    const canReload = Boolean(
+      !this.isPaused &&
+        !this._weaponBlockedByGameplay &&
+        this._weaponSlot === WEAPON_SLOTS.FLARE_GUN &&
+        (this._weaponState === WEAPON_STATES.READY ||
+          this._weaponState === WEAPON_STATES.AIMING) &&
+        !chamberLoaded &&
+        this.flareAmmo > 0
+    )
+
+    const quantTransition = Math.round(rawTransitionProgress * 20) / 20
+    const quantReload = Math.round(rawReloadProgress * 50) / 50
+    const quantAimWeight = Math.round(this._weaponAimWeight * 20) / 20
+
+    const changed =
+      snap.equippedSlot !== this._weaponSlot ||
+      snap.weaponState !== this._weaponState ||
+      snap.chamberLoaded !== chamberLoaded ||
+      snap.flareAmmo !== this.flareAmmo ||
+      snap.maxFlareAmmo !== this.maxFlareAmmo ||
+      snap.reserveAmmo !== reserveAmmo ||
+      snap.aimHeld !== this._weaponAimHeld ||
+      snap.aimWeight !== quantAimWeight ||
+      snap.isAiming !== isAiming ||
+      snap.isDrawing !== isDrawing ||
+      snap.isHolstering !== isHolstering ||
+      snap.isReloading !== isReloading ||
+      snap.isBlocked !== isBlocked ||
+      snap.transitionProgress !== quantTransition ||
+      snap.reloadProgress !== quantReload ||
+      snap.reloadRemainingSec !== reloadRemainingSec ||
+      snap.canFire !== canFire ||
+      snap.canReload !== canReload
+
+    snap.equippedSlot = this._weaponSlot
+    snap.weaponState = this._weaponState
+    snap.chamberLoaded = chamberLoaded
+    snap.flareAmmo = this.flareAmmo
+    snap.maxFlareAmmo = this.maxFlareAmmo
+    snap.reserveAmmo = reserveAmmo
+    snap.aimHeld = this._weaponAimHeld
+    snap.aimWeight = quantAimWeight
+    snap.isAiming = isAiming
+    snap.isDrawing = isDrawing
+    snap.isHolstering = isHolstering
+    snap.isReloading = isReloading
+    snap.isBlocked = isBlocked
+    snap.transitionProgress = quantTransition
+    snap.reloadProgress = quantReload
+    snap.reloadRemainingSec = reloadRemainingSec
+    snap.canFire = canFire
+    snap.canReload = canReload
+    return changed
+  }
+
+  _syncWeaponStateToHud(force = false) {
+    if (this.isDisposed) return false
+    const changed = this._updateWeaponSnapshotInPlace()
+    if (!force && !changed) return false
+    if (this._onWeaponStateChange) {
+      this._onWeaponStateChange({ ...this._weaponStateSnapshot })
+    }
+    return true
+  }
+
+  _cancelFlareReload(reason = 'canceled') {
+    const wasReloading =
+      this._weaponState === WEAPON_STATES.RELOADING || this._weaponReloadElapsed > 0
+    if (!wasReloading) return false
+    this._weaponReloadSeq += 1
+    this._weaponReloadElapsed = 0
+    // Never create or consume a flare on cancellation; chamber remains unloaded.
+    this._weaponChamberLoaded = false
+    this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.RELOAD_CANCELED, {
+      reason,
+      chamberLoaded: false,
+      reserveAmmo: computeFlareReserveAmmo(this.flareAmmo, false),
+    })
+    return true
+  }
+
+  forceHolsterWeapon(reason = 'blocked', options = null) {
+    if (this.isDisposed && reason !== 'dispose') return false
+    const markBlocked = Boolean(options?.markBlocked)
+    const nextState = markBlocked ? WEAPON_STATES.BLOCKED : WEAPON_STATES.EMPTY_HANDS
+    const hadReload = this._cancelFlareReload(reason)
+    const changed =
+      hadReload ||
+      this._weaponSlot !== WEAPON_SLOTS.EMPTY_HANDS ||
+      this._weaponState !== nextState ||
+      this._weaponAimHeld ||
+      this._weaponAimWeight > 0 ||
+      this._weaponTransitionElapsed > 0
+    this._weaponAimHeld = false
+    this._weaponAimWeight = 0
+    this._weaponTransitionElapsed = 0
+    this._weaponTransitionDuration = 0
+    this._weaponSlot = WEAPON_SLOTS.EMPTY_HANDS
+    this._weaponState = nextState
+    if (markBlocked) {
+      this._weaponBlockedByGameplay = true
+    } else if (reason !== 'dispose') {
+      this._weaponBlockedByGameplay = false
+    }
+    if (changed && !this.isDisposed) {
+      this._syncWeaponStateToHud(true)
+    }
+    return changed
+  }
+
+  resetWeaponForNewRun() {
+    this._weaponReloadSeq += 1
+    this._weaponSlot = WEAPON_SLOTS.EMPTY_HANDS
+    this._weaponState = WEAPON_STATES.EMPTY_HANDS
+    this._weaponChamberLoaded = this.flareAmmo > 0
+    this._weaponAimHeld = false
+    this._weaponAimWeight = 0
+    this._weaponTransitionElapsed = 0
+    this._weaponTransitionDuration = 0
+    this._weaponReloadElapsed = 0
+    this._weaponReloadDuration = FLARE_RELOAD_DURATION_SEC
+    this._weaponBlockedByGameplay = false
+    this._syncWeaponStateToHud(true)
+  }
+
+  selectWeaponSlot(slot) {
+    const targetSlot =
+      slot === WEAPON_SLOTS.FLARE_GUN
+        ? WEAPON_SLOTS.FLARE_GUN
+        : WEAPON_SLOTS.EMPTY_HANDS
+
+    if (this.isWeaponSelectionBlocked()) {
+      return {
+        changed: false,
+        reason: 'blocked',
+        slot: this._weaponSlot,
+        state: this._weaponState,
+      }
+    }
+
+    if (targetSlot === WEAPON_SLOTS.FLARE_GUN) {
+      if (
+        this._weaponSlot === WEAPON_SLOTS.FLARE_GUN &&
+        this._weaponState !== WEAPON_STATES.EMPTY_HANDS &&
+        this._weaponState !== WEAPON_STATES.HOLSTERING &&
+        this._weaponState !== WEAPON_STATES.BLOCKED
+      ) {
+        return {
+          changed: false,
+          reason: 'already_selected',
+          slot: this._weaponSlot,
+          state: this._weaponState,
+        }
+      }
+      this._weaponSlot = WEAPON_SLOTS.FLARE_GUN
+      this._weaponState = WEAPON_STATES.DRAWING
+      this._weaponTransitionElapsed = 0
+      this._weaponTransitionDuration = FLARE_DRAW_DURATION_SEC
+      this._weaponAimHeld = false
+      this._weaponAimWeight = 0
+      this._syncWeaponStateToHud(true)
+      this._notifyStealthChange(true)
+      return {
+        changed: true,
+        reason: null,
+        slot: this._weaponSlot,
+        state: this._weaponState,
+      }
+    }
+
+    // Switching to EMPTY_HANDS
+    if (
+      this._weaponSlot === WEAPON_SLOTS.EMPTY_HANDS &&
+      (this._weaponState === WEAPON_STATES.EMPTY_HANDS ||
+        this._weaponState === WEAPON_STATES.HOLSTERING)
+    ) {
+      return {
+        changed: false,
+        reason: 'already_selected',
+        slot: this._weaponSlot,
+        state: this._weaponState,
+      }
+    }
+    this._cancelFlareReload('holster')
+    this._weaponAimHeld = false
+    this._weaponSlot = WEAPON_SLOTS.EMPTY_HANDS
+    this._weaponState = WEAPON_STATES.HOLSTERING
+    this._weaponTransitionElapsed = 0
+    this._weaponTransitionDuration = FLARE_HOLSTER_DURATION_SEC
+    this._syncWeaponStateToHud(true)
+    this._notifyStealthChange(true)
+    return {
+      changed: true,
+      reason: null,
+      slot: this._weaponSlot,
+      state: this._weaponState,
+    }
+  }
+
+  toggleWeaponSlot() {
+    const nextSlot =
+      this._weaponSlot === WEAPON_SLOTS.FLARE_GUN
+        ? WEAPON_SLOTS.EMPTY_HANDS
+        : WEAPON_SLOTS.FLARE_GUN
+    return this.selectWeaponSlot(nextSlot)
+  }
+
+  setWeaponAiming(isHeld) {
+    const nextHeld = Boolean(isHeld)
+    if (!nextHeld) {
+      const wasAimingOrHeld =
+        this._weaponAimHeld || this._weaponState === WEAPON_STATES.AIMING
+      this._weaponAimHeld = false
+      if (this._weaponState === WEAPON_STATES.AIMING) {
+        this._weaponState = WEAPON_STATES.READY
+      }
+      if (wasAimingOrHeld) {
+        this._syncWeaponStateToHud(false)
+      }
+      return { aiming: false, state: this._weaponState }
+    }
+
+    if (
+      this.isWeaponSelectionBlocked() ||
+      this._weaponSlot !== WEAPON_SLOTS.FLARE_GUN
+    ) {
+      this._weaponAimHeld = false
+      if (this._weaponState === WEAPON_STATES.AIMING) {
+        this._weaponState = WEAPON_STATES.READY
+      }
+      this._syncWeaponStateToHud(false)
+      return { aiming: false, reason: 'blocked', state: this._weaponState }
+    }
+
+    this._weaponAimHeld = true
+    if (this._weaponState === WEAPON_STATES.READY) {
+      this._weaponState = WEAPON_STATES.AIMING
+    }
+    this._syncWeaponStateToHud(false)
+    return {
+      aiming: this._weaponState === WEAPON_STATES.AIMING,
+      state: this._weaponState,
+    }
+  }
+
+  startFlareReload() {
+    if (this.isWeaponSelectionBlocked()) {
+      return { started: false, reason: 'blocked' }
+    }
+    if (this._weaponSlot !== WEAPON_SLOTS.FLARE_GUN) {
+      return { started: false, reason: 'not_equipped' }
+    }
+    if (
+      this._weaponState !== WEAPON_STATES.READY &&
+      this._weaponState !== WEAPON_STATES.AIMING
+    ) {
+      return { started: false, reason: 'busy' }
+    }
+    if (this._weaponChamberLoaded) {
+      return { started: false, reason: 'already_loaded' }
+    }
+    if (this.flareAmmo <= 0) {
+      this.audioEngine?.onFlareEmpty?.()
+      this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.EMPTY)
+      return { started: false, reason: 'empty' }
+    }
+
+    this._weaponReloadSeq += 1
+    this._weaponState = WEAPON_STATES.RELOADING
+    this._weaponReloadElapsed = 0
+    this._weaponReloadDuration = FLARE_RELOAD_DURATION_SEC
+    this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.RELOAD_STARTED, {
+      durationSec: this._weaponReloadDuration,
+      chamberLoaded: false,
+      reserveAmmo: computeFlareReserveAmmo(this.flareAmmo, false),
+    })
+    this._syncWeaponStateToHud(true)
+    return {
+      started: true,
+      reason: null,
+      durationSec: this._weaponReloadDuration,
+    }
+  }
+
+  _updateWeaponStateMachine(delta) {
+    if (this.isDisposed) return
+    const safeDt = Number.isFinite(delta) && delta > 0 ? delta : 0
+    const blockedNow = this.isWeaponGameplayBlocked()
+
+    if (blockedNow) {
+      if (
+        !this._weaponBlockedByGameplay ||
+        this._weaponSlot !== WEAPON_SLOTS.EMPTY_HANDS ||
+        this._weaponState !== WEAPON_STATES.BLOCKED
+      ) {
+        this.forceHolsterWeapon('gameplay_blocked', { markBlocked: true })
+      }
+      this._weaponBlockedByGameplay = true
+      return
+    }
+
+    if (this._weaponBlockedByGameplay) {
+      // Remain cleanly in EMPTY_HANDS after leaving hiding/hazards/transitions (never auto-redraw).
+      this._weaponBlockedByGameplay = false
+      if (this._weaponState === WEAPON_STATES.BLOCKED) {
+        this._weaponSlot = WEAPON_SLOTS.EMPTY_HANDS
+        this._weaponState = WEAPON_STATES.EMPTY_HANDS
+      }
+      this._syncWeaponStateToHud(true)
+    }
+
+    if (this._weaponState === WEAPON_STATES.DRAWING) {
+      this._weaponTransitionElapsed += safeDt
+      if (this._weaponTransitionElapsed >= this._weaponTransitionDuration) {
+        this._weaponTransitionElapsed = this._weaponTransitionDuration
+        this._weaponState =
+          this._weaponAimHeld && !this.isPaused
+            ? WEAPON_STATES.AIMING
+            : WEAPON_STATES.READY
+      }
+    } else if (this._weaponState === WEAPON_STATES.HOLSTERING) {
+      this._weaponTransitionElapsed += safeDt
+      if (this._weaponTransitionElapsed >= this._weaponTransitionDuration) {
+        this._weaponTransitionElapsed = 0
+        this._weaponTransitionDuration = 0
+        this._weaponState = WEAPON_STATES.EMPTY_HANDS
+      }
+    } else if (this._weaponState === WEAPON_STATES.RELOADING) {
+      if (this.flareAmmo <= 0) {
+        this._cancelFlareReload('ammo_empty')
+        this._weaponState = WEAPON_STATES.READY
+      } else {
+        const activeReloadSeq = this._weaponReloadSeq
+        this._weaponReloadElapsed += safeDt
+        if (
+          this._weaponReloadElapsed >= this._weaponReloadDuration &&
+          activeReloadSeq === this._weaponReloadSeq
+        ) {
+          this._weaponReloadElapsed = 0
+          // Commit exactly one flare into the chamber without mutating total flareAmmo.
+          this._weaponChamberLoaded = this.flareAmmo > 0
+          this._weaponState =
+            this._weaponAimHeld && !this.isPaused
+              ? WEAPON_STATES.AIMING
+              : WEAPON_STATES.READY
+          this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.RELOAD_COMPLETED, {
+            chamberLoaded: this._weaponChamberLoaded,
+            reserveAmmo: computeFlareReserveAmmo(
+              this.flareAmmo,
+              this._weaponChamberLoaded
+            ),
+          })
+        }
+      }
+    } else if (this._weaponState === WEAPON_STATES.READY && this._weaponAimHeld && !this.isPaused) {
+      this._weaponState = WEAPON_STATES.AIMING
+    } else if (this._weaponState === WEAPON_STATES.AIMING && (!this._weaponAimHeld || this.isPaused)) {
+      this._weaponState = WEAPON_STATES.READY
+    }
+
+    const targetAimWeight = this._weaponState === WEAPON_STATES.AIMING ? 1 : 0
+    if (safeDt > 0) {
+      const aimAlpha = 1 - Math.exp(-14 * safeDt)
+      this._weaponAimWeight += (targetAimWeight - this._weaponAimWeight) * aimAlpha
+      if (Math.abs(targetAimWeight - this._weaponAimWeight) < 1e-3) {
+        this._weaponAimWeight = targetAimWeight
+      }
+    } else {
+      this._weaponAimWeight = targetAimWeight
+    }
+
+    this._syncWeaponStateToHud(false)
   }
 
   _emitFlareStateChange(eventType, detail = null) {
@@ -6736,6 +7254,10 @@ export class MazeSceneEngine {
       type: eventType,
       flareAmmo: this.flareAmmo,
       maxFlareAmmo: this.maxFlareAmmo,
+      chamberLoaded: Boolean(this._weaponChamberLoaded && this.flareAmmo > 0),
+      reserveAmmo: computeFlareReserveAmmo(this.flareAmmo, this._weaponChamberLoaded),
+      equippedSlot: this._weaponSlot,
+      weaponState: this._weaponState,
       level: this._currentMaze?.level ?? 1,
       mazeToken: this._mazeGenerationToken,
       ...(detail || {}),
@@ -7150,6 +7672,7 @@ export class MazeSceneEngine {
     if (
       this.hidingSpotManager?.isPlayerHiding?.() ||
       this.isPlayerInActiveHidingController() ||
+      this.isPlayerTransitioningHidingController() ||
       this.isFirstPersonCameraSettling()
     ) {
       return { allowed: false, reason: 'hiding' }
@@ -7157,11 +7680,32 @@ export class MazeSceneEngine {
     if (this.isAnyHazardInteractionActive() || this.isCarryingHazardObject()) {
       return { allowed: false, reason: 'hazard' }
     }
+    if (this._weaponSlot !== WEAPON_SLOTS.FLARE_GUN) {
+      return { allowed: false, reason: 'not_equipped' }
+    }
+    if (this._weaponState === WEAPON_STATES.DRAWING) {
+      return { allowed: false, reason: 'drawing' }
+    }
+    if (this._weaponState === WEAPON_STATES.HOLSTERING) {
+      return { allowed: false, reason: 'holstering' }
+    }
+    if (this._weaponState === WEAPON_STATES.RELOADING) {
+      return { allowed: false, reason: 'reloading' }
+    }
+    if (
+      this._weaponState !== WEAPON_STATES.READY &&
+      this._weaponState !== WEAPON_STATES.AIMING
+    ) {
+      return { allowed: false, reason: 'not_ready' }
+    }
     if (this._flareCooldownTimer > 0) {
       return { allowed: false, reason: 'cooldown' }
     }
     if (this.flareAmmo <= 0) {
       return { allowed: false, reason: 'empty' }
+    }
+    if (!this._weaponChamberLoaded) {
+      return { allowed: false, reason: 'needs_reload' }
     }
     return { allowed: true, reason: null }
   }
@@ -7412,17 +7956,28 @@ export class MazeSceneEngine {
         this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.BLOCKED_HIDING)
       } else if (gate.reason === 'hazard') {
         this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.BLOCKED_HAZARD)
+      } else if (gate.reason === 'needs_reload') {
+        this.audioEngine?.onFlareEmpty?.()
+        this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.NEEDS_RELOAD)
       } else if (gate.reason === 'empty') {
         this.audioEngine?.onFlareEmpty?.()
         this._emitFlareStateChange(FLARE_FEEDBACK_TYPES.EMPTY)
       }
-      return { fired: false, reason: gate.reason, flareAmmo: this.flareAmmo }
+      return {
+        fired: false,
+        reason: gate.reason,
+        flareAmmo: this.flareAmmo,
+        chamberLoaded: Boolean(this._weaponChamberLoaded && this.flareAmmo > 0),
+      }
     }
 
-    // Consume 1 flare locally (immediately reconciled by authoritative reducer sync) and apply firing cooldown
+    // Consume 1 flare locally (immediately reconciled by authoritative reducer sync),
+    // empty the single-shot chamber (manual reload required), and apply firing cooldown.
     const shotId = `flare-shot-${++this._flareShotSeq}`
     this.flareAmmo = Math.max(0, this.flareAmmo - 1)
+    this._weaponChamberLoaded = false
     this._flareCooldownTimer = FLARE_FIRE_COOLDOWN_SEC
+    this._syncWeaponStateToHud(true)
     this.audioEngine?.onFlareFired?.()
 
     // Compute camera-aligned eye origin & forward aim direction (works in both FP and TP)
@@ -8029,6 +8584,11 @@ export class MazeSceneEngine {
       this._resetFirstPersonBodyFollowState({
         alignBodyToCamera: nextMode === CAMERA_MODES.THIRD_PERSON,
       })
+      // Preserve selected slot, ammo, chamber, and active reload across FP/TP switches,
+      // while safely releasing active aim during animated camera transitions.
+      if (!options?.immediate && this._weaponState === WEAPON_STATES.AIMING) {
+        this.setWeaponAiming(false)
+      }
     }
     this._beginCameraVisibilityHandoff(
       prevMode,
@@ -10867,6 +11427,8 @@ export class MazeSceneEngine {
       }
     }
 
+    this._updateWeaponStateMachine(safeDelta)
+
     if (!this.isGameOver && !this.hasWon && !sequenceProtected) {
       this._updateFlareProjectiles(safeDelta)
     }
@@ -11352,6 +11914,8 @@ export class MazeSceneEngine {
       this.storageShelvesController = null
     }
 
+    this.forceHolsterWeapon('dispose', { markBlocked: false })
+    this._onWeaponStateChange = null
     this._clearFlareProjectiles()
     this._disposeFlarePools()
     this._onFlareStateChange = null

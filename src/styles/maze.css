@@ -296,8 +296,10 @@
   grid-row: 1;
   justify-self: end;
   display: flex;
+  flex-direction: column;
   align-items: flex-end;
   justify-content: flex-end;
+  gap: 0.45rem;
   min-width: 0;
   max-width: 100%;
 }
@@ -1088,6 +1090,12 @@
 .maze-flare-notice--blocked {
   border: 1px solid rgba(245, 158, 11, 0.75);
   color: #fde68a;
+}
+
+.maze-flare-notice--reload {
+  border: 1px solid rgba(251, 146, 60, 0.85);
+  color: #ffedd5;
+  box-shadow: var(--shadow-slab), 0 0 14px rgba(249, 115, 22, 0.25);
 }
 
 .maze-incap-stack {
@@ -2590,6 +2598,34 @@
     0 0 3px rgba(0, 0, 0, 0.95);
 }
 
+.maze-center-crosshair-dot--weapon_ready {
+  width: 6px;
+  height: 6px;
+  background-color: #fdba74;
+  box-shadow:
+    0 0 0 1.25px rgba(0, 0, 0, 0.95),
+    0 0 6px rgba(249, 115, 22, 0.75);
+}
+
+.maze-center-crosshair-dot--weapon_aiming {
+  width: 5px;
+  height: 5px;
+  background-color: #fb923c;
+  box-shadow:
+    0 0 0 1.5px rgba(0, 0, 0, 0.98),
+    0 0 0 4px rgba(251, 146, 60, 0.42),
+    0 0 8px rgba(249, 115, 22, 0.95);
+}
+
+.maze-center-crosshair-dot--weapon_needs_reload {
+  width: 6px;
+  height: 6px;
+  background-color: #f59e0b;
+  box-shadow:
+    0 0 0 1.25px rgba(0, 0, 0, 0.95),
+    0 0 7px rgba(245, 158, 11, 0.9);
+}
+
 .maze-center-crosshair-hint {
   position: absolute;
   left: 50%;
@@ -2646,6 +2682,12 @@
   color: #fecdd3;
 }
 
+.maze-center-crosshair-hint__key--weapon_needs_reload {
+  border-color: rgba(251, 146, 60, 0.68);
+  background-color: rgba(67, 20, 7, 0.9);
+  color: #fed7aa;
+}
+
 .maze-center-crosshair-hint__text--valid_target {
   color: #ccfbf1;
 }
@@ -2658,7 +2700,193 @@
   color: #fecdd3;
 }
 
+.maze-center-crosshair-hint__text--weapon_needs_reload {
+  color: #ffedd5;
+}
+
 [data-high-contrast='true'] .maze-center-crosshair-hint {
   border-color: rgba(255, 255, 255, 0.65);
+  background-color: rgba(2, 6, 23, 0.96);
+}
+
+/* ==========================================================================
+   Compact Equipment Selection HUD (Empty Hands / Flare Gun)
+   ========================================================================== */
+
+.maze-equipment-hud {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  min-width: 11.75rem;
+  max-width: 16.5rem;
+  padding: 0.34rem 0.42rem;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background-color: rgba(11, 16, 24, 0.86);
+  box-shadow: var(--shadow-slab);
+  font-family: var(--font-mono, monospace);
+  color: #cbd5e1;
+  pointer-events: none;
+  user-select: none;
+}
+
+.maze-equipment-hud--flare-active {
+  border-color: rgba(251, 146, 60, 0.48);
+}
+
+.maze-equipment-hud--aiming {
+  border-color: rgba(251, 146, 60, 0.85);
+  box-shadow: var(--shadow-slab), 0 0 14px rgba(249, 115, 22, 0.22);
+}
+
+.maze-equipment-hud__slots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.28rem;
+}
+
+.maze-equipment-hud__slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  padding: 0.28rem 0.44rem;
+  border-radius: calc(var(--radius-md) - 2px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background-color: rgba(15, 23, 42, 0.55);
+  color: rgba(148, 163, 184, 0.72);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  transition:
+    border-color 110ms ease-out,
+    background-color 110ms ease-out,
+    color 110ms ease-out;
+}
+
+.maze-equipment-hud__slot--active {
+  border-color: rgba(226, 232, 240, 0.68);
+  background-color: rgba(30, 41, 59, 0.92);
+  color: #f8fafc;
+}
+
+.maze-equipment-hud__slot--flare.maze-equipment-hud__slot--active {
+  border-color: rgba(251, 146, 60, 0.88);
+  background-color: rgba(67, 20, 7, 0.78);
+  color: #ffedd5;
+  box-shadow: inset 0 0 0 1px rgba(251, 146, 60, 0.24);
+}
+
+.maze-equipment-hud__slot--empty {
+  color: rgba(248, 113, 113, 0.75);
+}
+
+.maze-equipment-hud__slot--flare.maze-equipment-hud__slot--active.maze-equipment-hud__slot--empty {
+  border-color: rgba(239, 68, 68, 0.75);
+  background-color: rgba(69, 10, 10, 0.75);
+  color: #fecaca;
+}
+
+.maze-equipment-hud__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.maze-equipment-hud__label {
+  line-height: 1;
+}
+
+.maze-equipment-hud__ammo {
+  font-size: 0.66rem;
+  font-weight: 800;
+  opacity: 0.92;
+  padding-left: 0.16rem;
+  border-left: 1px solid currentColor;
+}
+
+.maze-equipment-hud__status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding-top: 0.12rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.maze-equipment-hud__cue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+
+.maze-equipment-hud__cue kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.04rem 0.3rem;
+  border-radius: 3px;
+  border: 1px solid rgba(251, 146, 60, 0.72);
+  background-color: rgba(67, 20, 7, 0.92);
+  color: #ffedd5;
+  font-family: inherit;
+  font-size: 0.62rem;
+  font-weight: 800;
+}
+
+.maze-equipment-hud__cue--aim {
+  color: #fdba74;
+}
+
+.maze-equipment-hud__cue--reload {
+  color: #fde68a;
+}
+
+.maze-equipment-hud__cue--empty {
+  color: #fca5a5;
+}
+
+.maze-equipment-hud__reload {
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+
+.maze-equipment-hud__reload-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #fed7aa;
+}
+
+.maze-equipment-hud__reload-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background-color: rgba(30, 41, 59, 0.92);
+  overflow: hidden;
+}
+
+.maze-equipment-hud__reload-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, #f59e0b 0%, #fb923c 100%);
+  transition: width 60ms linear;
+}
+
+[data-high-contrast='true'] .maze-equipment-hud {
+  border-color: rgba(255, 255, 255, 0.72);
   background-color: rgba(2, 6, 23, 0.96);
 }

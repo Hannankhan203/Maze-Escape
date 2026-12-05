@@ -6,13 +6,19 @@ import {
 export default function CenterCrosshair({
   visible = true,
   stealthState = null,
+  weaponState = null,
+  reloadKeyLabel = 'R',
   cameraMode = 'first-person',
   thirdPersonCameraMode = 'follow',
   pointerLocked = false,
 }) {
   if (!visible) return null
 
-  const feedback = resolveCrosshairFeedbackState(stealthState || {})
+  const feedback = resolveCrosshairFeedbackState(
+    stealthState || {},
+    weaponState,
+    reloadKeyLabel
+  )
   const targetState =
     feedback.targetState || CROSSHAIR_TARGET_STATES.NORMAL
 
@@ -24,6 +30,8 @@ export default function CenterCrosshair({
       data-crosshair-camera-mode={cameraMode}
       data-crosshair-tp-mode={thirdPersonCameraMode || 'follow'}
       data-crosshair-pointer-locked={String(Boolean(pointerLocked))}
+      data-weapon-slot={weaponState?.equippedSlot || 'empty_hands'}
+      data-weapon-state={weaponState?.state || 'empty_hands'}
       data-targeted-piece-id={feedback.targetedPieceId || ''}
       data-carried-piece-id={feedback.carriedPieceId || ''}
     >

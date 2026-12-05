@@ -3,11 +3,16 @@
  * (MAZE-HAZARD-CEILING-ANIM-003 / MAZE-HAZARD-CEILING-ANIM-004 / MAZE-HAZARD-PIPES-ANIM-001)
  */
 
+import { WEAPON_SLOTS, WEAPON_STATES } from '../../game/mechanics/flareGunConfig.js'
+
 export const CROSSHAIR_TARGET_STATES = Object.freeze({
   NORMAL: 'normal',
   VALID_TARGET: 'valid_target',
   CARRYING: 'carrying',
   INVALID_PLACEMENT: 'invalid_placement',
+  WEAPON_READY: 'weapon_ready',
+  WEAPON_AIMING: 'weapon_aiming',
+  WEAPON_NEEDS_RELOAD: 'weapon_needs_reload',
 })
 
 /**
@@ -37,9 +42,13 @@ export function resolveCrosshairVisibility({
 
 /**
  * Pure helper that resolves the current crosshair visual state and concise contextual hint
- * from the engine's interaction state snapshot.
+ * from the engine's interaction state snapshot and authoritative weapon state.
  */
-export function resolveCrosshairFeedbackState(stealthState = {}) {
+export function resolveCrosshairFeedbackState(
+  stealthState = {},
+  weaponState = null,
+  reloadKeyLabel = 'R'
+) {
   const rubbleState = stealthState?.rubbleState || 'idle'
   const canPickup = Boolean(stealthState?.rubbleCanPickup)
   const canPlace = Boolean(stealthState?.rubbleCanPlace)
@@ -175,6 +184,60 @@ export function resolveCrosshairFeedbackState(stealthState = {}) {
         pipesState === 'releasing'
           ? 'Placing pipes…'
           : 'WASD Carry • Place side',
+    }
+  }
+
+  // While the Flare Gun is selected in free gameplay, suppress misleading Left-Click
+  // world pickup prompts and surface concise weapon readiness / reload cues instead.
+  if (
+    weaponState &&
+    weaponState.equippedSlot === WEAPON_SLOTS.FLARE_GUN &&
+    !stealthState?.isHiding
+  ) {
+    const baseWeaponFeedback = {
+      rubbleState,
+      targetedPieceId: null,
+      carriedPieceId: null,
+      furnitureState,
+      furnitureTargetedHazardId: null,
+      furnitureActiveHazardId: null,
+      pipesState,
+      pipesTargetedHazardId: null,
+      pipesActiveHazardId: null,
+    }
+
+    if (weaponState.state === WEAPON_STATES.RELOADING || weaponState.isReloading) {
+      return {
+        ...baseWeaponFeedback,
+        targetState: CROSSHAIR_TARGET_STATES.WEAPON_NEEDS_RELOAD,
+        hintKey: null,
+        hintText: 'Reloading Flare Gun…',
+      }
+    }
+
+    if (!weaponState.chamberLoaded && Number(weaponState.flareAmmo) > 0) {
+      return {
+        ...baseWeaponFeedback,
+        targetState: CROSSHAIR_TARGET_STATES.WEAPON_NEEDS_RELOAD,
+        hintKey: reloadKeyLabel || 'R',
+        hintText: 'Reload Flare Gun',
+      }
+    }
+
+    if (weaponState.state === WEAPON_STATES.AIMING || weaponState.isAiming) {
+      return {
+        ...baseWeaponFeedback,
+        targetState: CROSSHAIR_TARGET_STATES.WEAPON_AIMING,
+        hintKey: null,
+        hintText: null,
+      }
+    }
+
+    return {
+      ...baseWeaponFeedback,
+      targetState: CROSSHAIR_TARGET_STATES.WEAPON_READY,
+      hintKey: null,
+      hintText: null,
     }
   }
 
