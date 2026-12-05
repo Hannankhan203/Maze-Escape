@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { DEFAULT_BASE_MAZE_DIMENSION } from '../generation/mazeConfig.js'
 import { CELL_SIZE, WALL_HEIGHT } from '../world/worldCoords.js'
 import { getMazeSurfaceTextureSet } from './mazeSurfaceTextures.js'
 import { isSharedResource } from './sharedResources.js'
@@ -52,11 +53,11 @@ export const DEFAULT_ENVIRONMENT_CONFIG = {
 function getMazeSpan(maze) {
   const rows = Array.isArray(maze?.grid) && maze.grid.length > 0
     ? maze.grid.length
-    : maze?.rows || 11
+    : maze?.rows || DEFAULT_BASE_MAZE_DIMENSION
   const cols =
     Array.isArray(maze?.grid?.[0]) && maze.grid[0].length > 0
       ? maze.grid[0].length
-      : maze?.cols || 11
+      : maze?.cols || DEFAULT_BASE_MAZE_DIMENSION
   return {
     rows,
     cols,

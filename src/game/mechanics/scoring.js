@@ -1,3 +1,8 @@
+import {
+  DEFAULT_BASE_MAZE_DIMENSION,
+  MAX_MAZE_DIMENSION,
+} from '../generation/mazeConfig.js'
+
 export const MAX_SAFE_SCORE = Number.MAX_SAFE_INTEGER
 
 export const STANDARD_PAR_PACING = Object.freeze({
@@ -169,8 +174,11 @@ export function calculateParTimeMs(input = {}) {
     rawLevel !== undefined || Boolean(input?.levelConfig)
 
   const inferredDim = hasExplicitLevelOrConfig
-    ? Math.min(51, 11 + 2 * Math.floor(Math.pow(level - 1, 0.75)))
-    : 11
+    ? Math.min(
+        MAX_MAZE_DIMENSION,
+        DEFAULT_BASE_MAZE_DIMENSION + 2 * Math.floor(Math.pow(level - 1, 0.75))
+      )
+    : DEFAULT_BASE_MAZE_DIMENSION
   const rows = Math.max(
     5,
     Math.floor(
@@ -249,7 +257,7 @@ export function calculateParTimeMs(input = {}) {
       Boolean(input?.maze) ||
       level > 1)
   const extraArea = hasDimensionAllowanceContext
-    ? Math.max(0, rows * cols - 121)
+    ? Math.max(0, rows * cols - DEFAULT_BASE_MAZE_DIMENSION * DEFAULT_BASE_MAZE_DIMENSION)
     : 0
   const dimensionAllowanceMs =
     extraArea > 0

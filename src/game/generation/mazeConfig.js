@@ -24,7 +24,7 @@ export const CELL_TYPES = {
 
 export const MIN_MAZE_DIMENSION = 5
 export const MAX_MAZE_DIMENSION = 51
-export const DEFAULT_BASE_MAZE_DIMENSION = 11
+export const DEFAULT_BASE_MAZE_DIMENSION = 13
 
 export const MIN_BRAID_FACTOR = 0
 export const MAX_BRAID_FACTOR = 0.35

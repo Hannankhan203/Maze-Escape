@@ -44,12 +44,12 @@ export const INITIAL_BASE_SEED = 409217
  *     baseDimension,
  *     { min: minDimension, max: maxDimension }
  *   )
- *   - Level 1: 11x11 (Easy)
- *   - Level 6: 17x17 (Medium)
- *   - Level 12: 23x23 (Hard)
- *   - Level 25: 31x31 (Hardcore)
- *   - Levels 26..99: 33x33..49x49 (Beyond Hardcore)
- *   - Levels 100..5000+: capped safely at maxDimension = 51 (51x51) while currentLevel stays unbounded
+ *   - Level 1: 13x13 (Easy)
+ *   - Level 6: 19x19 (Medium)
+ *   - Level 12: 25x25 (Hard)
+ *   - Level 25: 33x33 (Hardcore)
+ *   - Levels 26..87: 35x35..49x49 (Beyond Hardcore)
+ *   - Levels 88..5000+: capped safely at maxDimension = 51 (51x51) while currentLevel stays unbounded
  *
  * Braiding:
  *   braidFactor(level) = round4(
@@ -72,21 +72,47 @@ export const DEFAULT_MAZE_PROGRESSION_CONFIG = Object.freeze({
 })
 
 /**
- * Level-based distinct hazard type budget schedule out of all 10 hazard types:
- * - Levels 1–5: 5 of 10
- * - Levels 6–10: 6 of 10
- * - Levels 11–15: 7 of 10
- * - Levels 16–20: 8 of 10
- * - Levels 21–25: 9 of 10
- * - Levels 26+: All 10
+ * Independent Level-based distinct hazard type budget schedule out of all 10 hazard types:
+ * - Levels 1–3: 2 of 10
+ * - Levels 4–6: 3 of 10
+ * - Levels 7–10: 4 of 10
+ * - Levels 11–14: 5 of 10
+ * - Levels 15–18: 6 of 10
+ * - Levels 19–22: 7 of 10
+ * - Levels 23–26: 8 of 10
+ * - Levels 27–30: 9 of 10
+ * - Levels 31+: All 10
  */
 export const HAZARD_TYPE_BUDGET_SCHEDULE = Object.freeze([
-  Object.freeze({ minLevel: 1, maxLevel: 5, distinctTypes: 5 }),
-  Object.freeze({ minLevel: 6, maxLevel: 10, distinctTypes: 6 }),
-  Object.freeze({ minLevel: 11, maxLevel: 15, distinctTypes: 7 }),
-  Object.freeze({ minLevel: 16, maxLevel: 20, distinctTypes: 8 }),
-  Object.freeze({ minLevel: 21, maxLevel: 25, distinctTypes: 9 }),
-  Object.freeze({ minLevel: 26, maxLevel: Infinity, distinctTypes: 10 }),
+  Object.freeze({ minLevel: 1, maxLevel: 3, distinctTypes: 2 }),
+  Object.freeze({ minLevel: 4, maxLevel: 6, distinctTypes: 3 }),
+  Object.freeze({ minLevel: 7, maxLevel: 10, distinctTypes: 4 }),
+  Object.freeze({ minLevel: 11, maxLevel: 14, distinctTypes: 5 }),
+  Object.freeze({ minLevel: 15, maxLevel: 18, distinctTypes: 6 }),
+  Object.freeze({ minLevel: 19, maxLevel: 22, distinctTypes: 7 }),
+  Object.freeze({ minLevel: 23, maxLevel: 26, distinctTypes: 8 }),
+  Object.freeze({ minLevel: 27, maxLevel: 30, distinctTypes: 9 }),
+  Object.freeze({ minLevel: 31, maxLevel: Infinity, distinctTypes: 10 }),
+])
+
+/**
+ * Independent Level-based per-type hazard instance count schedule:
+ * - Levels 1–9: 2 instances per type
+ * - Levels 10–14: 3 instances per type
+ * - Levels 15–19: 3 instances per type
+ * - Levels 20–24: 4 instances per type
+ * - Levels 25–29: 4 instances per type
+ * - Levels 30–39: 5 instances per type
+ * - Levels 40+: 6 instances per type (capped by maxInstancesPerType / maxTotalHazards)
+ */
+export const HAZARD_INSTANCE_BUDGET_SCHEDULE = Object.freeze([
+  Object.freeze({ minLevel: 1, maxLevel: 9, instancesPerType: 2 }),
+  Object.freeze({ minLevel: 10, maxLevel: 14, instancesPerType: 3 }),
+  Object.freeze({ minLevel: 15, maxLevel: 19, instancesPerType: 3 }),
+  Object.freeze({ minLevel: 20, maxLevel: 24, instancesPerType: 4 }),
+  Object.freeze({ minLevel: 25, maxLevel: 29, instancesPerType: 4 }),
+  Object.freeze({ minLevel: 30, maxLevel: 39, instancesPerType: 5 }),
+  Object.freeze({ minLevel: 40, maxLevel: Infinity, instancesPerType: 6 }),
 ])
 
 /**
@@ -95,13 +121,14 @@ export const HAZARD_TYPE_BUDGET_SCHEDULE = Object.freeze([
 export const DEFAULT_HAZARD_PROGRESSION_CONFIG = Object.freeze({
   minInstancesPerType: 2,
   baseInstancesPerType: 2,
-  maxInstancesPerType: 4,
+  maxInstancesPerType: 6,
   extraInstanceLevelInterval: 10,
-  maxTotalHazards: 40,
+  maxTotalHazards: 60,
   maxWalkableOccupancyRatio: 0.35,
-  minDistinctTypes: 5,
-  levelsPerTypeTier: 5,
+  minDistinctTypes: 2,
+  levelsPerTypeTier: 3,
   budgetSchedule: HAZARD_TYPE_BUDGET_SCHEDULE,
+  instanceSchedule: HAZARD_INSTANCE_BUDGET_SCHEDULE,
   availableTypes: STANDARD_HAZARD_TYPES,
   perTypeQuantities: null,
 })
@@ -486,6 +513,12 @@ export function resolveHazardProgressionConfig(overrides = {}) {
       ? src.budgetSchedule
       : DEFAULT_HAZARD_PROGRESSION_CONFIG.budgetSchedule
 
+  const rawInstanceSchedule = src.instanceSchedule ?? src.instancesSchedule
+  const instanceSchedule =
+    Array.isArray(rawInstanceSchedule) && rawInstanceSchedule.length > 0
+      ? rawInstanceSchedule
+      : DEFAULT_HAZARD_PROGRESSION_CONFIG.instanceSchedule
+
   const perTypeQuantities =
     src.perTypeQuantities &&
     (typeof src.perTypeQuantities === 'object' || typeof src.perTypeQuantities === 'function')
@@ -503,12 +536,19 @@ export function resolveHazardProgressionConfig(overrides = {}) {
     minDistinctTypes,
     levelsPerTypeTier,
     budgetSchedule,
+    instanceSchedule,
     availableTypes: resolvedTypes,
     perTypeQuantities,
     hasCustomSchedule: Boolean(
       src.budgetSchedule !== undefined ||
         src.minDistinctTypes !== undefined ||
         src.levelsPerTypeTier !== undefined
+    ),
+    hasCustomInstanceSchedule: Boolean(
+      src.instanceSchedule !== undefined ||
+        src.instancesSchedule !== undefined ||
+        src.baseInstancesPerType !== undefined ||
+        src.extraInstanceLevelInterval !== undefined
     ),
   }
 }
@@ -551,10 +591,44 @@ export function getHazardBudgetForLevel(
     cfg.allowEmpty && totalAvailableTypes === 0
       ? 0
       : Math.max(1, Math.min(totalAvailableTypes, scheduledDistinct))
-  const extraInstances = Math.floor((normLevel - 1) / cfg.extraInstanceLevelInterval)
+
+  let scheduledInstances = null
+  const hasExplicitInstanceScheduleOverride = Array.isArray(
+    hazardConfig?.instanceSchedule ?? hazardConfig?.instancesSchedule
+  )
+  if (
+    (!cfg.hasCustomInstanceSchedule || hasExplicitInstanceScheduleOverride) &&
+    Array.isArray(cfg.instanceSchedule)
+  ) {
+    for (let i = 0; i < cfg.instanceSchedule.length; i += 1) {
+      const tier = cfg.instanceSchedule[i]
+      if (!tier) continue
+      const minL = Number.isFinite(tier.minLevel) ? tier.minLevel : 1
+      const maxL =
+        tier.maxLevel === Infinity || Number.isFinite(tier.maxLevel)
+          ? tier.maxLevel
+          : Infinity
+      const tierInstances =
+        tier.instancesPerType ?? tier.instances ?? tier.count
+      if (
+        normLevel >= minL &&
+        normLevel <= maxL &&
+        Number.isFinite(tierInstances)
+      ) {
+        scheduledInstances = Math.floor(tierInstances)
+        break
+      }
+    }
+  }
+
+  if (scheduledInstances === null) {
+    const extraInstances = Math.floor((normLevel - 1) / cfg.extraInstanceLevelInterval)
+    scheduledInstances = cfg.baseInstancesPerType + extraInstances
+  }
+
   const targetInstancesPerType = Math.max(
     cfg.minInstancesPerType,
-    Math.min(cfg.maxInstancesPerType, cfg.baseInstancesPerType + extraInstances)
+    Math.min(cfg.maxInstancesPerType, scheduledInstances)
   )
 
   return {
@@ -708,6 +782,7 @@ export function selectHazardsForLevel(params = {}) {
     distinctTypeCount: selectedTypes.length,
     totalAvailableTypes: budget.totalAvailableTypes,
     minInstancesPerType: cfg.minInstancesPerType,
+    targetInstancesPerType: budget.targetInstancesPerType,
     selectedTypes,
     unselectedTypes,
     typeQuantities,
@@ -924,11 +999,13 @@ function getEffectiveScaleLevel(normLevel, rows, cols) {
     return normLevel
   }
   const area = rows * cols
-  // Cap effective quantity tier on explicitly tiny/small custom grids so smaller
-  // mazes are never overwhelmed with high-level item volumes.
-  if (area <= 121) return Math.min(normLevel, 5)
+  // Cap effective quantity tier on starting/small mazes (including 13x13 Level 1 = 169)
+  // so early or compact mazes remain in the lowest difficulty-scaling tier.
+  if (area <= DEFAULT_BASE_MAZE_DIMENSION * DEFAULT_BASE_MAZE_DIMENSION) {
+    return Math.min(normLevel, 5)
+  }
   if (area <= 289) return Math.min(normLevel, 10)
-  if (area <= 529) return Math.min(normLevel, 20)
+  if (area <= 625) return Math.min(normLevel, 20)
   return normLevel
 }
 
@@ -1167,8 +1244,18 @@ export function allocateCollectibleQuantitiesForLevel(params = {}) {
 }
 
 export const ENEMY_PROGRESSION_SCHEDULE = Object.freeze([
-  Object.freeze({ minLevel: 1, maxLevel: 5, archetypes: ['wraith', 'phantom'], minCount: 2, maxCount: 5 }),
-  Object.freeze({ minLevel: 6, maxLevel: 10, archetypes: ['wraith', 'phantom'], minCount: 5, maxCount: 7 }),
+  Object.freeze({
+    minLevel: 1,
+    maxLevel: 3,
+    archetypes: ['wraith', 'phantom'],
+    selectionMode: 'single_deterministic',
+    maxArchetypes: 1,
+    minCount: 2,
+    maxCount: 3,
+  }),
+  Object.freeze({ minLevel: 4, maxLevel: 5, archetypes: ['wraith', 'phantom'], minCount: 3, maxCount: 4 }),
+  Object.freeze({ minLevel: 6, maxLevel: 7, archetypes: ['wraith', 'phantom'], minCount: 4, maxCount: 4 }),
+  Object.freeze({ minLevel: 8, maxLevel: 10, archetypes: ['wraith', 'phantom'], minCount: 4, maxCount: 5 }),
   Object.freeze({ minLevel: 11, maxLevel: 15, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 6, maxCount: 9 }),
   Object.freeze({ minLevel: 16, maxLevel: 20, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 8, maxCount: 11 }),
   Object.freeze({ minLevel: 21, maxLevel: 25, archetypes: ['wraith', 'phantom', 'revenant'], minCount: 10, maxCount: 13 }),
@@ -1209,17 +1296,28 @@ export function selectEnemiesForLevel(params = {}) {
     (tier) => normLevel >= (tier.minLevel ?? 1) && normLevel <= (tier.maxLevel ?? Infinity)
   ) || cfg.schedule[cfg.schedule.length - 1]
 
-  const archetypes =
-    cfg.allowEmpty && cfg.availableArchetypes !== null
-      ? [...cfg.availableArchetypes]
-      : [...(scheduleTier.archetypes || ['wraith', 'phantom', 'revenant'])]
+  const hasExplicitPool = Boolean(cfg.allowEmpty && cfg.availableArchetypes !== null)
+  const pool = hasExplicitPool
+    ? [...cfg.availableArchetypes]
+    : [...(scheduleTier.archetypes || ['wraith', 'phantom', 'revenant'])]
   const selectionSeed = `enemy-selection:level:${normLevel}:seed:${resolvedSeed}`
+
+  const pickSingle =
+    !hasExplicitPool &&
+    pool.length > 1 &&
+    (scheduleTier.maxArchetypes === 1 || scheduleTier.selectionMode === 'single_deterministic')
+
+  const archetypes = pickSingle
+    ? shuffleWithRng(pool, createRng(selectionSeed)).slice(0, 1)
+    : pool
 
   return {
     level: normLevel,
     seed: resolvedSeed,
     selectionSeed,
     archetypes,
+    candidateArchetypes: pool,
+    isSingleArchetypeIntro: pickSingle,
     hasRevenant: archetypes.includes('revenant'),
   }
 }
@@ -1248,12 +1346,8 @@ export function allocateEnemyQuantitiesForLevel(params = {}) {
 
   const archetypes = selection.archetypes
   const minC = scheduleTier.minCount ?? 2
-  const maxC = scheduleTier.maxCount ?? 5
+  const maxC = scheduleTier.maxCount ?? 3
   let targetCount = minC >= maxC ? minC : minC + Math.floor(rng() * (maxC - minC + 1))
-
-  if (normLevel === 1) {
-    targetCount = Math.min(5, Math.max(2, targetCount))
-  }
 
   let wasCapacityCapped = false
   if (targetCount > capacityCap) {
@@ -1333,26 +1427,42 @@ export function allocateEnemyQuantitiesForLevel(params = {}) {
   }
 
   if (!selection.hasRevenant) {
-    for (let i = 0; i < targetCount; i += 1) {
-      const type = i % 2 === 0 ? 'wraith' : 'phantom'
-      counts[type] += 1
-    }
-  } else if (normLevel >= 11 && normLevel <= 15) {
-    const revenantCount = targetCount >= 8 ? 2 : 1
-    counts['revenant'] = revenantCount
-    let rem = targetCount - revenantCount
-    for (let i = 0; i < rem; i += 1) {
-      const type = i % 2 === 0 ? 'phantom' : 'wraith'
-      counts[type] += 1
+    if (archetypes.length === 1) {
+      counts[archetypes[0]] = targetCount
+    } else if (archetypes.length > 1) {
+      const startOffset = Math.floor(rng() * archetypes.length)
+      for (let i = 0; i < targetCount; i += 1) {
+        const type = archetypes[(startOffset + i) % archetypes.length]
+        counts[type] = (counts[type] || 0) + 1
+      }
     }
   } else {
-    let revenantCount = Math.max(1, Math.floor(targetCount * 0.3))
-    if (revenantCount >= targetCount) revenantCount = Math.max(1, targetCount - 2)
-    counts['revenant'] = revenantCount
-    let rem = targetCount - revenantCount
-    for (let i = 0; i < rem; i += 1) {
-      const type = i % 2 === 0 ? 'phantom' : 'wraith'
-      counts[type] += 1
+    const nonRevenantPool = archetypes.filter((a) => a !== 'revenant')
+    if (nonRevenantPool.length === 0) {
+      counts['revenant'] = targetCount
+    } else if (normLevel >= 11 && normLevel <= 15) {
+      const revenantCount = targetCount >= 8 ? 2 : 1
+      counts['revenant'] = revenantCount
+      const rem = targetCount - revenantCount
+      const orderedNonRev = nonRevenantPool.includes('phantom')
+        ? ['phantom', ...nonRevenantPool.filter((a) => a !== 'phantom')]
+        : nonRevenantPool
+      for (let i = 0; i < rem; i += 1) {
+        const type = orderedNonRev[i % orderedNonRev.length]
+        counts[type] = (counts[type] || 0) + 1
+      }
+    } else {
+      let revenantCount = Math.max(1, Math.floor(targetCount * 0.3))
+      if (revenantCount >= targetCount) revenantCount = Math.max(1, targetCount - 2)
+      counts['revenant'] = revenantCount
+      const rem = targetCount - revenantCount
+      const orderedNonRev = nonRevenantPool.includes('phantom')
+        ? ['phantom', ...nonRevenantPool.filter((a) => a !== 'phantom')]
+        : nonRevenantPool
+      for (let i = 0; i < rem; i += 1) {
+        const type = orderedNonRev[i % orderedNonRev.length]
+        counts[type] = (counts[type] || 0) + 1
+      }
     }
   }
 

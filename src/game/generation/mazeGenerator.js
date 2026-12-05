@@ -8,6 +8,7 @@ import { ENEMY_TYPES, placeEnemiesWithReport } from './enemyPlacement.js'
 import { placeEnvironmentalPropsWithReport, PROP_TYPES } from './environmentalPropPlacement.js'
 import {
   CELL_TYPES,
+  DEFAULT_BASE_MAZE_DIMENSION,
   MAX_MAZE_DIMENSION,
   MIN_BRAID_FACTOR,
   MIN_MAZE_DIMENSION,
@@ -171,8 +172,8 @@ export function generateMaze(options = {}) {
     defaultCols = Math.max(defaultCols, 21)
     defaultBraid = Math.max(defaultBraid, 0.12)
   } else if (diff === 'easy' || diff === 'small') {
-    defaultRows = 11
-    defaultCols = 11
+    defaultRows = DEFAULT_BASE_MAZE_DIMENSION
+    defaultCols = DEFAULT_BASE_MAZE_DIMENSION
     defaultBraid = 0.0
   } else if (diff === 'medium') {
     defaultRows = 17
