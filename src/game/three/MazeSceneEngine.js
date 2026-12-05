@@ -186,6 +186,13 @@ const CAMERA_TRANSITION_TP_SHOW_DISTANCE = 0.40
 const CAMERA_TRANSITION_SETTLE_FALLBACK_SEC = 0.15
 const FP_EMBODIED_BODY_REAR_OFFSET = 0.075
 const FP_EMBODIED_SETTLE_MAX_DISTANCE = 0.14
+const FP_HEAD_LOCAL_CENTER_Y = 0.132
+const FP_HEAD_LOCAL_CENTER_Z = -0.008
+const FP_HEAD_SKULL_BACK_RADIUS = 0.105
+const FP_HEAD_MIN_SHOW_FORWARD_CLEARANCE = 0.24
+const FP_HEAD_MIN_SHOW_DISTANCE = 0.24
+const FP_HEAD_HIDE_FORWARD_HYSTERESIS = 0.04
+const FP_HEAD_HIDE_DISTANCE_HYSTERESIS = 0.03
 const FP_HAZARD_HEAD_TO_EYE_Y = 0.166
 const FP_HAZARD_COLLAR_TO_EYE_Y = 0.166
 const FP_HAZARD_MIN_TORSO_CLEARANCE = 0.186
@@ -483,6 +490,9 @@ export class MazeSceneEngine {
     this.isExitLocked = false
     this._playerGroup = null
     this._playerPresentationModeApplied = null
+    this._fpEmbodiedHeadVisible = false
+    this._fpHeadNeckMeshes = []
+    this._fpHeadNeckMeshGroupRef = null
     this._fpEmbodiedAwaitingSettle = false
     this._fpBodyFollowSteppedThisFrame = false
     this._fpBodyFollow = {
@@ -497,6 +507,8 @@ export class MazeSceneEngine {
       postTransitionElapsed: 0,
     }
     this._cameraEyeWorldScratch = new THREE.Vector3()
+    this._fpHeadCenterWorldScratch = new THREE.Vector3()
+    this._fpCamForwardScratch = new THREE.Vector3()
     this._fpClearanceHeadScratch = new THREE.Vector3()
     this._fpClearanceCollarScratch = new THREE.Vector3()
     this._fpClearanceCollarRearScratch = new THREE.Vector3()
@@ -5589,6 +5601,134 @@ export class MazeSceneEngine {
     )
   }
 
+  _getFirstPersonHeadNeckMeshes() {
+    if (!this._playerGroup || !this._fpHeadNeckMeshes) {
+      return []
+    }
+    if (this._fpHeadNeckMeshGroupRef === this._playerGroup) {
+      return this._fpHeadNeckMeshes
+    }
+    this._fpHeadNeckMeshes.length = 0
+    const rig = this._playerGroup.userData?.rig
+    const headPivot = rig?.headPivot || null
+    const neckPivot = rig?.neckPivot || null
+    if (headPivot || neckPivot) {
+      this._playerGroup.traverse((obj) => {
+        if (!obj || !obj.isMesh) return
+        let cur = obj
+        while (cur && cur !== this._playerGroup) {
+          if ((headPivot && cur === headPivot) || (neckPivot && cur === neckPivot)) {
+            this._fpHeadNeckMeshes.push(obj)
+            break
+          }
+          cur = cur.parent
+        }
+      })
+    }
+    this._fpHeadNeckMeshGroupRef = this._playerGroup
+    return this._fpHeadNeckMeshes
+  }
+
+  _shouldShowFirstPersonSeparatedHead(options = {}) {
+    if (
+      this.isDisposed ||
+      !this._playerGroup ||
+      (!options?.ignoreGroupVisibility && !this._playerGroup.visible) ||
+      !this.camera ||
+      !this.cameraRig ||
+      !this._fpHeadCenterWorldScratch ||
+      !this._fpCamForwardScratch
+    ) {
+      return false
+    }
+    const mode = options?.presentationMode || this._playerPresentationModeApplied
+    if (mode !== PLAYER_PRESENTATION_MODES.FP_EMBODIED) {
+      return false
+    }
+    if (
+      this.cameraRig.getMode?.() !== CAMERA_MODES.FIRST_PERSON ||
+      this._getEffectiveThirdPersonPresentation() ||
+      this._fpEmbodiedAwaitingSettle ||
+      this.isPlayerConcealedInHiding()
+    ) {
+      return false
+    }
+    const headPivot = this._playerGroup.userData?.rig?.headPivot
+    if (!headPivot) {
+      return false
+    }
+
+    this._playerGroup.updateMatrixWorld(true)
+    const headCenter = this._fpHeadCenterWorldScratch
+      .set(0, FP_HEAD_LOCAL_CENTER_Y, FP_HEAD_LOCAL_CENTER_Z)
+      .applyMatrix4(headPivot.matrixWorld)
+    const camPos = this.camera.position
+    const dx = headCenter.x - camPos.x
+    const dy = headCenter.y - camPos.y
+    const dz = headCenter.z - camPos.z
+    const dist = Math.hypot(dx, dy, dz)
+    if (!Number.isFinite(dist)) {
+      return false
+    }
+
+    const camFwd = this._fpCamForwardScratch
+      .set(0, 0, -1)
+      .applyQuaternion(this.camera.quaternion)
+    const forwardProj = dx * camFwd.x + dy * camFwd.y + dz * camFwd.z
+    if (!Number.isFinite(forwardProj)) {
+      return false
+    }
+
+    const nearClip = Math.max(0.05, Number(this.camera?.near) || DEFAULT_CONFIG.near)
+    const hideForward = Math.max(
+      FP_HEAD_MIN_SHOW_FORWARD_CLEARANCE - FP_HEAD_HIDE_FORWARD_HYSTERESIS,
+      nearClip + FP_HEAD_SKULL_BACK_RADIUS
+    )
+    const showForward = Math.max(
+      FP_HEAD_MIN_SHOW_FORWARD_CLEARANCE,
+      hideForward + 0.035
+    )
+    const hideDist = Math.max(
+      FP_HEAD_MIN_SHOW_DISTANCE - FP_HEAD_HIDE_DISTANCE_HYSTERESIS,
+      nearClip + FP_HEAD_SKULL_BACK_RADIUS + 0.01
+    )
+    const showDist = Math.max(
+      FP_HEAD_MIN_SHOW_DISTANCE,
+      hideDist + 0.025
+    )
+
+    if (this._fpEmbodiedHeadVisible) {
+      return forwardProj >= hideForward && dist >= hideDist
+    }
+    return forwardProj >= showForward && dist >= showDist
+  }
+
+  _syncFirstPersonHeadVisibility(options = {}) {
+    if (
+      this.isDisposed ||
+      !this._playerGroup ||
+      this._playerPresentationModeApplied !== PLAYER_PRESENTATION_MODES.FP_EMBODIED
+    ) {
+      this._fpEmbodiedHeadVisible = false
+      return false
+    }
+
+    const nextShowHead = this._shouldShowFirstPersonSeparatedHead()
+    if (!options?.force && nextShowHead === this._fpEmbodiedHeadVisible) {
+      return nextShowHead
+    }
+
+    this._fpEmbodiedHeadVisible = nextShowHead
+    const meshes = this._getFirstPersonHeadNeckMeshes()
+    for (let i = 0; i < meshes.length; i += 1) {
+      const mesh = meshes[i]
+      if (!mesh) continue
+      mesh.visible = nextShowHead
+      mesh.castShadow = false
+    }
+    return nextShowHead
+  }
+
   _setPlayerPresentationMode(mode) {
     const normalized =
       mode === PLAYER_PRESENTATION_MODES.FP_EMBODIED ||
@@ -5633,6 +5773,7 @@ export class MazeSceneEngine {
 
     if (!isEmbodied) {
       this._resetFirstPersonHazardClearance({ restorePivot: false })
+      this._fpEmbodiedHeadVisible = false
     }
 
     if (rig.presentationPivot?.position) {
@@ -5643,6 +5784,16 @@ export class MazeSceneEngine {
           ? FP_EMBODIED_BODY_REAR_OFFSET + (this._fpHazardClearance?.rearCompZ || 0)
           : 0
       )
+    }
+
+    const showHeadInEmbodied = isEmbodied
+      ? this._shouldShowFirstPersonSeparatedHead({
+          presentationMode: normalized,
+          ignoreGroupVisibility: true,
+        })
+      : false
+    if (isEmbodied) {
+      this._fpEmbodiedHeadVisible = showHeadInEmbodied
     }
 
     this._playerGroup.traverse((obj) => {
@@ -5658,8 +5809,10 @@ export class MazeSceneEngine {
         obj.visible = true
         obj.castShadow = baseCastShadow
       } else if (isEmbodied) {
-        obj.visible =
-          !isInSubtrees(obj, headPivot, neckPivot) && !isRearBackpackMesh(obj)
+        const isHeadOrNeck = isInSubtrees(obj, headPivot, neckPivot)
+        obj.visible = isHeadOrNeck
+          ? showHeadInEmbodied
+          : !isRearBackpackMesh(obj)
         obj.castShadow = false
       } else {
         obj.visible = isInSubtrees(obj, leftArm, rightArm)
@@ -5720,6 +5873,7 @@ export class MazeSceneEngine {
       this._resetFirstPersonBodyFollowState()
       this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FP_EMBODIED)
       this._playerGroup.visible = true
+      this._syncFirstPersonHeadVisibility({ force: true })
       return true
     }
 
@@ -5753,6 +5907,7 @@ export class MazeSceneEngine {
       this._fpEmbodiedAwaitingSettle = false
       this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FP_EMBODIED)
       this._playerGroup.visible = true
+      this._syncFirstPersonHeadVisibility({ force: true })
       if (enteringEmbodied || this.isAnyHazardInteractionActive()) {
         this._resetFirstPersonBodyFollowState()
         this._syncFirstPersonLookMotionSample()
@@ -5907,6 +6062,11 @@ export class MazeSceneEngine {
     this._resetFirstPersonBodyFollowState()
     this._resetFirstPersonHazardClearance({ restorePivot: false })
     this._playerPresentationModeApplied = null
+    this._fpEmbodiedHeadVisible = false
+    if (this._fpHeadNeckMeshes) {
+      this._fpHeadNeckMeshes.length = 0
+    }
+    this._fpHeadNeckMeshGroupRef = null
     if (this._playerAnimator) {
       this._playerAnimator.setPlayerGroup(null)
     }
@@ -8210,6 +8370,11 @@ export class MazeSceneEngine {
       qualityPreset: this.graphicsConfig?.qualityPreset,
     })
     this._playerPresentationModeApplied = null
+    this._fpEmbodiedHeadVisible = false
+    if (this._fpHeadNeckMeshes) {
+      this._fpHeadNeckMeshes.length = 0
+    }
+    this._fpHeadNeckMeshGroupRef = null
     this._clearCameraVisibilityHandoff()
     if (this._playerGroup) {
       this.scene.add(this._playerGroup)
@@ -8575,6 +8740,7 @@ export class MazeSceneEngine {
     if (this.isDisposed || !this.renderer || !this.scene || !this.camera) {
       return
     }
+    this._syncFirstPersonHeadVisibility()
     if (!options?.skipFlashlightShadowCacheUpdate) {
       this._updateFlashlightShadowCache()
     }
@@ -9612,6 +9778,7 @@ export class MazeSceneEngine {
         this._notifyStealthChange(true)
       }
     }
+    this._syncFirstPersonHeadVisibility()
     if (this.rubbleController?.isActive?.()) {
       this.rubbleController.syncCarriedMeshToHands()
     }
@@ -9847,6 +10014,8 @@ export class MazeSceneEngine {
     this.clearPlayer()
     this._cameraVisibilityHandoff = null
     this._cameraEyeWorldScratch = null
+    this._fpHeadCenterWorldScratch = null
+    this._fpCamForwardScratch = null
     this._fpClearanceHeadScratch = null
     this._fpClearanceCollarScratch = null
     this._fpClearanceCollarRearScratch = null
@@ -9856,6 +10025,9 @@ export class MazeSceneEngine {
     this._fpClearanceProbes = null
     this._fpHazardClearance = null
     this._playerPresentationModeApplied = null
+    this._fpEmbodiedHeadVisible = false
+    this._fpHeadNeckMeshes = null
+    this._fpHeadNeckMeshGroupRef = null
     this._fpEmbodiedAwaitingSettle = false
     this._fpBodyFollowSteppedThisFrame = false
     this._fpBodyFollow = null
