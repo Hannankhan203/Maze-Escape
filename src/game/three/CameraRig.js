@@ -134,6 +134,8 @@ export class CameraRig {
     }
     this._currentFollowDistance = this.config.followDistance
     this._currentShoulderOffset = this.config.shoulderOffset
+    this._weaponAimWeight = 0
+    this._weaponAimReducedMotion = false
     this._safeOffsets = {
       followDistance: this.config.followDistance,
       shoulderOffset: this.config.shoulderOffset,
@@ -1070,9 +1072,36 @@ export class CameraRig {
     return clamp(cfgMax, 1.0, MAX_THIRD_PERSON_HEIGHT)
   }
 
+  setWeaponAimWeight(weight = 0, options = null) {
+    const nextWeight = Number.isFinite(weight) ? clamp(weight, 0, 1) : 0
+    this._weaponAimWeight = nextWeight
+    if (options && typeof options.reducedMotion === 'boolean') {
+      this._weaponAimReducedMotion = options.reducedMotion
+    }
+    return this._weaponAimWeight
+  }
+
+  getWeaponAimWeight() {
+    return this._weaponAimWeight
+  }
+
   _computeSafeCameraOffsets(px, pz, forwardX, forwardZ, rightX, rightZ) {
-    const idealDist = Math.max(0, this.config.followDistance)
-    const idealShoulder = this.config.shoulderOffset
+    const baseDist = Math.max(0, this.config.followDistance)
+    const adsAllowed =
+      !this._hidingState?.active &&
+      !this._arrivalCameraOffset?.active &&
+      this._weaponAimWeight > 1e-4
+    const effectiveAds = adsAllowed
+      ? this._weaponAimWeight * (this._weaponAimReducedMotion ? 0.35 : 1.0)
+      : 0
+    const idealDist =
+      effectiveAds > 1e-4
+        ? Math.max(0.72, baseDist * (1 - 0.18 * effectiveAds))
+        : baseDist
+    const idealShoulder =
+      effectiveAds > 1e-4
+        ? this.config.shoulderOffset + 0.14 * effectiveAds
+        : this.config.shoulderOffset
     const out = this._safeOffsets
 
     if (!this._maze?.grid) {
@@ -2128,6 +2157,8 @@ export class CameraRig {
     this._transitionFromMode = null
     this._transitionStartPos = null
     this._transitionStartQuat = null
+    this._weaponAimWeight = 0
+    this._weaponAimReducedMotion = false
 
     return true
   }

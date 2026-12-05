@@ -346,6 +346,14 @@ export class PlayerAnimator {
     this._fpLookYawTwist = 0
     this._fpLookPitchOffset = 0
 
+    // Third-person Flare Gun weapon animation channels (zero per-frame allocations)
+    this._weaponBlend = 0
+    this._weaponDrawBlend = 0
+    this._weaponAimBlend = 0
+    this._weaponRecoilBlend = 0
+    this._weaponPitch = 0
+    this._weaponYawOffset = 0
+
     // Procedural manual rubble handling animation channels (zero per-frame allocations)
     this._rubbleMode = RUBBLE_ANIM_MODES.NONE
     this._rubbleProgress = 0
@@ -1587,6 +1595,12 @@ export class PlayerAnimator {
     this.clearHeavyCurtainsState()
     this.clearFloorHatchState()
     this.clearStorageShelvesState()
+    this._weaponBlend = 0
+    this._weaponDrawBlend = 0
+    this._weaponAimBlend = 0
+    this._weaponRecoilBlend = 0
+    this._weaponPitch = 0
+    this._weaponYawOffset = 0
     this._applyNeutralPose()
   }
 
@@ -7102,6 +7116,200 @@ export class PlayerAnimator {
       ssBlend
     )
 
+    // --- Third-Person Flare Gun Weapon Pose Layer (strictly beneath hiding & hazards) ---
+    const weaponSample = motion?.weapon || null
+    const weaponVisualActive = Boolean(
+      weaponSample?.active && !weaponSample?.suppressThirdPersonPose
+    )
+    const targetWeaponBlend = weaponVisualActive ? 1 : 0
+    const rawDrawFactor =
+      weaponVisualActive && Number.isFinite(weaponSample?.drawFactor)
+        ? clamp(weaponSample.drawFactor, 0, 1)
+        : 0
+    const rawAimWeight =
+      weaponVisualActive && Number.isFinite(weaponSample?.aimWeight)
+        ? clamp(weaponSample.aimWeight, 0, 1)
+        : 0
+    const rawRecoilWeight =
+      weaponVisualActive && Number.isFinite(weaponSample?.recoilWeight)
+        ? clamp(weaponSample.recoilWeight, 0, 1)
+        : 0
+    const rawAimPitch =
+      weaponVisualActive && Number.isFinite(weaponSample?.aimPitch)
+        ? clamp(weaponSample.aimPitch, -0.82, 0.82)
+        : 0
+    const rawAimYawOffset =
+      weaponVisualActive && Number.isFinite(weaponSample?.aimYawOffset)
+        ? clamp(weaponSample.aimYawOffset, -0.88, 0.88)
+        : 0
+    const weaponReducedMotion = Boolean(weaponSample?.reducedMotion)
+
+    if (dt > 0) {
+      const blendRate = weaponVisualActive ? 18.0 : 14.0
+      const wAlpha = 1 - Math.exp(-blendRate * dt)
+      this._weaponBlend += (targetWeaponBlend - this._weaponBlend) * wAlpha
+      this._weaponDrawBlend += (rawDrawFactor - this._weaponDrawBlend) * wAlpha
+      this._weaponAimBlend += (rawAimWeight - this._weaponAimBlend) * wAlpha
+      this._weaponPitch += (rawAimPitch - this._weaponPitch) * (1 - Math.exp(-16.0 * dt))
+      this._weaponYawOffset +=
+        (rawAimYawOffset - this._weaponYawOffset) * (1 - Math.exp(-14.0 * dt))
+      if (Math.abs(targetWeaponBlend - this._weaponBlend) < 1e-4) {
+        this._weaponBlend = targetWeaponBlend
+      }
+    } else {
+      this._weaponBlend = targetWeaponBlend
+      this._weaponDrawBlend = rawDrawFactor
+      this._weaponAimBlend = rawAimWeight
+      this._weaponPitch = rawAimPitch
+      this._weaponYawOffset = rawAimYawOffset
+    }
+    // Recoil stays crisp and instantaneous without lag filtering
+    this._weaponRecoilBlend = rawRecoilWeight
+
+    const weaponAuthority = clamp(this._weaponBlend * (1 - activeBlend), 0, 1)
+    let weaponHeadYawOffset = 0
+    let weaponHeadPitchOffset = 0
+
+    if (weaponAuthority > 1e-4) {
+      const wDraw = clamp(this._weaponDrawBlend, 0, 1)
+      const wAim = clamp(this._weaponAimBlend, 0, 1)
+      const wRecoil =
+        clamp(this._weaponRecoilBlend, 0, 1) * (weaponReducedMotion ? 0.5 : 1.0)
+      const wPitch = this._weaponPitch
+      const wYaw = this._weaponYawOffset
+
+      // Split horizontal free-look aim offset across torso + arm so posture stays anatomical
+      const spineAimYaw = wYaw * 0.46 * (0.28 + 0.72 * wAim) * wDraw
+      const armAimYaw = (wYaw - spineAimYaw) * wDraw
+      const carryStrideDamp = (1 - 0.85 * wAim) * (weaponReducedMotion ? 0.25 : 1.0)
+      const carrySwing = rightArmSwing * 0.14 * loco * carryStrideDamp
+      const sprintLowBias = sprintRatio * loco * (1 - wAim)
+
+      // Right arm: Holster/Hip Draw -> Low-Ready Carry -> Raised Aiming + Pitch/Yaw + Recoil
+      const holsterRShX = 0.14
+      const holsterRShY = -0.06
+      const holsterRShZ = 0.16
+      const holsterRElbX = 0.92
+      const holsterRElbY = 0.16
+      const holsterRWrX = -0.24
+      const holsterRWrY = 0.08
+      const holsterRWrZ = -0.06
+
+      const readyRShX = 0.54 - 0.12 * sprintLowBias + carrySwing + wPitch * 0.22
+      const readyRShY = -0.06
+      const readyRShZ = 0.04 - armAimYaw * 0.35
+      const readyRElbX = 0.64 + 0.14 * sprintLowBias
+      const readyRElbY = 0.18
+      const readyRWrX = -0.14 + wPitch * 0.1
+      const readyRWrY = 0.04
+      const readyRWrZ = -0.04
+
+      const aimRShX = 1.28 + wPitch * 0.74
+      const aimRShY = -0.08
+      const aimRShZ = -0.14 - armAimYaw * 0.72
+      const aimRElbX = 0.34
+      const aimRElbY = 0.12
+      const aimRWrX = -0.05 + wPitch * 0.26
+      const aimRWrY = 0.02
+      const aimRWrZ = 0.12 - armAimYaw * 0.18
+
+      const activeRShX = lerp(readyRShX, aimRShX, wAim)
+      const activeRShY = lerp(readyRShY, aimRShY, wAim)
+      const activeRShZ = lerp(readyRShZ, aimRShZ, wAim)
+      const activeRElbX = lerp(readyRElbX, aimRElbX, wAim)
+      const activeRElbY = lerp(readyRElbY, aimRElbY, wAim)
+      const activeRWrX = lerp(readyRWrX, aimRWrX, wAim)
+      const activeRWrY = lerp(readyRWrY, aimRWrY, wAim)
+      const activeRWrZ = lerp(readyRWrZ, aimRWrZ, wAim)
+
+      const recoilShKick = lerp(0.15, 0.11, wAim) * wRecoil
+      const recoilElbKick = lerp(0.11, 0.08, wAim) * wRecoil
+      const recoilWrKick = lerp(0.24, 0.17, wAim) * wRecoil
+
+      if (rightShoulder) {
+        const wRShX = lerp(holsterRShX, activeRShX, wDraw) + recoilShKick
+        const wRShY = lerp(holsterRShY, activeRShY, wDraw)
+        const wRShZ = lerp(holsterRShZ, activeRShZ, wDraw)
+        rightShoulder.rotation.x = lerp(rightShoulder.rotation.x, wRShX, weaponAuthority) || 0
+        rightShoulder.rotation.y = lerp(rightShoulder.rotation.y, wRShY, weaponAuthority) || 0
+        rightShoulder.rotation.z = lerp(rightShoulder.rotation.z, wRShZ, weaponAuthority) || 0
+      }
+      if (rightElbow) {
+        const wRElbX = lerp(holsterRElbX, activeRElbX, wDraw) + recoilElbKick
+        const wRElbY = lerp(holsterRElbY, activeRElbY, wDraw)
+        rightElbow.rotation.x = lerp(rightElbow.rotation.x, wRElbX, weaponAuthority) || 0
+        rightElbow.rotation.y = lerp(rightElbow.rotation.y, wRElbY, weaponAuthority) || 0
+      }
+      if (rightWrist) {
+        const wRWrX = lerp(holsterRWrX, activeRWrX, wDraw) + recoilWrKick
+        const wRWrY = lerp(holsterRWrY, activeRWrY, wDraw)
+        const wRWrZ = lerp(holsterRWrZ, activeRWrZ, wDraw)
+        rightWrist.rotation.x = lerp(rightWrist.rotation.x, wRWrX, weaponAuthority) || 0
+        rightWrist.rotation.y = lerp(rightWrist.rotation.y, wRWrY, weaponAuthority) || 0
+        rightWrist.rotation.z = lerp(rightWrist.rotation.z, wRWrZ, weaponAuthority) || 0
+      }
+
+      // Left arm: stays free for locomotion counterbalance in low-ready, sweeps up
+      // cleanly into a believable two-handed support hold while aiming!
+      const leftSupportWeight = clamp(weaponAuthority * wDraw * wAim, 0, 1)
+      if (leftSupportWeight > 1e-4) {
+        const aimLShX = 1.16 + wPitch * 0.68 + recoilShKick * 0.72
+        const aimLShY = 0.14
+        const aimLShZ = 0.36 - armAimYaw * 0.52
+        const aimLElbX = 0.62 + recoilElbKick * 0.65
+        const aimLElbY = -0.34
+        const aimLWrX = -0.06 + wPitch * 0.18 + recoilWrKick * 0.45
+        const aimLWrY = -0.14
+        const aimLWrZ = -0.22
+
+        if (leftShoulder) {
+          leftShoulder.rotation.x =
+            lerp(leftShoulder.rotation.x, aimLShX, leftSupportWeight) || 0
+          leftShoulder.rotation.y =
+            lerp(leftShoulder.rotation.y, aimLShY, leftSupportWeight) || 0
+          leftShoulder.rotation.z =
+            lerp(leftShoulder.rotation.z, aimLShZ, leftSupportWeight) || 0
+        }
+        if (leftElbow) {
+          leftElbow.rotation.x =
+            lerp(leftElbow.rotation.x, aimLElbX, leftSupportWeight) || 0
+          leftElbow.rotation.y =
+            lerp(leftElbow.rotation.y, aimLElbY, leftSupportWeight) || 0
+        }
+        if (leftWrist) {
+          leftWrist.rotation.x =
+            lerp(leftWrist.rotation.x, aimLWrX, leftSupportWeight) || 0
+          leftWrist.rotation.y =
+            lerp(leftWrist.rotation.y, aimLWrY, leftSupportWeight) || 0
+          leftWrist.rotation.z =
+            lerp(leftWrist.rotation.z, aimLWrZ, leftSupportWeight) || 0
+        }
+      }
+
+      // Subtle upper-body stabilization & aim-direction twist (damped during hiding/hazards)
+      const aimTorsoFactor = weaponAuthority * wDraw * (0.2 + 0.8 * wAim)
+      effSpineLean = lerp(effSpineLean, effSpineLean - 0.045 * wAim + wPitch * 0.08 * wAim, aimTorsoFactor)
+      effSpineTwist = lerp(effSpineTwist, effSpineTwist * (1 - 0.55 * wAim) + spineAimYaw, weaponAuthority)
+      weaponHeadYawOffset = (wYaw - spineAimYaw) * 0.55 * aimTorsoFactor
+      weaponHeadPitchOffset = wPitch * 0.42 * aimTorsoFactor
+
+      // Sync TP flare gun action state (hammer/trigger/shell) when mounted
+      const tpGun = this.rig?.flareGun
+      if (tpGun) {
+        tpGun.setChamberShellVisible(
+          typeof weaponSample?.chamberLoaded === 'boolean'
+            ? weaponSample.chamberLoaded
+            : true
+        )
+        tpGun.setBarrelBreakAngle(0)
+        const triggerPull = clamp(wRecoil * 1.4, 0, 1)
+        const hammerCock = weaponSample?.chamberLoaded
+          ? (1 - clamp(wRecoil * 1.6, 0, 1)) * 0.65
+          : 0
+        tpGun.setActionState(hammerCock, triggerPull)
+      }
+    }
+
     // Subtle first-person-only upper-spine look response (horizontal twist within
     // stationary deadzone + gentle vertical pitch response). Smoothly reconciles
     // during locomotion and attenuates cleanly to zero for interactions, hiding,
@@ -7264,9 +7472,10 @@ export class PlayerAnimator {
         (-totalLean * 0.42 -
           idleBreathChest * 0.008 * idleWeight +
           stepNod * 0.4 +
-          gazeDownNeck) ||
+          gazeDownNeck +
+          weaponHeadPitchOffset * 0.45) ||
         0
-      neck.rotation.y = (-totalYaw * 0.46 + cbNeckYaw) || 0
+      neck.rotation.y = (-totalYaw * 0.46 + cbNeckYaw + weaponHeadYawOffset * 0.45) || 0
       neck.rotation.z = (-totalRoll * 0.46) || 0
 
       if (head) {
@@ -7274,12 +7483,14 @@ export class PlayerAnimator {
           (-totalLean * (cfg.headCounterPitchFactor * 0.85) +
             idleBreathChest * 0.006 * idleWeight +
             stepNod * 0.6 +
-            gazeDownHead) ||
+            gazeDownHead +
+            weaponHeadPitchOffset * 0.55) ||
           0
         head.rotation.y =
           (-totalYaw * 0.46 +
             cbHeadYaw +
-            idleHeadScan * (1 - activeBlend * 0.8)) ||
+            weaponHeadYawOffset * 0.55 +
+            idleHeadScan * (1 - activeBlend * 0.8) * (1 - weaponAuthority * 0.7)) ||
           0
         head.rotation.z =
           (-totalRoll * 0.46 + idleHeadTilt * (1 - activeBlend * 0.8)) || 0
@@ -7289,12 +7500,14 @@ export class PlayerAnimator {
         (-totalLean * cfg.headCounterPitchFactor +
           idleBreathChest * 0.006 * idleWeight +
           stepNod +
-          gazeDownHead) ||
+          gazeDownHead +
+          weaponHeadPitchOffset) ||
         0
       head.rotation.y =
         (-totalYaw * 0.46 +
           cbHeadYaw +
-          idleHeadScan * (1 - activeBlend * 0.8)) ||
+          weaponHeadYawOffset +
+          idleHeadScan * (1 - activeBlend * 0.8) * (1 - weaponAuthority * 0.7)) ||
         0
       head.rotation.z = (-totalRoll * 0.46) || 0
     }

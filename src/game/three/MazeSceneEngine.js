@@ -100,6 +100,7 @@ import {
   positionPlayerAtWorld,
   syncPlayerQuality,
 } from './buildPlayer.js'
+import { FirstPersonWeaponRig } from './FirstPersonWeaponRig.js'
 import {
   PLAYER_CAPSULE_HEIGHT,
   getPlayerCollisionCapsule,
@@ -659,7 +660,36 @@ export class MazeSceneEngine {
       isHazardActive: false,
       fpLookYawDelta: 0,
       fpLookPitch: 0,
+      weapon: null,
     }
+    this._weaponMotionPayload = {
+      active: false,
+      suppressThirdPersonPose: false,
+      weaponState: WEAPON_STATES.EMPTY_HANDS,
+      drawFactor: 0,
+      aimWeight: 0,
+      recoilWeight: 0,
+      aimPitch: 0,
+      aimYawOffset: 0,
+      chamberLoaded: true,
+      reducedMotion: false,
+    }
+    this._fpWeaponPosePayload = {
+      weaponState: WEAPON_STATES.EMPTY_HANDS,
+      transitionProgress: 0,
+      aimWeight: 0,
+      recoilWeight: 0,
+      chamberLoaded: true,
+      actualSpeed: 0,
+      isSprinting: false,
+      stridePhase: 0,
+      cameraYaw: 0,
+      cameraPitch: 0,
+      reducedMotion: false,
+    }
+    this._fpWorldArmMeshes = []
+    this._fpWorldArmMeshGroupRef = null
+    this._fpWorldArmsHidden = false
     this._playerFrameVelocity = { x: 0, z: 0 }
     this._playerAnimator = new PlayerAnimator(null, this.config.animation)
     this.rubbleController = new CeilingRubbleController(this)
@@ -836,6 +866,7 @@ export class MazeSceneEngine {
         : this.flareAmmo > 0
     this._weaponAimHeld = false
     this._weaponAimWeight = 0
+    this._weaponRecoilWeight = 0
     this._weaponTransitionElapsed = 0
     this._weaponTransitionDuration = 0
     this._weaponReloadElapsed = 0
@@ -849,6 +880,7 @@ export class MazeSceneEngine {
     this._weaponStateSnapshot = {
       equippedSlot: this._weaponSlot,
       weaponState: this._weaponState,
+      state: this._weaponState,
       chamberLoaded: this._weaponChamberLoaded,
       flareAmmo: this.flareAmmo,
       maxFlareAmmo: this.maxFlareAmmo,
@@ -1126,6 +1158,10 @@ export class MazeSceneEngine {
     if (!this.camera.parent) {
       this.scene.add(this.camera)
     }
+    this._fpWeaponRig = new FirstPersonWeaponRig({
+      qualityPreset: this.graphicsConfig.qualityPreset,
+    })
+    this.camera.add(this._fpWeaponRig.root)
     this._syncFlashlightRig()
 
     this._spiritLanternLight = new THREE.PointLight(0xfde68a, 0, 42, 1.3)
@@ -1723,6 +1759,9 @@ export class MazeSceneEngine {
     }
     if (this._playerGroup) {
       syncPlayerQuality(this._playerGroup, next.qualityPreset)
+    }
+    if (this._fpWeaponRig) {
+      this._fpWeaponRig.syncQualityPreset(next.qualityPreset)
     }
     if (
       prevQualityPreset !== next.qualityPreset &&
@@ -3795,6 +3834,31 @@ export class MazeSceneEngine {
     sample.isHidingConcealed = isHidingConcealed
     sample.isFirstPersonSettling = isFirstPersonSettling
     sample.isHazardActive = isHazardActive
+
+    const wp = this._weaponMotionPayload
+    if (wp) {
+      const weaponVisualActive = this._isWeaponVisuallyActive()
+      const useFpRig = this._shouldUseFirstPersonWeaponRig(weaponVisualActive)
+      const look = this.cameraRig?.getLookDirection?.() || null
+      const camYaw = Number.isFinite(look?.yaw) ? look.yaw : 0
+      const camPitch = Number.isFinite(look?.pitch) ? look.pitch : 0
+      const bodyYaw = Number.isFinite(this._playerGroup?.rotation?.y)
+        ? this._playerGroup.rotation.y
+        : camYaw
+      const rawYawOffset = isEffectiveTP ? normalizeAngleSigned(camYaw - bodyYaw) : 0
+
+      wp.active = weaponVisualActive
+      wp.suppressThirdPersonPose = !isEffectiveTP || useFpRig
+      wp.weaponState = this._weaponState
+      wp.drawFactor = this._getUnquantizedWeaponDrawFactor()
+      wp.aimWeight = this._weaponAimWeight
+      wp.recoilWeight = this._weaponRecoilWeight
+      wp.aimPitch = camPitch
+      wp.aimYawOffset = rawYawOffset
+      wp.chamberLoaded = Boolean(this._weaponChamberLoaded && this.flareAmmo > 0)
+      wp.reducedMotion = Boolean(this.horrorDirector?.reducedMotion)
+      sample.weapon = wp
+    }
     return sample
   }
 
@@ -5940,8 +6004,15 @@ export class MazeSceneEngine {
       this._fpEmbodiedHeadVisible = showHeadInEmbodied
     }
 
+    const weaponSocket = rig.rightWeaponSocket || null
+
     this._playerGroup.traverse((obj) => {
       if (!obj || !obj.isMesh) return
+      // Keep the attached TP flare gun & shells exclusively controlled by
+      // `_syncWeaponPresentationVisibility()` and `flareGun.setChamberShellVisible`.
+      if (weaponSocket && isInSubtrees(obj, weaponSocket, null)) {
+        return
+      }
       if (obj.userData && obj.userData._originalCastShadow === undefined) {
         obj.userData._originalCastShadow = Boolean(obj.castShadow)
       }
@@ -5964,6 +6035,220 @@ export class MazeSceneEngine {
       }
     })
     this._playerPresentationModeApplied = normalized
+    this._fpWorldArmsHidden = false
+    this._syncWeaponPresentationVisibility()
+  }
+
+  _getWorldBodyArmMeshes() {
+    if (!this._playerGroup || !this._fpWorldArmMeshes) {
+      return []
+    }
+    if (this._fpWorldArmMeshGroupRef === this._playerGroup) {
+      return this._fpWorldArmMeshes
+    }
+    this._fpWorldArmMeshes.length = 0
+    const rig = this._playerGroup.userData?.rig
+    const leftArm = rig?.leftShoulderPivot || rig?.leftArmPivot || null
+    const rightArm = rig?.rightShoulderPivot || rig?.rightArmPivot || null
+    const weaponSocket = rig?.rightWeaponSocket || null
+    if (leftArm || rightArm) {
+      this._playerGroup.traverse((obj) => {
+        if (!obj || !obj.isMesh) return
+        let cur = obj
+        let insideArm = false
+        let insideWeapon = false
+        while (cur && cur !== this._playerGroup) {
+          if (weaponSocket && cur === weaponSocket) {
+            insideWeapon = true
+            break
+          }
+          if ((leftArm && cur === leftArm) || (rightArm && cur === rightArm)) {
+            insideArm = true
+            break
+          }
+          cur = cur.parent
+        }
+        if (insideArm && !insideWeapon) {
+          this._fpWorldArmMeshes.push(obj)
+        }
+      })
+    }
+    this._fpWorldArmMeshGroupRef = this._playerGroup
+    return this._fpWorldArmMeshes
+  }
+
+  _isWeaponVisuallyActive() {
+    if (this.isDisposed) return false
+    const isActiveSlotOrHolstering =
+      this._weaponSlot === WEAPON_SLOTS.FLARE_GUN ||
+      this._weaponState === WEAPON_STATES.HOLSTERING
+    if (!isActiveSlotOrHolstering) return false
+    if (
+      this._weaponBlockedByGameplay ||
+      this._weaponState === WEAPON_STATES.BLOCKED ||
+      this.isGameOver ||
+      this.hasWon ||
+      this.isSpawnSequenceActive() ||
+      this.isExtractionSequenceActive() ||
+      this._hasCompletedExtractionThisRun ||
+      this._arrivalActive ||
+      this._levelTransitionActive ||
+      this.isPlayerInActiveHidingController() ||
+      this.hidingSpotManager?.isPlayerHiding?.() ||
+      this.isAnyHazardInteractionActive()
+    ) {
+      return false
+    }
+    return true
+  }
+
+  _shouldUseFirstPersonWeaponRig(weaponActive = this._isWeaponVisuallyActive()) {
+    if (!weaponActive || !this._fpWeaponRig || !this.cameraRig) return false
+    const isFirstPersonMode =
+      this.cameraRig.getMode?.() === CAMERA_MODES.FIRST_PERSON
+    const effectiveTP = this._getEffectiveThirdPersonPresentation()
+    const isCameraTransitioning = Boolean(
+      this.cameraRig.isTransitioning?.() || this._cameraVisibilityHandoff?.active
+    )
+    return Boolean(
+      isFirstPersonMode &&
+        !effectiveTP &&
+        !this._fpEmbodiedAwaitingSettle &&
+        !isCameraTransitioning
+    )
+  }
+
+  _getUnquantizedWeaponTransitionProgress() {
+    if (
+      (this._weaponState === WEAPON_STATES.DRAWING ||
+        this._weaponState === WEAPON_STATES.HOLSTERING) &&
+      this._weaponTransitionDuration > 0
+    ) {
+      return Math.max(
+        0,
+        Math.min(1, this._weaponTransitionElapsed / this._weaponTransitionDuration)
+      )
+    }
+    return this._weaponSlot === WEAPON_SLOTS.FLARE_GUN ? 1 : 0
+  }
+
+  _getUnquantizedWeaponDrawFactor() {
+    if (this._weaponState === WEAPON_STATES.DRAWING) {
+      const t = this._getUnquantizedWeaponTransitionProgress()
+      const inv = 1 - t
+      return 1 - inv * inv * inv
+    }
+    if (this._weaponState === WEAPON_STATES.HOLSTERING) {
+      const t = this._getUnquantizedWeaponTransitionProgress()
+      return 1 - t * t * (3 - 2 * t)
+    }
+    if (
+      this._weaponState === WEAPON_STATES.READY ||
+      this._weaponState === WEAPON_STATES.AIMING ||
+      this._weaponState === WEAPON_STATES.RELOADING
+    ) {
+      return 1
+    }
+    return 0
+  }
+
+  /**
+   * Single authoritative visibility controller coordinating:
+   *  - First-person foreground weapon + explorer-arm rig
+   *  - World-body arm suppression in FP_EMBODIED (prevents duplicate arms)
+   *  - Third-person right-hand Flare Gun attachment
+   */
+  _syncWeaponPresentationVisibility() {
+    if (this.isDisposed) return false
+    const weaponActive = this._isWeaponVisuallyActive()
+    const effectiveTP = this._getEffectiveThirdPersonPresentation()
+    const showFpRig = this._shouldUseFirstPersonWeaponRig(weaponActive)
+    const showTpGun = Boolean(
+      weaponActive && !showFpRig && effectiveTP && this._playerGroup?.visible
+    )
+
+    if (this._fpWeaponRig) {
+      this._fpWeaponRig.setVisible(showFpRig)
+    }
+
+    const tpGunRoot = this._playerGroup?.userData?.rig?.flareGun?.root || null
+    if (tpGunRoot && tpGunRoot.visible !== showTpGun) {
+      tpGunRoot.visible = showTpGun
+    }
+
+    // Suppress world-body arms while the FP foreground weapon rig is active in
+    // FP_EMBODIED so duplicate arms never appear; restore cleanly otherwise.
+    const shouldHideWorldArms = Boolean(
+      showFpRig &&
+        this._playerGroup?.visible &&
+        this._playerPresentationModeApplied === PLAYER_PRESENTATION_MODES.FP_EMBODIED
+    )
+    if (shouldHideWorldArms !== this._fpWorldArmsHidden) {
+      const armMeshes = this._getWorldBodyArmMeshes()
+      const nextVis = !shouldHideWorldArms
+      for (let i = 0; i < armMeshes.length; i += 1) {
+        armMeshes[i].visible = nextVis
+      }
+      this._fpWorldArmsHidden = shouldHideWorldArms
+    }
+
+    return showFpRig || showTpGun
+  }
+
+  _updateFirstPersonWeaponRig(delta = 0) {
+    if (this.isDisposed || !this._fpWeaponRig) return
+    const payload = this._fpWeaponPosePayload
+    if (!payload) return
+    const look = this.cameraRig?.getLookDirection?.() || null
+    payload.weaponState = this._weaponState
+    payload.transitionProgress = this._getUnquantizedWeaponTransitionProgress()
+    payload.aimWeight = this._weaponAimWeight
+    payload.recoilWeight = this._weaponRecoilWeight
+    payload.chamberLoaded = Boolean(this._weaponChamberLoaded && this.flareAmmo > 0)
+    payload.actualSpeed = this._motionSample?.actualSpeed || 0
+    payload.isSprinting = Boolean(this._motionSample?.isSprinting)
+    payload.stridePhase = this._playerAnimator?.stridePhase || 0
+    payload.cameraYaw = Number.isFinite(look?.yaw) ? look.yaw : 0
+    payload.cameraPitch = Number.isFinite(look?.pitch) ? look.pitch : 0
+    payload.reducedMotion = Boolean(this.horrorDirector?.reducedMotion)
+    this._fpWeaponRig.update(delta, payload)
+  }
+
+  _getEffectiveVerticalFov(aspect) {
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9
+    const baseFov = Number.isFinite(Number(this.config?.fov))
+      ? Number(this.config.fov)
+      : DEFAULT_CONFIG.fov
+    const isFpAdsActive = Boolean(
+      this.cameraRig?.getMode?.() === CAMERA_MODES.FIRST_PERSON &&
+        !this._getEffectiveThirdPersonPresentation() &&
+        !this._fpEmbodiedAwaitingSettle &&
+        this._weaponAimWeight > 1e-4 &&
+        this._isWeaponVisuallyActive()
+    )
+    const maxAdsZoomDeg = this.horrorDirector?.reducedMotion ? 1.5 : 5.5
+    const effectiveBaseFov = isFpAdsActive
+      ? Math.max(MIN_CAMERA_FOV, baseFov - maxAdsZoomDeg * this._weaponAimWeight)
+      : baseFov
+    return resolveAspectAwareVerticalFov(effectiveBaseFov, safeAspect)
+  }
+
+  _syncCameraAimFov() {
+    if (this.isDisposed || !this.camera) return false
+    const aspect =
+      Number.isFinite(this.camera.aspect) && this.camera.aspect > 0
+        ? this.camera.aspect
+        : 16 / 9
+    const nextFov = this._getEffectiveVerticalFov(aspect)
+    if (Math.abs(this.camera.fov - nextFov) > 1e-3) {
+      this.camera.fov = nextFov
+      this.camera.updateProjectionMatrix?.()
+      if (this._lastViewportMetrics) {
+        this._lastViewportMetrics.fov = nextFov
+      }
+      return true
+    }
+    return false
   }
 
   _applyPlayerVisibilityState() {
@@ -5995,6 +6280,7 @@ export class MazeSceneEngine {
       this._resetFirstPersonBodyFollowState()
       this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
       this._playerGroup.visible = !blockedByCover
+      this._syncWeaponPresentationVisibility()
       return this._playerGroup.visible
     }
 
@@ -6018,6 +6304,7 @@ export class MazeSceneEngine {
       this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FP_EMBODIED)
       this._playerGroup.visible = true
       this._syncFirstPersonHeadVisibility({ force: true })
+      this._syncWeaponPresentationVisibility()
       return true
     }
 
@@ -6043,6 +6330,7 @@ export class MazeSceneEngine {
         this._resetFirstPersonBodyFollowState()
         this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
         this._playerGroup.visible = false
+        this._syncWeaponPresentationVisibility()
         return false
       }
       const enteringEmbodied =
@@ -6056,6 +6344,7 @@ export class MazeSceneEngine {
         this._resetFirstPersonBodyFollowState()
         this._syncFirstPersonLookMotionSample()
       }
+      this._syncWeaponPresentationVisibility()
       return true
     }
 
@@ -6063,6 +6352,7 @@ export class MazeSceneEngine {
     this._resetFirstPersonBodyFollowState()
     this._setPlayerPresentationMode(PLAYER_PRESENTATION_MODES.FULL)
     this._playerGroup.visible = false
+    this._syncWeaponPresentationVisibility()
     return false
   }
 
@@ -6911,6 +7201,7 @@ export class MazeSceneEngine {
 
     snap.equippedSlot = this._weaponSlot
     snap.weaponState = this._weaponState
+    snap.state = this._weaponState
     snap.chamberLoaded = chamberLoaded
     snap.flareAmmo = this.flareAmmo
     snap.maxFlareAmmo = this.maxFlareAmmo
@@ -6970,6 +7261,7 @@ export class MazeSceneEngine {
       this._weaponTransitionElapsed > 0
     this._weaponAimHeld = false
     this._weaponAimWeight = 0
+    this._weaponRecoilWeight = 0
     this._weaponTransitionElapsed = 0
     this._weaponTransitionDuration = 0
     this._weaponSlot = WEAPON_SLOTS.EMPTY_HANDS
@@ -6978,6 +7270,13 @@ export class MazeSceneEngine {
       this._weaponBlockedByGameplay = true
     } else if (reason !== 'dispose') {
       this._weaponBlockedByGameplay = false
+    }
+    this.cameraRig?.setWeaponAimWeight?.(0, {
+      reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
+    })
+    if (!this.isDisposed) {
+      this._syncWeaponPresentationVisibility()
+      this._syncCameraAimFov()
     }
     if (changed && !this.isDisposed) {
       this._syncWeaponStateToHud(true)
@@ -6992,11 +7291,18 @@ export class MazeSceneEngine {
     this._weaponChamberLoaded = this.flareAmmo > 0
     this._weaponAimHeld = false
     this._weaponAimWeight = 0
+    this._weaponRecoilWeight = 0
     this._weaponTransitionElapsed = 0
     this._weaponTransitionDuration = 0
     this._weaponReloadElapsed = 0
     this._weaponReloadDuration = FLARE_RELOAD_DURATION_SEC
     this._weaponBlockedByGameplay = false
+    this._fpWeaponRig?.reset?.()
+    this.cameraRig?.setWeaponAimWeight?.(0, {
+      reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
+    })
+    this._syncWeaponPresentationVisibility()
+    this._syncCameraAimFov()
     this._syncWeaponStateToHud(true)
   }
 
@@ -7035,6 +7341,8 @@ export class MazeSceneEngine {
       this._weaponTransitionDuration = FLARE_DRAW_DURATION_SEC
       this._weaponAimHeld = false
       this._weaponAimWeight = 0
+      this._weaponRecoilWeight = 0
+      this._syncWeaponPresentationVisibility()
       this._syncWeaponStateToHud(true)
       this._notifyStealthChange(true)
       return {
@@ -7064,6 +7372,7 @@ export class MazeSceneEngine {
     this._weaponState = WEAPON_STATES.HOLSTERING
     this._weaponTransitionElapsed = 0
     this._weaponTransitionDuration = FLARE_HOLSTER_DURATION_SEC
+    this._syncWeaponPresentationVisibility()
     this._syncWeaponStateToHud(true)
     this._notifyStealthChange(true)
     return {
@@ -7242,9 +7551,19 @@ export class MazeSceneEngine {
       if (Math.abs(targetAimWeight - this._weaponAimWeight) < 1e-3) {
         this._weaponAimWeight = targetAimWeight
       }
+      if (this._weaponRecoilWeight > 0) {
+        this._weaponRecoilWeight *= Math.exp(-11.5 * safeDt)
+        if (this._weaponRecoilWeight < 1e-3) {
+          this._weaponRecoilWeight = 0
+        }
+      }
     } else {
       this._weaponAimWeight = targetAimWeight
     }
+
+    this.cameraRig?.setWeaponAimWeight?.(this._weaponAimWeight, {
+      reducedMotion: Boolean(this.horrorDirector?.reducedMotion),
+    })
 
     this._syncWeaponStateToHud(false)
   }
@@ -7977,6 +8296,7 @@ export class MazeSceneEngine {
     this.flareAmmo = Math.max(0, this.flareAmmo - 1)
     this._weaponChamberLoaded = false
     this._flareCooldownTimer = FLARE_FIRE_COOLDOWN_SEC
+    this._weaponRecoilWeight = 1.0
     this._syncWeaponStateToHud(true)
     this.audioEngine?.onFlareFired?.()
 
@@ -8017,14 +8337,17 @@ export class MazeSceneEngine {
     const aimTarget = this._flareAimTargetScratch
     aimTarget.copy(eyePos).addScaledVector(camDir, FLARE_AIM_LOOKAHEAD_DISTANCE)
 
-    if (isThirdPerson) {
+    // Trace the center crosshair ray in both FP and TP so flares launched from the
+    // physical muzzle converge accurately onto the center crosshair target at all ranges.
+    if (this.camera?.position) {
       const camPos = this.camera.position
       const camRayStart = this._flareCamRayStartScratch
-      camRayStart.x = camPos.x + camDir.x * 0.45
-      camRayStart.y = camPos.y + camDir.y * 0.45
-      camRayStart.z = camPos.z + camDir.z * 0.45
+      const rayLead = isThirdPerson ? 0.45 : 0.12
+      camRayStart.x = camPos.x + camDir.x * rayLead
+      camRayStart.y = camPos.y + camDir.y * rayLead
+      camRayStart.z = camPos.z + camDir.z * rayLead
       const camRayEnd = this._flareCamRayEndScratch
-      const lookaheadSpan = FLARE_AIM_LOOKAHEAD_DISTANCE + 8
+      const lookaheadSpan = FLARE_AIM_LOOKAHEAD_DISTANCE + (isThirdPerson ? 8 : 2)
       camRayEnd.x = camPos.x + camDir.x * lookaheadSpan
       camRayEnd.y = camPos.y + camDir.y * lookaheadSpan
       camRayEnd.z = camPos.z + camDir.z * lookaheadSpan
@@ -8041,27 +8364,52 @@ export class MazeSceneEngine {
         const toHitY = camHit.point.y - eyePos.y
         const toHitZ = camHit.point.z - eyePos.z
         const forwardProj = toHitX * camDir.x + toHitY * camDir.y + toHitZ * camDir.z
-        if (forwardProj > 0.65) {
+        if (forwardProj > 0.45) {
           aimTarget.set(camHit.point.x, camHit.point.y, camHit.point.z)
         }
       }
     }
 
-    // Derive launch basis & wall-safe muzzle origin
-    const right = this._flareRightScratch.crossVectors(camDir, this._flareWorldUp)
-    if (right.lengthSq() <= 1e-6) {
-      right.set(1, 0, 0)
-    } else {
-      right.normalize()
-    }
-    const up = this._flareUpScratch.crossVectors(right, camDir).normalize()
-
+    // Resolve launch origin from the currently active visible physical muzzleAnchor
+    // (FP foreground rig muzzle OR TP player weapon muzzle), falling back cleanly
+    // to eye-relative basis if neither visual model is currently mounted.
     const muzzlePos = this._flareMuzzleScratch
-      .copy(eyePos)
-      .addScaledVector(camDir, FLARE_MUZZLE_FORWARD_OFFSET)
-      .addScaledVector(right, FLARE_MUZZLE_RIGHT_OFFSET)
-      .addScaledVector(up, -FLARE_MUZZLE_DOWN_OFFSET)
-    muzzlePos.y = Math.max(0.35, muzzlePos.y)
+    let resolvedPhysicalMuzzle = false
+    if (this._fpWeaponRig?.isVisible?.() && this.camera) {
+      this.camera.updateMatrixWorld?.(true)
+      const fpMuzzle = this._fpWeaponRig.getMuzzleWorldPosition(muzzlePos)
+      if (fpMuzzle && Number.isFinite(fpMuzzle.x)) {
+        resolvedPhysicalMuzzle = true
+      }
+    } else if (
+      this._playerGroup?.visible &&
+      this._playerGroup.userData?.rig?.flareGun?.root?.visible
+    ) {
+      this._playerGroup.updateMatrixWorld?.(true)
+      const tpMuzzle = this._playerGroup.userData.rig.flareGun.getMuzzleWorldPosition(
+        muzzlePos,
+        { updateWorldMatrix: false }
+      )
+      if (tpMuzzle && Number.isFinite(tpMuzzle.x)) {
+        resolvedPhysicalMuzzle = true
+      }
+    }
+
+    if (!resolvedPhysicalMuzzle) {
+      const right = this._flareRightScratch.crossVectors(camDir, this._flareWorldUp)
+      if (right.lengthSq() <= 1e-6) {
+        right.set(1, 0, 0)
+      } else {
+        right.normalize()
+      }
+      const up = this._flareUpScratch.crossVectors(right, camDir).normalize()
+      muzzlePos
+        .copy(eyePos)
+        .addScaledVector(camDir, FLARE_MUZZLE_FORWARD_OFFSET)
+        .addScaledVector(right, FLARE_MUZZLE_RIGHT_OFFSET)
+        .addScaledVector(up, -FLARE_MUZZLE_DOWN_OFFSET)
+    }
+    muzzlePos.y = Math.max(0.28, muzzlePos.y)
 
     const velDir = this._flareVelScratch.subVectors(aimTarget, muzzlePos)
     if (velDir.lengthSq() <= 1e-6) {
@@ -8693,10 +9041,7 @@ export class MazeSceneEngine {
             Number.isFinite(this.camera.aspect) && this.camera.aspect > 0
               ? this.camera.aspect
               : 16 / 9
-          const nextEffectiveFov = resolveAspectAwareVerticalFov(
-            nextBaseFov,
-            currentAspect
-          )
+          const nextEffectiveFov = this._getEffectiveVerticalFov(currentAspect)
           if (Math.abs(this.camera.fov - nextEffectiveFov) > 1e-4) {
             this.camera.fov = nextEffectiveFov
             this.camera.updateProjectionMatrix?.()
@@ -10224,10 +10569,7 @@ export class MazeSceneEngine {
     const safeWidth = Math.max(1, Math.round(rawWidth))
     const safeHeight = Math.max(1, Math.round(rawHeight))
     const nextAspect = safeWidth / safeHeight
-    const baseFov = Number.isFinite(Number(this.config?.fov))
-      ? Number(this.config.fov)
-      : DEFAULT_CONFIG.fov
-    const nextFov = resolveAspectAwareVerticalFov(baseFov, nextAspect)
+    const nextFov = this._getEffectiveVerticalFov(nextAspect)
     const nextPixelRatio = this.getPixelRatio()
 
     const prev = this._lastViewportMetrics
@@ -10455,12 +10797,22 @@ export class MazeSceneEngine {
     if (typeof this.renderer.compile === 'function') {
       const playerGroup = this._playerGroup
       const prevPlayerVisible = playerGroup ? playerGroup.visible : false
+      const tpGunRoot = playerGroup?.userData?.rig?.flareGun?.root || null
+      const prevTpGunVisible = tpGunRoot ? tpGunRoot.visible : false
+      const fpRigRoot = this._fpWeaponRig?.root || null
+      const prevFpRigVisible = fpRigRoot ? fpRigRoot.visible : false
       const flareProjSample = this._flareProjectilePool?.[0]?.group || null
       const prevFlareProjVisible = flareProjSample ? flareProjSample.visible : false
       const flareImpactSample = this._flareImpactPool?.[0]?.group || null
       const prevFlareImpactVisible = flareImpactSample ? flareImpactSample.visible : false
       if (playerGroup) {
         playerGroup.visible = true
+      }
+      if (tpGunRoot) {
+        tpGunRoot.visible = true
+      }
+      if (fpRigRoot) {
+        fpRigRoot.visible = true
       }
       if (flareProjSample) {
         flareProjSample.visible = true
@@ -10475,6 +10827,12 @@ export class MazeSceneEngine {
       } finally {
         if (playerGroup) {
           playerGroup.visible = prevPlayerVisible
+        }
+        if (tpGunRoot) {
+          tpGunRoot.visible = prevTpGunVisible
+        }
+        if (fpRigRoot) {
+          fpRigRoot.visible = prevFpRigVisible
         }
         if (flareProjSample) {
           flareProjSample.visible = prevFlareProjVisible
@@ -10599,6 +10957,7 @@ export class MazeSceneEngine {
     let spawnActive = this.isSpawnSequenceActive()
     let extractionActive = this.isExtractionSequenceActive()
     const levelTransitionActive = this.isLevelTransitionActive()
+    let weaponSteppedThisFrame = false
 
     if (spawnActive && !this.isGameOver && !this.hasWon) {
       const reducedMotion = Boolean(this.horrorDirector?.reducedMotion)
@@ -11130,6 +11489,8 @@ export class MazeSceneEngine {
         this._enforceMidEntryRevenantThreatCancellation()
       }
 
+      this._updateWeaponStateMachine(safeDelta)
+      weaponSteppedThisFrame = true
       this._syncPlayerMotionSample()
       if (!this._fpBodyFollowSteppedThisFrame) {
         this._stepFirstPersonBodyFollow(safeDelta, Boolean(this._motionSample.moved))
@@ -11427,7 +11788,9 @@ export class MazeSceneEngine {
       }
     }
 
-    this._updateWeaponStateMachine(safeDelta)
+    if (!weaponSteppedThisFrame) {
+      this._updateWeaponStateMachine(safeDelta)
+    }
 
     if (!this.isGameOver && !this.hasWon && !sequenceProtected) {
       this._updateFlareProjectiles(safeDelta)
@@ -11492,6 +11855,9 @@ export class MazeSceneEngine {
       }
     }
     this._syncFirstPersonHeadVisibility()
+    this._syncCameraAimFov()
+    this._syncWeaponPresentationVisibility()
+    this._updateFirstPersonWeaponRig(safeDelta)
     if (this.rubbleController?.isActive?.()) {
       this.rubbleController.syncCarriedMeshToHands()
     }
@@ -11915,6 +12281,15 @@ export class MazeSceneEngine {
     }
 
     this.forceHolsterWeapon('dispose', { markBlocked: false })
+    if (this._fpWeaponRig) {
+      this._fpWeaponRig.dispose()
+      this._fpWeaponRig = null
+    }
+    if (this._fpWorldArmMeshes) {
+      this._fpWorldArmMeshes.length = 0
+    }
+    this._fpWorldArmMeshGroupRef = null
+    this._fpWorldArmsHidden = false
     this._onWeaponStateChange = null
     this._clearFlareProjectiles()
     this._disposeFlarePools()

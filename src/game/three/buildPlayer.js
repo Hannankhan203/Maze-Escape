@@ -17,6 +17,11 @@ import {
   retainPlayerTexturePreset,
 } from './playerTextures.js'
 import { isSharedResource } from './sharedResources.js'
+import { buildFlareGun } from './buildFlareGun.js'
+import {
+  WEAPON_RIGHT_WRIST_SOCKET_POS,
+  WEAPON_RIGHT_WRIST_SOCKET_ROT,
+} from './FirstPersonWeaponRig.js'
 
 export { PLAYER_PALETTE }
 
@@ -443,6 +448,44 @@ export function buildPlayer(options = {}) {
       )
     }
 
+    // Dedicated physical weapon attachment socket on right hand & left support socket (Prompt 3 / Prompt 4)
+    const rightWeaponSocket = new THREE.Group()
+    rightWeaponSocket.name = 'player-right-weapon-socket'
+    rightWeaponSocket.position.set(
+      WEAPON_RIGHT_WRIST_SOCKET_POS.x,
+      WEAPON_RIGHT_WRIST_SOCKET_POS.y,
+      WEAPON_RIGHT_WRIST_SOCKET_POS.z
+    )
+    rightWeaponSocket.rotation.set(
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.x,
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.y,
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.z
+    )
+    wristPivots.right.add(rightWeaponSocket)
+
+    const leftWeaponSupportSocket = new THREE.Group()
+    leftWeaponSupportSocket.name = 'player-left-weapon-support-socket'
+    leftWeaponSupportSocket.position.set(
+      -WEAPON_RIGHT_WRIST_SOCKET_POS.x,
+      WEAPON_RIGHT_WRIST_SOCKET_POS.y,
+      WEAPON_RIGHT_WRIST_SOCKET_POS.z
+    )
+    leftWeaponSupportSocket.rotation.set(
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.x,
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.y,
+      WEAPON_RIGHT_WRIST_SOCKET_ROT.z
+    )
+    wristPivots.left.add(leftWeaponSupportSocket)
+
+    const tpFlareGun = buildFlareGun({
+      namePrefix: 'tp-flare-gun',
+      castShadow: true,
+      receiveShadow: true,
+      chamberShellVisible: true,
+    })
+    tpFlareGun.root.visible = false
+    rightWeaponSocket.add(tpFlareGun.root)
+
     // Initial placement: explicit world override > maze grid spawn > origin
     if (options?.position) {
       positionPlayerAtWorld(root, options.position, options.yaw)
@@ -490,6 +533,9 @@ export function buildPlayer(options = {}) {
         rightShoulderPivot: shoulderPivots.right,
         rightElbowPivot: elbowPivots.right,
         rightWristPivot: wristPivots.right,
+        rightWeaponSocket,
+        leftWeaponSupportSocket,
+        flareGun: tpFlareGun,
         leftHipPivot: hipPivots.left,
         leftKneePivot: kneePivots.left,
         leftAnklePivot: anklePivots.left,
@@ -636,6 +682,8 @@ export function syncPlayerQuality(playerGroup, qualityPreset = 'high') {
  */
 export function disposePlayer(playerGroup) {
   if (!playerGroup || typeof playerGroup !== 'object') return false
+
+  playerGroup.userData?.rig?.flareGun?.dispose?.()
 
   const disposedGeometries = new Set()
   const disposedMaterials = new Set()
