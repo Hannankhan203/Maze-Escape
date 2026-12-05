@@ -49,6 +49,1020 @@ export const ENEMY_STATES = {
 
 export const DEFAULT_ENEMY_CONFIG = ENEMY_ARCHETYPES[ENEMY_TYPES.WRAITH]
 
+function clampUnit(value) {
+  return value < 0 ? 0 : value > 1 ? 1 : value
+}
+
+function smoothstep01(t) {
+  const c = clampUnit(t)
+  return c * c * (3 - 2 * c)
+}
+
+function snapOut01(t, power = 2.2) {
+  const c = clampUnit(t)
+  return 1 - Math.pow(1 - c, power)
+}
+
+function createEmptyAttackPoseScratch() {
+  return {
+    uYOffset: 0,
+    uRx: 0,
+    uRy: 0,
+    uRz: 0,
+    lowerRobeRx: 0,
+    lowerRobeRz: 0,
+    nRx: 0,
+    nRy: 0,
+    nRz: 0,
+    hRx: 0,
+    hRy: 0,
+    hRz: 0,
+    lArmRx: 0,
+    lArmRy: 0,
+    lArmRz: 0,
+    rArmRx: 0,
+    rArmRy: 0,
+    rArmRz: 0,
+    lElbRx: 0,
+    lElbRy: 0,
+    lElbRz: 0,
+    rElbRx: 0,
+    rElbRy: 0,
+    rElbRz: 0,
+    lWrRx: 0,
+    lWrRy: 0,
+    lWrRz: 0,
+    rWrRx: 0,
+    rWrRy: 0,
+    rWrRz: 0,
+    lLegRx: 0,
+    lLegRz: 0,
+    rLegRx: 0,
+    rLegRz: 0,
+    lKneeRx: 0,
+    rKneeRx: 0,
+  }
+}
+
+const ATTACK_POSE_CHANNEL_KEYS = Object.keys(createEmptyAttackPoseScratch())
+
+function freezePose(base, overrides = null) {
+  const out = { ...base, ...(overrides || {}) }
+  return Object.freeze(out)
+}
+
+function buildVariation(id, enemyType, label, config) {
+  const base = ARCHETYPE_REST_ATTACK_POSES[enemyType] || ARCHETYPE_REST_ATTACK_POSES[ENEMY_TYPES.WRAITH]
+  return Object.freeze({
+    id,
+    enemyType,
+    label,
+    windupRatio: config.windupRatio ?? 0.54,
+    followRatio: config.followRatio ?? 0.3,
+    windupCurve: config.windupCurve || 'smooth',
+    strikeCurve: config.strikeCurve || 'snap',
+    strikePower: config.strikePower ?? 2.2,
+    poses: Object.freeze({
+      windup: freezePose(base, config.windup),
+      impact: freezePose(base, config.impact),
+      follow: freezePose(base, config.follow),
+      recover: freezePose(base, config.recover),
+    }),
+  })
+}
+
+const ARCHETYPE_REST_ATTACK_POSES = Object.freeze({
+  [ENEMY_TYPES.WRAITH]: freezePose(createEmptyAttackPoseScratch(), {
+    uRx: -0.08,
+    lowerRobeRx: -0.06,
+    nRx: -0.1,
+    hRx: 0.06,
+    lArmRx: 0.08,
+    lArmRz: -0.06,
+    rArmRx: 0.08,
+    rArmRz: 0.06,
+    lElbRx: 0.36,
+    rElbRx: 0.38,
+    lWrRx: -0.16,
+    rWrRx: -0.2,
+    lLegRx: -0.04,
+    rLegRx: -0.04,
+  }),
+  [ENEMY_TYPES.PHANTOM]: freezePose(createEmptyAttackPoseScratch(), {
+    uRx: -0.14,
+    uRy: 0.05,
+    uRz: -0.055,
+    nRx: -0.12,
+    nRy: -0.03,
+    nRz: 0.085,
+    hRx: 0.1,
+    hRz: -0.11,
+    lArmRx: -0.06,
+    lArmRz: -0.06,
+    rArmRx: 0.14,
+    rArmRz: 0.06,
+    lElbRx: 0.24,
+    rElbRx: 0.58,
+    lWrRx: -0.14,
+    rWrRx: 0.12,
+    lLegRx: 0.08,
+    lLegRz: -0.04,
+    rLegRx: -0.08,
+    rLegRz: 0.025,
+    lKneeRx: -0.16,
+    rKneeRx: -0.1,
+  }),
+  [ENEMY_TYPES.REVENANT]: freezePose(createEmptyAttackPoseScratch(), {
+    uRx: -0.11,
+    uRz: 0.035,
+    nRx: -0.16,
+    nRz: -0.095,
+    hRx: 0.1,
+    hRz: 0.135,
+    lArmRx: 0.1,
+    lArmRz: -0.08,
+    rArmRx: 0.1,
+    rArmRz: 0.09,
+    lElbRx: 0.3,
+    rElbRx: 0.32,
+    lWrRx: -0.14,
+    rWrRx: -0.16,
+    lLegRx: -0.12,
+    lLegRz: -0.04,
+    rLegRx: -0.12,
+    rLegRz: 0.035,
+  }),
+})
+
+export const ENEMY_ATTACK_VARIATIONS = Object.freeze({
+  [ENEMY_TYPES.WRAITH]: Object.freeze([
+    buildVariation('wraith_dual_rising_strike', ENEMY_TYPES.WRAITH, 'Dual-Hand Rising Strike', {
+      windupRatio: 0.54,
+      followRatio: 0.32,
+      strikePower: 2.1,
+      windup: {
+        uYOffset: -0.035,
+        uRx: 0.05,
+        uRz: -0.04,
+        lowerRobeRx: -0.04,
+        nRx: 0.02,
+        hRx: 0.12,
+        hRz: 0.16,
+        lArmRx: -0.58,
+        lArmRz: -0.34,
+        rArmRx: -0.64,
+        rArmRz: 0.34,
+        lElbRx: 1.02,
+        rElbRx: 1.08,
+        lWrRx: -0.28,
+        lWrRz: -0.1,
+        rWrRx: -0.3,
+        rWrRz: 0.1,
+        lLegRx: -0.08,
+        rLegRx: -0.1,
+      },
+      impact: {
+        uYOffset: 0.065,
+        uRx: -0.34,
+        uRz: 0.04,
+        lowerRobeRx: -0.26,
+        nRx: -0.24,
+        hRx: 0.22,
+        hRz: -0.12,
+        lArmRx: 1.46,
+        lArmRz: 0.1,
+        rArmRx: 1.54,
+        rArmRz: -0.1,
+        lElbRx: 0.22,
+        rElbRx: 0.2,
+        lWrRx: 0.42,
+        lWrRz: 0.12,
+        rWrRx: 0.44,
+        rWrRz: -0.12,
+        lLegRx: -0.34,
+        rLegRx: -0.3,
+      },
+      follow: {
+        uYOffset: 0.095,
+        uRx: -0.24,
+        lowerRobeRx: -0.2,
+        nRx: -0.18,
+        hRx: 0.16,
+        hRz: -0.06,
+        lArmRx: 1.88,
+        lArmRz: -0.16,
+        rArmRx: 1.94,
+        rArmRz: 0.16,
+        lElbRx: 0.34,
+        rElbRx: 0.32,
+        lWrRx: 0.22,
+        rWrRx: 0.24,
+        lLegRx: -0.24,
+        rLegRx: -0.22,
+      },
+    }),
+    buildVariation('wraith_single_hand_slash', ENEMY_TYPES.WRAITH, 'Single-Hand Slash', {
+      windupRatio: 0.5,
+      followRatio: 0.3,
+      strikePower: 2.5,
+      windup: {
+        uYOffset: 0.025,
+        uRx: -0.12,
+        uRy: -0.46,
+        uRz: -0.12,
+        lowerRobeRx: -0.12,
+        lowerRobeRz: -0.12,
+        nRx: -0.06,
+        nRy: 0.22,
+        hRx: 0.1,
+        hRy: 0.2,
+        hRz: 0.14,
+        lArmRx: -0.36,
+        lArmRz: -0.26,
+        rArmRx: 0.94,
+        rArmRy: 0.56,
+        rArmRz: 0.92,
+        lElbRx: 0.84,
+        rElbRx: 0.44,
+        lWrRx: -0.22,
+        rWrRx: 0.18,
+        rWrRy: 0.35,
+        lLegRx: -0.18,
+        rLegRx: -0.12,
+      },
+      impact: {
+        uYOffset: 0.01,
+        uRx: -0.32,
+        uRy: 0.32,
+        uRz: 0.1,
+        lowerRobeRx: -0.22,
+        lowerRobeRz: 0.14,
+        nRx: -0.18,
+        nRy: -0.16,
+        hRx: 0.18,
+        hRy: -0.14,
+        hRz: -0.16,
+        lArmRx: -0.44,
+        lArmRz: -0.32,
+        rArmRx: 1.44,
+        rArmRy: 0.64,
+        rArmRz: -0.14,
+        lElbRx: 0.72,
+        rElbRx: 0.14,
+        rElbRy: 0.25,
+        lWrRx: -0.18,
+        rWrRx: 0.36,
+        rWrRy: 0.45,
+        rWrRz: -0.22,
+        lLegRx: -0.28,
+        rLegRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.015,
+        uRx: -0.26,
+        uRy: 0.56,
+        uRz: 0.14,
+        lowerRobeRx: -0.18,
+        lowerRobeRz: 0.18,
+        nRx: -0.16,
+        nRy: -0.28,
+        hRx: 0.14,
+        hRy: -0.22,
+        hRz: -0.12,
+        lArmRx: -0.32,
+        lArmRz: -0.24,
+        rArmRx: 1.12,
+        rArmRy: 0.48,
+        rArmRz: -0.78,
+        lElbRx: 0.62,
+        rElbRx: 0.24,
+        rWrRx: 0.2,
+        rWrRz: -0.28,
+        lLegRx: -0.2,
+        rLegRx: -0.24,
+      },
+    }),
+    buildVariation('wraith_overhead_strike', ENEMY_TYPES.WRAITH, 'Overhead Strike', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.35,
+      windup: {
+        uYOffset: 0.055,
+        uRx: 0.12,
+        uRz: 0.02,
+        lowerRobeRx: 0.04,
+        nRx: 0.06,
+        hRx: -0.06,
+        hRz: -0.1,
+        lArmRx: 2.08,
+        lArmRz: -0.22,
+        rArmRx: 2.12,
+        rArmRz: 0.22,
+        lElbRx: 0.72,
+        rElbRx: 0.74,
+        lWrRx: -0.26,
+        rWrRx: -0.26,
+        lLegRx: -0.02,
+        rLegRx: -0.04,
+      },
+      impact: {
+        uYOffset: -0.045,
+        uRx: -0.44,
+        uRz: 0,
+        lowerRobeRx: -0.32,
+        nRx: -0.26,
+        hRx: 0.26,
+        hRz: 0.08,
+        lArmRx: 0.66,
+        lArmRz: 0.06,
+        rArmRx: 0.68,
+        rArmRz: -0.06,
+        lElbRx: 0.2,
+        rElbRx: 0.2,
+        lWrRx: 0.44,
+        rWrRx: 0.44,
+        lLegRx: -0.36,
+        rLegRx: -0.32,
+      },
+      follow: {
+        uYOffset: -0.065,
+        uRx: -0.36,
+        lowerRobeRx: -0.26,
+        nRx: -0.22,
+        hRx: 0.2,
+        lArmRx: 0.18,
+        lArmRz: -0.08,
+        rArmRx: 0.2,
+        rArmRz: 0.08,
+        lElbRx: 0.3,
+        rElbRx: 0.3,
+        lWrRx: 0.3,
+        rWrRx: 0.3,
+        lLegRx: -0.26,
+        rLegRx: -0.24,
+      },
+    }),
+    buildVariation('wraith_reaching_lunge', ENEMY_TYPES.WRAITH, 'Reaching Lunge', {
+      windupRatio: 0.52,
+      followRatio: 0.28,
+      strikePower: 2.6,
+      windup: {
+        uYOffset: -0.06,
+        uRx: -0.22,
+        uRy: -0.36,
+        uRz: -0.06,
+        lowerRobeRx: -0.1,
+        nRx: -0.12,
+        nRy: 0.18,
+        hRx: 0.2,
+        hRy: 0.18,
+        lArmRx: 0.16,
+        lArmRz: -0.2,
+        rArmRx: -0.46,
+        rArmRz: 0.22,
+        lElbRx: 0.78,
+        rElbRx: 1.32,
+        lWrRx: -0.1,
+        rWrRx: -0.24,
+        lLegRx: -0.14,
+        rLegRx: -0.18,
+      },
+      impact: {
+        uYOffset: 0.02,
+        uRx: -0.5,
+        uRy: 0.42,
+        uRz: 0.08,
+        lowerRobeRx: -0.34,
+        nRx: -0.24,
+        nRy: -0.22,
+        hRx: 0.34,
+        hRy: -0.2,
+        hRz: -0.08,
+        lArmRx: -0.52,
+        lArmRz: -0.28,
+        rArmRx: 1.56,
+        rArmRz: -0.04,
+        lElbRx: 0.48,
+        rElbRx: 0.08,
+        lWrRx: -0.2,
+        rWrRx: 0.16,
+        lLegRx: -0.42,
+        rLegRx: -0.36,
+      },
+      follow: {
+        uYOffset: 0.03,
+        uRx: -0.38,
+        uRy: 0.26,
+        uRz: 0.04,
+        lowerRobeRx: -0.24,
+        nRx: -0.18,
+        nRy: -0.12,
+        hRx: 0.24,
+        hRy: -0.12,
+        lArmRx: -0.28,
+        lArmRz: -0.18,
+        rArmRx: 1.24,
+        rArmRz: 0.12,
+        lElbRx: 0.44,
+        rElbRx: 0.26,
+        rWrRx: 0.36,
+        lLegRx: -0.28,
+        rLegRx: -0.26,
+      },
+    }),
+  ]),
+  [ENEMY_TYPES.PHANTOM]: Object.freeze([
+    buildVariation('phantom_single_hand_rake', ENEMY_TYPES.PHANTOM, 'Single-Hand Rake', {
+      windupRatio: 0.52,
+      followRatio: 0.3,
+      strikePower: 2.35,
+      windup: {
+        uYOffset: -0.015,
+        uRx: -0.08,
+        uRy: 0.38,
+        uRz: 0.12,
+        nRx: -0.06,
+        nRy: -0.16,
+        nRz: 0.12,
+        hRx: 0.08,
+        hRy: -0.18,
+        hRz: -0.18,
+        lArmRx: -0.22,
+        lArmRy: -0.36,
+        lArmRz: -0.82,
+        rArmRx: 0.22,
+        rArmRz: 0.1,
+        lElbRx: 0.92,
+        rElbRx: 0.86,
+        lWrRx: -0.26,
+        rWrRx: 0.12,
+        lLegRx: 0.2,
+        rLegRx: -0.18,
+        lKneeRx: -0.32,
+        rKneeRx: -0.18,
+      },
+      impact: {
+        uYOffset: -0.032,
+        uRx: -0.36,
+        uRy: -0.36,
+        uRz: -0.16,
+        nRx: -0.22,
+        nRy: 0.18,
+        nRz: 0.04,
+        hRx: 0.22,
+        hRy: 0.16,
+        hRz: 0.12,
+        lArmRx: 1.38,
+        lArmRy: -0.3,
+        lArmRz: 0.18,
+        rArmRx: -0.18,
+        rArmRz: 0.2,
+        lElbRx: 0.2,
+        rElbRx: 0.74,
+        lWrRx: 0.42,
+        lWrRz: 0.18,
+        rWrRx: 0.05,
+        lLegRx: -0.12,
+        rLegRx: 0.22,
+        lKneeRx: -0.2,
+        rKneeRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.02,
+        uRx: -0.28,
+        uRy: -0.48,
+        uRz: -0.12,
+        nRx: -0.18,
+        nRy: 0.22,
+        hRx: 0.16,
+        hRy: 0.2,
+        lArmRx: 0.82,
+        lArmRy: -0.18,
+        lArmRz: 0.62,
+        rArmRx: 0.02,
+        rArmRz: 0.14,
+        lElbRx: 0.34,
+        rElbRx: 0.64,
+        lWrRx: 0.32,
+        lWrRz: 0.24,
+        lLegRx: -0.08,
+        rLegRx: 0.16,
+        lKneeRx: -0.18,
+        rKneeRx: -0.26,
+      },
+    }),
+    buildVariation('phantom_dual_hand_lunge', ENEMY_TYPES.PHANTOM, 'Dual-Hand Lunge', {
+      windupRatio: 0.54,
+      followRatio: 0.3,
+      strikePower: 2.5,
+      windup: {
+        uYOffset: -0.042,
+        uRx: -0.24,
+        uRy: 0.02,
+        uRz: -0.04,
+        nRx: -0.1,
+        nRy: -0.03,
+        hRx: 0.22,
+        hRz: -0.14,
+        lArmRx: -0.78,
+        lArmRz: -0.28,
+        rArmRx: -0.72,
+        rArmRz: 0.28,
+        lElbRx: 0.96,
+        rElbRx: 1.04,
+        lWrRx: -0.28,
+        rWrRx: -0.28,
+        lLegRx: 0.34,
+        rLegRx: 0.26,
+        lKneeRx: -0.5,
+        rKneeRx: -0.44,
+      },
+      impact: {
+        uYOffset: -0.01,
+        uRx: -0.46,
+        uRy: -0.06,
+        uRz: 0.04,
+        nRx: -0.24,
+        nRy: -0.03,
+        hRx: 0.32,
+        hRz: 0.06,
+        lArmRx: 1.48,
+        lArmRz: 0.08,
+        rArmRx: 1.52,
+        rArmRz: -0.08,
+        lElbRx: 0.14,
+        rElbRx: 0.14,
+        lWrRx: 0.44,
+        rWrRx: 0.44,
+        lLegRx: 0.16,
+        rLegRx: -0.28,
+        lKneeRx: -0.28,
+        rKneeRx: -0.12,
+      },
+      follow: {
+        uYOffset: -0.028,
+        uRx: -0.34,
+        uRy: 0.04,
+        nRx: -0.18,
+        hRx: 0.2,
+        lArmRx: 1.02,
+        lArmRz: -0.12,
+        rArmRx: 1.06,
+        rArmRz: 0.12,
+        lElbRx: 0.42,
+        rElbRx: 0.48,
+        lWrRx: 0.22,
+        rWrRx: 0.24,
+        lLegRx: 0.12,
+        rLegRx: -0.18,
+        lKneeRx: -0.22,
+        rKneeRx: -0.14,
+      },
+    }),
+    buildVariation('phantom_overhead_rake', ENEMY_TYPES.PHANTOM, 'Overhead Rake', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.3,
+      windup: {
+        uYOffset: 0.02,
+        uRx: 0.1,
+        uRy: -0.12,
+        uRz: -0.16,
+        nRx: 0.04,
+        nRy: 0.04,
+        nRz: 0.14,
+        hRx: -0.06,
+        hRz: -0.24,
+        lArmRx: 2.16,
+        lArmRz: -0.28,
+        rArmRx: 2.32,
+        rArmRz: 0.24,
+        lElbRx: 0.68,
+        rElbRx: 0.72,
+        lWrRx: -0.26,
+        rWrRx: -0.24,
+        lLegRx: 0.1,
+        rLegRx: -0.08,
+        lKneeRx: -0.18,
+        rKneeRx: -0.12,
+      },
+      impact: {
+        uYOffset: -0.04,
+        uRx: -0.44,
+        uRy: 0.08,
+        uRz: 0.08,
+        nRx: -0.24,
+        hRx: 0.28,
+        hRz: 0.06,
+        lArmRx: 0.8,
+        lArmRz: 0.04,
+        rArmRx: 0.84,
+        rArmRz: -0.04,
+        lElbRx: 0.28,
+        rElbRx: 0.3,
+        lWrRx: 0.46,
+        rWrRx: 0.46,
+        lLegRx: 0.22,
+        rLegRx: -0.2,
+        lKneeRx: -0.34,
+        rKneeRx: -0.24,
+      },
+      follow: {
+        uYOffset: -0.045,
+        uRx: -0.36,
+        uRy: 0.06,
+        nRx: -0.2,
+        hRx: 0.18,
+        lArmRx: 0.2,
+        lArmRz: -0.1,
+        rArmRx: 0.26,
+        rArmRz: 0.1,
+        lElbRx: 0.38,
+        rElbRx: 0.44,
+        lWrRx: 0.3,
+        rWrRx: 0.32,
+        lLegRx: 0.16,
+        rLegRx: -0.14,
+        lKneeRx: -0.26,
+        rKneeRx: -0.18,
+      },
+    }),
+    buildVariation('phantom_cross_body_swipe', ENEMY_TYPES.PHANTOM, 'Cross-Body Swipe', {
+      windupRatio: 0.5,
+      followRatio: 0.32,
+      strikePower: 2.45,
+      windup: {
+        uYOffset: -0.018,
+        uRx: -0.16,
+        uRy: 0.44,
+        uRz: -0.12,
+        nRx: -0.1,
+        nRy: -0.2,
+        hRx: 0.14,
+        hRy: -0.2,
+        hRz: 0.1,
+        lArmRx: -0.42,
+        lArmRz: -0.22,
+        rArmRx: 0.86,
+        rArmRy: -0.38,
+        rArmRz: -0.62,
+        lElbRx: 0.72,
+        rElbRx: 0.92,
+        lWrRx: -0.18,
+        rWrRx: 0.08,
+        rWrRy: -0.32,
+        lLegRx: -0.12,
+        rLegRx: 0.22,
+        lKneeRx: -0.2,
+        rKneeRx: -0.34,
+      },
+      impact: {
+        uYOffset: -0.025,
+        uRx: -0.34,
+        uRy: -0.28,
+        uRz: 0.12,
+        nRx: -0.2,
+        nRy: 0.14,
+        hRx: 0.24,
+        hRy: 0.14,
+        hRz: -0.18,
+        lArmRx: -0.22,
+        lArmRz: -0.16,
+        rArmRx: 1.38,
+        rArmRy: 0.36,
+        rArmRz: 0.14,
+        lElbRx: 0.62,
+        rElbRx: 0.18,
+        rWrRx: 0.38,
+        rWrRy: 0.28,
+        rWrRz: 0.22,
+        lLegRx: 0.18,
+        rLegRx: -0.18,
+        lKneeRx: -0.28,
+        rKneeRx: -0.2,
+      },
+      follow: {
+        uYOffset: -0.012,
+        uRx: -0.24,
+        uRy: -0.48,
+        uRz: 0.14,
+        nRx: -0.16,
+        nRy: 0.22,
+        hRx: 0.18,
+        hRy: 0.22,
+        lArmRx: -0.1,
+        lArmRz: -0.12,
+        rArmRx: 1.04,
+        rArmRy: 0.42,
+        rArmRz: 0.86,
+        lElbRx: 0.54,
+        rElbRx: 0.16,
+        rWrRx: 0.24,
+        rWrRz: 0.28,
+        lLegRx: 0.12,
+        rLegRx: -0.12,
+        lKneeRx: -0.22,
+        rKneeRx: -0.16,
+      },
+    }),
+  ]),
+  [ENEMY_TYPES.REVENANT]: Object.freeze([
+    buildVariation('revenant_heavy_overhead_smash', ENEMY_TYPES.REVENANT, 'Heavy Overhead Smash', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.25,
+      windup: {
+        uYOffset: 0.03,
+        uRx: -0.03,
+        uRz: 0.06,
+        nRx: -0.06,
+        hRx: 0.16,
+        hRz: 0.22,
+        lArmRx: 1.72,
+        lArmRz: -0.32,
+        rArmRx: 1.72,
+        rArmRz: 0.32,
+        lElbRx: 0.54,
+        rElbRx: 0.54,
+        lWrRx: -0.26,
+        rWrRx: -0.26,
+        lLegRx: -0.1,
+        rLegRx: -0.09,
+      },
+      impact: {
+        uYOffset: -0.05,
+        uRx: -0.42,
+        uRz: 0,
+        nRx: -0.3,
+        hRx: 0.24,
+        hRz: -0.02,
+        lArmRx: 0.44,
+        lArmRz: -0.06,
+        rArmRx: 0.44,
+        rArmRz: 0.07,
+        lElbRx: 0.24,
+        rElbRx: 0.24,
+        lWrRx: 0.38,
+        rWrRx: 0.38,
+        lLegRx: -0.34,
+        rLegRx: -0.3,
+      },
+      follow: {
+        uYOffset: -0.07,
+        uRx: -0.46,
+        uRz: 0.015,
+        nRx: -0.26,
+        hRx: 0.2,
+        lArmRx: 0.18,
+        lArmRz: -0.09,
+        rArmRx: 0.18,
+        rArmRz: 0.1,
+        lElbRx: 0.36,
+        rElbRx: 0.36,
+        lWrRx: 0.28,
+        rWrRx: 0.28,
+        lLegRx: -0.26,
+        rLegRx: -0.24,
+      },
+    }),
+    buildVariation('revenant_one_arm_hammer_strike', ENEMY_TYPES.REVENANT, 'One-Arm Hammer Strike', {
+      windupRatio: 0.56,
+      followRatio: 0.3,
+      strikePower: 2.4,
+      windup: {
+        uYOffset: 0.035,
+        uRx: 0.02,
+        uRy: -0.34,
+        uRz: 0.11,
+        nRx: -0.08,
+        nRy: 0.18,
+        nRz: -0.12,
+        hRx: 0.12,
+        hRy: 0.16,
+        hRz: 0.18,
+        lArmRx: -0.42,
+        lArmRz: -0.34,
+        rArmRx: 1.82,
+        rArmRy: -0.12,
+        rArmRz: 0.42,
+        lElbRx: 0.62,
+        rElbRx: 0.68,
+        lWrRx: -0.12,
+        rWrRx: -0.24,
+        lLegRx: -0.12,
+        rLegRx: -0.18,
+      },
+      impact: {
+        uYOffset: -0.055,
+        uRx: -0.42,
+        uRy: 0.26,
+        uRz: -0.12,
+        nRx: -0.28,
+        nRy: -0.14,
+        nRz: -0.04,
+        hRx: 0.26,
+        hRy: -0.12,
+        hRz: -0.04,
+        lArmRx: -0.14,
+        lArmRz: -0.22,
+        rArmRx: 0.44,
+        rArmRz: -0.06,
+        lElbRx: 0.56,
+        rElbRx: 0.26,
+        rWrRx: 0.42,
+        lLegRx: -0.32,
+        rLegRx: -0.24,
+      },
+      follow: {
+        uYOffset: -0.065,
+        uRx: -0.44,
+        uRy: 0.34,
+        uRz: -0.1,
+        nRx: -0.24,
+        nRy: -0.18,
+        hRx: 0.2,
+        hRy: -0.16,
+        lArmRx: 0.02,
+        lArmRz: -0.16,
+        rArmRx: 0.14,
+        rArmRz: -0.14,
+        lElbRx: 0.48,
+        rElbRx: 0.38,
+        rWrRx: 0.3,
+        lLegRx: -0.24,
+        rLegRx: -0.2,
+      },
+    }),
+    buildVariation('revenant_wide_horizontal_sweep', ENEMY_TYPES.REVENANT, 'Wide Horizontal Sweep', {
+      windupRatio: 0.52,
+      followRatio: 0.32,
+      strikePower: 2.45,
+      windup: {
+        uYOffset: -0.015,
+        uRx: -0.14,
+        uRy: 0.52,
+        uRz: 0.1,
+        nRx: -0.12,
+        nRy: -0.26,
+        hRx: 0.12,
+        hRy: -0.24,
+        hRz: 0.18,
+        lArmRx: 1.04,
+        lArmRy: -0.58,
+        lArmRz: -0.94,
+        rArmRx: -0.32,
+        rArmRz: 0.26,
+        lElbRx: 0.42,
+        rElbRx: 0.84,
+        lWrRx: 0.18,
+        lWrRy: -0.36,
+        lLegRx: -0.18,
+        rLegRx: -0.12,
+      },
+      impact: {
+        uYOffset: -0.03,
+        uRx: -0.32,
+        uRy: -0.16,
+        uRz: -0.06,
+        nRx: -0.22,
+        nRy: 0.08,
+        hRx: 0.2,
+        hRy: 0.08,
+        hRz: 0.06,
+        lArmRx: 1.36,
+        lArmRy: -0.44,
+        lArmRz: 0.08,
+        rArmRx: -0.42,
+        rArmRz: 0.32,
+        lElbRx: 0.16,
+        lElbRy: -0.22,
+        rElbRx: 0.68,
+        lWrRx: 0.34,
+        lWrRy: -0.32,
+        lWrRz: 0.2,
+        lLegRx: -0.3,
+        rLegRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.02,
+        uRx: -0.26,
+        uRy: -0.56,
+        uRz: -0.1,
+        nRx: -0.18,
+        nRy: 0.28,
+        hRx: 0.16,
+        hRy: 0.26,
+        lArmRx: 1.1,
+        lArmRy: -0.34,
+        lArmRz: 0.76,
+        rArmRx: -0.22,
+        rArmRz: 0.22,
+        lElbRx: 0.26,
+        rElbRx: 0.56,
+        lWrRx: 0.22,
+        lWrRz: 0.26,
+        lLegRx: -0.22,
+        rLegRx: -0.26,
+      },
+    }),
+    buildVariation('revenant_two_hand_forward_smash', ENEMY_TYPES.REVENANT, 'Two-Hand Forward Smash', {
+      windupRatio: 0.54,
+      followRatio: 0.3,
+      strikePower: 2.5,
+      windup: {
+        uYOffset: -0.04,
+        uRx: 0.14,
+        uRz: 0.02,
+        nRx: -0.24,
+        hRx: 0.18,
+        hRz: 0.08,
+        lArmRx: -0.56,
+        lArmRz: -0.58,
+        rArmRx: -0.56,
+        rArmRz: 0.58,
+        lElbRx: 0.9,
+        rElbRx: 0.9,
+        lWrRx: -0.24,
+        rWrRx: -0.24,
+        lLegRx: -0.08,
+        rLegRx: -0.08,
+      },
+      impact: {
+        uYOffset: -0.015,
+        uRx: -0.38,
+        uRz: 0,
+        nRx: -0.26,
+        hRx: 0.28,
+        hRz: 0,
+        lArmRx: 1.48,
+        lArmRz: 0.16,
+        rArmRx: 1.48,
+        rArmRz: -0.16,
+        lElbRx: 0.22,
+        rElbRx: 0.22,
+        lWrRx: 0.3,
+        lWrRz: 0.16,
+        rWrRx: 0.3,
+        rWrRz: -0.16,
+        lLegRx: -0.36,
+        rLegRx: -0.34,
+      },
+      follow: {
+        uYOffset: -0.035,
+        uRx: -0.3,
+        uRz: 0.02,
+        nRx: -0.22,
+        hRx: 0.18,
+        lArmRx: 1.18,
+        lArmRz: 0.26,
+        rArmRx: 1.18,
+        rArmRz: -0.26,
+        lElbRx: 0.42,
+        rElbRx: 0.42,
+        lWrRx: 0.22,
+        rWrRx: 0.22,
+        lLegRx: -0.24,
+        rLegRx: -0.22,
+      },
+    }),
+  ]),
+})
+
+export function getAttackVariationsForEnemyType(rawType) {
+  const normType = normalizeEnemyType(rawType)
+  return ENEMY_ATTACK_VARIATIONS[normType] || ENEMY_ATTACK_VARIATIONS[ENEMY_TYPES.WRAITH]
+}
+
+function interpolatePoseInto(outPose, poseA, poseB, t) {
+  for (let i = 0; i < ATTACK_POSE_CHANNEL_KEYS.length; i += 1) {
+    const key = ATTACK_POSE_CHANNEL_KEYS[i]
+    const a = poseA[key]
+    outPose[key] = a + (poseB[key] - a) * t
+  }
+}
+
+function evaluateAttackVariationPose(outPose, basePose, variation, progress, hitProgress) {
+  const p = clampUnit(progress)
+  const tImpact = Math.min(0.72, Math.max(0.28, hitProgress))
+  const tWindupEnd = Math.max(0.16, tImpact * (variation?.windupRatio ?? 0.54))
+  const tFollowEnd = Math.min(0.84, tImpact + (1 - tImpact) * (variation?.followRatio ?? 0.3))
+  const poses = variation.poses
+
+  if (p < tWindupEnd) {
+    const localT = smoothstep01(p / Math.max(0.001, tWindupEnd))
+    interpolatePoseInto(outPose, basePose, poses.windup, localT)
+  } else if (p < tImpact) {
+    const localT = snapOut01((p - tWindupEnd) / Math.max(0.001, tImpact - tWindupEnd), variation.strikePower || 2.2)
+    interpolatePoseInto(outPose, poses.windup, poses.impact, localT)
+  } else if (p < tFollowEnd) {
+    const localT = snapOut01((p - tImpact) / Math.max(0.001, tFollowEnd - tImpact), 1.65)
+    interpolatePoseInto(outPose, poses.impact, poses.follow, localT)
+  } else {
+    const localT = smoothstep01((p - tFollowEnd) / Math.max(0.001, 1 - tFollowEnd))
+    interpolatePoseInto(outPose, poses.follow, poses.recover, localT)
+  }
+}
+
 
 /**
  * Checks whether line of sight is clear between two world positions on the maze grid.
@@ -261,31 +1275,14 @@ export class EnemyAgent {
     this._reducedMotion = Boolean(options?.reducedMotion)
     this._spectralTime = 0
     this._alertBoost = 0
+    this._attackRandom =
+      typeof options?.attackRandom === 'function' ? options.attackRandom : Math.random
+    this._activeAttackVariation = null
+    this._lastAttackVariation = null
+    this._attackPoseScratch = createEmptyAttackPoseScratch()
     this._attackStartPose = {
+      ...createEmptyAttackPoseScratch(),
       upperY: 0,
-      upperRx: 0,
-      upperRy: 0,
-      upperRz: 0,
-      lowerRobeRx: 0,
-      neckRx: 0,
-      neckRz: 0,
-      headRx: 0,
-      headRy: 0,
-      headRz: 0,
-      leftArmRx: 0,
-      leftArmRz: 0,
-      rightArmRx: 0,
-      rightArmRz: 0,
-      leftElbowRx: 0,
-      rightElbowRx: 0,
-      leftWristRx: 0,
-      leftWristRz: 0,
-      rightWristRx: 0,
-      rightWristRz: 0,
-      leftLegRx: 0,
-      rightLegRx: 0,
-      leftKneeRx: 0,
-      rightKneeRx: 0,
     }
 
     // Procedural 3D Mesh
@@ -360,6 +1357,55 @@ export class EnemyAgent {
     return this.state
   }
 
+  getActiveAttackVariation() {
+    return this._activeAttackVariation ? this._activeAttackVariation.id : null
+  }
+
+  getLastAttackVariation() {
+    return this._lastAttackVariation
+  }
+
+  _selectAttackVariation() {
+    const variations = getAttackVariationsForEnemyType(this.type)
+    const count = variations.length
+    if (count === 0) {
+      this._activeAttackVariation = null
+      return null
+    }
+
+    let chosenIndex = 0
+    if (count > 1) {
+      const rngFn = typeof this._attackRandom === 'function' ? this._attackRandom : Math.random
+      const raw = Number(rngFn())
+      const u = Number.isFinite(raw) ? Math.min(0.999999999, Math.max(0, raw)) : 0
+
+      let lastIndex = -1
+      if (this._lastAttackVariation) {
+        for (let i = 0; i < count; i += 1) {
+          if (variations[i].id === this._lastAttackVariation) {
+            lastIndex = i
+            break
+          }
+        }
+      }
+
+      if (lastIndex >= 0) {
+        let pick = Math.floor(u * (count - 1))
+        if (pick >= lastIndex) {
+          pick += 1
+        }
+        chosenIndex = Math.min(count - 1, Math.max(0, pick))
+      } else {
+        chosenIndex = Math.min(count - 1, Math.max(0, Math.floor(u * count)))
+      }
+    }
+
+    const chosen = variations[chosenIndex]
+    this._activeAttackVariation = chosen
+    this._lastAttackVariation = chosen.id
+    return chosen
+  }
+
   getPosition() {
     return { ...this.worldPos }
   }
@@ -414,6 +1460,7 @@ export class EnemyAgent {
       if (this.state === ENEMY_STATES.ATTACK) {
         this.attackTimer = 0
         this.hasDealtDamageInAttack = false
+        this._activeAttackVariation = null
         this._preStunState = ENEMY_STATES.CHASE
         this.state = ENEMY_STATES.CHASE
       } else {
@@ -436,6 +1483,9 @@ export class EnemyAgent {
     this.attackTimer = 0
     this.attackCooldownTimer = 0
     this.hasDealtDamageInAttack = false
+    this._activeAttackVariation = null
+    this._lastAttackVariation = null
+    this._skipFarVisualArticulation = false
     this._needsImmediateRepath = false
     this._deferredRepathFrames = 0
     this._chaseStuckCount = 0
@@ -2540,6 +3590,7 @@ export class EnemyAgent {
           rig.neckPivot.rotation.x,
           isChase ? -0.16 : isAlert ? -0.2 : -0.12
         )
+        rig.neckPivot.rotation.y = step(rig.neckPivot.rotation.y, 0)
         rig.neckPivot.rotation.z = step(
           rig.neckPivot.rotation.z,
           Math.sin(this.hoverPhase * 0.7) * 0.07 * motionScale
@@ -2550,6 +3601,9 @@ export class EnemyAgent {
           rig.headPivot.rotation.x,
           isChase ? 0.18 : isAlert ? 0.12 : 0.08
         )
+        if (this.state !== ENEMY_STATES.SEARCH) {
+          rig.headPivot.rotation.y = step(rig.headPivot.rotation.y, 0)
+        }
         rig.headPivot.rotation.z = step(
           rig.headPivot.rotation.z,
           Math.sin(this.hoverPhase * (isChase ? 2.6 : 0.95) + 0.7) *
@@ -2691,6 +3745,18 @@ export class EnemyAgent {
           )
         }
       }
+      if (rig.leftArmPivot) rig.leftArmPivot.rotation.y = step(rig.leftArmPivot.rotation.y, 0)
+      if (rig.rightArmPivot) rig.rightArmPivot.rotation.y = step(rig.rightArmPivot.rotation.y, 0)
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.y = step(rig.leftElbowPivot.rotation.y, 0)
+        rig.leftElbowPivot.rotation.z = step(rig.leftElbowPivot.rotation.z, 0)
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.y = step(rig.rightElbowPivot.rotation.y, 0)
+        rig.rightElbowPivot.rotation.z = step(rig.rightElbowPivot.rotation.z, 0)
+      }
+      if (rig.leftWristPivot) rig.leftWristPivot.rotation.y = step(rig.leftWristPivot.rotation.y, 0)
+      if (rig.rightWristPivot) rig.rightWristPivot.rotation.y = step(rig.rightWristPivot.rotation.y, 0)
       return
     }
 
@@ -2755,6 +3821,7 @@ export class EnemyAgent {
           rig.neckPivot.rotation.x,
           isChase ? -0.14 : isAlert ? -0.18 : -0.12
         )
+        rig.neckPivot.rotation.y = step(rig.neckPivot.rotation.y, -0.03)
         rig.neckPivot.rotation.z = step(
           rig.neckPivot.rotation.z,
           0.085 + Math.sin(this.hoverPhase * 0.85) * 0.04 * motionScale
@@ -2836,6 +3903,18 @@ export class EnemyAgent {
           rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0)
         }
       }
+      if (rig.leftArmPivot) rig.leftArmPivot.rotation.y = step(rig.leftArmPivot.rotation.y, 0)
+      if (rig.rightArmPivot) rig.rightArmPivot.rotation.y = step(rig.rightArmPivot.rotation.y, 0)
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.y = step(rig.leftElbowPivot.rotation.y, 0)
+        rig.leftElbowPivot.rotation.z = step(rig.leftElbowPivot.rotation.z, 0)
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.y = step(rig.rightElbowPivot.rotation.y, 0)
+        rig.rightElbowPivot.rotation.z = step(rig.rightElbowPivot.rotation.z, 0)
+      }
+      if (rig.leftWristPivot) rig.leftWristPivot.rotation.y = step(rig.leftWristPivot.rotation.y, 0)
+      if (rig.rightWristPivot) rig.rightWristPivot.rotation.y = step(rig.rightWristPivot.rotation.y, 0)
       return
     }
 
@@ -2874,6 +3953,7 @@ export class EnemyAgent {
           rig.neckPivot.rotation.x,
           isChase ? -0.22 : isAlert ? -0.2 : -0.16
         )
+        rig.neckPivot.rotation.y = step(rig.neckPivot.rotation.y, 0)
         rig.neckPivot.rotation.z = step(
           rig.neckPivot.rotation.z,
           -0.095 + Math.sin(this.hoverPhase * 0.9) * 0.04 * motionScale
@@ -2884,6 +3964,9 @@ export class EnemyAgent {
           rig.headPivot.rotation.x,
           isChase ? 0.2 : isAlert ? 0.14 : 0.1
         )
+        if (this.state !== ENEMY_STATES.SEARCH) {
+          rig.headPivot.rotation.y = step(rig.headPivot.rotation.y, 0)
+        }
         rig.headPivot.rotation.z = step(
           rig.headPivot.rotation.z,
           0.135 + Math.sin(this.hoverPhase * 1.3 + 0.4) * 0.08 * motionScale
@@ -2972,6 +4055,18 @@ export class EnemyAgent {
           rig.rightWristPivot.rotation.z = step(rig.rightWristPivot.rotation.z, 0)
         }
       }
+      if (rig.leftArmPivot) rig.leftArmPivot.rotation.y = step(rig.leftArmPivot.rotation.y, 0)
+      if (rig.rightArmPivot) rig.rightArmPivot.rotation.y = step(rig.rightArmPivot.rotation.y, 0)
+      if (rig.leftElbowPivot) {
+        rig.leftElbowPivot.rotation.y = step(rig.leftElbowPivot.rotation.y, 0)
+        rig.leftElbowPivot.rotation.z = step(rig.leftElbowPivot.rotation.z, 0)
+      }
+      if (rig.rightElbowPivot) {
+        rig.rightElbowPivot.rotation.y = step(rig.rightElbowPivot.rotation.y, 0)
+        rig.rightElbowPivot.rotation.z = step(rig.rightElbowPivot.rotation.z, 0)
+      }
+      if (rig.leftWristPivot) rig.leftWristPivot.rotation.y = step(rig.leftWristPivot.rotation.y, 0)
+      if (rig.rightWristPivot) rig.rightWristPivot.rotation.y = step(rig.rightWristPivot.rotation.y, 0)
       return
     }
 
@@ -3009,6 +4104,7 @@ export class EnemyAgent {
       }
       if (rig.neckPivot) {
         rig.neckPivot.rotation.x += (-0.1 - rig.neckPivot.rotation.x) * blend
+        rig.neckPivot.rotation.y *= decay
         rig.neckPivot.rotation.z +=
           (Math.sin(this.hoverPhase * 0.6) * 0.08 * motionScale - rig.neckPivot.rotation.z) * blend
       }
@@ -3040,28 +4136,36 @@ export class EnemyAgent {
       const targetArmX = 0.08 + Math.sin(this.hoverPhase * 0.8) * 0.04 * motionScale
       if (rig.leftArmPivot) {
         rig.leftArmPivot.rotation.x += (targetArmX - rig.leftArmPivot.rotation.x) * blend
+        rig.leftArmPivot.rotation.y *= decay
         rig.leftArmPivot.rotation.z += (-0.06 - rig.leftArmPivot.rotation.z) * blend
       }
       if (rig.rightArmPivot) {
         rig.rightArmPivot.rotation.x += (targetArmX - rig.rightArmPivot.rotation.x) * blend
+        rig.rightArmPivot.rotation.y *= decay
         rig.rightArmPivot.rotation.z += (0.06 - rig.rightArmPivot.rotation.z) * blend
       }
       if (rig.leftElbowPivot) {
         rig.leftElbowPivot.rotation.x += (0.36 - rig.leftElbowPivot.rotation.x) * blend
+        rig.leftElbowPivot.rotation.y *= decay
+        rig.leftElbowPivot.rotation.z *= decay
       }
       if (rig.rightElbowPivot) {
         rig.rightElbowPivot.rotation.x += (0.38 - rig.rightElbowPivot.rotation.x) * blend
+        rig.rightElbowPivot.rotation.y *= decay
+        rig.rightElbowPivot.rotation.z *= decay
       }
       if (rig.leftWristPivot) {
         const lWrTargetX = -0.16 + Math.sin(this.hoverPhase * 1.3 + 0.4) * 0.055 * motionScale
         const lWrTargetZ = Math.cos(this.hoverPhase * 0.95) * 0.048 * motionScale
         rig.leftWristPivot.rotation.x += (lWrTargetX - rig.leftWristPivot.rotation.x) * blend
+        rig.leftWristPivot.rotation.y *= decay
         rig.leftWristPivot.rotation.z += (lWrTargetZ - rig.leftWristPivot.rotation.z) * blend
       }
       if (rig.rightWristPivot) {
         const rWrTargetX = -0.2 + Math.cos(this.hoverPhase * 1.55 + 1.1) * 0.065 * motionScale
         const rWrTargetZ = -Math.sin(this.hoverPhase * 1.15 + 0.6) * 0.055 * motionScale
         rig.rightWristPivot.rotation.x += (rWrTargetX - rig.rightWristPivot.rotation.x) * blend
+        rig.rightWristPivot.rotation.y *= decay
         rig.rightWristPivot.rotation.z += (rWrTargetZ - rig.rightWristPivot.rotation.z) * blend
       }
       return
@@ -3082,6 +4186,7 @@ export class EnemyAgent {
       }
       if (rig.neckPivot) {
         rig.neckPivot.rotation.x += (-0.12 - rig.neckPivot.rotation.x) * blend
+        rig.neckPivot.rotation.y += (-0.03 - rig.neckPivot.rotation.y) * blend
         rig.neckPivot.rotation.z += (0.085 - rig.neckPivot.rotation.z) * blend
       }
       if (rig.headPivot) {
@@ -3113,25 +4218,33 @@ export class EnemyAgent {
       }
       if (rig.leftArmPivot) {
         rig.leftArmPivot.rotation.x += (-0.06 + twitch * 0.03 - rig.leftArmPivot.rotation.x) * blend
+        rig.leftArmPivot.rotation.y *= decay
         rig.leftArmPivot.rotation.z += (-0.06 - rig.leftArmPivot.rotation.z) * blend
       }
       if (rig.rightArmPivot) {
         rig.rightArmPivot.rotation.x +=
           (0.14 - twitch * 0.03 - rig.rightArmPivot.rotation.x) * blend
+        rig.rightArmPivot.rotation.y *= decay
         rig.rightArmPivot.rotation.z += (0.06 - rig.rightArmPivot.rotation.z) * blend
       }
       if (rig.leftElbowPivot) {
         rig.leftElbowPivot.rotation.x += (0.24 - rig.leftElbowPivot.rotation.x) * blend
+        rig.leftElbowPivot.rotation.y *= decay
+        rig.leftElbowPivot.rotation.z *= decay
       }
       if (rig.rightElbowPivot) {
         rig.rightElbowPivot.rotation.x += (0.58 - rig.rightElbowPivot.rotation.x) * blend
+        rig.rightElbowPivot.rotation.y *= decay
+        rig.rightElbowPivot.rotation.z *= decay
       }
       if (rig.leftWristPivot) {
         rig.leftWristPivot.rotation.x += (-0.14 - rig.leftWristPivot.rotation.x) * blend
+        rig.leftWristPivot.rotation.y *= decay
         rig.leftWristPivot.rotation.z *= decay
       }
       if (rig.rightWristPivot) {
         rig.rightWristPivot.rotation.x += (0.12 - rig.rightWristPivot.rotation.x) * blend
+        rig.rightWristPivot.rotation.y *= decay
         rig.rightWristPivot.rotation.z *= decay
       }
       return
@@ -3152,6 +4265,7 @@ export class EnemyAgent {
       }
       if (rig.neckPivot) {
         rig.neckPivot.rotation.x += (-0.16 - rig.neckPivot.rotation.x) * blend
+        rig.neckPivot.rotation.y *= decay
         rig.neckPivot.rotation.z +=
           (-0.095 + Math.sin(this.hoverPhase * 0.75) * 0.035 * motionScale - rig.neckPivot.rotation.z) *
           blend
@@ -3182,24 +4296,32 @@ export class EnemyAgent {
       const idleArmX = 0.08 + Math.sin(this.hoverPhase * 0.75) * 0.04 * motionScale
       if (rig.leftArmPivot) {
         rig.leftArmPivot.rotation.x += (idleArmX - rig.leftArmPivot.rotation.x) * blend
+        rig.leftArmPivot.rotation.y *= decay
         rig.leftArmPivot.rotation.z += (-0.08 - rig.leftArmPivot.rotation.z) * blend
       }
       if (rig.rightArmPivot) {
         rig.rightArmPivot.rotation.x += (idleArmX - rig.rightArmPivot.rotation.x) * blend
+        rig.rightArmPivot.rotation.y *= decay
         rig.rightArmPivot.rotation.z += (0.09 - rig.rightArmPivot.rotation.z) * blend
       }
       if (rig.leftElbowPivot) {
         rig.leftElbowPivot.rotation.x += (0.3 - rig.leftElbowPivot.rotation.x) * blend
+        rig.leftElbowPivot.rotation.y *= decay
+        rig.leftElbowPivot.rotation.z *= decay
       }
       if (rig.rightElbowPivot) {
         rig.rightElbowPivot.rotation.x += (0.32 - rig.rightElbowPivot.rotation.x) * blend
+        rig.rightElbowPivot.rotation.y *= decay
+        rig.rightElbowPivot.rotation.z *= decay
       }
       if (rig.leftWristPivot) {
         rig.leftWristPivot.rotation.x += (-0.14 - rig.leftWristPivot.rotation.x) * blend
+        rig.leftWristPivot.rotation.y *= decay
         rig.leftWristPivot.rotation.z *= decay
       }
       if (rig.rightWristPivot) {
         rig.rightWristPivot.rotation.x += (-0.16 - rig.rightWristPivot.rotation.x) * blend
+        rig.rightWristPivot.rotation.y *= decay
         rig.rightWristPivot.rotation.z *= decay
       }
 
@@ -3218,29 +4340,41 @@ export class EnemyAgent {
     if (!rig || !p) return
 
     p.upperY = rig.upperBodyPivot?.position?.y ?? rig.restPose?.hipHeight ?? 1.0
-    p.upperRx = rig.upperBodyPivot?.rotation?.x ?? 0
-    p.upperRy = rig.upperBodyPivot?.rotation?.y ?? 0
-    p.upperRz = rig.upperBodyPivot?.rotation?.z ?? 0
+    p.uRx = rig.upperBodyPivot?.rotation?.x ?? 0
+    p.uRy = rig.upperBodyPivot?.rotation?.y ?? 0
+    p.uRz = rig.upperBodyPivot?.rotation?.z ?? 0
     p.lowerRobeRx = rig.lowerRobePivot?.rotation?.x ?? 0
-    p.neckRx = rig.neckPivot?.rotation?.x ?? 0
-    p.neckRz = rig.neckPivot?.rotation?.z ?? 0
-    p.headRx = rig.headPivot?.rotation?.x ?? 0
-    p.headRy = rig.headPivot?.rotation?.y ?? 0
-    p.headRz = rig.headPivot?.rotation?.z ?? 0
-    p.leftArmRx = rig.leftArmPivot?.rotation?.x ?? 0
-    p.leftArmRz = rig.leftArmPivot?.rotation?.z ?? 0
-    p.rightArmRx = rig.rightArmPivot?.rotation?.x ?? 0
-    p.rightArmRz = rig.rightArmPivot?.rotation?.z ?? 0
-    p.leftElbowRx = rig.leftElbowPivot?.rotation?.x ?? 0
-    p.rightElbowRx = rig.rightElbowPivot?.rotation?.x ?? 0
-    p.leftWristRx = rig.leftWristPivot?.rotation?.x ?? 0
-    p.leftWristRz = rig.leftWristPivot?.rotation?.z ?? 0
-    p.rightWristRx = rig.rightWristPivot?.rotation?.x ?? 0
-    p.rightWristRz = rig.rightWristPivot?.rotation?.z ?? 0
-    p.leftLegRx = rig.leftLegPivot?.rotation?.x ?? 0
-    p.rightLegRx = rig.rightLegPivot?.rotation?.x ?? 0
-    p.leftKneeRx = rig.leftKneePivot?.rotation?.x ?? 0
-    p.rightKneeRx = rig.rightKneePivot?.rotation?.x ?? 0
+    p.lowerRobeRz = rig.lowerRobePivot?.rotation?.z ?? 0
+    p.nRx = rig.neckPivot?.rotation?.x ?? 0
+    p.nRy = rig.neckPivot?.rotation?.y ?? 0
+    p.nRz = rig.neckPivot?.rotation?.z ?? 0
+    p.hRx = rig.headPivot?.rotation?.x ?? 0
+    p.hRy = rig.headPivot?.rotation?.y ?? 0
+    p.hRz = rig.headPivot?.rotation?.z ?? 0
+    p.lArmRx = rig.leftArmPivot?.rotation?.x ?? 0
+    p.lArmRy = rig.leftArmPivot?.rotation?.y ?? 0
+    p.lArmRz = rig.leftArmPivot?.rotation?.z ?? 0
+    p.rArmRx = rig.rightArmPivot?.rotation?.x ?? 0
+    p.rArmRy = rig.rightArmPivot?.rotation?.y ?? 0
+    p.rArmRz = rig.rightArmPivot?.rotation?.z ?? 0
+    p.lElbRx = rig.leftElbowPivot?.rotation?.x ?? 0
+    p.lElbRy = rig.leftElbowPivot?.rotation?.y ?? 0
+    p.lElbRz = rig.leftElbowPivot?.rotation?.z ?? 0
+    p.rElbRx = rig.rightElbowPivot?.rotation?.x ?? 0
+    p.rElbRy = rig.rightElbowPivot?.rotation?.y ?? 0
+    p.rElbRz = rig.rightElbowPivot?.rotation?.z ?? 0
+    p.lWrRx = rig.leftWristPivot?.rotation?.x ?? 0
+    p.lWrRy = rig.leftWristPivot?.rotation?.y ?? 0
+    p.lWrRz = rig.leftWristPivot?.rotation?.z ?? 0
+    p.rWrRx = rig.rightWristPivot?.rotation?.x ?? 0
+    p.rWrRy = rig.rightWristPivot?.rotation?.y ?? 0
+    p.rWrRz = rig.rightWristPivot?.rotation?.z ?? 0
+    p.lLegRx = rig.leftLegPivot?.rotation?.x ?? 0
+    p.lLegRz = rig.leftLegPivot?.rotation?.z ?? 0
+    p.rLegRx = rig.rightLegPivot?.rotation?.x ?? 0
+    p.rLegRz = rig.rightLegPivot?.rotation?.z ?? 0
+    p.lKneeRx = rig.leftKneePivot?.rotation?.x ?? 0
+    p.rKneeRx = rig.rightKneePivot?.rotation?.x ?? 0
   }
 
   _enterAttackState(playerContext = null) {
@@ -3264,379 +4398,111 @@ export class EnemyAgent {
         ? { ...playerContext.playerGridCell }
         : worldToGrid(playerContext.playerWorldPos.x, playerContext.playerWorldPos.z, this.maze)
     }
+    this._selectAttackVariation()
     this._captureAttackStartPose()
   }
 
   /**
-   * Articulates arms, torso, and claws during attack sequence per archetype.
-   * Synchronized with -Z forward convention, smooth entry blend, and ceiling-safe bounds.
+   * Articulates arms, torso, neck, head, legs, and claws using the locked active attack variation.
+   * Aligns peak strike impact with attackHitDelay / attackDuration and enforces smooth entry & clean bounds.
    */
   _animateAttack(progress) {
     const rig = this.mesh?.userData?.rig
     if (!rig) return
 
     const sp = this._attackStartPose
-    const entryRatio = Math.min(1, Math.max(0, progress / 0.16))
+    const variations = getAttackVariationsForEnemyType(this.type)
+    const variation =
+      this._activeAttackVariation && this._activeAttackVariation.enemyType === this.type
+        ? this._activeAttackVariation
+        : variations[0]
+    const basePose =
+      ARCHETYPE_REST_ATTACK_POSES[this.type] || ARCHETYPE_REST_ATTACK_POSES[ENEMY_TYPES.WRAITH]
+    const duration = Math.max(0.01, Number(this.config?.attackDuration) || 0.8)
+    const hitDelay = Math.max(0, Number(this.config?.attackHitDelay) || duration * 0.5)
+    const hitProgress = hitDelay / duration
+
+    const pose = this._attackPoseScratch
+    evaluateAttackVariationPose(pose, basePose, variation, progress, hitProgress)
+
+    const defaultHipY =
+      this.type === ENEMY_TYPES.PHANTOM
+        ? 0.948
+        : this.type === ENEMY_TYPES.REVENANT
+          ? 1.05
+          : 1.08
+    const hipY = rig.restPose?.hipHeight ?? defaultHipY
+    const targetUpperY = hipY + pose.uYOffset
+
+    const entryRatio = Math.min(1, Math.max(0, progress / 0.14))
     const entryBlend = entryRatio * entryRatio * (3 - 2 * entryRatio)
     const mixStart = (startVal, targetVal) =>
-      progress < 0.16 ? startVal + (targetVal - startVal) * entryBlend : targetVal
-
-    if (this.type === ENEMY_TYPES.REVENANT) {
-      // The Revenant towering double-arm overhead cleave (capped <= 2.65m below 3m ceiling) & forward slam
-      const hipY = rig.restPose?.hipHeight ?? 1.05
-      let uY,
-        uRx,
-        uRz,
-        nRx,
-        hRx,
-        hRz,
-        lArmRx,
-        lArmRz,
-        rArmRx,
-        rArmRz,
-        lElbRx,
-        rElbRx,
-        lWrRx,
-        rWrRx,
-        legTrailRx
-
-      if (progress < 0.38) {
-        const p = progress / 0.38
-        const ease = p * p * (3 - 2 * p)
-        uY = hipY + 0.03 * ease
-        uRx = -0.11 + 0.07 * ease
-        uRz = 0.035 + 0.035 * ease
-        nRx = -0.16 + 0.1 * ease
-        hRx = 0.1 + 0.06 * ease
-        hRz = 0.135 + 0.1 * ease
-        lArmRx = 0.1 + 1.62 * ease
-        rArmRx = 0.1 + 1.62 * ease
-        lArmRz = -0.08 - 0.24 * ease
-        rArmRz = 0.09 + 0.24 * ease
-        lElbRx = 0.3 + 0.14 * ease
-        rElbRx = 0.3 + 0.14 * ease
-        lWrRx = -0.14 - 0.12 * ease
-        rWrRx = -0.14 - 0.12 * ease
-        legTrailRx = -0.18 + 0.08 * ease
-      } else if (progress < 0.68) {
-        const p = (progress - 0.38) / 0.3
-        const snap = 1 - Math.pow(1 - p, 2)
-        uY = hipY + 0.03 - 0.05 * snap
-        uRx = -0.04 - 0.36 * snap
-        uRz = 0.07 - 0.07 * snap
-        nRx = -0.06 - 0.24 * snap
-        hRx = 0.16 + 0.08 * snap
-        hRz = 0.235 - 0.25 * snap
-        lArmRx = 1.72 - 1.3 * snap
-        rArmRx = 1.72 - 1.3 * snap
-        lArmRz = -0.32 + 0.26 * snap
-        rArmRz = 0.33 - 0.26 * snap
-        lElbRx = 0.44 - 0.16 * snap
-        rElbRx = 0.44 - 0.16 * snap
-        lWrRx = -0.26 + 0.64 * snap
-        rWrRx = -0.26 + 0.64 * snap
-        legTrailRx = -0.1 - 0.24 * snap
-      } else {
-        const p = (progress - 0.68) / 0.32
-        const rec = p * p * (3 - 2 * p)
-        uY = hipY - 0.02 + 0.02 * rec
-        uRx = -0.4 + 0.29 * rec
-        uRz = 0.0 + 0.035 * rec
-        nRx = -0.3 + 0.14 * rec
-        hRx = 0.24 - 0.14 * rec
-        hRz = -0.015 + 0.15 * rec
-        lArmRx = 0.42 - 0.32 * rec
-        rArmRx = 0.42 - 0.32 * rec
-        lArmRz = -0.06 - 0.02 * rec
-        rArmRz = 0.07 + 0.02 * rec
-        lElbRx = 0.28 + 0.02 * rec
-        rElbRx = 0.28 + 0.02 * rec
-        lWrRx = 0.38 - 0.52 * rec
-        rWrRx = 0.38 - 0.52 * rec
-        legTrailRx = -0.34 + 0.24 * rec
-      }
-
-      if (rig.upperBodyPivot) {
-        rig.upperBodyPivot.position.y = mixStart(sp.upperY, uY)
-        rig.upperBodyPivot.rotation.x = mixStart(sp.upperRx, uRx)
-        rig.upperBodyPivot.rotation.y = mixStart(sp.upperRy, 0)
-        rig.upperBodyPivot.rotation.z = mixStart(sp.upperRz, uRz)
-      }
-      if (rig.neckPivot) {
-        rig.neckPivot.rotation.x = mixStart(sp.neckRx, nRx)
-        rig.neckPivot.rotation.z = mixStart(sp.neckRz, -0.095)
-      }
-      if (rig.headPivot) {
-        rig.headPivot.rotation.x = mixStart(sp.headRx, hRx)
-        rig.headPivot.rotation.y = mixStart(sp.headRy, 0)
-        rig.headPivot.rotation.z = mixStart(sp.headRz, hRz)
-      }
-      if (rig.leftArmPivot) {
-        rig.leftArmPivot.rotation.x = mixStart(sp.leftArmRx, lArmRx)
-        rig.leftArmPivot.rotation.z = mixStart(sp.leftArmRz, lArmRz)
-      }
-      if (rig.rightArmPivot) {
-        rig.rightArmPivot.rotation.x = mixStart(sp.rightArmRx, rArmRx)
-        rig.rightArmPivot.rotation.z = mixStart(sp.rightArmRz, rArmRz)
-      }
-      if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.x = mixStart(sp.leftElbowRx, lElbRx)
-      if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.x = mixStart(sp.rightElbowRx, rElbRx)
-      if (rig.leftWristPivot) {
-        rig.leftWristPivot.rotation.x = mixStart(sp.leftWristRx, lWrRx)
-        rig.leftWristPivot.rotation.z = mixStart(sp.leftWristRz, 0)
-      }
-      if (rig.rightWristPivot) {
-        rig.rightWristPivot.rotation.x = mixStart(sp.rightWristRx, rWrRx)
-        rig.rightWristPivot.rotation.z = mixStart(sp.rightWristRz, 0)
-      }
-      if (rig.leftLegPivot) rig.leftLegPivot.rotation.x = mixStart(sp.leftLegRx, legTrailRx)
-      if (rig.rightLegPivot) rig.rightLegPivot.rotation.x = mixStart(sp.rightLegRx, legTrailRx * 0.9)
-      return
-    }
-
-    if (this.type === ENEMY_TYPES.PHANTOM) {
-      // The Phantom staggered opposing forward cross-slash & snapped lunge (both arms drive forward)
-      const hipY = rig.restPose?.hipHeight ?? 0.948
-      let uY,
-        uRx,
-        uRy,
-        uRz,
-        nRx,
-        hRx,
-        hRz,
-        lArmRx,
-        lArmRz,
-        rArmRx,
-        rArmRz,
-        lElbRx,
-        rElbRx,
-        lWrRx,
-        rWrRx
-
-      if (progress < 0.26) {
-        const p = progress / 0.26
-        const ease = p * p * (3 - 2 * p)
-        uY = hipY - 0.012 * ease
-        uRx = -0.14 + 0.08 * ease
-        uRy = 0.05 + 0.16 * ease
-        uRz = -0.055 - 0.04 * ease
-        nRx = -0.12 + 0.05 * ease
-        hRx = 0.1 + 0.05 * ease
-        hRz = -0.11 - 0.07 * ease
-        lArmRx = -0.62 * ease
-        lArmRz = -0.06 - 0.2 * ease
-        rArmRx = 0.14 - 0.46 * ease
-        rArmRz = 0.06 + 0.22 * ease
-        lElbRx = 0.24 + 0.6 * ease
-        rElbRx = 0.58 + 0.18 * ease
-        lWrRx = -0.14 - 0.1 * ease
-        rWrRx = 0.12 - 0.34 * ease
-      } else if (progress < 0.6) {
-        const p = (progress - 0.26) / 0.34
-        const snap = 1 - Math.pow(1 - p, 2)
-        uY = hipY - 0.012 - 0.016 * snap
-        uRx = -0.06 - 0.28 * snap
-        uRy = 0.21 - 0.43 * snap
-        uRz = -0.095 + 0.15 * snap
-        nRx = -0.07 - 0.15 * snap
-        hRx = 0.15 + 0.11 * snap
-        hRz = -0.18 + 0.22 * snap
-        lArmRx = -0.62 + 1.74 * snap
-        lArmRz = -0.26 + 0.48 * snap
-        rArmRx = -0.32 + 1.6 * snap
-        rArmRz = 0.28 - 0.48 * snap
-        lElbRx = 0.84 - 0.52 * snap
-        rElbRx = 0.76 - 0.5 * snap
-        lWrRx = -0.24 + 0.62 * snap
-        rWrRx = -0.22 + 0.64 * snap
-      } else {
-        const p = (progress - 0.6) / 0.4
-        const rec = p * p * (3 - 2 * p)
-        uY = hipY - 0.028 + 0.028 * rec
-        uRx = -0.34 + 0.2 * rec
-        uRy = -0.22 + 0.27 * rec
-        uRz = 0.055 - 0.11 * rec
-        nRx = -0.22 + 0.1 * rec
-        hRx = 0.26 - 0.16 * rec
-        hRz = 0.04 - 0.15 * rec
-        lArmRx = 1.12 - 1.18 * rec
-        lArmRz = 0.22 - 0.28 * rec
-        rArmRx = 1.28 - 1.14 * rec
-        rArmRz = -0.2 + 0.26 * rec
-        lElbRx = 0.32 - 0.08 * rec
-        rElbRx = 0.26 + 0.32 * rec
-        lWrRx = 0.38 - 0.52 * rec
-        rWrRx = 0.42 - 0.3 * rec
-      }
-
-      if (rig.upperBodyPivot) {
-        rig.upperBodyPivot.position.y = mixStart(sp.upperY, uY)
-        rig.upperBodyPivot.rotation.x = mixStart(sp.upperRx, uRx)
-        rig.upperBodyPivot.rotation.y = mixStart(sp.upperRy, uRy)
-        rig.upperBodyPivot.rotation.z = mixStart(sp.upperRz, uRz)
-      }
-      if (rig.neckPivot) {
-        rig.neckPivot.rotation.x = mixStart(sp.neckRx, nRx)
-        rig.neckPivot.rotation.z = mixStart(sp.neckRz, 0.085)
-      }
-      if (rig.headPivot) {
-        rig.headPivot.rotation.x = mixStart(sp.headRx, hRx)
-        rig.headPivot.rotation.y = mixStart(sp.headRy, 0)
-        rig.headPivot.rotation.z = mixStart(sp.headRz, hRz)
-      }
-      if (rig.leftArmPivot) {
-        rig.leftArmPivot.rotation.x = mixStart(sp.leftArmRx, lArmRx)
-        rig.leftArmPivot.rotation.z = mixStart(sp.leftArmRz, lArmRz)
-      }
-      if (rig.rightArmPivot) {
-        rig.rightArmPivot.rotation.x = mixStart(sp.rightArmRx, rArmRx)
-        rig.rightArmPivot.rotation.z = mixStart(sp.rightArmRz, rArmRz)
-      }
-      if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.x = mixStart(sp.leftElbowRx, lElbRx)
-      if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.x = mixStart(sp.rightElbowRx, rElbRx)
-      if (rig.leftWristPivot) {
-        rig.leftWristPivot.rotation.x = mixStart(sp.leftWristRx, lWrRx)
-        rig.leftWristPivot.rotation.z = mixStart(sp.leftWristRz, 0)
-      }
-      if (rig.rightWristPivot) {
-        rig.rightWristPivot.rotation.x = mixStart(sp.rightWristRx, rWrRx)
-        rig.rightWristPivot.rotation.z = mixStart(sp.rightWristRz, 0)
-      }
-
-      // Smoothly plant & settle legs into a braced stance instead of freezing mid-stride
-      const plantAlpha = Math.min(1, progress / 0.35)
-      const plantEase = plantAlpha * plantAlpha * (3 - 2 * plantAlpha)
-      if (rig.leftLegPivot) {
-        rig.leftLegPivot.rotation.x = sp.leftLegRx + (0.14 - sp.leftLegRx) * plantEase
-      }
-      if (rig.rightLegPivot) {
-        rig.rightLegPivot.rotation.x = sp.rightLegRx + (-0.14 - sp.rightLegRx) * plantEase
-      }
-      if (rig.leftKneePivot) {
-        rig.leftKneePivot.rotation.x = sp.leftKneeRx + (-0.24 - sp.leftKneeRx) * plantEase
-      }
-      if (rig.rightKneePivot) {
-        rig.rightKneePivot.rotation.x = sp.rightKneeRx + (-0.16 - sp.rightKneeRx) * plantEase
-      }
-      return
-    }
-
-    // The Wraith supernatural forward lunge & asymmetric twin-claw rake
-    const hipY = rig.restPose?.hipHeight ?? 1.08
-    let uRx,
-      nRx,
-      hRx,
-      hRz,
-      lowerRobeRx,
-      lArmRx,
-      lArmRz,
-      rArmRx,
-      rArmRz,
-      lElbRx,
-      rElbRx,
-      lWrRx,
-      lWrRz,
-      rWrRx,
-      rWrRz,
-      legTrailRx
-
-    if (progress < 0.28) {
-      const p = progress / 0.28
-      const ease = p * p * (3 - 2 * p)
-      uRx = -0.14 + 0.2 * ease
-      nRx = -0.12 + 0.14 * ease
-      hRx = 0.08 + 0.04 * ease
-      hRz = 0.18 * ease
-      lowerRobeRx = -0.1 + 0.06 * ease
-      lArmRx = 0.08 - 0.66 * ease
-      rArmRx = 0.08 - 0.76 * ease
-      lArmRz = -0.06 - 0.2 * ease
-      rArmRz = 0.06 + 0.2 * ease
-      lElbRx = 0.36 + 0.59 * ease
-      rElbRx = 0.38 + 0.67 * ease
-      lWrRx = -0.16 - 0.1 * ease
-      lWrRz = -0.08 * ease
-      rWrRx = -0.18 - 0.1 * ease
-      rWrRz = 0.09 * ease
-      legTrailRx = -0.16 + 0.08 * ease
-    } else if (progress < 0.6) {
-      const p = (progress - 0.28) / 0.32
-      const snap = 1 - Math.pow(1 - p, 2)
-      uRx = 0.06 - 0.4 * snap
-      nRx = 0.02 - 0.26 * snap
-      hRx = 0.12 + 0.1 * snap
-      hRz = 0.18 - 0.3 * snap
-      lowerRobeRx = -0.04 - 0.2 * snap
-      lArmRx = -0.58 + 1.76 * snap
-      rArmRx = -0.68 + 1.96 * snap
-      lArmRz = -0.26 + 0.38 * snap
-      rArmRz = 0.26 - 0.38 * snap
-      lElbRx = 0.95 - 0.67 * snap
-      rElbRx = 1.05 - 0.79 * snap
-      lWrRx = -0.26 + 0.68 * snap
-      lWrRz = -0.08 + 0.2 * snap
-      rWrRx = -0.28 + 0.72 * snap
-      rWrRz = 0.09 - 0.22 * snap
-      legTrailRx = -0.08 - 0.24 * snap
-    } else {
-      const p = (progress - 0.6) / 0.4
-      const rec = p * p * (3 - 2 * p)
-      uRx = -0.34 + 0.26 * rec
-      nRx = -0.24 + 0.14 * rec
-      hRx = 0.22 - 0.14 * rec
-      hRz = -0.12 + 0.12 * rec
-      lowerRobeRx = -0.24 + 0.18 * rec
-      lArmRx = 1.18 - 1.1 * rec
-      rArmRx = 1.28 - 1.2 * rec
-      lArmRz = 0.12 - 0.18 * rec
-      rArmRz = -0.12 + 0.18 * rec
-      lElbRx = 0.28 + 0.08 * rec
-      rElbRx = 0.26 + 0.12 * rec
-      lWrRx = 0.42 - 0.58 * rec
-      lWrRz = 0.12 - 0.12 * rec
-      rWrRx = 0.44 - 0.62 * rec
-      rWrRz = -0.13 + 0.13 * rec
-      legTrailRx = -0.32 + 0.24 * rec
-    }
+      progress < 0.14 ? startVal + (targetVal - startVal) * entryBlend : targetVal
 
     if (rig.upperBodyPivot) {
-      rig.upperBodyPivot.position.y = mixStart(sp.upperY, hipY)
-      rig.upperBodyPivot.rotation.x = mixStart(sp.upperRx, uRx)
-      rig.upperBodyPivot.rotation.y = mixStart(sp.upperRy, 0)
-      rig.upperBodyPivot.rotation.z = mixStart(sp.upperRz, 0)
+      rig.upperBodyPivot.position.y = mixStart(sp.upperY, targetUpperY)
+      rig.upperBodyPivot.rotation.x = mixStart(sp.uRx, pose.uRx)
+      rig.upperBodyPivot.rotation.y = mixStart(sp.uRy, pose.uRy)
+      rig.upperBodyPivot.rotation.z = mixStart(sp.uRz, pose.uRz)
     }
     if (rig.lowerRobePivot) {
-      rig.lowerRobePivot.rotation.x = mixStart(sp.lowerRobeRx, lowerRobeRx)
+      rig.lowerRobePivot.rotation.x = mixStart(sp.lowerRobeRx, pose.lowerRobeRx)
+      rig.lowerRobePivot.rotation.z = mixStart(sp.lowerRobeRz, pose.lowerRobeRz)
     }
     if (rig.neckPivot) {
-      rig.neckPivot.rotation.x = mixStart(sp.neckRx, nRx)
-      rig.neckPivot.rotation.z = mixStart(sp.neckRz, 0)
+      rig.neckPivot.rotation.x = mixStart(sp.nRx, pose.nRx)
+      rig.neckPivot.rotation.y = mixStart(sp.nRy, pose.nRy)
+      rig.neckPivot.rotation.z = mixStart(sp.nRz, pose.nRz)
     }
     if (rig.headPivot) {
-      rig.headPivot.rotation.x = mixStart(sp.headRx, hRx)
-      rig.headPivot.rotation.y = mixStart(sp.headRy, 0)
-      rig.headPivot.rotation.z = mixStart(sp.headRz, hRz)
+      rig.headPivot.rotation.x = mixStart(sp.hRx, pose.hRx)
+      rig.headPivot.rotation.y = mixStart(sp.hRy, pose.hRy)
+      rig.headPivot.rotation.z = mixStart(sp.hRz, pose.hRz)
     }
     if (rig.leftArmPivot) {
-      rig.leftArmPivot.rotation.x = mixStart(sp.leftArmRx, lArmRx)
-      rig.leftArmPivot.rotation.z = mixStart(sp.leftArmRz, lArmRz)
+      rig.leftArmPivot.rotation.x = mixStart(sp.lArmRx, pose.lArmRx)
+      rig.leftArmPivot.rotation.y = mixStart(sp.lArmRy, pose.lArmRy)
+      rig.leftArmPivot.rotation.z = mixStart(sp.lArmRz, pose.lArmRz)
     }
     if (rig.rightArmPivot) {
-      rig.rightArmPivot.rotation.x = mixStart(sp.rightArmRx, rArmRx)
-      rig.rightArmPivot.rotation.z = mixStart(sp.rightArmRz, rArmRz)
+      rig.rightArmPivot.rotation.x = mixStart(sp.rArmRx, pose.rArmRx)
+      rig.rightArmPivot.rotation.y = mixStart(sp.rArmRy, pose.rArmRy)
+      rig.rightArmPivot.rotation.z = mixStart(sp.rArmRz, pose.rArmRz)
     }
-    if (rig.leftElbowPivot) rig.leftElbowPivot.rotation.x = mixStart(sp.leftElbowRx, lElbRx)
-    if (rig.rightElbowPivot) rig.rightElbowPivot.rotation.x = mixStart(sp.rightElbowRx, rElbRx)
+    if (rig.leftElbowPivot) {
+      rig.leftElbowPivot.rotation.x = mixStart(sp.lElbRx, pose.lElbRx)
+      rig.leftElbowPivot.rotation.y = mixStart(sp.lElbRy, pose.lElbRy)
+      rig.leftElbowPivot.rotation.z = mixStart(sp.lElbRz, pose.lElbRz)
+    }
+    if (rig.rightElbowPivot) {
+      rig.rightElbowPivot.rotation.x = mixStart(sp.rElbRx, pose.rElbRx)
+      rig.rightElbowPivot.rotation.y = mixStart(sp.rElbRy, pose.rElbRy)
+      rig.rightElbowPivot.rotation.z = mixStart(sp.rElbRz, pose.rElbRz)
+    }
     if (rig.leftWristPivot) {
-      rig.leftWristPivot.rotation.x = mixStart(sp.leftWristRx, lWrRx)
-      rig.leftWristPivot.rotation.z = mixStart(sp.leftWristRz, lWrRz)
+      rig.leftWristPivot.rotation.x = mixStart(sp.lWrRx, pose.lWrRx)
+      rig.leftWristPivot.rotation.y = mixStart(sp.lWrRy, pose.lWrRy)
+      rig.leftWristPivot.rotation.z = mixStart(sp.lWrRz, pose.lWrRz)
     }
     if (rig.rightWristPivot) {
-      rig.rightWristPivot.rotation.x = mixStart(sp.rightWristRx, rWrRx)
-      rig.rightWristPivot.rotation.z = mixStart(sp.rightWristRz, rWrRz)
+      rig.rightWristPivot.rotation.x = mixStart(sp.rWrRx, pose.rWrRx)
+      rig.rightWristPivot.rotation.y = mixStart(sp.rWrRy, pose.rWrRy)
+      rig.rightWristPivot.rotation.z = mixStart(sp.rWrRz, pose.rWrRz)
     }
-    if (rig.leftLegPivot) rig.leftLegPivot.rotation.x = mixStart(sp.leftLegRx, legTrailRx)
-    if (rig.rightLegPivot) rig.rightLegPivot.rotation.x = mixStart(sp.rightLegRx, legTrailRx * 0.92)
+    if (rig.leftLegPivot) {
+      rig.leftLegPivot.rotation.x = mixStart(sp.lLegRx, pose.lLegRx)
+      rig.leftLegPivot.rotation.z = mixStart(sp.lLegRz, pose.lLegRz)
+    }
+    if (rig.rightLegPivot) {
+      rig.rightLegPivot.rotation.x = mixStart(sp.rLegRx, pose.rLegRx)
+      rig.rightLegPivot.rotation.z = mixStart(sp.rLegRz, pose.rLegRz)
+    }
+    if (rig.leftKneePivot) {
+      rig.leftKneePivot.rotation.x = Math.min(0, mixStart(sp.lKneeRx, pose.lKneeRx))
+    }
+    if (rig.rightKneePivot) {
+      rig.rightKneePivot.rotation.x = Math.min(0, mixStart(sp.rKneeRx, pose.rKneeRx))
+    }
   }
 
   /**
@@ -4150,6 +5016,7 @@ export class EnemyAgent {
           this.attackCooldownTimer = this.config.attackCooldown
           this.attackTimer = 0
           this.hasDealtDamageInAttack = false
+          this._activeAttackVariation = null
           this.currentPathWaypoints = []
           this.currentPathIndex = 0
           this._stuckTimer = 0
@@ -4971,6 +5838,7 @@ export class EnemyAgent {
     this.lastKnownPlayerPos = null
     this.lastKnownPlayerCell = null
     this.investigateTarget = null
+    this._attackRandom = null
 
     return true
   }
