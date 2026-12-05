@@ -1041,6 +1041,11 @@
   color: #fef3c7;
 }
 
+.maze-pickup-notice--flare_ammo {
+  border: 1px solid rgba(217, 91, 38, 0.86);
+  color: #fdba74;
+}
+
 .maze-pickup-notice--rejected {
   border: 1px solid rgba(245, 158, 11, 0.78);
   color: #fde68a;

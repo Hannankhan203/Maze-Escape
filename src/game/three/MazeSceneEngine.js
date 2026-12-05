@@ -2123,7 +2123,9 @@ export class MazeSceneEngine {
         entry.type === 'health_capsule' && this.health >= this.maxHealth
       const isBatteryFull =
         entry.type === 'energy_cell' && this.battery >= this.maxBattery
-      if (isHealthFull || isBatteryFull) {
+      const isFlareAmmoFull =
+        entry.type === 'flare_ammo' && this.flareAmmo >= this.maxFlareAmmo
+      if (isHealthFull || isBatteryFull || isFlareAmmoFull) {
         this._frameRejectedContactIds.add(entry.id)
         if (!this._activeRejectedContactIds.has(entry.id)) {
           this._onCollectItem?.(entry, {

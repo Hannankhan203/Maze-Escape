@@ -14,6 +14,17 @@ import { exploreReachableCells } from './pathfinder.js'
 import { placeHazards } from './hazardPlacement.js'
 import { placeKeycards } from './keycardPlacement.js'
 import { sortCandidatesByPreference } from './placementPreferences.js'
+import {
+  areCellsDirectlyOpen,
+  getHazardFootprint,
+  getHidingSpotFootprint,
+  isCorridorSealingHazardType,
+} from './placementCoexistence.js'
+import {
+  FLARE_AMMO_PICKUP_REWARD,
+  resolveFlareAmmoSpawnPlan,
+} from '../mechanics/flareGunConfig.js'
+import { PLAYER_RADIUS, gridToWorld } from '../world/worldCoords.js'
 
 export const STANDARD_COLLECTIBLE_SPAWN_COUNTS = {
   [COLLECTIBLE_TYPES.HEALTH_CAPSULE]: 2,
@@ -726,5 +737,470 @@ export function placeCollectibles(maze, options = {}) {
     items,
     coins,
     powerUps,
+  }
+}
+
+function pointToAabbDistance2D(px, pz, box) {
+  const dx = Math.max(box.minX - px, 0, px - box.maxX)
+  const dz = Math.max(box.minZ - pz, 0, pz - box.maxZ)
+  return Math.hypot(dx, dz)
+}
+
+function evaluateFlareAmmoHazardSafety(candidate, cellWorld, hazardEntries, grid) {
+  const { row, col } = candidate
+  const px = cellWorld.x
+  const pz = cellWorld.z
+  const colliderClearance = PLAYER_RADIUS + 0.35
+  const dangerPad = 0.45
+  const triggerPad = 0.35
+  const interactionPad = 1.25
+
+  let minHazardDist = Infinity
+
+  for (let i = 0; i < hazardEntries.length; i += 1) {
+    const entry = hazardEntries[i]
+    const h = entry.hazard
+    const foot = entry.footprint
+    if (!h) continue
+
+    const manhattan = Math.abs(row - h.row) + Math.abs(col - h.col)
+    if (manhattan < minHazardDist) minHazardDist = manhattan
+
+    if (manhattan === 0) {
+      return { safe: false, reason: 'hazard_cell', minHazardDist: 0 }
+    }
+
+    if (
+      h.recoveryCell &&
+      h.recoveryCell.row === row &&
+      h.recoveryCell.col === col
+    ) {
+      return { safe: false, reason: 'hazard_recovery_cell', minHazardDist }
+    }
+
+    // Never place flare ammo directly adjacent in an open corridor to a corridor-sealing hazard
+    if (
+      manhattan === 1 &&
+      isCorridorSealingHazardType(h.type) &&
+      areCellsDirectlyOpen(grid, row, col, h.row, h.col)
+    ) {
+      return { safe: false, reason: 'corridor_sealing_hazard_adjacent', minHazardDist }
+    }
+
+    // Beyond 2 grid cells (> 8m), hazard world footprints cannot reach this cell
+    if (manhattan > 2 || !foot) continue
+
+    const directlyOpen = areCellsDirectlyOpen(grid, row, col, h.row, h.col)
+
+    for (let j = 0; j < foot.colliders.length; j += 1) {
+      const dist = pointToAabbDistance2D(px, pz, foot.colliders[j])
+      if (dist < colliderClearance) {
+        return { safe: false, reason: 'hazard_collider_overlap', minHazardDist }
+      }
+    }
+
+    if (foot.floorCutoutBox) {
+      const cutDist = pointToAabbDistance2D(px, pz, foot.floorCutoutBox)
+      if (cutDist < dangerPad) {
+        return { safe: false, reason: 'hazard_floor_cutout', minHazardDist }
+      }
+    }
+
+    for (let j = 0; j < foot.dangerBoxes.length; j += 1) {
+      const dist = pointToAabbDistance2D(px, pz, foot.dangerBoxes[j])
+      if (dist < dangerPad && (directlyOpen || manhattan <= 1)) {
+        return { safe: false, reason: 'hazard_danger_zone', minHazardDist }
+      }
+    }
+
+    for (let j = 0; j < foot.dangerCircles.length; j += 1) {
+      const dc = foot.dangerCircles[j]
+      const dist = Math.hypot(px - dc.x, pz - dc.z)
+      if (dist < dc.radius + dangerPad && (directlyOpen || manhattan <= 1)) {
+        return { safe: false, reason: 'hazard_danger_radius', minHazardDist }
+      }
+    }
+
+    if (foot.waterSurge && directlyOpen) {
+      const { originX, originZ, flowDirX, flowDirZ, surgeLength, surgeHalfWidth } = foot.waterSurge
+      const dx = px - originX
+      const dz = pz - originZ
+      const along = dx * flowDirX + dz * flowDirZ
+      const perp = Math.abs(dx * -flowDirZ + dz * flowDirX)
+      if (
+        along >= -0.4 &&
+        along <= surgeLength + 0.55 &&
+        perp <= surgeHalfWidth + 0.45
+      ) {
+        return { safe: false, reason: 'hazard_water_surge', minHazardDist }
+      }
+    }
+
+    if (directlyOpen) {
+      const triggerDist = Math.hypot(
+        px - foot.triggerCenter.x,
+        pz - foot.triggerCenter.z
+      )
+      if (triggerDist < foot.triggerRadius + triggerPad) {
+        return { safe: false, reason: 'hazard_trigger_zone', minHazardDist }
+      }
+
+      const interDist = Math.hypot(
+        px - foot.interactionAnchor.x,
+        pz - foot.interactionAnchor.z
+      )
+      if (interDist < interactionPad) {
+        return { safe: false, reason: 'hazard_interaction_zone', minHazardDist }
+      }
+    }
+  }
+
+  return { safe: true, reason: null, minHazardDist }
+}
+
+function evaluateFlareAmmoHidingSafety(candidate, cellWorld, hidingEntries, grid) {
+  const { row, col } = candidate
+  const px = cellWorld.x
+  const pz = cellWorld.z
+
+  for (let i = 0; i < hidingEntries.length; i += 1) {
+    const entry = hidingEntries[i]
+    const spot = entry.spot
+    const foot = entry.footprint
+    if (!spot) continue
+
+    const manhattan = Math.abs(row - spot.row) + Math.abs(col - spot.col)
+    if (manhattan === 0) {
+      return { safe: false, reason: 'hiding_spot_cell' }
+    }
+    if (manhattan > 2 || !foot) continue
+    if (!areCellsDirectlyOpen(grid, row, col, spot.row, spot.col)) continue
+
+    if (pointToAabbDistance2D(px, pz, foot.bodyBox) < 0.42) {
+      return { safe: false, reason: 'hiding_spot_body_overlap' }
+    }
+    if (foot.colliderBox && pointToAabbDistance2D(px, pz, foot.colliderBox) < 0.42) {
+      return { safe: false, reason: 'hiding_spot_collider_overlap' }
+    }
+    if (Math.hypot(px - foot.entryAnchor.x, pz - foot.entryAnchor.z) < 0.95) {
+      return { safe: false, reason: 'hiding_spot_entrance_overlap' }
+    }
+  }
+
+  return { safe: true, reason: null }
+}
+
+function countOpenCardinals(grid, row, col) {
+  let count = 0
+  if (grid[row - 1]?.[col] === CELL_TYPES.PATH) count += 1
+  if (grid[row + 1]?.[col] === CELL_TYPES.PATH) count += 1
+  if (grid[row]?.[col - 1] === CELL_TYPES.PATH) count += 1
+  if (grid[row]?.[col + 1] === CELL_TYPES.PATH) count += 1
+  return count
+}
+
+/**
+ * Places scarce Flare Gun ammunition pickups (`flare_ammo`) using an isolated,
+ * deterministic PRNG stream and full hazard/hiding/enemy/collectible coexistence
+ * validation. Never mutates or consumes randomness from maze, hazard, keycard,
+ * existing collectible, hiding-spot, or enemy generators.
+ */
+export function placeFlareAmmoPickupsWithReport(maze, options = {}) {
+  const safeOptions = options && typeof options === 'object' ? options : {}
+  const level = normalizeLevel(safeOptions.level ?? maze?.level ?? 1)
+  const seed = maze?.seed ?? safeOptions.seed ?? 'default'
+  const baseSeed = safeOptions.baseSeed ?? maze?.baseSeed ?? ''
+  const spawnPlan = resolveFlareAmmoSpawnPlan({
+    level,
+    seed,
+    baseSeed,
+    flareAmmoConfig: safeOptions.flareAmmoConfig ?? null,
+  })
+
+  const emptyReport = {
+    type: COLLECTIBLE_TYPES.FLARE_AMMO,
+    level,
+    tierId: spawnPlan.tierId,
+    enabled: spawnPlan.enabled,
+    deterministic: true,
+    spawnPlan,
+    requestedCount: spawnPlan.targetCount,
+    placedCount: 0,
+    skippedCount: 0,
+    candidateCellCount: 0,
+    safeCandidateCount: 0,
+    rejectedByReason: {},
+    skipReasons: [],
+    fullySatisfied: spawnPlan.targetCount === 0,
+  }
+
+  if (
+    !maze ||
+    !Array.isArray(maze.grid) ||
+    !maze.start ||
+    !maze.exit ||
+    spawnPlan.targetCount <= 0
+  ) {
+    return {
+      items: [],
+      report: emptyReport,
+    }
+  }
+
+  const grid = maze.grid
+  const reachInfo = exploreReachableCells(grid, maze.start)
+  const hazards = Array.isArray(safeOptions.hazards) ? safeOptions.hazards : []
+  const keycards = Array.isArray(safeOptions.keycards) ? safeOptions.keycards : []
+  const existingCollectibles = Array.isArray(safeOptions.existingCollectibles)
+    ? safeOptions.existingCollectibles
+    : []
+  const hidingSpots = Array.isArray(safeOptions.hidingSpots) ? safeOptions.hidingSpots : []
+  const enemies = Array.isArray(safeOptions.enemies) ? safeOptions.enemies : []
+
+  const occupiedKeys = new Set([
+    `${maze.start.row},${maze.start.col}`,
+    `${maze.exit.row},${maze.exit.col}`,
+  ])
+  for (let i = 0; i < keycards.length; i += 1) {
+    const kc = keycards[i]
+    if (kc && Number.isInteger(kc.row) && Number.isInteger(kc.col)) {
+      occupiedKeys.add(`${kc.row},${kc.col}`)
+    }
+  }
+  for (let i = 0; i < existingCollectibles.length; i += 1) {
+    const item = existingCollectibles[i]
+    if (item && Number.isInteger(item.row) && Number.isInteger(item.col)) {
+      occupiedKeys.add(`${item.row},${item.col}`)
+    }
+  }
+  for (let i = 0; i < hidingSpots.length; i += 1) {
+    const spot = hidingSpots[i]
+    if (spot && Number.isInteger(spot.row) && Number.isInteger(spot.col)) {
+      occupiedKeys.add(`${spot.row},${spot.col}`)
+    }
+  }
+
+  const enemyCells = []
+  for (let i = 0; i < enemies.length; i += 1) {
+    const enemy = enemies[i]
+    const cell = enemy?.spawnCell || enemy
+    if (cell && Number.isInteger(cell.row) && Number.isInteger(cell.col)) {
+      occupiedKeys.add(`${cell.row},${cell.col}`)
+      enemyCells.push({ row: cell.row, col: cell.col })
+    }
+  }
+
+  if (safeOptions.reservedManualCells) {
+    const reserved =
+      safeOptions.reservedManualCells instanceof Set
+        ? Array.from(safeOptions.reservedManualCells)
+        : Array.isArray(safeOptions.reservedManualCells)
+          ? safeOptions.reservedManualCells
+          : []
+    for (let i = 0; i < reserved.length; i += 1) {
+      const cell = reserved[i]
+      if (typeof cell === 'string') occupiedKeys.add(cell)
+      else if (cell && Number.isInteger(cell.row) && Number.isInteger(cell.col)) {
+        occupiedKeys.add(`${cell.row},${cell.col}`)
+      }
+    }
+  }
+
+  const hazardEntries = hazards
+    .filter((h) => h && Number.isInteger(h.row) && Number.isInteger(h.col))
+    .map((hazard) => ({
+      hazard,
+      footprint: getHazardFootprint(hazard, maze),
+    }))
+
+  const hidingEntries = hidingSpots
+    .filter((s) => s && Number.isInteger(s.row) && Number.isInteger(s.col))
+    .map((spot) => ({
+      spot,
+      footprint: getHidingSpotFootprint(spot, maze),
+    }))
+
+  const rejectedByReason = {}
+  const recordReject = (reason) => {
+    rejectedByReason[reason] = (rejectedByReason[reason] || 0) + 1
+  }
+
+  const placementRng = createRng(
+    `flare-ammo-placement-v1:level:${level}:base:${String(baseSeed ?? '')}:seed:${String(seed)}`
+  )
+
+  const safeCandidates = []
+  const maxReachDist = Math.max(1, reachInfo.maxDistance || 1)
+  const reachEntries = reachInfo?.distances instanceof Map ? Array.from(reachInfo.distances.entries()) : []
+
+  for (let i = 0; i < reachEntries.length; i += 1) {
+    const [key, distance] = reachEntries[i]
+    const parts = key.split(',')
+    const row = Number(parts[0])
+    const col = Number(parts[1])
+    if (!Number.isInteger(row) || !Number.isInteger(col)) continue
+    if (grid[row]?.[col] !== CELL_TYPES.PATH) continue
+    const cell = { row, col, distance }
+
+    if (occupiedKeys.has(key)) {
+      recordReject('occupied_cell')
+      continue
+    }
+
+    const startManhattan =
+      Math.abs(cell.row - maze.start.row) + Math.abs(cell.col - maze.start.col)
+    const exitManhattan =
+      Math.abs(cell.row - maze.exit.row) + Math.abs(cell.col - maze.exit.col)
+    if (cell.distance < 2 || startManhattan <= 1) {
+      recordReject('too_close_to_start')
+      continue
+    }
+    if (exitManhattan <= 1) {
+      recordReject('too_close_to_exit')
+      continue
+    }
+
+    const cellWorld = gridToWorld(cell.row, cell.col, maze)
+    if (!cellWorld) {
+      recordReject('invalid_world_coords')
+      continue
+    }
+
+    const hazardSafety = evaluateFlareAmmoHazardSafety(
+      cell,
+      cellWorld,
+      hazardEntries,
+      grid
+    )
+    if (!hazardSafety.safe) {
+      recordReject(hazardSafety.reason)
+      continue
+    }
+
+    const hidingSafety = evaluateFlareAmmoHidingSafety(
+      cell,
+      cellWorld,
+      hidingEntries,
+      grid
+    )
+    if (!hidingSafety.safe) {
+      recordReject(hidingSafety.reason)
+      continue
+    }
+
+    let minEnemyDist = Infinity
+    let adjacentOpenEnemy = false
+    for (let e = 0; e < enemyCells.length; e += 1) {
+      const ec = enemyCells[e]
+      const dist = Math.abs(cell.row - ec.row) + Math.abs(cell.col - ec.col)
+      if (dist < minEnemyDist) minEnemyDist = dist
+      if (dist <= 1 && areCellsDirectlyOpen(grid, cell.row, cell.col, ec.row, ec.col)) {
+        adjacentOpenEnemy = true
+      }
+    }
+    if (adjacentOpenEnemy) {
+      recordReject('adjacent_to_enemy_spawn')
+      continue
+    }
+
+    const openNeighbors = countOpenCardinals(grid, cell.row, cell.col)
+    const normalizedDepth = cell.distance / maxReachDist
+    // Prefer mid-to-deep exploration corridors and side alcoves with generous hazard & enemy clearance
+    const depthScore =
+      1 - Math.abs(normalizedDepth - 0.62) * 0.9
+    const topologyScore =
+      openNeighbors === 1 ? 0.55 : openNeighbors === 2 ? 0.35 : 0.1
+    const hazardClearanceScore = Math.min(4, hazardSafety.minHazardDist) * 0.25
+    const enemyClearanceScore = Math.min(4, minEnemyDist) * 0.22
+    const jitter = placementRng() * 0.65
+
+    safeCandidates.push({
+      row: cell.row,
+      col: cell.col,
+      key,
+      distance: cell.distance,
+      minHazardDist: hazardSafety.minHazardDist,
+      minEnemyDist,
+      openNeighbors,
+      score:
+        depthScore +
+        topologyScore +
+        hazardClearanceScore +
+        enemyClearanceScore +
+        jitter,
+    })
+  }
+
+  safeCandidates.sort((a, b) => b.score - a.score)
+
+  const placedItems = []
+  const skipReasons = []
+  const usedFlareKeys = new Set()
+  const config = COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.FLARE_AMMO] || {}
+  const ammoAmount = spawnPlan.pickupReward || FLARE_AMMO_PICKUP_REWARD
+  const preferredSeparation = Math.max(4, Math.min(7, Math.floor(maxReachDist * 0.32)))
+
+  for (let i = 0; i < spawnPlan.targetCount; i += 1) {
+    let chosen = null
+    const separationSteps =
+      placedItems.length === 0 ? [0] : [preferredSeparation, 3, 2]
+
+    for (let s = 0; s < separationSteps.length && !chosen; s += 1) {
+      const minSep = separationSteps[s]
+      for (let c = 0; c < safeCandidates.length; c += 1) {
+        const cand = safeCandidates[c]
+        if (usedFlareKeys.has(cand.key)) continue
+        let separated = true
+        for (let p = 0; p < placedItems.length; p += 1) {
+          const prev = placedItems[p]
+          const dist = Math.abs(cand.row - prev.row) + Math.abs(cand.col - prev.col)
+          if (dist < minSep) {
+            separated = false
+            break
+          }
+        }
+        if (separated) {
+          chosen = cand
+          break
+        }
+      }
+    }
+
+    if (!chosen) {
+      skipReasons.push('no_safe_candidate_cell')
+      continue
+    }
+
+    usedFlareKeys.add(chosen.key)
+    placedItems.push({
+      id: `flare-ammo-${placedItems.length + 1}`,
+      type: COLLECTIBLE_TYPES.FLARE_AMMO,
+      row: chosen.row,
+      col: chosen.col,
+      ammoAmount,
+      label: config.label || 'Flare Ammo',
+      placementOrigin: 'flare_ammo_scarce_schedule',
+    })
+  }
+
+  const skippedCount = Math.max(0, spawnPlan.targetCount - placedItems.length)
+  return {
+    items: placedItems,
+    report: {
+      type: COLLECTIBLE_TYPES.FLARE_AMMO,
+      level,
+      tierId: spawnPlan.tierId,
+      enabled: spawnPlan.enabled,
+      deterministic: true,
+      spawnPlan,
+      requestedCount: spawnPlan.targetCount,
+      placedCount: placedItems.length,
+      skippedCount,
+      candidateCellCount: reachEntries.length,
+      safeCandidateCount: safeCandidates.length,
+      rejectedByReason,
+      skipReasons,
+      fullySatisfied: skippedCount === 0,
+    },
   }
 }

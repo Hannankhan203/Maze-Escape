@@ -710,7 +710,10 @@ export class CollectibleManager {
           }
         }
         if (data.coreMat) {
-          data.coreMat.emissiveIntensity = 0.72 + 0.35 * Math.sin(t * 3.4)
+          const pulseBase = Number.isFinite(data.pulseBase) ? data.pulseBase : 0.72
+          const pulseAmp = Number.isFinite(data.pulseAmp) ? data.pulseAmp : 0.35
+          const pulseFreq = Number.isFinite(data.pulseFreq) ? data.pulseFreq : 3.4
+          data.coreMat.emissiveIntensity = pulseBase + pulseAmp * Math.sin(t * pulseFreq)
         }
       }
 

@@ -1,3 +1,4 @@
+import { FLARE_AMMO_PICKUP_REWARD } from './flareGunConfig.js'
 
 export const COLLECTIBLE_TYPES = {
   HEALTH_CAPSULE: 'health_capsule',
@@ -11,6 +12,7 @@ export const COLLECTIBLE_TYPES = {
   ECHO_PULSE: 'echo_pulse',
   SPIRIT_LANTERN: 'spirit_lantern',
   ECHO_REVEAL: 'echo_reveal',
+  FLARE_AMMO: 'flare_ammo',
 }
 
 export const KEYCARD_COLLECTIBLE_TYPE = 'resonance_keycard'
@@ -155,6 +157,17 @@ export const COLLECTIBLE_CONFIG = {
     durationMs: 4500,
     stackable: true,
   },
+  [COLLECTIBLE_TYPES.FLARE_AMMO]: {
+    type: COLLECTIBLE_TYPES.FLARE_AMMO,
+    label: 'Flare Ammo',
+    shortLabel: 'Flares',
+    category: 'ordnance',
+    shortcut: '',
+    ammoAmount: FLARE_AMMO_PICKUP_REWARD,
+    description: `Restores up to +${FLARE_AMMO_PICKUP_REWARD} Flare Gun rounds. Cannot be collected when flare ammo is full.`,
+    durationMs: 0,
+    stackable: false,
+  },
 }
 
 export const MANUAL_COLLECTIBLE_TYPES = Object.freeze([
@@ -162,6 +175,25 @@ export const MANUAL_COLLECTIBLE_TYPES = Object.freeze([
   COLLECTIBLE_TYPES.TIME_FRAGMENT,
   COLLECTIBLE_TYPES.WATCHERS_EYE,
   COLLECTIBLE_TYPES.ECHO_PULSE,
+])
+
+/**
+ * Canonical inventory map keys persisted in `state.inventory` (and validated by
+ * existing Firestore save rules). Immediate ammo resources such as `flare_ammo`
+ * are tracked via `state.flareAmmo` rather than `state.inventory`.
+ */
+export const INVENTORY_COLLECTIBLE_TYPES = Object.freeze([
+  COLLECTIBLE_TYPES.HEALTH_CAPSULE,
+  COLLECTIBLE_TYPES.SOUL_SHARDS,
+  COLLECTIBLE_TYPES.SPECTRAL_COMPASS,
+  COLLECTIBLE_TYPES.PHANTOM_VEIL,
+  COLLECTIBLE_TYPES.ENERGY_CELL,
+  COLLECTIBLE_TYPES.WARDING_CHARM,
+  COLLECTIBLE_TYPES.TIME_FRAGMENT,
+  COLLECTIBLE_TYPES.WATCHERS_EYE,
+  COLLECTIBLE_TYPES.ECHO_PULSE,
+  COLLECTIBLE_TYPES.SPIRIT_LANTERN,
+  COLLECTIBLE_TYPES.ECHO_REVEAL,
 ])
 
 // For backward compatibility / alias during migration
@@ -175,8 +207,8 @@ export const POWERUP_CONFIG = {
 
 export function createInitialInventory() {
   const inv = {}
-  for (const t of Object.values(COLLECTIBLE_TYPES)) {
-    inv[t] = 0
+  for (let i = 0; i < INVENTORY_COLLECTIBLE_TYPES.length; i += 1) {
+    inv[INVENTORY_COLLECTIBLE_TYPES[i]] = 0
   }
   return inv
 }

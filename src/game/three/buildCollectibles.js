@@ -19,6 +19,12 @@ export const COLLECTIBLE_PALETTE = {
   watchersPrimary: 0x8b5cf6,
   echoPulsePrimary: 0x38bdf8,
   spiritLanternPrimary: 0xfbbf24,
+  flareAmmoPrimary: 0xd95b26,
+  flareAmmoCase: 0x2a2f36,
+  flareAmmoTrim: 0x1a1e24,
+  flareAmmoCasing: 0x992f1c,
+  flareAmmoBrass: 0xa68542,
+  flareAmmoEmber: 0xf59e0b,
 
   echoPathStep: 0x38bdf8,
   echoPathFinal: 0x6ee7b7,
@@ -963,6 +969,193 @@ function buildSpiritLanternParts(group, id, row, col) {
 }
 
 /**
+ * Builds a grounded, dark-industrial procedural 3D Flare Ammo pickup:
+ * a weathered gunmetal open-rack cartridge carrier cradling a pair of
+ * matte rust-red signal flare shells with brushed brass primer rims,
+ * dark knurled end-caps, understated amber phosphor tip bands, and a
+ * subtle low-profile ember ring for dark-corridor legibility.
+ */
+function buildFlareAmmoParts(group, id, row, col) {
+  const carrierGroup = new THREE.Group()
+  carrierGroup.name = 'flare-ammo-carrier'
+  carrierGroup.rotation.set(0.18, 0.25, -0.14)
+
+  const steelMat = getPooledMaterial(
+    'item:flare_ammo:steel',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: COLLECTIBLE_PALETTE.flareAmmoCase,
+        roughness: 0.68,
+        metalness: 0.72,
+      })
+  )
+  const trimMat = getPooledMaterial(
+    'item:flare_ammo:trim',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: COLLECTIBLE_PALETTE.flareAmmoTrim,
+        roughness: 0.78,
+        metalness: 0.56,
+      })
+  )
+  const casingMat = getPooledMaterial(
+    'item:flare_ammo:casing',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: COLLECTIBLE_PALETTE.flareAmmoCasing,
+        emissive: 0x451208,
+        emissiveIntensity: 0.24,
+        roughness: 0.74,
+        metalness: 0.14,
+      })
+  )
+  const brassMat = getPooledMaterial(
+    'item:flare_ammo:brass',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: COLLECTIBLE_PALETTE.flareAmmoBrass,
+        emissive: 0x3b2a0c,
+        emissiveIntensity: 0.18,
+        roughness: 0.34,
+        metalness: 0.86,
+      })
+  )
+  // Per-instance understated warm-amber chemical tip material (disposed with mesh)
+  const phosphorMat = new THREE.MeshStandardMaterial({
+    color: COLLECTIBLE_PALETTE.flareAmmoEmber,
+    emissive: 0xd9480f,
+    emissiveIntensity: 0.58,
+    roughness: 0.28,
+    metalness: 0.22,
+  })
+
+  // Stamped steel utility tray base + side clamp brackets + retaining strap
+  const trayGeo = getPooledGeometry(
+    'item:flare_ammo:tray',
+    () => new THREE.BoxGeometry(0.28, 0.055, 0.22)
+  )
+  const trayMesh = new THREE.Mesh(trayGeo, steelMat)
+  trayMesh.position.set(0, -0.095, 0)
+  trayMesh.name = 'flare-ammo-tray'
+  carrierGroup.add(trayMesh)
+
+  const railGeo = getPooledGeometry(
+    'item:flare_ammo:rail',
+    () => new THREE.BoxGeometry(0.032, 0.11, 0.23)
+  )
+  const railLeft = new THREE.Mesh(railGeo, trimMat)
+  railLeft.position.set(-0.132, -0.055, 0)
+  railLeft.name = 'flare-ammo-rail-left'
+  const railRight = new THREE.Mesh(railGeo, trimMat)
+  railRight.position.set(0.132, -0.055, 0)
+  railRight.name = 'flare-ammo-rail-right'
+  carrierGroup.add(railLeft, railRight)
+
+  const strapGeo = getPooledGeometry(
+    'item:flare_ammo:strap',
+    () => new THREE.BoxGeometry(0.29, 0.024, 0.052)
+  )
+  const strapMesh = new THREE.Mesh(strapGeo, trimMat)
+  strapMesh.position.set(0, 0.04, 0)
+  strapMesh.name = 'flare-ammo-strap'
+  carrierGroup.add(strapMesh)
+
+  // Pair of industrial 26.5mm signal flare cartridges cradled in the steel rack
+  const shellGeo = getPooledGeometry(
+    'item:flare_ammo:shell',
+    () => new THREE.CylinderGeometry(0.052, 0.052, 0.29, 14)
+  )
+  const brassHeadGeo = getPooledGeometry(
+    'item:flare_ammo:brass_head',
+    () => new THREE.CylinderGeometry(0.056, 0.058, 0.072, 14)
+  )
+  const crimpCapGeo = getPooledGeometry(
+    'item:flare_ammo:crimp_cap',
+    () => new THREE.CylinderGeometry(0.048, 0.053, 0.032, 14)
+  )
+  const phosphorBandGeo = getPooledGeometry(
+    'item:flare_ammo:phosphor_band',
+    () => new THREE.CylinderGeometry(0.0545, 0.0545, 0.036, 14)
+  )
+
+  let primaryTipMesh = null
+  const shellOffsets = [-0.062, 0.062]
+  for (let i = 0; i < shellOffsets.length; i += 1) {
+    const shellAssembly = new THREE.Group()
+    shellAssembly.name = `flare-ammo-shell-${i}`
+    shellAssembly.position.set(shellOffsets[i], 0.025, 0)
+    shellAssembly.rotation.x = Math.PI / 2
+
+    const body = new THREE.Mesh(shellGeo, casingMat)
+    body.name = `flare-ammo-shell-body-${i}`
+    shellAssembly.add(body)
+
+    const brassHead = new THREE.Mesh(brassHeadGeo, brassMat)
+    brassHead.position.y = -0.118
+    brassHead.name = `flare-ammo-shell-brass-${i}`
+    shellAssembly.add(brassHead)
+
+    const crimpCap = new THREE.Mesh(crimpCapGeo, trimMat)
+    crimpCap.position.y = 0.148
+    crimpCap.name = `flare-ammo-shell-cap-${i}`
+    shellAssembly.add(crimpCap)
+
+    const phosphorBand = new THREE.Mesh(phosphorBandGeo, phosphorMat)
+    phosphorBand.position.y = 0.095
+    phosphorBand.name = `flare-ammo-shell-band-${i}`
+    shellAssembly.add(phosphorBand)
+
+    if (i === 0) primaryTipMesh = phosphorBand
+    carrierGroup.add(shellAssembly)
+  }
+
+  group.add(carrierGroup)
+
+  // Understated thin industrial ember ring for low-light readability
+  const haloGeo = getPooledGeometry(
+    'item:flare_ammo:halo',
+    () => new THREE.TorusGeometry(0.28, 0.014, 8, 24)
+  )
+  const haloMat = getPooledMaterial(
+    'item:flare_ammo:halo',
+    () =>
+      new THREE.MeshStandardMaterial({
+        color: COLLECTIBLE_PALETTE.flareAmmoPrimary,
+        emissive: 0x9a3412,
+        emissiveIntensity: 0.42,
+        roughness: 0.42,
+        metalness: 0.72,
+      })
+  )
+  const haloMesh = new THREE.Mesh(haloGeo, haloMat)
+  haloMesh.rotation.x = Math.PI / 2.25
+  haloMesh.position.y = -0.05
+  haloMesh.name = 'flare-ammo-halo'
+  group.add(haloMesh)
+
+  const baseY = 0.86
+  group.position.y = baseY
+
+  group.userData = {
+    collectibleKind: 'item',
+    type: COLLECTIBLE_TYPES.FLARE_AMMO,
+    id,
+    baseY,
+    bobAmp: 0.075,
+    bobFreq: 1.75,
+    spinSpeed: 1.05,
+    phaseOffset: computePhaseOffset(id, row, col),
+    accentColor: COLLECTIBLE_PALETTE.flareAmmoPrimary,
+    orbitRings: [haloMesh],
+    coreMesh: primaryTipMesh,
+    coreMat: phosphorMat,
+    pulseBase: 0.48,
+    pulseAmp: 0.16,
+    pulseFreq: 2.1,
+  }
+}
+
+/**
  * Builds a multi-part procedural 3D collectible item mesh supporting all collectible archetypes.
  */
 export function buildCollectibleItemMesh(itemData = {}) {
@@ -1001,6 +1194,10 @@ export function buildCollectibleItemMesh(itemData = {}) {
   }
   if (type === COLLECTIBLE_TYPES.SPIRIT_LANTERN) {
     buildSpiritLanternParts(group, id, itemData.row, itemData.col)
+    return group
+  }
+  if (type === COLLECTIBLE_TYPES.FLARE_AMMO) {
+    buildFlareAmmoParts(group, id, itemData.row, itemData.col)
     return group
   }
 
@@ -1293,6 +1490,9 @@ function resolveBurstColor(kind) {
   }
   if (kind === COLLECTIBLE_TYPES.SPIRIT_LANTERN) {
     return COLLECTIBLE_PALETTE.spiritLanternPrimary
+  }
+  if (kind === COLLECTIBLE_TYPES.FLARE_AMMO) {
+    return COLLECTIBLE_PALETTE.flareAmmoPrimary
   }
   if (kind === COLLECTIBLE_TYPES.ECHO_REVEAL || kind === COLLECTIBLE_TYPES.ECHO_PULSE) {
     return COLLECTIBLE_PALETTE.echoPulsePrimary

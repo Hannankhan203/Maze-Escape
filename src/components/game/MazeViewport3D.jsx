@@ -1581,6 +1581,14 @@ function MazeViewport3D({
       engineRef.current?.setBattery?.(lastEvent.battery)
     }
 
+    if (
+      lastEvent.type === 'item_collected' &&
+      lastEvent.item?.type === 'flare_ammo' &&
+      Number.isFinite(lastEvent.flareAmmo)
+    ) {
+      engineRef.current?.setFlareAmmo?.(lastEvent.flareAmmo, lastEvent.maxFlareAmmo)
+    }
+
     if (lastEvent.type === 'locked_exit' || lastEvent.type === 'gate_unlocked') {
       const eventId = lastEvent.id
       const timerId = setTimeout(() => {

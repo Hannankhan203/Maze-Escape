@@ -67,6 +67,10 @@ export const COLLECTIBLE_COLLIDER_SPECS = Object.freeze({
     radius: 0.26,
     halfHeight: 0.28,
   }),
+  [COLLECTIBLE_TYPES.FLARE_AMMO]: Object.freeze({
+    radius: 0.25,
+    halfHeight: 0.27,
+  }),
   resonance_keycard: Object.freeze({
     radius: 0.28,
     halfHeight: 0.34,

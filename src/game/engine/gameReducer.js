@@ -8,10 +8,12 @@ import {
   createInitialInventory,
 } from '../mechanics/collectiblesConfig.js'
 import {
+  FLARE_AMMO_PICKUP_REWARD,
   MAX_FLARE_AMMO,
   STARTING_FLARE_AMMO,
   normalizeFlareAmmo,
   resolveFlareAmmoCap,
+  resolveFlareAmmoPickupReward,
 } from '../mechanics/flareGunConfig.js'
 
 import {
@@ -1115,6 +1117,12 @@ export function collectItemAtPosition(
       Number.isFinite(context?.battery) ? context.battery : maxBattery
     )
   )
+  const maxFlareAmmo = resolveFlareAmmoCap(context?.maxFlareAmmo ?? MAX_FLARE_AMMO)
+  const currentFlareAmmo = normalizeFlareAmmo(
+    context?.flareAmmo,
+    maxFlareAmmo,
+    STARTING_FLARE_AMMO
+  )
 
   if (!Array.isArray(items) || items.length === 0 || !position) {
     return {
@@ -1127,6 +1135,8 @@ export function collectItemAtPosition(
       healthRestored: 0,
       battery: currentBattery,
       batteryRestored: 0,
+      flareAmmo: currentFlareAmmo,
+      flareAmmoRestored: 0,
       shardsDelta: 0,
       scoreDelta: 0,
       visualEffects: [],
@@ -1152,6 +1162,8 @@ export function collectItemAtPosition(
       healthRestored: 0,
       battery: currentBattery,
       batteryRestored: 0,
+      flareAmmo: currentFlareAmmo,
+      flareAmmoRestored: 0,
       shardsDelta: 0,
       scoreDelta: 0,
       visualEffects: [],
@@ -1173,6 +1185,8 @@ export function collectItemAtPosition(
         healthRestored: 0,
         battery: currentBattery,
         batteryRestored: 0,
+        flareAmmo: currentFlareAmmo,
+        flareAmmoRestored: 0,
         shardsDelta: 0,
         scoreDelta: 0,
         visualEffects: [],
@@ -1196,6 +1210,8 @@ export function collectItemAtPosition(
       healthRestored,
       battery: currentBattery,
       batteryRestored: 0,
+      flareAmmo: currentFlareAmmo,
+      flareAmmoRestored: 0,
       shardsDelta: 0,
       scoreDelta: 0,
       visualEffects: [
@@ -1222,6 +1238,8 @@ export function collectItemAtPosition(
         healthRestored: 0,
         battery: currentBattery,
         batteryRestored: 0,
+        flareAmmo: currentFlareAmmo,
+        flareAmmoRestored: 0,
         shardsDelta: 0,
         scoreDelta: 0,
         visualEffects: [],
@@ -1245,6 +1263,63 @@ export function collectItemAtPosition(
       healthRestored: 0,
       battery: nextBattery,
       batteryRestored,
+      flareAmmo: currentFlareAmmo,
+      flareAmmoRestored: 0,
+      shardsDelta: 0,
+      scoreDelta: 0,
+      visualEffects: [
+        {
+          id: `fx-item-${nextCounter}`,
+          kind: steppedItem.type,
+          row: steppedItem.row,
+          col: steppedItem.col,
+        },
+      ],
+      eventCounter: nextCounter,
+    }
+  }
+
+  if (steppedItem.type === COLLECTIBLE_TYPES.FLARE_AMMO) {
+    if (currentFlareAmmo >= maxFlareAmmo) {
+      return {
+        items,
+        inventory,
+        collectedItem: null,
+        rejectedItem: steppedItem,
+        rejectionReason: 'flare_ammo_full',
+        health: currentHealth,
+        healthRestored: 0,
+        battery: currentBattery,
+        batteryRestored: 0,
+        flareAmmo: currentFlareAmmo,
+        flareAmmoRestored: 0,
+        shardsDelta: 0,
+        scoreDelta: 0,
+        visualEffects: [],
+        eventCounter: nextCounter,
+      }
+    }
+
+    const configuredReward = resolveFlareAmmoPickupReward(
+      steppedItem.ammoAmount ??
+        COLLECTIBLE_CONFIG[COLLECTIBLE_TYPES.FLARE_AMMO]?.ammoAmount ??
+        FLARE_AMMO_PICKUP_REWARD
+    )
+    const nextFlareAmmo = Math.min(maxFlareAmmo, currentFlareAmmo + configuredReward)
+    const flareAmmoRestored = Math.max(0, nextFlareAmmo - currentFlareAmmo)
+
+    return {
+      items: items.filter((item) => item.id !== steppedItem.id),
+      inventory,
+      collectedItem: steppedItem,
+      rejectedItem: null,
+      rejectionReason: null,
+      health: currentHealth,
+      healthRestored: 0,
+      battery: currentBattery,
+      batteryRestored: 0,
+      flareAmmo: nextFlareAmmo,
+      flareAmmoRestored,
       shardsDelta: 0,
       scoreDelta: 0,
       visualEffects: [
@@ -1271,6 +1346,8 @@ export function collectItemAtPosition(
       healthRestored: 0,
       battery: currentBattery,
       batteryRestored: 0,
+      flareAmmo: currentFlareAmmo,
+      flareAmmoRestored: 0,
       shardsDelta: 1,
       scoreDelta,
       visualEffects: [
@@ -1296,6 +1373,8 @@ export function collectItemAtPosition(
       healthRestored: 0,
       battery: currentBattery,
       batteryRestored: 0,
+      flareAmmo: currentFlareAmmo,
+      flareAmmoRestored: 0,
       shardsDelta: 0,
       scoreDelta: 0,
       visualEffects: [
@@ -1324,6 +1403,8 @@ export function collectItemAtPosition(
       healthRestored: 0,
       battery: currentBattery,
       batteryRestored: 0,
+      flareAmmo: currentFlareAmmo,
+      flareAmmoRestored: 0,
       shardsDelta: 0,
       scoreDelta: 0,
       visualEffects: [
@@ -1353,6 +1434,8 @@ export function collectItemAtPosition(
     healthRestored: 0,
     battery: currentBattery,
     batteryRestored: 0,
+    flareAmmo: currentFlareAmmo,
+    flareAmmoRestored: 0,
     shardsDelta: 0,
     scoreDelta: 0,
     visualEffects: [
@@ -1524,6 +1607,7 @@ function applyCollectedItemEffectsAndFormatMessage({
   itemResult,
   inventory,
   resolvedMaxBattery,
+  resolvedMaxFlareAmmo = MAX_FLARE_AMMO,
   shardsCollected,
   totalShards,
 }) {
@@ -1565,6 +1649,9 @@ function applyCollectedItemEffectsAndFormatMessage({
       (itemResult.batteryRestored / resolvedMaxBattery) * 100
     )
     eventMessage = `Energy Cell +${pctGain}% Battery`
+  } else if (collectedItem.type === COLLECTIBLE_TYPES.FLARE_AMMO) {
+    const gained = Math.max(0, Number(itemResult.flareAmmoRestored) || 0)
+    eventMessage = `Flare Ammo +${gained} (${itemResult.flareAmmo}/${resolvedMaxFlareAmmo})`
   } else if (collectedItem.type === COLLECTIBLE_TYPES.SOUL_SHARDS) {
     eventMessage = `Soul Shard +${itemResult.scoreDelta} Score (${shardsCollected}/${Math.max(1, totalShards)})`
   } else if (collectedItem.type === COLLECTIBLE_TYPES.ECHO_REVEAL) {
@@ -1647,6 +1734,15 @@ export function syncPlayerCell(state, position, options = {}) {
     )
   )
 
+  const resolvedMaxFlareAmmo = resolveFlareAmmoCap(
+    state.maxFlareAmmo ?? MAX_FLARE_AMMO
+  )
+  const resolvedFlareAmmo = normalizeFlareAmmo(
+    state.flareAmmo,
+    resolvedMaxFlareAmmo,
+    STARTING_FLARE_AMMO
+  )
+
   const skipCollectibles = Boolean(options?.skipCollectibles)
 
   // 1. Collectible Item check (skipped when 3D physical contact owns pickups)
@@ -1661,6 +1757,8 @@ export function syncPlayerCell(state, position, options = {}) {
         healthRestored: 0,
         battery: resolvedBattery,
         batteryRestored: 0,
+        flareAmmo: resolvedFlareAmmo,
+        flareAmmoRestored: 0,
         shardsDelta: 0,
         scoreDelta: 0,
         visualEffects: [],
@@ -1676,6 +1774,8 @@ export function syncPlayerCell(state, position, options = {}) {
           maxHealth: resolvedMaxHealth,
           battery: resolvedBattery,
           maxBattery: resolvedMaxBattery,
+          flareAmmo: resolvedFlareAmmo,
+          maxFlareAmmo: resolvedMaxFlareAmmo,
         }
       )
   if (itemResult.visualEffects.length > 0) {
@@ -1700,6 +1800,7 @@ export function syncPlayerCell(state, position, options = {}) {
     itemResult,
     inventory: nextInventory,
     resolvedMaxBattery,
+    resolvedMaxFlareAmmo,
     shardsCollected: nextShardsCollected,
     totalShards,
   })
@@ -1799,6 +1900,8 @@ export function syncPlayerCell(state, position, options = {}) {
       eventMessage = 'Health Full — Health Capsule Left'
     } else if (itemResult.rejectionReason === 'battery_full') {
       eventMessage = 'Battery Full — Energy Cell Left'
+    } else if (itemResult.rejectionReason === 'flare_ammo_full') {
+      eventMessage = 'Flare Ammo Full — Flares Left'
     }
   }
 
@@ -1830,6 +1933,8 @@ export function syncPlayerCell(state, position, options = {}) {
     health: itemResult.health,
     battery: itemResult.battery,
     maxBattery: resolvedMaxBattery,
+    flareAmmo: itemResult.flareAmmo,
+    maxFlareAmmo: resolvedMaxFlareAmmo,
     lastDirection: direction,
     blockedBump: null,
     items: itemResult.items,
@@ -1869,6 +1974,9 @@ export function syncPlayerCell(state, position, options = {}) {
       batteryRestored: itemResult.batteryRestored || 0,
       battery: itemResult.battery,
       maxBattery: resolvedMaxBattery,
+      flareAmmoRestored: itemResult.flareAmmoRestored || 0,
+      flareAmmo: itemResult.flareAmmo,
+      maxFlareAmmo: resolvedMaxFlareAmmo,
       shardsCollected: nextShardsCollected,
       totalShards,
       shardBonus: nextShardBonus,
@@ -2127,6 +2235,15 @@ export function gameReducer(state, action) {
         )
       )
 
+      const resolvedMaxFlareAmmo = resolveFlareAmmoCap(
+        state.maxFlareAmmo ?? MAX_FLARE_AMMO
+      )
+      const resolvedFlareAmmo = normalizeFlareAmmo(
+        state.flareAmmo,
+        resolvedMaxFlareAmmo,
+        STARTING_FLARE_AMMO
+      )
+
       const nextCounter = state.eventCounter + 1
       const itemResult = collectItemAtPosition(
         state.items,
@@ -2138,6 +2255,8 @@ export function gameReducer(state, action) {
           maxHealth: resolvedMaxHealth,
           battery: resolvedBattery,
           maxBattery: resolvedMaxBattery,
+          flareAmmo: resolvedFlareAmmo,
+          maxFlareAmmo: resolvedMaxFlareAmmo,
         }
       )
 
@@ -2149,11 +2268,15 @@ export function gameReducer(state, action) {
           rejectedMessage = 'Health Full — Health Capsule Left'
         } else if (itemResult.rejectionReason === 'battery_full') {
           rejectedMessage = 'Battery Full — Energy Cell Left'
+        } else if (itemResult.rejectionReason === 'flare_ammo_full') {
+          rejectedMessage = 'Flare Ammo Full — Flares Left'
         }
         return {
           ...state,
           battery: resolvedBattery,
           maxBattery: resolvedMaxBattery,
+          flareAmmo: resolvedFlareAmmo,
+          maxFlareAmmo: resolvedMaxFlareAmmo,
           eventCounter: rejectedEventId,
           lastEvent: {
             id: rejectedEventId,
@@ -2167,6 +2290,9 @@ export function gameReducer(state, action) {
             batteryRestored: 0,
             battery: resolvedBattery,
             maxBattery: resolvedMaxBattery,
+            flareAmmoRestored: 0,
+            flareAmmo: resolvedFlareAmmo,
+            maxFlareAmmo: resolvedMaxFlareAmmo,
             message: rejectedMessage,
           },
         }
@@ -2198,6 +2324,7 @@ export function gameReducer(state, action) {
           itemResult,
           inventory: itemResult.inventory,
           resolvedMaxBattery,
+          resolvedMaxFlareAmmo,
           shardsCollected: nextShardsCollected,
           totalShards,
         })
@@ -2214,6 +2341,8 @@ export function gameReducer(state, action) {
         health: itemResult.health,
         battery: itemResult.battery,
         maxBattery: resolvedMaxBattery,
+        flareAmmo: itemResult.flareAmmo,
+        maxFlareAmmo: resolvedMaxFlareAmmo,
         items: itemResult.items,
         itemsCollected: state.itemsCollected + 1,
         shardsCollected: nextShardsCollected,
@@ -2238,6 +2367,9 @@ export function gameReducer(state, action) {
           batteryRestored: itemResult.batteryRestored || 0,
           battery: itemResult.battery,
           maxBattery: resolvedMaxBattery,
+          flareAmmoRestored: itemResult.flareAmmoRestored || 0,
+          flareAmmo: itemResult.flareAmmo,
+          maxFlareAmmo: resolvedMaxFlareAmmo,
           shardsCollected: nextShardsCollected,
           totalShards,
           shardBonus: nextShardBonus,

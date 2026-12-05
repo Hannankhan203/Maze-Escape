@@ -2802,6 +2802,43 @@ export function triggerCollectiblePickupCue(ctx, dest, itemType = 'soul_shards',
     return
   }
 
+  if (itemType === 'flare_ammo') {
+    // Grounded metallic cartridge click + brass shell clink (understated industrial reload cue)
+    playToneBurst(ctx, dest, {
+      type: 'triangle',
+      freqStart: 540,
+      freqEnd: 310,
+      duration: 0.065,
+      attack: 0.003,
+      gain: 0.19,
+      filterType: 'bandpass',
+      filterFreq: 1450,
+    })
+    playToneBurst(ctx, dest, {
+      type: 'sine',
+      freqStart: 1320,
+      freqEnd: 1180,
+      duration: 0.11,
+      attack: 0.003,
+      gain: 0.14,
+      filterType: 'bandpass',
+      filterFreq: 2400,
+      delay: 0.048,
+    })
+    playToneBurst(ctx, dest, {
+      type: 'triangle',
+      freqStart: 780,
+      freqEnd: 920,
+      duration: 0.14,
+      attack: 0.005,
+      gain: 0.16,
+      filterType: 'lowpass',
+      filterFreq: 2200,
+      delay: 0.095,
+    })
+    return
+  }
+
   if (itemType === 'soul_shards') {
     const count = Math.max(1, Number(meta?.shardsCollected) || 1)
     const lift = count > 1 ? Math.min(1.18, 1 + (count - 1) * 0.025) : 1

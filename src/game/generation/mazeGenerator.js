@@ -1,6 +1,10 @@
 // Procedural maze generation, braiding, and entity placement coordinator.
 import { createRng, normalizeSeed, shuffleWithRng } from '../../utils/rng.js'
-import { placeCollectiblesWithReport } from './collectiblePlacement.js'
+import {
+  placeCollectiblesWithReport,
+  placeFlareAmmoPickupsWithReport,
+} from './collectiblePlacement.js'
+import { COLLECTIBLE_TYPES } from '../mechanics/collectiblesConfig.js'
 import { KEYCARD_TYPE, placeKeycardsWithReport } from './keycardPlacement.js'
 import { placeHazardsWithReport, placeSandboxHazardDecoysWithReport } from './hazardPlacement.js'
 import { placeHidingSpotsWithReport } from './hidingSpotPlacement.js'
@@ -701,6 +705,48 @@ export function generateMaze(options = {}) {
   const enemies = enemyResult.enemies
   const enemyPlacementReport = enemyResult.report
 
+  // Place scarce Flare Gun ammunition pickups AFTER hazards, keycards, standard
+  // collectibles, hiding spots, and enemies using an isolated PRNG stream so zero
+  // randomness or placement decisions are altered for any other system.
+  const nonFlareCollectiblesCount = collectibles.items.length
+  const effectiveFlareAmmoConfig =
+    safeOptions.flareAmmoConfig !== undefined
+      ? safeOptions.flareAmmoConfig
+      : sandboxConfig
+        ? { enabled: false }
+        : null
+  const flareAmmoResult = placeFlareAmmoPickupsWithReport(baseMaze, {
+    level,
+    baseSeed,
+    hazards,
+    keycards,
+    existingCollectibles: collectibles.items,
+    hidingSpots,
+    enemies,
+    reservedManualCells: reservedForCollectibles,
+    flareAmmoConfig: effectiveFlareAmmoConfig,
+  })
+  const flareAmmoItems = flareAmmoResult.items
+  const flareAmmoPlacementReport = flareAmmoResult.report
+  const flareAmmoAllocation = flareAmmoPlacementReport.spawnPlan
+
+  if (flareAmmoItems.length > 0) {
+    collectibles.items = [...collectibles.items, ...flareAmmoItems]
+    collectiblePlacementReport.requestedTotal += flareAmmoPlacementReport.requestedCount
+    collectiblePlacementReport.placedTotal += flareAmmoPlacementReport.placedCount
+    collectiblePlacementReport.missingTotal += flareAmmoPlacementReport.skippedCount
+    collectiblePlacementReport.requestedByCategory[COLLECTIBLE_TYPES.FLARE_AMMO] =
+      flareAmmoPlacementReport.requestedCount
+    collectiblePlacementReport.allocatedByCategory[COLLECTIBLE_TYPES.FLARE_AMMO] =
+      flareAmmoPlacementReport.requestedCount
+    collectiblePlacementReport.placedByCategory[COLLECTIBLE_TYPES.FLARE_AMMO] =
+      flareAmmoPlacementReport.placedCount
+    collectiblePlacementReport.missingByCategory[COLLECTIBLE_TYPES.FLARE_AMMO] =
+      flareAmmoPlacementReport.skippedCount
+  }
+  collectiblePlacementReport.flareAmmoReport = flareAmmoPlacementReport
+  collectiblePlacementReport.flareAmmoAllocation = flareAmmoAllocation
+
   let environmentalProps = null
   let environmentalPropsReport = null
   let hazardDecoys = null
@@ -766,7 +812,7 @@ export function generateMaze(options = {}) {
     rows,
     cols,
     walkableCount: validation.reachableCount,
-    reservedOtherCount: keycards.length + collectibles.items.length,
+    reservedOtherCount: keycards.length + nonFlareCollectiblesCount,
     startExitBuffer: 6,
     hazardSelection: hazardResult.selection,
     hidingSpotAllocation,
@@ -820,6 +866,8 @@ export function generateMaze(options = {}) {
     hazardSelection: hazardResult.selection,
     hazardPlacementReport: hazardResult.report,
     collectiblePlacementReport,
+    flareAmmoAllocation,
+    flareAmmoPlacementReport,
     enemySelection,
     enemyAllocation,
     enemyPlacementReport,
