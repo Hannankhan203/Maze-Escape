@@ -44,6 +44,52 @@ export const AUTOSAVE_TRIGGERS = Object.freeze({
   PERIODIC: 'periodic',
 })
 
+const NON_RETRYABLE_AUTOSAVE_ERROR_CODES = new Set([
+  CLOUD_SAVE_ERROR_CODES.NOT_CONFIGURED,
+  CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
+  CLOUD_SAVE_ERROR_CODES.PERMISSION_DENIED,
+  CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+  CLOUD_SAVE_ERROR_CODES.PAYLOAD_TOO_LARGE,
+  CLOUD_SAVE_ERROR_CODES.INVALID_SLOT,
+  CLOUD_SAVE_ERROR_CODES.SLOT_TYPE_MISMATCH,
+])
+
+const RETRYABLE_AUTOSAVE_ERROR_CODES = new Set([
+  CLOUD_SAVE_ERROR_CODES.NETWORK_OFFLINE,
+  CLOUD_SAVE_ERROR_CODES.QUOTA_EXCEEDED,
+  CLOUD_SAVE_ERROR_CODES.DUPLICATE_WRITE,
+])
+
+/**
+ * Classifies whether a cloud autosave failure is transient and safe to retry
+ * automatically (`network_offline`, `quota_exceeded`, `duplicate_write`, or
+ * retryable `unexpected`) versus non-retryable (`permission_denied`,
+ * `invalid_payload`, `payload_too_large`, `invalid_slot`, `slot_type_mismatch`,
+ * `unauthenticated`, `not_configured`, or any error with `retryable === false`).
+ */
+export function isRetryableAutosaveError(error) {
+  if (!error || typeof error !== 'object') {
+    return false
+  }
+  if (error.retryable === false) {
+    return false
+  }
+  const code = typeof error.code === 'string' ? error.code : ''
+  if (NON_RETRYABLE_AUTOSAVE_ERROR_CODES.has(code)) {
+    return false
+  }
+  if (error.retryable === true) {
+    return true
+  }
+  if (RETRYABLE_AUTOSAVE_ERROR_CODES.has(code)) {
+    return true
+  }
+  if (code === CLOUD_SAVE_ERROR_CODES.UNEXPECTED) {
+    return true
+  }
+  return false
+}
+
 /**
  * Maps Stage 7 cloud save errors into concise, player-safe messages without
  * exposing Firebase internals, stack traces, or credentials.
@@ -168,6 +214,7 @@ export function createAutosaveController({
   let inFlight = false
   let completedCheckpointKeys = new Set()
   let pendingRetryCheckpointKey = null
+  let lastNonRetryableFailureFingerprint = null
   let lastConfirmedFingerprint = null
   let lastConfirmedAutosave = null
   let lastPeriodicAnchorMs = nowFn()
@@ -239,6 +286,7 @@ export function createAutosaveController({
       return
     }
     if (changed) {
+      lastNonRetryableFailureFingerprint = null
       lastPeriodicAnchorMs = nowFn()
       if (statusState.status === AUTOSAVE_STATUS.DISABLED) {
         emitStatus({
@@ -257,6 +305,7 @@ export function createAutosaveController({
       if (protectExistingAutosave && normalizedUid) {
         requiresExistingAutosaveCheck = true
         autosaveCollisionProtected = false
+        lastNonRetryableFailureFingerprint = null
       }
       return
     }
@@ -264,6 +313,7 @@ export function createAutosaveController({
     sessionEpoch += 1
     completedCheckpointKeys = new Set()
     pendingRetryCheckpointKey = null
+    lastNonRetryableFailureFingerprint = null
     lastConfirmedFingerprint = null
     lastConfirmedAutosave = null
     queuedLevelTransition = null
@@ -283,6 +333,7 @@ export function createAutosaveController({
     sessionEpoch += 1
     queuedLevelTransition = null
     pendingRetryCheckpointKey = null
+    lastNonRetryableFailureFingerprint = null
     requiresExistingAutosaveCheck = false
     autosaveCollisionProtected = false
     lastPeriodicAnchorMs = nowFn()
@@ -296,6 +347,7 @@ export function createAutosaveController({
     sessionEpoch += 1
     queuedLevelTransition = null
     pendingRetryCheckpointKey = null
+    lastNonRetryableFailureFingerprint = null
     requiresExistingAutosaveCheck = false
     autosaveCollisionProtected = false
     lastConfirmedFingerprint = typeof fingerprint === 'string' ? fingerprint : null
@@ -307,6 +359,7 @@ export function createAutosaveController({
       lastConfirmedFingerprint = fingerprint
     }
     pendingRetryCheckpointKey = null
+    lastNonRetryableFailureFingerprint = null
     lastPeriodicAnchorMs = nowFn()
   }
 
@@ -414,6 +467,17 @@ export function createAutosaveController({
     const now = nowFn()
     const isRetryingFailedCheckpoint = hasUnconfirmedCheckpoint()
     if (trigger === AUTOSAVE_TRIGGERS.PERIODIC) {
+      if (
+        !isRetryingFailedCheckpoint &&
+        lastNonRetryableFailureFingerprint &&
+        currentFingerprint === lastNonRetryableFailureFingerprint
+      ) {
+        return {
+          ok: false,
+          skipped: true,
+          reason: 'non_retryable_failure_unchanged',
+        }
+      }
       const requiredIntervalMs = isRetryingFailedCheckpoint
         ? Math.min(safeMinIntervalMs, 5_000)
         : safeMinIntervalMs
@@ -473,8 +537,12 @@ export function createAutosaveController({
     const effectiveCheckpointKey =
       checkpointKey || (isRetryingFailedCheckpoint ? pendingRetryCheckpointKey : null)
 
-    if (trigger === AUTOSAVE_TRIGGERS.LEVEL_TRANSITION && checkpointKey) {
-      pendingRetryCheckpointKey = checkpointKey
+    if (
+      lastNonRetryableFailureFingerprint &&
+      (trigger === AUTOSAVE_TRIGGERS.LEVEL_TRANSITION ||
+        currentFingerprint !== lastNonRetryableFailureFingerprint)
+    ) {
+      lastNonRetryableFailureFingerprint = null
     }
 
     inFlight = true
@@ -513,6 +581,14 @@ export function createAutosaveController({
 
       if (!existingCheck?.ok) {
         inFlight = false
+        if (isRetryableAutosaveError(existingCheck?.error)) {
+          if (effectiveCheckpointKey) {
+            pendingRetryCheckpointKey = effectiveCheckpointKey
+          }
+        } else {
+          pendingRetryCheckpointKey = null
+          lastNonRetryableFailureFingerprint = currentFingerprint
+        }
         lastPeriodicAnchorMs = nowFn()
         emitStatus({
           status: AUTOSAVE_STATUS.FAILED,
@@ -606,6 +682,7 @@ export function createAutosaveController({
         completedCheckpointKeys.add(pendingRetryCheckpointKey)
         pendingRetryCheckpointKey = null
       }
+      lastNonRetryableFailureFingerprint = null
       lastConfirmedFingerprint = currentFingerprint
       lastConfirmedAutosave = {
         uid: writeUid,
@@ -634,10 +711,16 @@ export function createAutosaveController({
       })
     } else {
       // Failed autosave must NOT mark checkpoint completed, must NOT update baseline,
-      // and must NOT erase lastConfirmedAutosave. It retains pendingRetryCheckpointKey
-      // so the periodic/online recovery cycle can retry saving the transition checkpoint.
-      if (effectiveCheckpointKey) {
-        pendingRetryCheckpointKey = effectiveCheckpointKey
+      // and must NOT erase lastConfirmedAutosave. Only genuinely retryable transient
+      // failures retain pendingRetryCheckpointKey; non-retryable failures clear retry
+      // state and suppress unchanged periodic retries until state or account changes.
+      if (isRetryableAutosaveError(result?.error)) {
+        if (effectiveCheckpointKey) {
+          pendingRetryCheckpointKey = effectiveCheckpointKey
+        }
+      } else {
+        pendingRetryCheckpointKey = null
+        lastNonRetryableFailureFingerprint = currentFingerprint
       }
       lastPeriodicAnchorMs = nowFn()
       emitStatus({

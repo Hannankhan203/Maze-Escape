@@ -35,7 +35,7 @@ import {
   isFirebaseConfigured,
 } from './firebase.js'
 import {
-  COLLECTIBLE_TYPES,
+  INVENTORY_COLLECTIBLE_TYPES,
   createInitialActiveEffects,
   createInitialInventory,
 } from '../game/mechanics/collectiblesConfig.js'
@@ -51,7 +51,6 @@ import {
 } from '../game/mechanics/flareGunConfig.js'
 import { normalizeBaseSeed, normalizeLevel } from '../game/mechanics/levelProgression.js'
 import { resolveAuthoritativeHudScore } from '../game/mechanics/scoring.js'
-import { normalizeSeed } from '../utils/rng.js'
 
 // ============================================================================
 // Constants & Contracts
@@ -89,6 +88,17 @@ export const MAX_SAVE_DOCUMENT_BYTES = 65536
 export const MAX_SLOT_NAME_LENGTH = 64
 export const MAX_REMAINING_IDS = 512
 export const MAX_COMPLETED_LEVEL_SCORE_ENTRIES = 200
+
+const MAX_UINT32 = 4294967295
+const MAX_VITAL_CAP = 10000
+const MAX_LEVEL = 1000000
+const MAX_PLAYTIME_MS = 3153600000000
+const MAX_SCORE = 1000000000000
+const MAX_INVENTORY_COUNT = 9999
+const MAX_ACTIVE_EFFECT_MS = 3600000
+const MAX_SHARD_COUNT = 10000
+const MAX_KEY_COUNT = 512
+const MAX_SEED_STRING_LENGTH = 128
 
 const ALLOWED_ROOT_KEYS = Object.freeze([
   'schemaVersion',
@@ -143,8 +153,6 @@ const REQUIRED_GAME_STATE_KEYS = Object.freeze([
 ])
 
 const VALID_DIRECTIONS = Object.freeze(['up', 'down', 'left', 'right'])
-
-const COLLECTIBLE_TYPE_VALUES = Object.freeze(Object.values(COLLECTIBLE_TYPES))
 
 const ACTIVE_EFFECT_KEYS = Object.freeze(Object.keys(createInitialActiveEffects()))
 
@@ -256,24 +264,58 @@ function isOfflineNavigator() {
   return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
+const DIAGNOSTIC_DEDUPE_WINDOW_MS = 30000
+const MAX_DIAGNOSTIC_DEDUPE_ENTRIES = 32
+const recentDiagnosticTimestamps = new Map()
+
+function resolveSafeDiagnosticSlotId(rawSlotId) {
+  if (rawSlotId === 'collection') return 'collection'
+  if (typeof rawSlotId === 'string' && ALL_SLOT_IDS.includes(rawSlotId)) {
+    return rawSlotId
+  }
+  return 'unknown'
+}
+
 function logSafeCloudSaveDiagnostic({
   operationType,
-  slotCategory,
-  errorCode,
+  slotId,
   firestoreCode,
-  hasAuthenticatedContext,
   authMode,
 }) {
-  if (!import.meta.env?.DEV || typeof console === 'undefined') {
+  if (typeof console === 'undefined' || typeof console.warn !== 'function') {
     return
   }
-  console.warn('[The Abyss CloudSave] Firestore operation rejected:', {
-    operationType: operationType || 'unknown',
-    slotCategory: slotCategory || 'unknown',
-    errorCode: errorCode || 'unknown',
-    firestoreCode: firestoreCode || 'unknown',
-    hasAuthenticatedContext: Boolean(hasAuthenticatedContext),
-    authMode: authMode || 'none',
+
+  const safeOperationType =
+    typeof operationType === 'string' && operationType ? operationType : 'unknown'
+  const safeSlotId = resolveSafeDiagnosticSlotId(slotId)
+  const safeFirestoreCode =
+    typeof firestoreCode === 'string' && firestoreCode ? firestoreCode : 'unknown'
+  const safeAuthMode =
+    authMode === 'anonymous' || authMode === 'authenticated' || authMode === 'none'
+      ? authMode
+      : 'none'
+
+  const now = Date.now()
+  const dedupeKey = `${safeOperationType}|${safeSlotId}|${safeFirestoreCode}|${safeAuthMode}`
+  const lastLoggedAt = recentDiagnosticTimestamps.get(dedupeKey)
+  if (
+    typeof lastLoggedAt === 'number' &&
+    now - lastLoggedAt < DIAGNOSTIC_DEDUPE_WINDOW_MS
+  ) {
+    return
+  }
+
+  if (recentDiagnosticTimestamps.size >= MAX_DIAGNOSTIC_DEDUPE_ENTRIES) {
+    recentDiagnosticTimestamps.clear()
+  }
+  recentDiagnosticTimestamps.set(dedupeKey, now)
+
+  console.warn('[The Abyss CloudSave] Firestore operation failed:', {
+    operationType: safeOperationType,
+    slotId: safeSlotId,
+    firestoreCode: safeFirestoreCode,
+    authMode: safeAuthMode,
   })
 }
 
@@ -300,8 +342,8 @@ export function mapFirestoreSaveError(
   )
   const authMode = hasAuthenticatedContext
     ? currentUser.isAnonymous
-      ? 'guest'
-      : 'account'
+      ? 'anonymous'
+      : 'authenticated'
     : 'none'
   const operationType =
     typeof context?.operationType === 'string' && context.operationType
@@ -311,9 +353,11 @@ export function mapFirestoreSaveError(
     typeof context?.slotCategory === 'string' && context.slotCategory
       ? context.slotCategory
       : 'unspecified'
+  const slotId = resolveSafeDiagnosticSlotId(context?.slotId)
 
   const diagnosticDetails = {
     operationType,
+    slotId,
     slotCategory,
     hasAuthenticatedContext,
     authMode,
@@ -322,10 +366,8 @@ export function mapFirestoreSaveError(
   const recordAndFail = (code, message, retryable) => {
     logSafeCloudSaveDiagnostic({
       operationType,
-      slotCategory,
-      errorCode: code,
-      firestoreCode: normalizedCode || undefined,
-      hasAuthenticatedContext,
+      slotId,
+      firestoreCode: normalizedCode || code,
       authMode,
     })
     return createFailure(code, message, {
@@ -631,11 +673,11 @@ function sanitizeInventory(rawInventory) {
     return null
   }
 
-  for (let i = 0; i < COLLECTIBLE_TYPE_VALUES.length; i += 1) {
-    const key = COLLECTIBLE_TYPE_VALUES[i]
+  for (let i = 0; i < INVENTORY_COLLECTIBLE_TYPES.length; i += 1) {
+    const key = INVENTORY_COLLECTIBLE_TYPES[i]
     if (key in rawInventory) {
       const count = toFiniteNonNegativeInt(rawInventory[key], null)
-      if (count === null || count > 9999) {
+      if (count === null || count > MAX_INVENTORY_COUNT) {
         return null
       }
       base[key] = count
@@ -865,60 +907,93 @@ export function buildCloudSaveGameState(rawState, options = {}) {
   }
 
   if (
-    rawState.baseSeed === undefined ||
-    rawState.baseSeed === null ||
-    rawState.baseSeed === ''
+    typeof rawState.baseSeed !== 'number' ||
+    !Number.isInteger(rawState.baseSeed) ||
+    rawState.baseSeed < 1 ||
+    rawState.baseSeed > MAX_UINT32
   ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'A valid world baseSeed is required for deterministic save reconstruction.'
+      `baseSeed must be an integer between 1 and ${MAX_UINT32}.`
     )
   }
+  const baseSeed = rawState.baseSeed
 
-  if (
-    rawState.seed === undefined ||
-    rawState.seed === null ||
-    rawState.seed === ''
-  ) {
+  let seed
+  if (typeof rawState.seed === 'number') {
+    if (
+      !Number.isInteger(rawState.seed) ||
+      rawState.seed < 0 ||
+      rawState.seed > MAX_UINT32
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `Numeric seed must be an integer between 0 and ${MAX_UINT32}.`
+      )
+    }
+    seed = rawState.seed
+  } else if (typeof rawState.seed === 'string') {
+    const trimmedSeed = rawState.seed.trim()
+    if (!trimmedSeed || rawState.seed.length > MAX_SEED_STRING_LENGTH) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `String seed must be non-empty and at most ${MAX_SEED_STRING_LENGTH} characters.`
+      )
+    }
+    seed = trimmedSeed
+  } else {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'A valid level seed is required for deterministic save reconstruction.'
+      'A valid unsigned 32-bit integer or non-empty string level seed is required.'
     )
   }
 
   const currentLevelRaw = Number(rawState.currentLevel)
-  if (!Number.isInteger(currentLevelRaw) || currentLevelRaw < 1) {
+  if (
+    !Number.isInteger(currentLevelRaw) ||
+    currentLevelRaw < 1 ||
+    currentLevelRaw > MAX_LEVEL
+  ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'currentLevel must be a positive integer.'
+      `currentLevel must be an integer between 1 and ${MAX_LEVEL}.`
     )
   }
   const currentLevel = normalizeLevel(currentLevelRaw)
 
-  const baseSeed = normalizeBaseSeed(rawState.baseSeed)
-  const seed = normalizeSeed(rawState.seed)
-
   const maxHealth = toFiniteNumber(rawState.maxHealth, null)
   const health = toFiniteNumber(rawState.health, null)
-  if (maxHealth === null || maxHealth < 1 || health === null || health < 0) {
+  if (
+    maxHealth === null ||
+    maxHealth < 1 ||
+    maxHealth > MAX_VITAL_CAP ||
+    health === null ||
+    health < 0
+  ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'Valid finite health and maxHealth values are required.'
+      `Valid finite health and maxHealth values (1–${MAX_VITAL_CAP}) are required.`
     )
   }
-  const clampedHealth = Math.round(Math.min(maxHealth, health) * 100) / 100
   const normalizedMaxHealth = Math.round(maxHealth * 100) / 100
+  const clampedHealth = Math.round(Math.min(normalizedMaxHealth, health) * 100) / 100
 
   const maxBattery = toFiniteNumber(rawState.maxBattery, null)
   const battery = toFiniteNumber(rawState.battery, null)
-  if (maxBattery === null || maxBattery < 1 || battery === null || battery < 0) {
+  if (
+    maxBattery === null ||
+    maxBattery < 1 ||
+    maxBattery > MAX_VITAL_CAP ||
+    battery === null ||
+    battery < 0
+  ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'Valid finite battery and maxBattery values are required.'
+      `Valid finite battery and maxBattery values (1–${MAX_VITAL_CAP}) are required.`
     )
   }
-  const clampedBattery = Math.round(Math.min(maxBattery, battery) * 100) / 100
   const normalizedMaxBattery = Math.round(maxBattery * 100) / 100
+  const clampedBattery = Math.round(Math.min(normalizedMaxBattery, battery) * 100) / 100
 
   let normalizedMaxFlareAmmo = MAX_FLARE_AMMO
   if (rawState.maxFlareAmmo !== undefined) {
@@ -1413,24 +1488,36 @@ export function validateCloudSaveDocument(
     }
   }
 
-  if (!Number.isInteger(metadata.level) || metadata.level < 1) {
+  if (
+    !Number.isInteger(metadata.level) ||
+    metadata.level < 1 ||
+    metadata.level > MAX_LEVEL
+  ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'metadata.level must be an integer >= 1.'
+      `metadata.level must be an integer between 1 and ${MAX_LEVEL}.`
     )
   }
 
-  if (!Number.isInteger(metadata.playtimeMs) || metadata.playtimeMs < 0) {
+  if (
+    !Number.isInteger(metadata.playtimeMs) ||
+    metadata.playtimeMs < 0 ||
+    metadata.playtimeMs > MAX_PLAYTIME_MS
+  ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'metadata.playtimeMs must be an integer >= 0.'
+      'metadata.playtimeMs must be an integer within supported bounds.'
     )
   }
 
-  if (!Number.isInteger(metadata.score) || metadata.score < 0) {
+  if (
+    !Number.isInteger(metadata.score) ||
+    metadata.score < 0 ||
+    metadata.score > MAX_SCORE
+  ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'metadata.score must be an integer >= 0.'
+      'metadata.score must be an integer within supported bounds.'
     )
   }
 
@@ -1445,7 +1532,79 @@ export function validateCloudSaveDocument(
     )
   }
 
-  // Validate gameState (matches firestore.rules lines 57–58)
+  if (
+    'battery' in metadata &&
+    (!Number.isInteger(metadata.battery) ||
+      metadata.battery < 0 ||
+      metadata.battery > 100)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'metadata.battery must be an integer between 0 and 100.'
+    )
+  }
+
+  if (
+    'keysCollected' in metadata &&
+    (!Number.isInteger(metadata.keysCollected) ||
+      metadata.keysCollected < 0 ||
+      metadata.keysCollected > MAX_KEY_COUNT)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `metadata.keysCollected must be an integer between 0 and ${MAX_KEY_COUNT}.`
+    )
+  }
+
+  if (
+    'totalKeys' in metadata &&
+    (!Number.isInteger(metadata.totalKeys) ||
+      metadata.totalKeys < 0 ||
+      metadata.totalKeys > MAX_KEY_COUNT)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `metadata.totalKeys must be an integer between 0 and ${MAX_KEY_COUNT}.`
+    )
+  }
+
+  if (
+    'shardsCollected' in metadata &&
+    (!Number.isInteger(metadata.shardsCollected) ||
+      metadata.shardsCollected < 0 ||
+      metadata.shardsCollected > MAX_SHARD_COUNT)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `metadata.shardsCollected must be an integer between 0 and ${MAX_SHARD_COUNT}.`
+    )
+  }
+
+  if (
+    'totalShards' in metadata &&
+    (!Number.isInteger(metadata.totalShards) ||
+      metadata.totalShards < 0 ||
+      metadata.totalShards > MAX_SHARD_COUNT)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `metadata.totalShards must be an integer between 0 and ${MAX_SHARD_COUNT}.`
+    )
+  }
+
+  if (
+    'levelsCompleted' in metadata &&
+    (!Number.isInteger(metadata.levelsCompleted) ||
+      metadata.levelsCompleted < 0 ||
+      metadata.levelsCompleted > MAX_LEVEL)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `metadata.levelsCompleted must be an integer between 0 and ${MAX_LEVEL}.`
+    )
+  }
+
+  // Validate gameState (mirrors firestore.rules isValidGameState)
   const gameState = documentData.gameState
   if (!isPlainObject(gameState)) {
     return createFailure(
@@ -1463,10 +1622,90 @@ export function validateCloudSaveDocument(
     }
   }
 
-  if (!Number.isInteger(gameState.currentLevel) || gameState.currentLevel < 1) {
+  if ('gameMode' in gameState && gameState.gameMode !== GAME_MODES.STANDARD) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'gameState.currentLevel must be an integer >= 1.'
+      'Only standard campaign sessions may be stored in cloud save slots.'
+    )
+  }
+
+  if (
+    typeof gameState.baseSeed !== 'number' ||
+    !Number.isInteger(gameState.baseSeed) ||
+    gameState.baseSeed < 1 ||
+    gameState.baseSeed > MAX_UINT32
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `gameState.baseSeed must be an integer between 1 and ${MAX_UINT32}.`
+    )
+  }
+
+  const isValidNumericSeed =
+    typeof gameState.seed === 'number' &&
+    Number.isInteger(gameState.seed) &&
+    gameState.seed >= 0 &&
+    gameState.seed <= MAX_UINT32
+  const isValidStringSeed =
+    typeof gameState.seed === 'string' &&
+    gameState.seed.trim().length > 0 &&
+    gameState.seed.length <= MAX_SEED_STRING_LENGTH
+  if (!isValidNumericSeed && !isValidStringSeed) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `gameState.seed must be an integer (0–${MAX_UINT32}) or non-empty string up to ${MAX_SEED_STRING_LENGTH} characters.`
+    )
+  }
+
+  if (
+    !Number.isInteger(gameState.currentLevel) ||
+    gameState.currentLevel < 1 ||
+    gameState.currentLevel > MAX_LEVEL
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `gameState.currentLevel must be an integer between 1 and ${MAX_LEVEL}.`
+    )
+  }
+
+  if (metadata.level !== gameState.currentLevel) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'metadata.level must match gameState.currentLevel.'
+    )
+  }
+
+  if (
+    'levelsCompleted' in gameState &&
+    (!Number.isInteger(gameState.levelsCompleted) ||
+      gameState.levelsCompleted < 0 ||
+      gameState.levelsCompleted > MAX_LEVEL)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `gameState.levelsCompleted must be an integer between 0 and ${MAX_LEVEL}.`
+    )
+  }
+
+  if (
+    'highestLevelReached' in gameState &&
+    (!Number.isInteger(gameState.highestLevelReached) ||
+      gameState.highestLevelReached < gameState.currentLevel ||
+      gameState.highestLevelReached > MAX_LEVEL)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      `gameState.highestLevelReached must be an integer between currentLevel and ${MAX_LEVEL}.`
+    )
+  }
+
+  if (
+    'lastDirection' in gameState &&
+    !VALID_DIRECTIONS.includes(gameState.lastDirection)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'gameState.lastDirection must be up, down, left, or right.'
     )
   }
 
@@ -1492,11 +1731,12 @@ export function validateCloudSaveDocument(
     typeof gameState.maxHealth !== 'number' ||
     !Number.isFinite(gameState.maxHealth) ||
     gameState.maxHealth < 1 ||
+    gameState.maxHealth > MAX_VITAL_CAP ||
     gameState.health > gameState.maxHealth
   ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'gameState.health and gameState.maxHealth must be finite valid values.'
+      `gameState.health and gameState.maxHealth must be finite valid values (maxHealth <= ${MAX_VITAL_CAP}).`
     )
   }
 
@@ -1507,11 +1747,12 @@ export function validateCloudSaveDocument(
     typeof gameState.maxBattery !== 'number' ||
     !Number.isFinite(gameState.maxBattery) ||
     gameState.maxBattery < 1 ||
+    gameState.maxBattery > MAX_VITAL_CAP ||
     gameState.battery > gameState.maxBattery
   ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'gameState.battery and gameState.maxBattery must be finite valid values.'
+      `gameState.battery and gameState.maxBattery must be finite valid values (maxBattery <= ${MAX_VITAL_CAP}).`
     )
   }
 
@@ -1553,11 +1794,11 @@ export function validateCloudSaveDocument(
       )
     }
     const effectiveFlareAmmo =
-      'flareAmmo' in gameState ? gameState.flareAmmo : STARTING_FLARE_AMMO
+      'flareAmmo' in gameState ? gameState.flareAmmo : 0
     if (gameState.chamberLoaded && effectiveFlareAmmo <= 0) {
       return createFailure(
         CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-        'gameState.chamberLoaded cannot be true when gameState.flareAmmo is 0.'
+        'gameState.chamberLoaded cannot be true when gameState.flareAmmo is 0 or absent.'
       )
     }
   }
@@ -1568,6 +1809,101 @@ export function validateCloudSaveDocument(
     )
     if (incapError) {
       return createFailure(CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD, incapError)
+    }
+  }
+
+  if ('inventory' in gameState) {
+    if (!isPlainObject(gameState.inventory)) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        'gameState.inventory must be a plain object.'
+      )
+    }
+    const invKeys = Object.keys(gameState.inventory)
+    for (let i = 0; i < invKeys.length; i += 1) {
+      const key = invKeys[i]
+      if (!INVENTORY_COLLECTIBLE_TYPES.includes(key)) {
+        return createFailure(
+          CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+          `gameState.inventory contains disallowed key "${key}".`
+        )
+      }
+      const value = gameState.inventory[key]
+      if (!Number.isInteger(value) || value < 0 || value > MAX_INVENTORY_COUNT) {
+        return createFailure(
+          CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+          `gameState.inventory.${key} must be an integer between 0 and ${MAX_INVENTORY_COUNT}.`
+        )
+      }
+    }
+  }
+
+  if ('activeEffects' in gameState) {
+    if (!isPlainObject(gameState.activeEffects)) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        'gameState.activeEffects must be a plain object.'
+      )
+    }
+    const effectKeys = Object.keys(gameState.activeEffects)
+    for (let i = 0; i < effectKeys.length; i += 1) {
+      const key = effectKeys[i]
+      if (!ACTIVE_EFFECT_KEYS.includes(key)) {
+        return createFailure(
+          CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+          `gameState.activeEffects contains disallowed key "${key}".`
+        )
+      }
+      const value = gameState.activeEffects[key]
+      if (!Number.isInteger(value) || value < 0 || value > MAX_ACTIVE_EFFECT_MS) {
+        return createFailure(
+          CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+          `gameState.activeEffects.${key} must be an integer between 0 and ${MAX_ACTIVE_EFFECT_MS}.`
+        )
+      }
+    }
+  }
+
+  if ('remainingItemIds' in gameState) {
+    if (
+      !Array.isArray(gameState.remainingItemIds) ||
+      gameState.remainingItemIds.length > MAX_REMAINING_IDS ||
+      !gameState.remainingItemIds.every(
+        (id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 128
+      )
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `gameState.remainingItemIds must be a bounded array (<= ${MAX_REMAINING_IDS}) of non-empty strings.`
+      )
+    }
+  }
+
+  if ('remainingKeycardIds' in gameState) {
+    if (
+      !Array.isArray(gameState.remainingKeycardIds) ||
+      gameState.remainingKeycardIds.length > MAX_REMAINING_IDS ||
+      !gameState.remainingKeycardIds.every(
+        (id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 128
+      )
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `gameState.remainingKeycardIds must be a bounded array (<= ${MAX_REMAINING_IDS}) of non-empty strings.`
+      )
+    }
+  }
+
+  if ('completedLevelScores' in gameState) {
+    if (
+      !isPlainObject(gameState.completedLevelScores) ||
+      Object.keys(gameState.completedLevelScores).length >
+        MAX_COMPLETED_LEVEL_SCORE_ENTRIES
+    ) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `gameState.completedLevelScores must be a plain object with at most ${MAX_COMPLETED_LEVEL_SCORE_ENTRIES} entries.`
+      )
     }
   }
 
@@ -1918,11 +2254,33 @@ export function normalizeReadSaveDocument(slotId, rawData) {
   const rawBatteryNum = toFiniteNumber(rawGameStateCandidate.battery, null)
 
   // Derive counterpart seed or default maxHealth/maxBattery only when core fields are valid.
+  // Legacy saves that stored only a valid string seed (no baseSeed) derive an integer baseSeed
+  // deterministically here during read migration; direct writes always require valid integer baseSeed.
+  let migratedLegacyBaseSeed = rawGameStateCandidate.baseSeed
+  if (
+    migratedLegacyBaseSeed === undefined &&
+    rawGameStateCandidate.seed !== undefined
+  ) {
+    if (
+      typeof rawGameStateCandidate.seed === 'number' &&
+      Number.isInteger(rawGameStateCandidate.seed) &&
+      rawGameStateCandidate.seed >= 1 &&
+      rawGameStateCandidate.seed <= MAX_UINT32
+    ) {
+      migratedLegacyBaseSeed = rawGameStateCandidate.seed
+    } else if (
+      typeof rawGameStateCandidate.seed === 'string' &&
+      rawGameStateCandidate.seed.trim().length > 0 &&
+      rawGameStateCandidate.seed.length <= MAX_SEED_STRING_LENGTH
+    ) {
+      migratedLegacyBaseSeed = normalizeBaseSeed(rawGameStateCandidate.seed.trim())
+    }
+  }
+
   const legacyGameStateInput = {
     ...rawGameStateCandidate,
-    ...(rawGameStateCandidate.baseSeed === undefined &&
-    rawGameStateCandidate.seed !== undefined
-      ? { baseSeed: rawGameStateCandidate.seed }
+    ...(migratedLegacyBaseSeed !== undefined
+      ? { baseSeed: migratedLegacyBaseSeed }
       : {}),
     ...(rawGameStateCandidate.seed === undefined &&
     rawGameStateCandidate.baseSeed !== undefined
@@ -2127,6 +2485,7 @@ export async function listPlayerSaves() {
   } catch (error) {
     return mapFirestoreSaveError(error, 'listing saves', {
       operationType: 'list_saves',
+      slotId: 'collection',
       slotCategory: 'collection',
     })
   }
@@ -2186,6 +2545,7 @@ export async function readSaveSlot(slotId) {
   } catch (error) {
     return mapFirestoreSaveError(error, `reading slot "${slotId}"`, {
       operationType: 'read_slot',
+      slotId,
       slotCategory,
     })
   }
@@ -2255,6 +2615,7 @@ export async function writeManualSave(slotId, gameStateInput, options = {}) {
   } catch (error) {
     return mapFirestoreSaveError(error, `saving to slot "${slotId}"`, {
       operationType: 'manual_save',
+      slotId,
       slotCategory: SLOT_TYPES.MANUAL,
     })
   } finally {
@@ -2336,6 +2697,7 @@ export async function writeAutosave(gameStateInput, options = {}) {
   } catch (error) {
     return mapFirestoreSaveError(error, 'writing autosave', {
       operationType: 'autosave',
+      slotId: AUTOSAVE_SLOT_ID,
       slotCategory: SLOT_TYPES.AUTOSAVE,
     })
   } finally {
@@ -2389,6 +2751,7 @@ export async function deleteManualSave(slotId) {
   } catch (error) {
     return mapFirestoreSaveError(error, `deleting slot "${slotId}"`, {
       operationType: 'delete_slot',
+      slotId,
       slotCategory: SLOT_TYPES.MANUAL,
     })
   } finally {
@@ -2429,6 +2792,7 @@ export async function hasSaveInSlot(slotId) {
   } catch (error) {
     return mapFirestoreSaveError(error, `checking slot "${slotId}"`, {
       operationType: 'check_slot',
+      slotId,
       slotCategory,
     })
   }
