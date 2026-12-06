@@ -1707,7 +1707,7 @@ function MazeViewport3D({
       setIncapacitatedEnemies([])
       setEnemyWakeNotices([])
       const entryPath = latestPropsRef.current.arrivalEntryPath
-      const shouldResetWeaponChamber = entryPath !== 'replay_level'
+      const shouldResetWeaponChamber = entryPath !== 'cloud_save_restore'
       if (!isMazeChange && isRunChange) {
         engine.resetCombat({
           preserveSpawnSequence: true,

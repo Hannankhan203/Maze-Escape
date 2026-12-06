@@ -782,9 +782,11 @@ function applyReplayLevelTransition(state, action = {}, options = {}) {
   const nextLevelsCompleted = isReplayingCompletedRun
     ? Math.max(0, (state.levelsCompleted || 0) - 1)
     : state.levelsCompleted || 0
-  const { flareAmmo, maxFlareAmmo, chamberLoaded } = options?.resetFlareAmmo
-    ? resolveInitialFlareState(action)
-    : resolvePreservedFlareState(state, action)
+  const shouldPreserveFlareAmmo =
+    options?.resetFlareAmmo === false || action?.preserveFlareAmmo === true
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } = shouldPreserveFlareAmmo
+    ? resolvePreservedFlareState(state, action)
+    : resolveInitialFlareState(action)
 
   return buildStateFromMaze(
     state.maze,
@@ -2644,7 +2646,7 @@ export function gameReducer(state, action) {
     }
 
     case 'REPLAY_LEVEL': {
-      return applyReplayLevelTransition(state, action)
+      return applyReplayLevelTransition(state, action, { resetFlareAmmo: true })
     }
 
     case 'RESET_RUN': {

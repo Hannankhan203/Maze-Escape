@@ -102,17 +102,21 @@ export default function AbilitiesContent({
           ? activeEffects?.timeFragmentRemainingMs || 0
           : type === COLLECTIBLE_TYPES.WATCHERS_EYE
             ? activeEffects?.watchersEyeRemainingMs || 0
-            : 0
+            : type === COLLECTIBLE_TYPES.SPECTRAL_COMPASS
+              ? activeEffects?.spectralCompassRemainingMs || 0
+              : type === COLLECTIBLE_TYPES.SPIRIT_LANTERN
+                ? activeEffects?.spiritLanternRemainingMs || 0
+                : 0
     const isActive = remainingMs > 0
     const shortcutLabel =
       type === COLLECTIBLE_TYPES.PHANTOM_VEIL
-        ? formatKeyTokenLabel(keyBindings.phantomVeil)
+        ? formatKeyTokenLabel(keyBindings.phantomVeil) || COLLECTIBLE_CONFIG[type]?.shortcut || ''
         : type === COLLECTIBLE_TYPES.TIME_FRAGMENT
-          ? formatKeyTokenLabel(keyBindings.timeFragment)
+          ? formatKeyTokenLabel(keyBindings.timeFragment) || COLLECTIBLE_CONFIG[type]?.shortcut || ''
           : type === COLLECTIBLE_TYPES.WATCHERS_EYE
-            ? formatKeyTokenLabel(keyBindings.watchersEye)
+            ? formatKeyTokenLabel(keyBindings.watchersEye) || COLLECTIBLE_CONFIG[type]?.shortcut || ''
             : type === COLLECTIBLE_TYPES.ECHO_PULSE
-              ? formatKeyTokenLabel(keyBindings.echoPulse)
+              ? formatKeyTokenLabel(keyBindings.echoPulse) || COLLECTIBLE_CONFIG[type]?.shortcut || ''
               : ''
 
     return {
