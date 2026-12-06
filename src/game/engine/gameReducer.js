@@ -751,6 +751,13 @@ function resolveInitialFlareState(action = {}) {
   return { flareAmmo, maxFlareAmmo, chamberLoaded }
 }
 
+function resolveReplenishedFlareState() {
+  const maxFlareAmmo = MAX_FLARE_AMMO
+  const flareAmmo = MAX_FLARE_AMMO
+  const chamberLoaded = normalizeFlareChamberLoaded(true, flareAmmo)
+  return { flareAmmo, maxFlareAmmo, chamberLoaded }
+}
+
 function applyReplayLevelTransition(state, action = {}, options = {}) {
   if (!state?.maze) {
     return state
@@ -872,7 +879,7 @@ function applyAdvanceLevelTransition(state, action = {}) {
       0
   )
 
-  const { flareAmmo, maxFlareAmmo, chamberLoaded } = resolvePreservedFlareState(state, action)
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } = resolveReplenishedFlareState()
 
   return buildStateFromMaze(maze, nextSeed, (state?.eventCounter || 0) + 1, {
     currentLevel: nextLevel,
@@ -928,7 +935,11 @@ function applySetLevelTransition(state, action = {}) {
       0
   )
 
-  const { flareAmmo, maxFlareAmmo, chamberLoaded } = resolvePreservedFlareState(state, action)
+  const currentLevel = normalizeLevel(state?.currentLevel)
+  const { flareAmmo, maxFlareAmmo, chamberLoaded } =
+    targetLevel !== currentLevel
+      ? resolveReplenishedFlareState()
+      : resolvePreservedFlareState(state, action)
 
   return buildStateFromMaze(maze, levelSeed, (state?.eventCounter || 0) + 1, {
     currentLevel: targetLevel,

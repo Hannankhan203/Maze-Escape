@@ -352,7 +352,7 @@ export function resolveFlareAmmoCap(maxAmmo = MAX_FLARE_AMMO) {
   if (!Number.isFinite(numeric) || numeric <= 0) {
     return MAX_FLARE_AMMO
   }
-  return Math.max(1, Math.floor(numeric))
+  return Math.min(MAX_FLARE_AMMO, Math.max(1, Math.floor(numeric)))
 }
 
 export function resolveFlareAmmoPickupReward(rawReward = FLARE_AMMO_PICKUP_REWARD) {
