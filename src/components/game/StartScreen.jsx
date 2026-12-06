@@ -8,7 +8,7 @@ import HowToPlayContent from './HowToPlayContent.jsx'
 
 const DeveloperSandboxView = lazy(() => import('../sandbox/DeveloperSandboxView.jsx'))
 import bgImage from '../../assets/images/start_screen_background_1795627907701.jpg'
-import { authenticateDeveloperCode, isProductionEnvironment } from '../../game/sandbox/sandboxAccess.js'
+import { authenticateDeveloperCode } from '../../game/sandbox/sandboxAccess.js'
 import AccountStatusBar from '../auth/AccountStatusBar.jsx'
 import AuthModal from '../auth/AuthModal.jsx'
 import SaveLoadView from '../save/SaveLoadView.jsx'
@@ -90,11 +90,27 @@ export default function StartScreen({
   const isMountedRef = useRef(true)
   const pendingStartLaunchRef = useRef(false)
   const launchDispatchedRef = useRef(false)
+  const titleClickCountRef = useRef(0)
+  const titleClickTimerRef = useRef(null)
+  const devUnlockTimerRef = useRef(null)
+  const developerAccessRef = useRef(developerAccess)
+
+  useEffect(() => {
+    developerAccessRef.current = developerAccess
+  }, [developerAccess])
 
   useEffect(() => {
     isMountedRef.current = true
     return () => {
       isMountedRef.current = false
+      if (titleClickTimerRef.current !== null) {
+        clearTimeout(titleClickTimerRef.current)
+        titleClickTimerRef.current = null
+      }
+      if (devUnlockTimerRef.current !== null) {
+        clearTimeout(devUnlockTimerRef.current)
+        devUnlockTimerRef.current = null
+      }
     }
   }, [])
 
@@ -200,26 +216,46 @@ export default function StartScreen({
     isAuthModalOpen || (isPendingStartLaunch && !authLoading && !isAuthenticated)
   )
 
-  // Secret activation gesture state (7 clicks on title)
-  const [titleClickCount, setTitleClickCount] = useState(0)
-  const [titleClickTimer, setTitleClickTimer] = useState(null)
+  // Secret activation gesture state (7 clicks on title within 3.5s detection window)
   const [isDevAccessModalOpen, setIsDevAccessModalOpen] = useState(false)
   const [devCodeInput, setDevCodeInput] = useState('')
   const [showDevCode, setShowDevCode] = useState(false)
   const [devAccessError, setDevAccessError] = useState('')
   const [devAccessSuccess, setDevAccessSuccess] = useState('')
 
+  const resetTitleGesture = useCallback(() => {
+    titleClickCountRef.current = 0
+    if (titleClickTimerRef.current !== null) {
+      clearTimeout(titleClickTimerRef.current)
+      titleClickTimerRef.current = null
+    }
+  }, [])
+
+  const handleCloseDevAccessModal = useCallback(() => {
+    if (devUnlockTimerRef.current !== null) {
+      clearTimeout(devUnlockTimerRef.current)
+      devUnlockTimerRef.current = null
+    }
+    resetTitleGesture()
+    setIsDevAccessModalOpen(false)
+    setDevCodeInput('')
+    setShowDevCode(false)
+    setDevAccessError('')
+    setDevAccessSuccess('')
+  }, [resetTitleGesture])
+
   const navigateView = useCallback(
     (nextView) => {
-      if (nextView === 'dev-sandbox' && !developerAccess) {
+      if (nextView === 'dev-sandbox' && !developerAccessRef.current) {
         return
       }
+      resetTitleGesture()
       pendingStartLaunchRef.current = false
       setIsPendingStartLaunch(false)
       setActiveView(nextView)
       onSandboxViewChange?.(nextView === 'dev-sandbox')
     },
-    [developerAccess, onSandboxViewChange]
+    [onSandboxViewChange, resetTitleGesture]
   )
 
   const effectiveView =
@@ -266,45 +302,56 @@ export default function StartScreen({
   }, [effectiveView, effectiveAuthModalOpen, isSaveLoadBusy, navigateView])
 
   const handleTitleClick = () => {
-    if (developerAccess || isProductionEnvironment()) return
-    const nextCount = titleClickCount + 1
-    setTitleClickCount(nextCount)
-
-    if (titleClickTimer) {
-      clearTimeout(titleClickTimer)
-    }
-
-    if (nextCount >= 7) {
-      setTitleClickCount(0)
-      setIsDevAccessModalOpen(true)
-      setDevCodeInput('')
-      setDevAccessError('')
-      setDevAccessSuccess('')
+    if (
+      developerAccessRef.current ||
+      isDevAccessModalOpen ||
+      effectiveAuthModalOpen
+    ) {
       return
     }
 
-    const timer = setTimeout(() => {
-      setTitleClickCount(0)
+    if (titleClickTimerRef.current !== null) {
+      clearTimeout(titleClickTimerRef.current)
+      titleClickTimerRef.current = null
+    }
+
+    const nextCount = titleClickCountRef.current + 1
+    titleClickCountRef.current = nextCount
+
+    if (nextCount >= 7) {
+      resetTitleGesture()
+      setDevCodeInput('')
+      setShowDevCode(false)
+      setDevAccessError('')
+      setDevAccessSuccess('')
+      setIsDevAccessModalOpen(true)
+      return
+    }
+
+    titleClickTimerRef.current = setTimeout(() => {
+      titleClickCountRef.current = 0
+      titleClickTimerRef.current = null
     }, 3500)
-    setTitleClickTimer(timer)
   }
 
   const handleAuthenticateDevCode = (e) => {
     e?.preventDefault()
-    if (isProductionEnvironment()) {
-      setDevAccessError('Developer Sandbox is disabled in production builds.')
-      return
-    }
     if (!devCodeInput.trim()) {
       setDevAccessError('Please enter the developer access code.')
       return
     }
     const success = authenticateDeveloperCode(devCodeInput)
     if (success) {
+      developerAccessRef.current = true
       setDevAccessSuccess('Authorization granted. Developer Sandbox unlocked!')
       setDevAccessError('')
       onDeveloperUnlocked?.()
-      setTimeout(() => {
+      if (devUnlockTimerRef.current !== null) {
+        clearTimeout(devUnlockTimerRef.current)
+      }
+      devUnlockTimerRef.current = setTimeout(() => {
+        devUnlockTimerRef.current = null
+        if (!isMountedRef.current) return
         setIsDevAccessModalOpen(false)
         navigateView('dev-sandbox')
       }, 700)
@@ -511,7 +558,7 @@ export default function StartScreen({
       {/* Secret Developer Access Modal */}
       <Modal
         isOpen={isDevAccessModalOpen}
-        onClose={() => setIsDevAccessModalOpen(false)}
+        onClose={handleCloseDevAccessModal}
         title="DEVELOPER ACCESS"
         subtitle="Facility Override Authorization"
         size="sm"
@@ -575,7 +622,7 @@ export default function StartScreen({
               type="button"
               variant="secondary"
               size="sm"
-              onClick={() => setIsDevAccessModalOpen(false)}
+              onClick={handleCloseDevAccessModal}
             >
               Cancel
             </Button>

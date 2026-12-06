@@ -56,20 +56,20 @@ export function isProductionEnvironment() {
 
 /**
  * Returns true when developer access is enabled.
- * STRICTLY returns false in production environments, ignoring URL params or session storage.
+ * URL query-parameter activation (?devtools=1) is strictly restricted to non-production
+ * environments; hosted production requires explicit access-code authorization via
+ * authenticateDeveloperCode(), persisted in sessionStorage for the active tab.
  */
 export function isDeveloperAccessEnabled(searchOrLocation) {
-  if (isProductionEnvironment()) {
-    return false
-  }
-
   try {
-    const params = parseQueryParams(searchOrLocation)
-    if (isTruthyFlag(params.get(DEVTOOLS_QUERY_PARAM))) {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem(DEV_UNLOCKED_STORAGE_KEY, 'true')
+    if (!isProductionEnvironment()) {
+      const params = parseQueryParams(searchOrLocation)
+      if (isTruthyFlag(params.get(DEVTOOLS_QUERY_PARAM))) {
+        if (typeof sessionStorage !== 'undefined') {
+          sessionStorage.setItem(DEV_UNLOCKED_STORAGE_KEY, 'true')
+        }
+        return true
       }
-      return true
     }
     if (
       typeof sessionStorage !== 'undefined' &&
@@ -85,13 +85,9 @@ export function isDeveloperAccessEnabled(searchOrLocation) {
 }
 
 /**
- * Returns true if developer access was unlocked in sessionStorage and not in production.
+ * Returns true if developer access was explicitly unlocked in sessionStorage.
  */
 export function isDeveloperUnlockedSession() {
-  if (isProductionEnvironment()) {
-    return false
-  }
-
   try {
     return (
       typeof sessionStorage !== 'undefined' &&
@@ -104,13 +100,10 @@ export function isDeveloperUnlockedSession() {
 }
 
 /**
- * Authenticates input developer code. Fails closed in production.
+ * Authenticates input developer code against the configured or default access code.
+ * Persists session unlock state only on exact match.
  */
 export function authenticateDeveloperCode(inputCode) {
-  if (isProductionEnvironment()) {
-    return false
-  }
-
   if (typeof inputCode !== 'string') return false
   const normalized = inputCode.trim()
   if (!normalized) return false
