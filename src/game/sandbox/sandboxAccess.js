@@ -2,6 +2,39 @@ export const DEVTOOLS_QUERY_PARAM = 'devtools'
 export const SANDBOX_QUERY_PARAM = 'sandbox'
 export const DEV_UNLOCKED_STORAGE_KEY = 'maze_escape_dev_unlocked_v1'
 export const DEFAULT_DEV_ACCESS_CODE = 'dev escape'
+const MAX_DEV_ACCESS_CODE_LENGTH = 128
+
+/**
+ * SECURITY BOUNDARY NOTE:
+ * The Developer Sandbox (`DeveloperSandboxView` + local `generateMaze` runtime)
+ * is a strictly client-side local gameplay and testing mode with zero protected
+ * server-side capabilities or privileged API access.
+ *
+ * - Because Vite embeds `VITE_*` variables into the client bundle at build time,
+ *   `VITE_DEV_ACCESS_CODE` and `sessionStorage[DEV_UNLOCKED_STORAGE_KEY]` act as
+ *   an intentional local UI visibility gate (activated via the hidden 7-click
+ *   `MAZE ESCAPE` title gesture), NOT a cryptographic or server-side authentication
+ *   boundary. Do not store sensitive secrets in `VITE_DEV_ACCESS_CODE`.
+ * - Authoritative data integrity and user isolation are enforced independently by
+ *   Firebase Authentication, Cloud Firestore Security Rules (`firestore.rules`
+ *   requiring `gameState.gameMode == 'standard'`), and save/reducer guards that
+ *   reject Sandbox sessions (`isSandbox === true`) from autosave, manual save,
+ *   and campaign progression.
+ */
+
+function constantTimeStringEquals(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false
+  const lenA = a.length
+  const lenB = b.length
+  const maxLen = Math.max(lenA, lenB)
+  let diff = lenA ^ lenB
+  for (let i = 0; i < maxLen; i += 1) {
+    const codeA = i < lenA ? a.charCodeAt(i) : 0
+    const codeB = i < lenB ? b.charCodeAt(i) : 0
+    diff |= codeA ^ codeB
+  }
+  return diff === 0
+}
 
 function readSearchString(searchOrLocation) {
   if (typeof searchOrLocation === 'string') {
@@ -106,7 +139,7 @@ export function isDeveloperUnlockedSession() {
 export function authenticateDeveloperCode(inputCode) {
   if (typeof inputCode !== 'string') return false
   const normalized = inputCode.trim()
-  if (!normalized) return false
+  if (!normalized || normalized.length > MAX_DEV_ACCESS_CODE_LENGTH) return false
 
   const configuredCode =
     typeof import.meta !== 'undefined' &&
@@ -115,9 +148,12 @@ export function authenticateDeveloperCode(inputCode) {
       ? import.meta.env.VITE_DEV_ACCESS_CODE.trim()
       : ''
 
-  const expectedCode = configuredCode || DEFAULT_DEV_ACCESS_CODE
+  const expectedCode =
+    configuredCode && configuredCode.length <= MAX_DEV_ACCESS_CODE_LENGTH
+      ? configuredCode
+      : DEFAULT_DEV_ACCESS_CODE
 
-  if (normalized === expectedCode) {
+  if (constantTimeStringEquals(normalized, expectedCode)) {
     try {
       if (typeof sessionStorage !== 'undefined') {
         sessionStorage.setItem(DEV_UNLOCKED_STORAGE_KEY, 'true')

@@ -86,6 +86,7 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
 
   const docExistsRef = useRef(false)
   const cloudCreatedAtRef = useRef(null)
+  const needsCreatedAtHealRef = useRef(false)
   const lastSyncedDigestRef = useRef(null)
 
   const debounceTimerRef = useRef(null)
@@ -177,6 +178,7 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
           const result = await saveCloudSettings(uid, canonicalToSave, {
             existingCreatedAt: cloudCreatedAtRef.current,
             docExists: docExistsRef.current,
+            healCreatedAt: needsCreatedAtHealRef.current,
           })
 
           // Discard stale response if user switched accounts or signed out mid-flight
@@ -190,6 +192,7 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
 
           if (result.ok) {
             docExistsRef.current = true
+            needsCreatedAtHealRef.current = false
             lastSyncedDigestRef.current = result.data.digest
             retryCountRef.current = 0
 
@@ -321,6 +324,7 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
         docExistsRef.current = true
         hydratedUidRef.current = uid
         cloudCreatedAtRef.current = result.data.createdAt
+        needsCreatedAtHealRef.current = !result.data.createdAt
         lastSyncedDigestRef.current = result.data.digest
 
         const resolvedSettings = applyPreHydrationEdits(
@@ -357,6 +361,7 @@ export function useCloudSettingsSync({ settings, setSettings, auth }) {
       docExistsRef.current = false
       hydratedUidRef.current = uid
       cloudCreatedAtRef.current = null
+      needsCreatedAtHealRef.current = false
       lastSyncedDigestRef.current = null
 
       const hasExplicitPreHydrationEdits = hasPreHydrationEdits(pendingEdits)

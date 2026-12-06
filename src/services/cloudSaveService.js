@@ -154,6 +154,49 @@ const REQUIRED_GAME_STATE_KEYS = Object.freeze([
   'maxBattery',
 ])
 
+const ALLOWED_GAME_STATE_KEYS = Object.freeze([
+  'gameMode',
+  'baseSeed',
+  'seed',
+  'currentLevel',
+  'levelsCompleted',
+  'highestLevelReached',
+  'objectivesEnabled',
+  'playerPos',
+  'lastDirection',
+  'health',
+  'maxHealth',
+  'battery',
+  'maxBattery',
+  'flareAmmo',
+  'maxFlareAmmo',
+  'chamberLoaded',
+  'incapacitatedEnemies',
+  'damageTaken',
+  'hitsTaken',
+  'hasWon',
+  'isGameOver',
+  'remainingItemIds',
+  'totalItems',
+  'itemsCollected',
+  'shardsCollected',
+  'totalShards',
+  'shardBonus',
+  'nonShardCollectiblesCollected',
+  'totalNonShardCollectibles',
+  'collectibleBonus',
+  'remainingKeycardIds',
+  'totalKeys',
+  'keysCollected',
+  'isExitLocked',
+  'inventory',
+  'activeEffects',
+  'levelBaseCumulativeScore',
+  'cumulativeScore',
+  'completedLevelScores',
+  'playtimeMs',
+])
+
 const VALID_DIRECTIONS = Object.freeze(['up', 'down', 'left', 'right'])
 
 const ACTIVE_EFFECT_KEYS = Object.freeze(Object.keys(createInitialActiveEffects()))
@@ -709,6 +752,16 @@ function isFirestoreTimestampLike(value) {
   )
 }
 
+function isValidStoredFirestoreTimestamp(value, maxMillis = Date.now() + 60000) {
+  if (!isFirestoreTimestampLike(value)) return false
+  try {
+    const ms = value.toMillis()
+    return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 && ms <= maxMillis
+  } catch {
+    return false
+  }
+}
+
 function isServerTimestampSentinel(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false
@@ -771,7 +824,7 @@ function extractStringIdList(itemsOrIds, maxItems = MAX_REMAINING_IDS) {
           ? entry.id
           : null
 
-    if (!rawId || !rawId.trim() || rawId.length > 128) {
+    if (!rawId || !rawId.trim() || rawId.length > 128 || rawId.includes('\n')) {
       return null
     }
     const normalizedId = rawId.trim()
@@ -1019,7 +1072,12 @@ export function buildCloudSaveGameState(rawState, options = {}) {
     )
   }
 
-  if (rawState.isSandbox === true || rawState.gameMode === GAME_MODES.SANDBOX) {
+  if (
+    Boolean(rawState.isSandbox) ||
+    Boolean(rawState.sandboxConfig) ||
+    Boolean(rawState.sandboxPayload) ||
+    (rawState.gameMode !== undefined && rawState.gameMode !== GAME_MODES.STANDARD)
+  ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
       'Developer Sandbox sessions cannot be saved to standard cloud save slots.'
@@ -1724,6 +1782,28 @@ export function validateCloudSaveDocument(
     )
   }
 
+  if (
+    'keysCollected' in metadata &&
+    'totalKeys' in metadata &&
+    metadata.totalKeys < metadata.keysCollected
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'metadata.totalKeys must be greater than or equal to metadata.keysCollected.'
+    )
+  }
+
+  if (
+    'shardsCollected' in metadata &&
+    'totalShards' in metadata &&
+    metadata.totalShards < metadata.shardsCollected
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'metadata.totalShards must be greater than or equal to metadata.shardsCollected.'
+    )
+  }
+
   // Validate gameState (mirrors firestore.rules isValidGameState)
   const gameState = documentData.gameState
   if (!isPlainObject(gameState)) {
@@ -1733,6 +1813,33 @@ export function validateCloudSaveDocument(
     )
   }
 
+  if (
+    Boolean(gameState.isSandbox) ||
+    (gameState.isSandbox !== undefined && gameState.isSandbox !== false) ||
+    Boolean(gameState.sandboxConfig) ||
+    Boolean(gameState.sandboxPayload) ||
+    (gameState.gameMode !== undefined && gameState.gameMode !== GAME_MODES.STANDARD)
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'Only standard campaign sessions may be stored in cloud save slots.'
+    )
+  }
+
+  const gameStateKeys = Object.keys(gameState)
+  for (let i = 0; i < gameStateKeys.length; i += 1) {
+    const key = gameStateKeys[i]
+    if (key === 'isSandbox' && (gameState.isSandbox === false || gameState.isSandbox === undefined)) {
+      continue
+    }
+    if (!ALLOWED_GAME_STATE_KEYS.includes(key)) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+        `gameState contains disallowed field "${key}".`
+      )
+    }
+  }
+
   for (let i = 0; i < REQUIRED_GAME_STATE_KEYS.length; i += 1) {
     if (!(REQUIRED_GAME_STATE_KEYS[i] in gameState)) {
       return createFailure(
@@ -1740,13 +1847,6 @@ export function validateCloudSaveDocument(
         `gameState is missing required field "${REQUIRED_GAME_STATE_KEYS[i]}".`
       )
     }
-  }
-
-  if ('gameMode' in gameState && gameState.gameMode !== GAME_MODES.STANDARD) {
-    return createFailure(
-      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-      'Only standard campaign sessions may be stored in cloud save slots.'
-    )
   }
 
   if (
@@ -1989,7 +2089,11 @@ export function validateCloudSaveDocument(
       !Array.isArray(gameState.remainingItemIds) ||
       gameState.remainingItemIds.length > MAX_REMAINING_IDS ||
       !gameState.remainingItemIds.every(
-        (id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 128
+        (id) =>
+          typeof id === 'string' &&
+          id.trim().length > 0 &&
+          id.length <= 128 &&
+          !id.includes('\n')
       )
     ) {
       return createFailure(
@@ -2004,7 +2108,11 @@ export function validateCloudSaveDocument(
       !Array.isArray(gameState.remainingKeycardIds) ||
       gameState.remainingKeycardIds.length > MAX_REMAINING_IDS ||
       !gameState.remainingKeycardIds.every(
-        (id) => typeof id === 'string' && id.trim().length > 0 && id.length <= 128
+        (id) =>
+          typeof id === 'string' &&
+          id.trim().length > 0 &&
+          id.length <= 128 &&
+          !id.includes('\n')
       )
     ) {
       return createFailure(
@@ -2012,6 +2120,69 @@ export function validateCloudSaveDocument(
         `gameState.remainingKeycardIds must be a bounded array (<= ${MAX_REMAINING_IDS}) of non-empty strings.`
       )
     }
+  }
+
+  const boundedIntChecks = [
+    ['keysCollected', MAX_KEY_COUNT],
+    ['totalKeys', MAX_KEY_COUNT],
+    ['shardsCollected', MAX_SHARD_COUNT],
+    ['totalShards', MAX_SHARD_COUNT],
+    ['itemsCollected', MAX_SHARD_COUNT],
+    ['totalItems', MAX_SHARD_COUNT],
+    ['nonShardCollectiblesCollected', MAX_SHARD_COUNT],
+    ['totalNonShardCollectibles', MAX_SHARD_COUNT],
+    ['damageTaken', 100000000],
+    ['hitsTaken', 10000000],
+    ['shardBonus', 1000000000],
+    ['collectibleBonus', 1000000000],
+    ['levelBaseCumulativeScore', MAX_SCORE],
+    ['cumulativeScore', MAX_SCORE],
+    ['playtimeMs', MAX_PLAYTIME_MS],
+  ]
+
+  for (let i = 0; i < boundedIntChecks.length; i += 1) {
+    const [field, maxBound] = boundedIntChecks[i]
+    if (field in gameState) {
+      const val = gameState[field]
+      if (!Number.isInteger(val) || val < 0 || val > maxBound) {
+        return createFailure(
+          CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+          `gameState.${field} must be an integer between 0 and ${maxBound}.`
+        )
+      }
+    }
+  }
+
+  if (
+    'keysCollected' in gameState &&
+    'totalKeys' in gameState &&
+    gameState.totalKeys < gameState.keysCollected
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'gameState.totalKeys must be greater than or equal to gameState.keysCollected.'
+    )
+  }
+
+  if (
+    'shardsCollected' in gameState &&
+    'totalShards' in gameState &&
+    gameState.totalShards < gameState.shardsCollected
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'gameState.totalShards must be greater than or equal to gameState.shardsCollected.'
+    )
+  }
+
+  if (
+    'playtimeMs' in gameState &&
+    metadata.playtimeMs !== gameState.playtimeMs
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'metadata.playtimeMs must match gameState.playtimeMs.'
+    )
   }
 
   if ('completedLevelScores' in gameState) {
@@ -2106,13 +2277,11 @@ export function buildCloudSaveDocument({
   let resolvedCreatedAt
   if (createdAt !== undefined && createdAt !== null) {
     if (useServerTimestamps) {
-      if (isFirestoreTimestampLike(createdAt)) {
+      if (isValidStoredFirestoreTimestamp(createdAt) || isServerTimestampSentinel(createdAt)) {
         resolvedCreatedAt = createdAt
       } else {
-        return createFailure(
-          CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
-          'Live Firestore writes require createdAt to be a Firestore Timestamp or omitted for serverTimestamp().'
-        )
+        // Legacy or normalized ISO string createdAt values heal to serverTimestamp() on live writes
+        resolvedCreatedAt = serverTimestamp()
       }
     } else if (
       (typeof createdAt === 'string' && createdAt.trim().length > 0) ||
@@ -2288,15 +2457,38 @@ export function normalizeReadSaveDocument(slotId, rawData) {
   const createdAtIso = normalizeTimestampToIso(rawData.createdAt)
   const resolvedUpdatedAtIso = updatedAtIso || createdAtIso
 
+  const rawGameStateObj = isPlainObject(rawData.gameState) ? rawData.gameState : null
+  if (
+    Boolean(rawData.isSandbox) ||
+    Boolean(rawData.sandboxConfig) ||
+    Boolean(rawData.sandboxPayload) ||
+    (rawData.gameMode !== undefined && rawData.gameMode !== GAME_MODES.STANDARD) ||
+    (rawGameStateObj &&
+      (Boolean(rawGameStateObj.isSandbox) ||
+        (rawGameStateObj.isSandbox !== undefined && rawGameStateObj.isSandbox !== false) ||
+        Boolean(rawGameStateObj.sandboxConfig) ||
+        Boolean(rawGameStateObj.sandboxPayload) ||
+        (rawGameStateObj.gameMode !== undefined &&
+          rawGameStateObj.gameMode !== GAME_MODES.STANDARD)))
+  ) {
+    return null
+  }
+
   // Fast path: document already satisfies current schema and includes all current gameState fields
   const hasCompleteCurrentGameState =
-    isPlainObject(rawData.gameState) &&
-    typeof rawData.gameState.chamberLoaded === 'boolean' &&
-    Number.isInteger(rawData.gameState.flareAmmo) &&
-    Number.isInteger(rawData.gameState.maxFlareAmmo) &&
-    Array.isArray(rawData.gameState.incapacitatedEnemies)
+    rawGameStateObj !== null &&
+    typeof rawGameStateObj.chamberLoaded === 'boolean' &&
+    Number.isInteger(rawGameStateObj.flareAmmo) &&
+    Number.isInteger(rawGameStateObj.maxFlareAmmo) &&
+    Array.isArray(rawGameStateObj.incapacitatedEnemies)
 
   if (hasCompleteCurrentGameState) {
+    const normalizedFastGameState = {
+      ...rawGameStateObj,
+      gameMode: GAME_MODES.STANDARD,
+    }
+    delete normalizedFastGameState.isSandbox
+
     const directCandidate = {
       schemaVersion: rawData.schemaVersion,
       slotId: rawData.slotId,
@@ -2309,7 +2501,7 @@ export function normalizeReadSaveDocument(slotId, rawData) {
       ...(createdAtIso ? { createdAt: createdAtIso } : {}),
       updatedAt: resolvedUpdatedAtIso,
       metadata: rawData.metadata,
-      gameState: rawData.gameState,
+      gameState: normalizedFastGameState,
     }
 
     const directValidation = validateCloudSaveDocument(
@@ -2688,53 +2880,49 @@ async function resolveDocumentForSlotWrite(
   docRef,
   uid,
   builtDocument,
-  explicitCreatedAt,
+  _explicitCreatedAt,
   { slotId, slotCategory, parentOperationType } = {}
 ) {
-  let documentToWrite = builtDocument
-  if (!isFirestoreTimestampLike(explicitCreatedAt)) {
-    let existingSnap
-    try {
-      existingSnap = await getDoc(docRef)
-    } catch (error) {
-      return mapFirestoreSaveError(
-        error,
-        `reading existing slot "${slotId || 'unknown'}" before write`,
-        {
-          operationType: parentOperationType
-            ? `${parentOperationType}_preflight_read`
-            : 'preflight_read',
-          operationStage: CLOUD_SAVE_OPERATION_STAGES.PRELIMINARY_DOCUMENT_READ,
-          slotId,
-          slotCategory,
-          requestedUid: uid,
-        }
-      )
-    }
-
-    if (auth?.currentUser?.uid !== uid) {
-      return createFailure(
-        CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
-        'Authenticated user changed before cloud save write could execute.'
-      )
-    }
-    if (existingSnap.exists()) {
-      const existingData = existingSnap.data()
-      if (isFirestoreTimestampLike(existingData?.createdAt)) {
-        documentToWrite = {
-          ...builtDocument,
-          createdAt: existingData.createdAt,
-        }
+  let existingSnap
+  try {
+    existingSnap = await getDoc(docRef)
+  } catch (error) {
+    return mapFirestoreSaveError(
+      error,
+      `reading existing slot "${slotId || 'unknown'}" before write`,
+      {
+        operationType: parentOperationType
+          ? `${parentOperationType}_preflight_read`
+          : 'preflight_read',
+        operationStage: CLOUD_SAVE_OPERATION_STAGES.PRELIMINARY_DOCUMENT_READ,
+        slotId,
+        slotCategory,
+        requestedUid: uid,
       }
-    }
-  } else if (auth?.currentUser?.uid !== uid) {
+    )
+  }
+
+  if (auth?.currentUser?.uid !== uid) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
       'Authenticated user changed before cloud save write could execute.'
     )
   }
 
-  return createSuccess({ document: documentToWrite })
+  let resolvedCreatedAt = serverTimestamp()
+  if (existingSnap.exists()) {
+    const existingData = existingSnap.data()
+    if (isValidStoredFirestoreTimestamp(existingData?.createdAt)) {
+      resolvedCreatedAt = existingData.createdAt
+    }
+  }
+
+  return createSuccess({
+    document: {
+      ...builtDocument,
+      createdAt: resolvedCreatedAt,
+    },
+  })
 }
 
 /**

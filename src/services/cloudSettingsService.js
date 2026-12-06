@@ -14,7 +14,6 @@ import {
   getDoc,
   serverTimestamp,
   setDoc,
-  updateDoc,
 } from 'firebase/firestore'
 import {
   auth,
@@ -488,23 +487,14 @@ function isFirestoreTimestampLike(value) {
   )
 }
 
-function isServerTimestampSentinel(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+function isValidPreservedCreatedAt(value, maxMillis = Date.now() + 60000) {
+  if (!isFirestoreTimestampLike(value)) return false
+  try {
+    const ms = value.toMillis()
+    return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 && ms <= maxMillis
+  } catch {
     return false
   }
-  if (value._methodName === 'serverTimestamp') {
-    return true
-  }
-  const ctorName = value.constructor?.name
-  return typeof ctorName === 'string' && ctorName.includes('FieldValue')
-}
-
-function isValidPreservedCreatedAt(value) {
-  if (!value) return false
-  if (isFirestoreTimestampLike(value)) return true
-  if (value instanceof Date && Number.isFinite(value.getTime())) return true
-  if (isServerTimestampSentinel(value)) return true
-  return false
 }
 
 function normalizeTimestampToIso(value) {
@@ -599,7 +589,7 @@ function validateCanonicalSettingsShape(canonical) {
     return 'Invalid controls.touchControls value.'
   }
   if (!hasExactKeys(controls.keyBindings, KEY_BINDING_ACTION_ORDER)) {
-    return 'controls.keyBindings must contain exact 13 action keys.'
+    return 'controls.keyBindings must contain exact 14 action keys.'
   }
   const seenTokens = new Set()
   for (let i = 0; i < KEY_BINDING_ACTION_ORDER.length; i += 1) {
@@ -909,44 +899,38 @@ export async function saveCloudSettings(uid, settings, options = {}) {
     const { document, canonicalSettings, digest, sizeBytes, usedExistingCreatedAt } =
       built.data
 
-    if (!usedExistingCreatedAt && options.docExists === true) {
-      let needsCreateFallback = false
+    if (!usedExistingCreatedAt && options.docExists === true && !options.healCreatedAt) {
+      let existingSnap = null
       try {
-        await updateDoc(docRef, {
-          schemaVersion: document.schemaVersion,
-          audio: document.audio,
-          controls: document.controls,
-          graphics: document.graphics,
-          gameplay: document.gameplay,
-          updatedAt: serverTimestamp(),
+        existingSnap = await getDoc(docRef)
+      } catch (readErr) {
+        return mapFirestoreSettingsError(readErr, 'reading cloud settings before update', {
+          operationStage: CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_READ,
+          requestedUid: authorizedUid,
         })
-      } catch (updateErr) {
-        const rawCode =
-          typeof updateErr?.code === 'string' ? updateErr.code.toLowerCase() : ''
-        if (rawCode === 'not-found' || rawCode === 'firestore/not-found') {
-          needsCreateFallback = true
-        } else {
-          return mapFirestoreSettingsError(updateErr, 'updating cloud settings', {
-            operationStage: CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_UPDATE,
-            requestedUid: authorizedUid,
-          })
-        }
       }
 
-      if (needsCreateFallback) {
-        try {
-          await setDoc(docRef, document)
-        } catch (fallbackErr) {
-          return mapFirestoreSettingsError(
-            fallbackErr,
-            'creating cloud settings after missing doc',
-            {
-              operationStage:
-                CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_WRITE_FALLBACK,
-              requestedUid: authorizedUid,
-            }
-          )
-        }
+      if (auth?.currentUser?.uid !== authorizedUid) {
+        return createFailure(
+          CLOUD_SETTINGS_ERROR_CODES.UID_MISMATCH,
+          'Active user changed before saving cloud settings.'
+        )
+      }
+
+      const existingCreatedAt = existingSnap?.exists()
+        ? existingSnap.data()?.createdAt
+        : null
+      const docToWrite = isValidPreservedCreatedAt(existingCreatedAt)
+        ? { ...document, createdAt: existingCreatedAt }
+        : document
+
+      try {
+        await setDoc(docRef, docToWrite)
+      } catch (writeErr) {
+        return mapFirestoreSettingsError(writeErr, 'updating cloud settings', {
+          operationStage: CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_UPDATE,
+          requestedUid: authorizedUid,
+        })
       }
     } else {
       try {

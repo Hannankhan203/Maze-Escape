@@ -905,6 +905,9 @@ function applyAdvanceLevelTransition(state, action = {}) {
 }
 
 function applySetLevelTransition(state, action = {}) {
+  if (state?.isSandbox) {
+    return state
+  }
   const targetLevel = normalizeLevel(action?.level ?? state?.currentLevel)
   const baseSeed = normalizeBaseSeed(
     action?.baseSeed ?? state?.baseSeed ?? state?.seed
@@ -952,6 +955,10 @@ function applySetLevelTransition(state, action = {}) {
     ),
     baseSeed,
     objectivesEnabled,
+    isSandbox: false,
+    gameMode: GAME_MODES.STANDARD,
+    sandboxConfig: null,
+    sandboxPayload: null,
     maxHealth: action?.maxHealth ?? state?.maxHealth,
     maxBattery: action?.maxBattery ?? state?.maxBattery,
     flareAmmo,
@@ -1020,6 +1027,7 @@ function applyNewGameTransition(state, action = {}) {
     isSandbox: false,
     gameMode: GAME_MODES.STANDARD,
     sandboxConfig: null,
+    sandboxPayload: null,
     maxHealth: action?.maxHealth ?? 100,
     maxBattery: action?.maxBattery ?? 100,
     flareAmmo,
@@ -2675,6 +2683,11 @@ export function gameReducer(state, action) {
       if (
         !restored ||
         typeof restored !== 'object' ||
+        Boolean(restored.isSandbox) ||
+        Boolean(restored.sandboxConfig) ||
+        Boolean(restored.sandboxPayload) ||
+        (restored.gameMode !== undefined &&
+          restored.gameMode !== GAME_MODES.STANDARD) ||
         !restored.maze ||
         !Array.isArray(restored.maze.grid) ||
         !restored.playerPos ||
@@ -2701,6 +2714,10 @@ export function gameReducer(state, action) {
       )
       return {
         ...restored,
+        isSandbox: false,
+        gameMode: GAME_MODES.STANDARD,
+        sandboxConfig: null,
+        sandboxPayload: null,
         maxFlareAmmo: restoredMaxFlareAmmo,
         flareAmmo: restoredFlareAmmo,
         chamberLoaded: restoredChamberLoaded,

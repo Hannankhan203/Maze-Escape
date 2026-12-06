@@ -240,7 +240,12 @@ export function reconstructGameStateFromCloudSave(saveDocument, options = {}) {
   }
 
   const saved = saveDocument.gameState
-  if (saved.gameMode === GAME_MODES.SANDBOX || saved.isSandbox === true) {
+  if (
+    Boolean(saved.isSandbox) ||
+    Boolean(saved.sandboxConfig) ||
+    Boolean(saved.sandboxPayload) ||
+    (saved.gameMode !== undefined && saved.gameMode !== GAME_MODES.STANDARD)
+  ) {
     return createRestorationFailure(
       'unsupported_mode',
       'Sandbox saves cannot be restored into standard campaign gameplay.'
