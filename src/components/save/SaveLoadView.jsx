@@ -729,9 +729,11 @@ function SaveLoadSessionPanel({
               {incompatibleRecord.reason}
             </p>
             <span className="lv-save-slot__incompatible-hint">
-              {isSaveMode && !isAutosave
-                ? 'Existing slot data is preserved until you explicitly confirm an overwrite.'
-                : 'Occupied slot cannot be loaded directly. You can replace it in Save Game.'}
+              {isAutosave
+                ? 'Occupied autosave cannot be loaded directly. It will be repaired automatically on your next gameplay autosave checkpoint.'
+                : isSaveMode
+                  ? 'Existing slot data is preserved until you explicitly confirm an overwrite.'
+                  : 'Occupied slot cannot be loaded directly. You can replace it in Save Game.'}
             </span>
           </div>
         ) : (

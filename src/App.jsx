@@ -1818,6 +1818,9 @@ function DesktopMazeApp({
 
   const checkLiveAutosaveEligibility = useCallback(() => {
     const gate = liveAutosaveGateRef.current
+    if (gate.isAnyModalOpen) {
+      return false
+    }
     return isGameplayStateEligibleForAutosave({
       isPlaying: gate.isPlaying,
       gameLaunchState: gate.gameLaunchState,
@@ -1870,6 +1873,7 @@ function DesktopMazeApp({
     }
 
     const isStableForTarget =
+      !isAnyModalOpen &&
       isGameplayStateEligibleForAutosave({
         isPlaying,
         gameLaunchState,
@@ -1927,6 +1931,7 @@ function DesktopMazeApp({
   }, [
     isPlaying,
     gameLaunchState,
+    isAnyModalOpen,
     isArrivalLocked,
     isLevelTransitionActive,
     isSpawnIntroActive,

@@ -410,11 +410,14 @@ export function createAutosaveController({
       resolvedSnapshot.gameState
     )
 
-    // 5. Enforce minimum 60s interval and dirty-state requirement for periodic saves
+    // 5. Enforce minimum 60s interval for periodic saves (or 5s backoff when retrying an unconfirmed transition checkpoint)
     const now = nowFn()
     const isRetryingFailedCheckpoint = hasUnconfirmedCheckpoint()
     if (trigger === AUTOSAVE_TRIGGERS.PERIODIC) {
-      if (now - lastPeriodicAnchorMs < safeMinIntervalMs) {
+      const requiredIntervalMs = isRetryingFailedCheckpoint
+        ? Math.min(safeMinIntervalMs, 5_000)
+        : safeMinIntervalMs
+      if (now - lastPeriodicAnchorMs < requiredIntervalMs) {
         return { ok: false, skipped: true, reason: 'throttled' }
       }
       if (

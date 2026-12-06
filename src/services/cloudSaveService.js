@@ -335,18 +335,25 @@ export function mapFirestoreSaveError(
     })
   }
 
-  if (normalizedCode === 'permission-denied') {
+  if (normalizedCode === 'unauthenticated' || rawCode.startsWith('auth/')) {
     return recordAndFail(
-      CLOUD_SAVE_ERROR_CODES.PERMISSION_DENIED,
-      'Cloud Firestore rejected this operation because the current account session or save data was not accepted by the server security rules.',
+      CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
+      'Your sign-in session is no longer active. Sign in again to access cloud saves.',
       false
     )
   }
 
-  if (normalizedCode === 'unauthenticated') {
+  if (normalizedCode === 'permission-denied') {
+    if (!hasAuthenticatedContext) {
+      return recordAndFail(
+        CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
+        'Cloud Firestore rejected this operation because no active sign-in session was available. Sign in again to access cloud saves.',
+        false
+      )
+    }
     return recordAndFail(
-      CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
-      'Your sign-in session is no longer active. Sign in again to access cloud saves.',
+      CLOUD_SAVE_ERROR_CODES.PERMISSION_DENIED,
+      'Cloud Firestore rejected this operation because the current account session or save data was not accepted by the server security rules.',
       false
     )
   }
@@ -978,7 +985,9 @@ export function buildCloudSaveGameState(rawState, options = {}) {
     !Number.isInteger(rawPos.row) ||
     !Number.isInteger(rawPos.col) ||
     rawPos.row < 0 ||
-    rawPos.col < 0
+    rawPos.row > 1000 ||
+    rawPos.col < 0 ||
+    rawPos.col > 1000
   ) {
     return createFailure(
       CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
@@ -1462,6 +1471,21 @@ export function validateCloudSaveDocument(
   }
 
   if (
+    !isPlainObject(gameState.playerPos) ||
+    !Number.isInteger(gameState.playerPos.row) ||
+    !Number.isInteger(gameState.playerPos.col) ||
+    gameState.playerPos.row < 0 ||
+    gameState.playerPos.row > 1000 ||
+    gameState.playerPos.col < 0 ||
+    gameState.playerPos.col > 1000
+  ) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.INVALID_PAYLOAD,
+      'gameState.playerPos must be a valid integer grid coordinate ({ row, col }).'
+    )
+  }
+
+  if (
     typeof gameState.health !== 'number' ||
     !Number.isFinite(gameState.health) ||
     gameState.health < 0 ||
@@ -1725,10 +1749,7 @@ function normalizeTimestampToIso(value) {
 function buildNormalizedReadMetadata(rawMetadata, cleanGameState) {
   const metaObj = isPlainObject(rawMetadata) ? rawMetadata : {}
 
-  const level = toFiniteNonNegativeInt(
-    metaObj.level ?? cleanGameState.currentLevel,
-    cleanGameState.currentLevel
-  )
+  const level = Math.max(1, toFiniteNonNegativeInt(cleanGameState.currentLevel, 1))
   const playtimeMs = toFiniteNonNegativeInt(
     cleanGameState.playtimeMs ?? metaObj.playtimeMs ?? 0,
     0
@@ -1762,7 +1783,7 @@ function buildNormalizedReadMetadata(rawMetadata, cleanGameState) {
       : fallbackBattery
 
   return {
-    level: Math.max(1, level),
+    level,
     playtimeMs,
     score,
     health,
@@ -1796,8 +1817,9 @@ function buildNormalizedReadMetadata(rawMetadata, cleanGameState) {
  *
  * Safely and deterministically normalizes legacy documents (e.g. saves created
  * before `slotNumber`, `slotType`, `chamberLoaded`, `flareAmmo`, or
- * `incapacitatedEnemies` were introduced) without mutating Firestore records
- * or inventing non-deterministic state.
+ * `incapacitatedEnemies` were introduced) by deriving canonical slot identity
+ * from the authoritative Firestore document path `slotId` without mutating
+ * Firestore records or inventing non-deterministic state.
  */
 export function normalizeReadSaveDocument(slotId, rawData) {
   if (!isValidSlotId(slotId) || !isPlainObject(rawData)) {
@@ -1810,76 +1832,92 @@ export function normalizeReadSaveDocument(slotId, rawData) {
   const createdAtIso = normalizeTimestampToIso(rawData.createdAt)
   const resolvedUpdatedAtIso = updatedAtIso || createdAtIso
 
-  // Fast path: document already satisfies current schema without migration
-  const directCandidate = {
-    schemaVersion: rawData.schemaVersion,
-    slotId: rawData.slotId,
-    slotType: rawData.slotType,
-    slotNumber:
-      'slotNumber' in rawData && rawData.slotNumber !== undefined
-        ? rawData.slotNumber
-        : expectedSlotNum,
-    slotName: rawData.slotName,
-    ...(createdAtIso ? { createdAt: createdAtIso } : {}),
-    updatedAt: resolvedUpdatedAtIso,
-    metadata: rawData.metadata,
-    gameState: rawData.gameState,
-  }
+  // Fast path: document already satisfies current schema and includes all current gameState fields
+  const hasCompleteCurrentGameState =
+    isPlainObject(rawData.gameState) &&
+    typeof rawData.gameState.chamberLoaded === 'boolean' &&
+    Number.isInteger(rawData.gameState.flareAmmo) &&
+    Number.isInteger(rawData.gameState.maxFlareAmmo) &&
+    Array.isArray(rawData.gameState.incapacitatedEnemies)
 
-  const directValidation = validateCloudSaveDocument(
-    directCandidate,
-    slotId,
-    expectedSlotType
-  )
-  if (directValidation.ok) {
-    return directCandidate
+  if (hasCompleteCurrentGameState) {
+    const directCandidate = {
+      schemaVersion: rawData.schemaVersion,
+      slotId: rawData.slotId,
+      slotType: rawData.slotType,
+      slotNumber:
+        'slotNumber' in rawData && rawData.slotNumber !== undefined
+          ? rawData.slotNumber
+          : expectedSlotNum,
+      slotName: rawData.slotName,
+      ...(createdAtIso ? { createdAt: createdAtIso } : {}),
+      updatedAt: resolvedUpdatedAtIso,
+      metadata: rawData.metadata,
+      gameState: rawData.gameState,
+    }
+
+    const directValidation = validateCloudSaveDocument(
+      directCandidate,
+      slotId,
+      expectedSlotType
+    )
+    if (directValidation.ok) {
+      return directCandidate
+    }
   }
 
   // Deterministic legacy migration path:
-  // 1. Reject unsupported future schema versions or explicit cross-slot mismatches.
+  // 1. Reject unsupported future schema versions or explicit canonical cross-slot mismatches.
   const hasExplicitSchemaVersion =
     rawData.schemaVersion !== undefined && rawData.schemaVersion !== null
   if (
     hasExplicitSchemaVersion &&
     (!Number.isInteger(rawData.schemaVersion) ||
-      rawData.schemaVersion !== CLOUD_SAVE_SCHEMA_VERSION)
+      rawData.schemaVersion < 1 ||
+      rawData.schemaVersion > CLOUD_SAVE_SCHEMA_VERSION)
   ) {
     return null
   }
 
+  // If the stored document explicitly claims a DIFFERENT canonical slot ID (e.g. 'slot_2' inside 'slot_1'),
+  // treat it as an incompatible cross-slot document. Non-canonical or missing legacy identity fields
+  // (e.g. slotType: 'auto', slotNumber: 0, numeric/string legacy slot identifiers) are repaired from `slotId`.
   if (
-    rawData.slotId !== undefined &&
-    rawData.slotId !== null &&
+    typeof rawData.slotId === 'string' &&
+    isValidSlotId(rawData.slotId) &&
     rawData.slotId !== slotId
   ) {
     return null
   }
 
-  if (
-    rawData.slotType !== undefined &&
-    rawData.slotType !== null &&
-    rawData.slotType !== expectedSlotType
-  ) {
-    return null
-  }
-
-  if (
-    rawData.slotNumber !== undefined &&
-    rawData.slotNumber !== null &&
-    rawData.slotNumber !== expectedSlotNum
-  ) {
-    return null
-  }
-
   // 2. Require a recoverable gameState object (either at rawData.gameState or legacy root).
-  const rawGameStateCandidate = isPlainObject(rawData.gameState)
-    ? rawData.gameState
-    : null
+  const hasLegacyRootGameState =
+    !isPlainObject(rawData.gameState) &&
+    rawData.currentLevel !== undefined &&
+    isPlainObject(rawData.playerPos) &&
+    rawData.health !== undefined &&
+    rawData.battery !== undefined &&
+    (rawData.baseSeed !== undefined || rawData.seed !== undefined)
+
+  let rawGameStateCandidate = null
+  if (isPlainObject(rawData.gameState)) {
+    rawGameStateCandidate = rawData.gameState
+  } else if (hasLegacyRootGameState) {
+    const rootCopy = { ...rawData }
+    for (let i = 0; i < ALLOWED_ROOT_KEYS.length; i += 1) {
+      delete rootCopy[ALLOWED_ROOT_KEYS[i]]
+    }
+    rawGameStateCandidate = rootCopy
+  }
+
   if (!rawGameStateCandidate) {
     return null
   }
 
-  // If a legacy save only recorded `seed` or `baseSeed`, derive the counterpart deterministically.
+  const rawHealthNum = toFiniteNumber(rawGameStateCandidate.health, null)
+  const rawBatteryNum = toFiniteNumber(rawGameStateCandidate.battery, null)
+
+  // Derive counterpart seed or default maxHealth/maxBattery only when core fields are valid.
   const legacyGameStateInput = {
     ...rawGameStateCandidate,
     ...(rawGameStateCandidate.baseSeed === undefined &&
@@ -1889,6 +1927,16 @@ export function normalizeReadSaveDocument(slotId, rawData) {
     ...(rawGameStateCandidate.seed === undefined &&
     rawGameStateCandidate.baseSeed !== undefined
       ? { seed: rawGameStateCandidate.baseSeed }
+      : {}),
+    ...(rawGameStateCandidate.maxHealth === undefined &&
+    rawHealthNum !== null &&
+    rawHealthNum >= 0
+      ? { maxHealth: Math.max(100, rawHealthNum) }
+      : {}),
+    ...(rawGameStateCandidate.maxBattery === undefined &&
+    rawBatteryNum !== null &&
+    rawBatteryNum >= 0
+      ? { maxBattery: Math.max(100, rawBatteryNum) }
       : {}),
   }
 

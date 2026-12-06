@@ -118,7 +118,7 @@ service cloud.firestore {
             gs.chamberLoaded is bool
             && (
               !gs.chamberLoaded
-              || (!('flareAmmo' in gs) || gs.flareAmmo > 0)
+              || (('flareAmmo' in gs) && gs.flareAmmo is int && gs.flareAmmo > 0)
             )
           )
         );
@@ -421,16 +421,24 @@ service cloud.firestore {
       let expectedType = isAutosaveSlotId(slotId) ? 'autosave' : 'manual';
       let expectedNum = expectedSlotNumber(slotId);
 
-      let hasValidExistingSlotId = ('slotId' in existing) && existing.slotId == slotId;
-      let hasValidExistingSlotType = ('slotType' in existing) && existing.slotType == expectedType;
-      let hasValidExistingSlotNumber = ('slotNumber' in existing) && existing.slotNumber == expectedNum;
+      let hasValidExistingSlotId =
+        ('slotId' in existing) && (existing.slotId is string) && (existing.slotId == slotId);
+      let hasValidExistingSlotType =
+        ('slotType' in existing) && (existing.slotType is string) && (existing.slotType == expectedType);
+      let hasValidExistingSlotNumber =
+        ('slotNumber' in existing)
+        && (
+          isAutosaveSlotId(slotId)
+            ? existing.slotNumber == null
+            : (existing.slotNumber is int && existing.slotNumber == expectedNum)
+        );
 
       return incoming.slotId == slotId
         && incoming.slotType == expectedType
         && incoming.slotNumber == expectedNum
-        && (hasValidExistingSlotId ? incoming.slotId == existing.slotId : incoming.slotId == slotId)
-        && (hasValidExistingSlotType ? incoming.slotType == existing.slotType : incoming.slotType == expectedType)
-        && (hasValidExistingSlotNumber ? incoming.slotNumber == existing.slotNumber : incoming.slotNumber == expectedNum);
+        && (!hasValidExistingSlotId || incoming.slotId == existing.slotId)
+        && (!hasValidExistingSlotType || incoming.slotType == existing.slotType)
+        && (!hasValidExistingSlotNumber || incoming.slotNumber == existing.slotNumber);
     }
 
     function isValidUpdatedCreatedAt() {
