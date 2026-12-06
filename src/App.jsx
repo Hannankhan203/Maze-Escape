@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, us
 import Button from './components/common/Button.jsx'
 import LazyChunkBoundary from './components/common/LazyChunkBoundary.jsx'
 import Modal from './components/common/Modal.jsx'
+import RootErrorBoundary from './components/common/RootErrorBoundary.jsx'
 import ElevatorTransitionOverlay from './components/game/ElevatorTransitionOverlay.jsx'
 import StartScreen from './components/game/StartScreen.jsx'
 import StartTransitionOverlay from './components/game/StartTransitionOverlay.jsx'
@@ -141,6 +142,8 @@ export default function App(props) {
   const [isTouchBlocked, setIsTouchBlocked] = useState(() =>
     isTouchCapableDevice()
   )
+  const [recoverySessionKey, setRecoverySessionKey] = useState(0)
+  const [forceEntryScreen, setForceEntryScreen] = useState(false)
 
   useEffect(() => {
     if (isTouchBlocked) {
@@ -151,14 +154,33 @@ export default function App(props) {
     })
   }, [isTouchBlocked])
 
+  const handleReturnToEntryFromError = useCallback(() => {
+    void suspendSharedAudioContext()
+    setForceEntryScreen(true)
+    setRecoverySessionKey((prev) => prev + 1)
+  }, [])
+
+  const handleRetryFromError = useCallback(() => {
+    setForceEntryScreen(false)
+  }, [])
+
   if (isTouchBlocked) {
     return <TouchUnsupportedScreen />
   }
 
+  const effectiveProps = forceEntryScreen
+    ? { ...props, initialPlaying: false }
+    : props
+
   return (
-    <AuthProvider>
-      <DesktopMazeApp {...props} />
-    </AuthProvider>
+    <RootErrorBoundary
+      onRetry={handleRetryFromError}
+      onReturnToEntry={handleReturnToEntryFromError}
+    >
+      <AuthProvider>
+        <DesktopMazeApp key={recoverySessionKey} {...effectiveProps} />
+      </AuthProvider>
+    </RootErrorBoundary>
   )
 }
 
