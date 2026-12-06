@@ -20,7 +20,9 @@ import {
   auth,
   db,
   firebaseConfigError,
+  firebaseProjectId,
   firebaseStatus,
+  firestoreDatabaseId,
   isFirebaseConfigured,
 } from './firebase.js'
 import {
@@ -138,6 +140,13 @@ function createSuccess(data) {
   return { ok: true, data }
 }
 
+export const CLOUD_SETTINGS_OPERATION_STAGES = Object.freeze({
+  SETTINGS_READ: 'settings_read',
+  SETTINGS_UPDATE: 'settings_update',
+  SETTINGS_WRITE: 'settings_write',
+  SETTINGS_WRITE_FALLBACK: 'settings_write_fallback',
+})
+
 function createFailure(code, message, options = {}) {
   const error = {
     code,
@@ -146,6 +155,15 @@ function createFailure(code, message, options = {}) {
   }
   if (options.firestoreCode) {
     error.firestoreCode = options.firestoreCode
+  }
+  if (options.firestoreMessage) {
+    error.firestoreMessage = options.firestoreMessage
+  }
+  if (options.operationStage) {
+    error.operationStage = options.operationStage
+  }
+  if (options.cause !== undefined) {
+    error.cause = options.cause
   }
   if (options.details) {
     error.details = options.details
@@ -157,9 +175,92 @@ function isOfflineNavigator() {
   return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
+const SETTINGS_DIAGNOSTIC_DEDUPE_WINDOW_MS = 30000
+const MAX_SETTINGS_DIAGNOSTIC_ENTRIES = 32
+const recentSettingsDiagnostics = new Map()
+
+function sanitizeSettingsErrorMessage(rawMessage, requestedUid = null) {
+  if (typeof rawMessage !== 'string') {
+    return 'Unknown Firestore error'
+  }
+  let sanitized = rawMessage.replace(/\s+/g, ' ').trim()
+  if (!sanitized) {
+    return 'Unknown Firestore error'
+  }
+  if (typeof requestedUid === 'string' && requestedUid.trim().length >= 6) {
+    sanitized = sanitized.split(requestedUid.trim()).join('[uid]')
+  }
+  const activeUid =
+    typeof auth?.currentUser?.uid === 'string' ? auth.currentUser.uid.trim() : ''
+  if (activeUid.length >= 6) {
+    sanitized = sanitized.split(activeUid).join('[uid]')
+  }
+  sanitized = sanitized
+    .replace(/players\/[^/\s,)]+/gi, 'players/[uid]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[redacted-token]')
+  if (sanitized.length > 240) {
+    return `${sanitized.slice(0, 237)}...`
+  }
+  return sanitized
+}
+
+function logSafeCloudSettingsDiagnostic({
+  operationStage,
+  firestoreCode,
+  firestoreMessage,
+  authMode,
+  isAuthenticated,
+  uidMatchesRequest,
+  projectId,
+  databaseId,
+}) {
+  if (typeof console === 'undefined' || typeof console.warn !== 'function') {
+    return
+  }
+
+  const safeStage =
+    typeof operationStage === 'string' && operationStage ? operationStage : 'unknown'
+  const safeCode =
+    typeof firestoreCode === 'string' && firestoreCode ? firestoreCode : 'unknown'
+  const safeAuthMode =
+    authMode === 'anonymous' || authMode === 'authenticated' || authMode === 'none'
+      ? authMode
+      : 'none'
+
+  const now = Date.now()
+  const dedupeKey = `${safeStage}|${safeCode}|${safeAuthMode}|${String(uidMatchesRequest)}`
+  const lastLoggedAt = recentSettingsDiagnostics.get(dedupeKey)
+  if (
+    typeof lastLoggedAt === 'number' &&
+    now - lastLoggedAt < SETTINGS_DIAGNOSTIC_DEDUPE_WINDOW_MS
+  ) {
+    return
+  }
+  if (recentSettingsDiagnostics.size >= MAX_SETTINGS_DIAGNOSTIC_ENTRIES) {
+    recentSettingsDiagnostics.clear()
+  }
+  recentSettingsDiagnostics.set(dedupeKey, now)
+
+  console.warn('[The Abyss CloudSettings] Firestore operation failed:', {
+    operationStage: safeStage,
+    documentId: SETTINGS_DOC_ID,
+    firestoreCode: safeCode,
+    firestoreMessage,
+    authMode: safeAuthMode,
+    isAuthenticated: Boolean(isAuthenticated),
+    uidMatchesRequest:
+      typeof uidMatchesRequest === 'boolean' ? uidMatchesRequest : null,
+    projectId: projectId || 'unconfigured',
+    databaseId: databaseId || 'unconfigured',
+  })
+}
+
 export function mapFirestoreSettingsError(
   error,
-  operation = 'cloud settings operation'
+  operation = 'cloud settings operation',
+  context = {}
 ) {
   const rawCode =
     typeof error?.code === 'string' ? error.code.toLowerCase().trim() : ''
@@ -167,74 +268,137 @@ export function mapFirestoreSettingsError(
     ? rawCode.slice('firestore/'.length)
     : rawCode
 
+  const currentUser = auth?.currentUser || null
+  const activeUid =
+    typeof currentUser?.uid === 'string' ? currentUser.uid.trim() : ''
+  const isAuthenticated = Boolean(isFirebaseConfigured && activeUid.length > 0)
+  const authMode = isAuthenticated
+    ? currentUser.isAnonymous
+      ? 'anonymous'
+      : 'authenticated'
+    : 'none'
+  const requestedUid =
+    typeof context?.requestedUid === 'string' && context.requestedUid.trim()
+      ? context.requestedUid.trim()
+      : null
+  const uidMatchesRequest = requestedUid
+    ? Boolean(activeUid && activeUid === requestedUid)
+    : isAuthenticated
+  const operationStage =
+    typeof context?.operationStage === 'string' && context.operationStage
+      ? context.operationStage
+      : 'unknown'
+  const firestoreMessage = sanitizeSettingsErrorMessage(
+    error?.message,
+    requestedUid
+  )
+  const projectId =
+    db?._databaseId?.projectId || firebaseProjectId || 'unconfigured'
+  const databaseId = db
+    ? db?._databaseId?.database || firestoreDatabaseId || '(default)'
+    : firestoreDatabaseId || 'unconfigured'
+
+  const diagnosticDetails = {
+    operationStage,
+    documentId: SETTINGS_DOC_ID,
+    authMode,
+    isAuthenticated,
+    uidMatchesRequest,
+    projectId,
+    databaseId,
+    firestoreCode: normalizedCode || undefined,
+    firestoreMessage,
+  }
+
+  const recordAndFail = (code, message, retryable) => {
+    logSafeCloudSettingsDiagnostic({
+      operationStage,
+      firestoreCode: normalizedCode || code,
+      firestoreMessage,
+      authMode,
+      isAuthenticated,
+      uidMatchesRequest,
+      projectId,
+      databaseId,
+    })
+    return createFailure(code, message, {
+      retryable,
+      firestoreCode: normalizedCode || undefined,
+      firestoreMessage,
+      operationStage,
+      cause: error,
+      details: diagnosticDetails,
+    })
+  }
+
   if (normalizedCode === 'permission-denied') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.PERMISSION_DENIED,
       'You do not have permission to access these cloud settings. Verify you are signed in to the owning account.',
-      { retryable: false, firestoreCode: normalizedCode }
+      false
     )
   }
 
   if (normalizedCode === 'unauthenticated') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.UNAUTHENTICATED,
       'Your sign-in session is no longer active. Sign in again to sync cloud settings.',
-      { retryable: false, firestoreCode: normalizedCode }
+      false
     )
   }
 
   if (normalizedCode === 'unavailable' || normalizedCode === 'deadline-exceeded') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.NETWORK_OFFLINE,
       'Unable to reach cloud settings right now. Local settings remain saved.',
-      { retryable: true, firestoreCode: normalizedCode }
+      true
     )
   }
 
   if (normalizedCode === 'resource-exhausted') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.QUOTA_EXCEEDED,
       'Cloud storage quota has been reached temporarily. Local settings remain saved.',
-      { retryable: true, firestoreCode: normalizedCode }
+      true
     )
   }
 
   if (normalizedCode === 'not-found') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.MISSING_SETTINGS,
       'No cloud settings document exists for this account yet.',
-      { retryable: false, firestoreCode: normalizedCode }
+      false
     )
   }
 
   if (normalizedCode === 'invalid-argument') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.INVALID_PAYLOAD,
       'Settings data failed cloud validation.',
-      { retryable: false, firestoreCode: normalizedCode }
+      false
     )
   }
 
   if (normalizedCode === 'aborted' || normalizedCode === 'cancelled') {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.UNEXPECTED,
       `The ${operation} was interrupted before completion.`,
-      { retryable: true, firestoreCode: normalizedCode }
+      true
     )
   }
 
   if (isOfflineNavigator()) {
-    return createFailure(
+    return recordAndFail(
       CLOUD_SETTINGS_ERROR_CODES.NETWORK_OFFLINE,
       'You appear to be offline. Settings are saved locally and will sync later.',
-      { retryable: true, firestoreCode: normalizedCode || undefined }
+      true
     )
   }
 
-  return createFailure(
+  return recordAndFail(
     CLOUD_SETTINGS_ERROR_CODES.UNEXPECTED,
     `Cloud settings sync failed during ${operation}. Local settings remain preserved.`,
-    { retryable: true, firestoreCode: normalizedCode || undefined }
+    true
   )
 }
 
@@ -693,7 +857,10 @@ export async function loadCloudSettings(uid) {
       ...parsed.data,
     })
   } catch (error) {
-    return mapFirestoreSettingsError(error, 'loading cloud settings')
+    return mapFirestoreSettingsError(error, 'loading cloud settings', {
+      operationStage: CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_READ,
+      requestedUid: authorizedUid,
+    })
   }
 }
 
@@ -743,6 +910,7 @@ export async function saveCloudSettings(uid, settings, options = {}) {
       built.data
 
     if (!usedExistingCreatedAt && options.docExists === true) {
+      let needsCreateFallback = false
       try {
         await updateDoc(docRef, {
           schemaVersion: document.schemaVersion,
@@ -756,13 +924,39 @@ export async function saveCloudSettings(uid, settings, options = {}) {
         const rawCode =
           typeof updateErr?.code === 'string' ? updateErr.code.toLowerCase() : ''
         if (rawCode === 'not-found' || rawCode === 'firestore/not-found') {
-          await setDoc(docRef, document)
+          needsCreateFallback = true
         } else {
-          throw updateErr
+          return mapFirestoreSettingsError(updateErr, 'updating cloud settings', {
+            operationStage: CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_UPDATE,
+            requestedUid: authorizedUid,
+          })
+        }
+      }
+
+      if (needsCreateFallback) {
+        try {
+          await setDoc(docRef, document)
+        } catch (fallbackErr) {
+          return mapFirestoreSettingsError(
+            fallbackErr,
+            'creating cloud settings after missing doc',
+            {
+              operationStage:
+                CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_WRITE_FALLBACK,
+              requestedUid: authorizedUid,
+            }
+          )
         }
       }
     } else {
-      await setDoc(docRef, document)
+      try {
+        await setDoc(docRef, document)
+      } catch (writeErr) {
+        return mapFirestoreSettingsError(writeErr, 'writing cloud settings', {
+          operationStage: CLOUD_SETTINGS_OPERATION_STAGES.SETTINGS_WRITE,
+          requestedUid: authorizedUid,
+        })
+      }
     }
 
     return createSuccess({
@@ -772,8 +966,6 @@ export async function saveCloudSettings(uid, settings, options = {}) {
       sizeBytes,
       docExists: true,
     })
-  } catch (error) {
-    return mapFirestoreSettingsError(error, 'saving cloud settings')
   } finally {
     inFlightSettingsWrites.delete(authorizedUid)
   }

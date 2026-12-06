@@ -31,7 +31,9 @@ import {
   auth,
   db,
   firebaseConfigError,
+  firebaseProjectId,
   firebaseStatus,
+  firestoreDatabaseId,
   isFirebaseConfigured,
 } from './firebase.js'
 import {
@@ -245,6 +247,15 @@ function createSuccess(data) {
   return { ok: true, data }
 }
 
+export const CLOUD_SAVE_OPERATION_STAGES = Object.freeze({
+  COLLECTION_READ: 'collection_read',
+  DOCUMENT_READ: 'document_read',
+  PRELIMINARY_DOCUMENT_READ: 'preliminary_document_read',
+  AUTOSAVE_WRITE: 'autosave_write',
+  MANUAL_SAVE_WRITE: 'manual_save_write',
+  MANUAL_SAVE_DELETE: 'manual_save_delete',
+})
+
 function createFailure(code, message, options = {}) {
   const error = {
     code,
@@ -253,6 +264,15 @@ function createFailure(code, message, options = {}) {
   }
   if (options.firestoreCode) {
     error.firestoreCode = options.firestoreCode
+  }
+  if (options.firestoreMessage) {
+    error.firestoreMessage = options.firestoreMessage
+  }
+  if (options.operationStage) {
+    error.operationStage = options.operationStage
+  }
+  if (options.cause !== undefined) {
+    error.cause = options.cause
   }
   if (options.details) {
     error.details = options.details
@@ -265,7 +285,7 @@ function isOfflineNavigator() {
 }
 
 const DIAGNOSTIC_DEDUPE_WINDOW_MS = 30000
-const MAX_DIAGNOSTIC_DEDUPE_ENTRIES = 32
+const MAX_DIAGNOSTIC_DEDUPE_ENTRIES = 64
 const recentDiagnosticTimestamps = new Map()
 
 function resolveSafeDiagnosticSlotId(rawSlotId) {
@@ -276,11 +296,58 @@ function resolveSafeDiagnosticSlotId(rawSlotId) {
   return 'unknown'
 }
 
+/**
+ * Sanitizes a Firebase error message for safe production console logging:
+ * preserves the SDK error text (e.g. "Missing or insufficient permissions.")
+ * while redacting any accidental UID, email, or bearer/token substrings.
+ */
+function sanitizeFirestoreErrorMessage(rawMessage, requestedUid = null) {
+  if (typeof rawMessage !== 'string') {
+    return 'Unknown Firestore error'
+  }
+  let sanitized = rawMessage.replace(/\s+/g, ' ').trim()
+  if (!sanitized) {
+    return 'Unknown Firestore error'
+  }
+  if (typeof requestedUid === 'string' && requestedUid.trim().length >= 6) {
+    sanitized = sanitized.split(requestedUid.trim()).join('[uid]')
+  }
+  const activeUid =
+    typeof auth?.currentUser?.uid === 'string' ? auth.currentUser.uid.trim() : ''
+  if (activeUid.length >= 6) {
+    sanitized = sanitized.split(activeUid).join('[uid]')
+  }
+  sanitized = sanitized
+    .replace(/players\/[^/\s,)]+/gi, 'players/[uid]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[redacted-token]')
+  if (sanitized.length > 240) {
+    return `${sanitized.slice(0, 237)}...`
+  }
+  return sanitized
+}
+
+function resolveRuntimeDatabaseTarget() {
+  const projectId =
+    db?._databaseId?.projectId || firebaseProjectId || 'unconfigured'
+  const databaseId = db
+    ? db?._databaseId?.database || firestoreDatabaseId || '(default)'
+    : firestoreDatabaseId || 'unconfigured'
+  return { projectId, databaseId }
+}
+
 function logSafeCloudSaveDiagnostic({
   operationType,
+  operationStage,
   slotId,
   firestoreCode,
+  firestoreMessage,
   authMode,
+  isAuthenticated,
+  uidMatchesRequest,
+  projectId,
+  databaseId,
 }) {
   if (typeof console === 'undefined' || typeof console.warn !== 'function') {
     return
@@ -288,16 +355,28 @@ function logSafeCloudSaveDiagnostic({
 
   const safeOperationType =
     typeof operationType === 'string' && operationType ? operationType : 'unknown'
+  const safeOperationStage =
+    typeof operationStage === 'string' && operationStage
+      ? operationStage
+      : 'unknown'
   const safeSlotId = resolveSafeDiagnosticSlotId(slotId)
   const safeFirestoreCode =
     typeof firestoreCode === 'string' && firestoreCode ? firestoreCode : 'unknown'
+  const safeFirestoreMessage =
+    typeof firestoreMessage === 'string' && firestoreMessage
+      ? firestoreMessage
+      : 'Unknown Firestore error'
   const safeAuthMode =
     authMode === 'anonymous' || authMode === 'authenticated' || authMode === 'none'
       ? authMode
       : 'none'
+  const safeProjectId =
+    typeof projectId === 'string' && projectId ? projectId : 'unconfigured'
+  const safeDatabaseId =
+    typeof databaseId === 'string' && databaseId ? databaseId : 'unconfigured'
 
   const now = Date.now()
-  const dedupeKey = `${safeOperationType}|${safeSlotId}|${safeFirestoreCode}|${safeAuthMode}`
+  const dedupeKey = `${safeOperationStage}|${safeOperationType}|${safeSlotId}|${safeFirestoreCode}|${safeAuthMode}|${String(uidMatchesRequest)}`
   const lastLoggedAt = recentDiagnosticTimestamps.get(dedupeKey)
   if (
     typeof lastLoggedAt === 'number' &&
@@ -313,15 +392,24 @@ function logSafeCloudSaveDiagnostic({
 
   console.warn('[The Abyss CloudSave] Firestore operation failed:', {
     operationType: safeOperationType,
+    operationStage: safeOperationStage,
     slotId: safeSlotId,
     firestoreCode: safeFirestoreCode,
+    firestoreMessage: safeFirestoreMessage,
     authMode: safeAuthMode,
+    isAuthenticated: Boolean(isAuthenticated),
+    uidMatchesRequest:
+      typeof uidMatchesRequest === 'boolean' ? uidMatchesRequest : null,
+    projectId: safeProjectId,
+    databaseId: safeDatabaseId,
   })
 }
 
 /**
  * Maps Firestore SDK / runtime errors to safe, user-facing cloud save error
- * objects without exposing internal stack traces, UIDs, or credential details.
+ * objects while preserving the original Firebase error (`cause`, `firestoreCode`,
+ * `firestoreMessage`, `operationStage`) without exposing tokens, UIDs, emails,
+ * or save payloads.
  */
 export function mapFirestoreSaveError(
   error,
@@ -335,44 +423,76 @@ export function mapFirestoreSaveError(
     : rawCode
 
   const currentUser = auth?.currentUser || null
+  const activeUid =
+    typeof currentUser?.uid === 'string' ? currentUser.uid.trim() : ''
   const hasAuthenticatedContext = Boolean(
-    isFirebaseConfigured &&
-      typeof currentUser?.uid === 'string' &&
-      currentUser.uid.trim().length > 0
+    isFirebaseConfigured && activeUid.length > 0
   )
   const authMode = hasAuthenticatedContext
     ? currentUser.isAnonymous
       ? 'anonymous'
       : 'authenticated'
     : 'none'
+  const requestedUid =
+    typeof context?.requestedUid === 'string' && context.requestedUid.trim()
+      ? context.requestedUid.trim()
+      : null
+  const uidMatchesRequest = requestedUid
+    ? Boolean(activeUid && activeUid === requestedUid)
+    : hasAuthenticatedContext
   const operationType =
     typeof context?.operationType === 'string' && context.operationType
       ? context.operationType
       : operation
+  const operationStage =
+    typeof context?.operationStage === 'string' && context.operationStage
+      ? context.operationStage
+      : 'unknown'
   const slotCategory =
     typeof context?.slotCategory === 'string' && context.slotCategory
       ? context.slotCategory
       : 'unspecified'
   const slotId = resolveSafeDiagnosticSlotId(context?.slotId)
+  const firestoreMessage = sanitizeFirestoreErrorMessage(
+    error?.message,
+    requestedUid
+  )
+  const { projectId, databaseId } = resolveRuntimeDatabaseTarget()
 
   const diagnosticDetails = {
     operationType,
+    operationStage,
     slotId,
     slotCategory,
     hasAuthenticatedContext,
+    isAuthenticated: hasAuthenticatedContext,
     authMode,
+    uidMatchesRequest,
+    projectId,
+    databaseId,
+    firestoreCode: normalizedCode || undefined,
+    firestoreMessage,
   }
 
   const recordAndFail = (code, message, retryable) => {
     logSafeCloudSaveDiagnostic({
       operationType,
+      operationStage,
       slotId,
       firestoreCode: normalizedCode || code,
+      firestoreMessage,
       authMode,
+      isAuthenticated: hasAuthenticatedContext,
+      uidMatchesRequest,
+      projectId,
+      databaseId,
     })
     return createFailure(code, message, {
       retryable,
       firestoreCode: normalizedCode || undefined,
+      firestoreMessage,
+      operationStage,
+      cause: error,
       details: diagnosticDetails,
     })
   }
@@ -2485,8 +2605,10 @@ export async function listPlayerSaves() {
   } catch (error) {
     return mapFirestoreSaveError(error, 'listing saves', {
       operationType: 'list_saves',
+      operationStage: CLOUD_SAVE_OPERATION_STAGES.COLLECTION_READ,
       slotId: 'collection',
       slotCategory: 'collection',
+      requestedUid: uid,
     })
   }
 }
@@ -2545,8 +2667,10 @@ export async function readSaveSlot(slotId) {
   } catch (error) {
     return mapFirestoreSaveError(error, `reading slot "${slotId}"`, {
       operationType: 'read_slot',
+      operationStage: CLOUD_SAVE_OPERATION_STAGES.DOCUMENT_READ,
       slotId,
       slotCategory,
+      requestedUid: uid,
     })
   }
 }
@@ -2556,16 +2680,38 @@ export async function readSaveSlot(slotId) {
  * an existing document's valid Firestore Timestamp `createdAt` when overwriting
  * an existing slot without an explicit `createdAt` Timestamp supplied by the caller.
  * Brand-new slots and legacy documents lacking a valid Timestamp retain `serverTimestamp()`.
+ *
+ * Uses its own explicit error boundary (`preliminary_document_read`) so failures
+ * during the preflight `getDoc()` can never be confused with `setDoc()` write failures.
  */
 async function resolveDocumentForSlotWrite(
   docRef,
   uid,
   builtDocument,
-  explicitCreatedAt
+  explicitCreatedAt,
+  { slotId, slotCategory, parentOperationType } = {}
 ) {
   let documentToWrite = builtDocument
   if (!isFirestoreTimestampLike(explicitCreatedAt)) {
-    const existingSnap = await getDoc(docRef)
+    let existingSnap
+    try {
+      existingSnap = await getDoc(docRef)
+    } catch (error) {
+      return mapFirestoreSaveError(
+        error,
+        `reading existing slot "${slotId || 'unknown'}" before write`,
+        {
+          operationType: parentOperationType
+            ? `${parentOperationType}_preflight_read`
+            : 'preflight_read',
+          operationStage: CLOUD_SAVE_OPERATION_STAGES.PRELIMINARY_DOCUMENT_READ,
+          slotId,
+          slotCategory,
+          requestedUid: uid,
+        }
+      )
+    }
+
     if (auth?.currentUser?.uid !== uid) {
       return createFailure(
         CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
@@ -2647,11 +2793,27 @@ export async function writeManualSave(slotId, gameStateInput, options = {}) {
       docRef,
       uid,
       built.data.document,
-      options?.createdAt
+      options?.createdAt,
+      {
+        slotId,
+        slotCategory: SLOT_TYPES.MANUAL,
+        parentOperationType: 'manual_save',
+      }
     )
     if (!resolved.ok) return resolved
 
-    await setDoc(docRef, resolved.data.document)
+    try {
+      await setDoc(docRef, resolved.data.document)
+    } catch (error) {
+      return mapFirestoreSaveError(error, `saving to slot "${slotId}"`, {
+        operationType: 'manual_save',
+        operationStage: CLOUD_SAVE_OPERATION_STAGES.MANUAL_SAVE_WRITE,
+        slotId,
+        slotCategory: SLOT_TYPES.MANUAL,
+        requestedUid: uid,
+      })
+    }
+
     return createSuccess({
       slotId,
       slotType: SLOT_TYPES.MANUAL,
@@ -2660,12 +2822,6 @@ export async function writeManualSave(slotId, gameStateInput, options = {}) {
       schemaVersion: built.data.document.schemaVersion,
       sizeBytes: built.data.sizeBytes,
       metadata: built.data.document.metadata,
-    })
-  } catch (error) {
-    return mapFirestoreSaveError(error, `saving to slot "${slotId}"`, {
-      operationType: 'manual_save',
-      slotId,
-      slotCategory: SLOT_TYPES.MANUAL,
     })
   } finally {
     inFlightSlotOperations.delete(lockKey)
@@ -2738,11 +2894,27 @@ export async function writeAutosave(gameStateInput, options = {}) {
       docRef,
       uid,
       built.data.document,
-      options?.createdAt
+      options?.createdAt,
+      {
+        slotId: AUTOSAVE_SLOT_ID,
+        slotCategory: SLOT_TYPES.AUTOSAVE,
+        parentOperationType: 'autosave',
+      }
     )
     if (!resolved.ok) return resolved
 
-    await setDoc(docRef, resolved.data.document)
+    try {
+      await setDoc(docRef, resolved.data.document)
+    } catch (error) {
+      return mapFirestoreSaveError(error, 'writing autosave', {
+        operationType: 'autosave',
+        operationStage: CLOUD_SAVE_OPERATION_STAGES.AUTOSAVE_WRITE,
+        slotId: AUTOSAVE_SLOT_ID,
+        slotCategory: SLOT_TYPES.AUTOSAVE,
+        requestedUid: uid,
+      })
+    }
+
     return createSuccess({
       slotId: AUTOSAVE_SLOT_ID,
       slotType: SLOT_TYPES.AUTOSAVE,
@@ -2751,12 +2923,6 @@ export async function writeAutosave(gameStateInput, options = {}) {
       schemaVersion: built.data.document.schemaVersion,
       sizeBytes: built.data.sizeBytes,
       metadata: built.data.document.metadata,
-    })
-  } catch (error) {
-    return mapFirestoreSaveError(error, 'writing autosave', {
-      operationType: 'autosave',
-      slotId: AUTOSAVE_SLOT_ID,
-      slotCategory: SLOT_TYPES.AUTOSAVE,
     })
   } finally {
     inFlightSlotOperations.delete(lockKey)
@@ -2809,8 +2975,10 @@ export async function deleteManualSave(slotId) {
   } catch (error) {
     return mapFirestoreSaveError(error, `deleting slot "${slotId}"`, {
       operationType: 'delete_slot',
+      operationStage: CLOUD_SAVE_OPERATION_STAGES.MANUAL_SAVE_DELETE,
       slotId,
       slotCategory: SLOT_TYPES.MANUAL,
+      requestedUid: uid,
     })
   } finally {
     inFlightSlotOperations.delete(lockKey)
@@ -2850,8 +3018,10 @@ export async function hasSaveInSlot(slotId) {
   } catch (error) {
     return mapFirestoreSaveError(error, `checking slot "${slotId}"`, {
       operationType: 'check_slot',
+      operationStage: CLOUD_SAVE_OPERATION_STAGES.DOCUMENT_READ,
       slotId,
       slotCategory,
+      requestedUid: uid,
     })
   }
 }

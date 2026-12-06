@@ -96,6 +96,36 @@ export const auth = firebaseAuth
  */
 export const db = firestoreDb
 
+const resolvedProjectId =
+  firestoreDb?._databaseId?.projectId ||
+  firebaseApp?.options?.projectId ||
+  config?.projectId ||
+  null
+
+const resolvedDatabaseId = firestoreDb
+  ? firestoreDb?._databaseId?.database || '(default)'
+  : null
+
+/**
+ * Public Firebase project ID configured for this client, or null if unconfigured.
+ */
+export const firebaseProjectId = resolvedProjectId
+
+/**
+ * Target Cloud Firestore database ID (e.g. '(default)'), or null if unconfigured.
+ */
+export const firestoreDatabaseId = resolvedDatabaseId
+
+/**
+ * Returns non-secret Firebase runtime target metadata for safe diagnostics.
+ */
+export function getFirebaseTargetInfo() {
+  return {
+    projectId: resolvedProjectId,
+    databaseId: resolvedDatabaseId,
+  }
+}
+
 /**
  * Helper to check initialization status dynamically.
  */
@@ -106,5 +136,7 @@ export function getFirebaseStatus() {
     error: configError,
     hasAuth: Boolean(firebaseAuth),
     hasFirestore: Boolean(firestoreDb),
+    projectId: resolvedProjectId,
+    databaseId: resolvedDatabaseId,
   }
 }
