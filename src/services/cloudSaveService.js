@@ -2552,6 +2552,46 @@ export async function readSaveSlot(slotId) {
 }
 
 /**
+ * Resolves the final Firestore document to write for a save slot, preserving
+ * an existing document's valid Firestore Timestamp `createdAt` when overwriting
+ * an existing slot without an explicit `createdAt` Timestamp supplied by the caller.
+ * Brand-new slots and legacy documents lacking a valid Timestamp retain `serverTimestamp()`.
+ */
+async function resolveDocumentForSlotWrite(
+  docRef,
+  uid,
+  builtDocument,
+  explicitCreatedAt
+) {
+  let documentToWrite = builtDocument
+  if (!isFirestoreTimestampLike(explicitCreatedAt)) {
+    const existingSnap = await getDoc(docRef)
+    if (auth?.currentUser?.uid !== uid) {
+      return createFailure(
+        CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
+        'Authenticated user changed before cloud save write could execute.'
+      )
+    }
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data()
+      if (isFirestoreTimestampLike(existingData?.createdAt)) {
+        documentToWrite = {
+          ...builtDocument,
+          createdAt: existingData.createdAt,
+        }
+      }
+    }
+  } else if (auth?.currentUser?.uid !== uid) {
+    return createFailure(
+      CLOUD_SAVE_ERROR_CODES.UNAUTHENTICATED,
+      'Authenticated user changed before cloud save write could execute.'
+    )
+  }
+
+  return createSuccess({ document: documentToWrite })
+}
+
+/**
  * 3. Writes a manual cloud save to one of the dedicated manual slots
  * ('slot_1' .. 'slot_5'). Strictly rejects 'autosave' and invalid slot IDs.
  *
@@ -2602,7 +2642,16 @@ export async function writeManualSave(slotId, gameStateInput, options = {}) {
 
   inFlightSlotOperations.add(lockKey)
   try {
-    await setDoc(getSaveSlotDocRef(uid, slotId), built.data.document)
+    const docRef = getSaveSlotDocRef(uid, slotId)
+    const resolved = await resolveDocumentForSlotWrite(
+      docRef,
+      uid,
+      built.data.document,
+      options?.createdAt
+    )
+    if (!resolved.ok) return resolved
+
+    await setDoc(docRef, resolved.data.document)
     return createSuccess({
       slotId,
       slotType: SLOT_TYPES.MANUAL,
@@ -2684,7 +2733,16 @@ export async function writeAutosave(gameStateInput, options = {}) {
 
   inFlightSlotOperations.add(lockKey)
   try {
-    await setDoc(getSaveSlotDocRef(uid, AUTOSAVE_SLOT_ID), built.data.document)
+    const docRef = getSaveSlotDocRef(uid, AUTOSAVE_SLOT_ID)
+    const resolved = await resolveDocumentForSlotWrite(
+      docRef,
+      uid,
+      built.data.document,
+      options?.createdAt
+    )
+    if (!resolved.ok) return resolved
+
+    await setDoc(docRef, resolved.data.document)
     return createSuccess({
       slotId: AUTOSAVE_SLOT_ID,
       slotType: SLOT_TYPES.AUTOSAVE,

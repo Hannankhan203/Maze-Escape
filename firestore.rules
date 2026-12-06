@@ -433,19 +433,13 @@ service cloud.firestore {
 
     function isValidSaveDoc(slotId, isCreate) {
       let data = request.resource.data;
-      let slotNums = {
-        'autosave': null,
-        'slot_1': 1,
-        'slot_2': 2,
-        'slot_3': 3,
-        'slot_4': 4,
-        'slot_5': 5
-      };
       let name = data.slotName;
-      let cAt = data.createdAt;
+      let sNum = data.slotNumber;
       let isAuto = slotId == 'autosave';
 
-      return slotId in slotNums
+      return (isAuto
+          ? (data.slotType == 'autosave' && sNum == null)
+          : (data.slotType == 'manual' && sNum is int && sNum >= 1 && sNum <= 5 && slotId == 'slot_' + string(sNum)))
         && data.size() == 9
         && data.keys().hasOnly([
           'schemaVersion',
@@ -461,17 +455,17 @@ service cloud.firestore {
         // Schema version and exact path-to-payload slot identity binding
         && data.schemaVersion is int && data.schemaVersion == 1
         && data.slotId == slotId
-        && data.slotType == (isAuto ? 'autosave' : 'manual')
-        && (isAuto ? data.slotNumber == null : (data.slotNumber is int && data.slotNumber == slotNums[slotId]))
         // Display label constraints (rejects blank / whitespace-only and oversized labels)
         && name is string && name.size() <= 64 && name.trim() != ''
-        // Server-enforced timestamps (create requires server time; update preserves existing Timestamp or server time)
+        // Server-enforced timestamps (create requires server time; update strictly preserves
+        // any existing valid Timestamp createdAt, healing only legacy docs lacking one)
         && data.updatedAt == request.time
         && (isCreate
-          ? cAt == request.time
+          ? data.createdAt == request.time
           : (
-            cAt == request.time
-            || ('createdAt' in resource.data && resource.data.createdAt is timestamp && cAt == resource.data.createdAt)
+            ('createdAt' in resource.data && resource.data.createdAt is timestamp)
+              ? data.createdAt == resource.data.createdAt
+              : data.createdAt == request.time
           ))
         // Strict gameState & metadata contracts
         && isValidGameState(data.gameState)
