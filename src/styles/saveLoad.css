@@ -519,6 +519,15 @@
   color: var(--color-text-secondary, #94a3b8);
 }
 
+.lv-save-slot__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
 /* --- Custom Slot Label Bar (Save Mode) --- */
 .lv-saveload__label-bar {
   display: flex;
@@ -567,6 +576,11 @@
 
   .lv-save-slot__metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .lv-save-slot__actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 

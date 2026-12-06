@@ -6,7 +6,9 @@ import {
   AUTOSAVE_SLOT_ID,
   MANUAL_SLOT_IDS,
   MAX_SLOT_NAME_LENGTH,
+  deleteManualSave,
   getDefaultSlotName,
+  isManualSlotId,
   listPlayerSaves,
   readSaveSlot,
   writeManualSave,
@@ -149,6 +151,7 @@ function SaveLoadSessionPanel({
   const [customSlotName, setCustomSlotName] = useState('')
   const [overwriteTarget, setOverwriteTarget] = useState(null)
   const [unsavedConfirmTarget, setUnsavedConfirmTarget] = useState(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
   const [pendingLoadAfterSave, setPendingLoadAfterSave] = useState(null)
   const [feedback, setFeedback] = useState(null)
   const [loadError, setLoadError] = useState(null)
@@ -156,6 +159,7 @@ function SaveLoadSessionPanel({
   const mountedRef = useRef(true)
   const fetchSeqRef = useRef(0)
   const actionLockRef = useRef(false)
+  const deleteConfirmRef = useRef(null)
 
   const isSaveMode = mode === 'save'
   const isBusy = isLoadingSlots || isSubmittingSlotAction || authSubmitting
@@ -169,8 +173,18 @@ function SaveLoadSessionPanel({
   }, [])
 
   useEffect(() => {
-    onBusyChange?.(Boolean(isBusy || overwriteTarget || unsavedConfirmTarget))
-  }, [isBusy, overwriteTarget, unsavedConfirmTarget, onBusyChange])
+    onBusyChange?.(
+      Boolean(isBusy || overwriteTarget || unsavedConfirmTarget || deleteTarget)
+    )
+  }, [isBusy, overwriteTarget, unsavedConfirmTarget, deleteTarget, onBusyChange])
+
+  useEffect(() => {
+    if (!deleteTarget) return
+    deleteConfirmRef.current?.scrollIntoView?.({
+      behavior: 'smooth',
+      block: 'nearest',
+    })
+  }, [deleteTarget])
 
   useEffect(
     () => () => {
@@ -248,7 +262,7 @@ function SaveLoadSessionPanel({
   // Escape cancels open inline confirmation panels before bubbling up to Back
   useEffect(() => {
     if (
-      (!overwriteTarget && !unsavedConfirmTarget) ||
+      (!overwriteTarget && !unsavedConfirmTarget && !deleteTarget) ||
       typeof window === 'undefined'
     ) {
       return undefined
@@ -260,13 +274,14 @@ function SaveLoadSessionPanel({
       event.stopPropagation()
       setOverwriteTarget(null)
       setUnsavedConfirmTarget(null)
+      setDeleteTarget(null)
     }
 
     window.addEventListener('keydown', handleKeyDown, true)
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true)
     }
-  }, [overwriteTarget, unsavedConfirmTarget, isSubmittingSlotAction])
+  }, [overwriteTarget, unsavedConfirmTarget, deleteTarget, isSubmittingSlotAction])
 
   const currentSnapshot =
     isSaveMode && typeof getSaveSnapshot === 'function' ? getSaveSnapshot() : null
@@ -290,6 +305,7 @@ function SaveLoadSessionPanel({
       setSelectedSlotId(slotId)
       setOverwriteTarget(null)
       setUnsavedConfirmTarget(null)
+      setDeleteTarget(null)
       setFeedback(null)
       if (isSaveMode) {
         setCustomSlotName(
@@ -419,6 +435,7 @@ function SaveLoadSessionPanel({
 
       setSelectedSlotId(slotId)
       setCustomSlotName(candidateName)
+      setDeleteTarget(null)
       setFeedback(null)
 
       if (occupiedRecord) {
@@ -538,6 +555,7 @@ function SaveLoadSessionPanel({
       if (!existing) return
 
       setSelectedSlotId(slotId)
+      setDeleteTarget(null)
       setFeedback(null)
 
       const hasUnsaved =
@@ -556,6 +574,172 @@ function SaveLoadSessionPanel({
       void executeLoadSlot(slotId)
     },
     [isBusy, slotsState.bySlotId, context, hasUnsavedProgress, executeLoadSlot]
+  )
+
+  const executeDeleteManualSave = useCallback(
+    async (slotId, displayNameOverride = null) => {
+      if (actionLockRef.current || isLoadingSlots) return
+
+      if (!isManualSlotId(slotId)) {
+        setFeedback({
+          type: 'error',
+          title: 'Cannot Delete Slot',
+          message:
+            'Only manual save slots (Save Slot 1 – Save Slot 5) can be deleted. The dedicated Autosave slot is protected.',
+        })
+        return
+      }
+
+      if (!isConfigured || !userId) {
+        setFeedback({
+          type: 'error',
+          title: 'Cloud Delete Unavailable',
+          message:
+            'Sign in (or enter Guest Mode) with Firebase configured to delete cloud saves.',
+        })
+        return
+      }
+
+      const existingSlot =
+        slotsState.bySlotId[slotId] ||
+        slotsState.incompatibleBySlotId?.[slotId] ||
+        null
+      const resolvedName =
+        typeof displayNameOverride === 'string' && displayNameOverride.trim()
+          ? displayNameOverride.trim()
+          : existingSlot?.slotName || getDefaultSlotName(slotId)
+
+      actionLockRef.current = true
+      setIsSubmittingSlotAction(true)
+      setActiveOperationLabel(`Deleting ${getDefaultSlotName(slotId)}...`)
+      setFeedback(null)
+
+      try {
+        const result = await deleteManualSave(slotId)
+
+        // Discard stale delete completion if component unmounted (e.g. account switched)
+        if (!mountedRef.current) {
+          return
+        }
+
+        if (!result.ok) {
+          setDeleteTarget(null)
+          setFeedback({
+            type: 'error',
+            title: 'Delete Failed',
+            message:
+              result.error?.message ||
+              'Failed to delete the selected cloud save slot. Your saved data was not removed.',
+            retryable: Boolean(result.error?.retryable),
+            retryAction: () => {
+              void executeDeleteManualSave(slotId, resolvedName)
+            },
+          })
+          return
+        }
+
+        // Remove the deleted slot from local UI state ONLY after Firestore confirms success
+        setSlotsState((prev) => {
+          const hadIncompatible = Boolean(prev.incompatibleBySlotId?.[slotId])
+          const nextBySlotId = { ...prev.bySlotId }
+          delete nextBySlotId[slotId]
+          const nextIncompatibleBySlotId = { ...prev.incompatibleBySlotId }
+          delete nextIncompatibleBySlotId[slotId]
+          const nextManualSaves = (prev.manualSaves || []).filter(
+            (entry) => entry?.slotId !== slotId
+          )
+          const nextIncompatibleSaves = (prev.incompatibleSaves || []).filter(
+            (entry) => entry?.slotId !== slotId
+          )
+          const nextSkippedInvalidCount = hadIncompatible
+            ? Math.max(0, (prev.skippedInvalidCount || 0) - 1)
+            : prev.skippedInvalidCount || 0
+
+          return {
+            ...prev,
+            bySlotId: nextBySlotId,
+            manualSaves: nextManualSaves,
+            incompatibleBySlotId: nextIncompatibleBySlotId,
+            incompatibleSaves: nextIncompatibleSaves,
+            skippedInvalidCount: nextSkippedInvalidCount,
+          }
+        })
+
+        setDeleteTarget(null)
+        setOverwriteTarget((prev) => (prev?.slotId === slotId ? null : prev))
+        setUnsavedConfirmTarget((prev) => (prev?.slotId === slotId ? null : prev))
+        if (selectedSlotId === slotId) {
+          setSelectedSlotId(null)
+          setCustomSlotName('')
+        }
+        setPendingLoadAfterSave((prev) => (prev?.slotId === slotId ? null : prev))
+
+        const defaultLabel = getDefaultSlotName(slotId)
+        const deletedLabel =
+          resolvedName && resolvedName !== defaultLabel
+            ? `"${resolvedName}" (${defaultLabel})`
+            : defaultLabel
+
+        setFeedback({
+          type: 'success',
+          title: 'Save Slot Deleted',
+          message: `Permanently deleted ${deletedLabel} from cloud storage.`,
+        })
+
+        await refreshSlotsFromCloud()
+      } finally {
+        if (mountedRef.current) {
+          actionLockRef.current = false
+          setIsSubmittingSlotAction(false)
+          setActiveOperationLabel('')
+        }
+      }
+    },
+    [
+      isLoadingSlots,
+      isConfigured,
+      userId,
+      slotsState.bySlotId,
+      slotsState.incompatibleBySlotId,
+      selectedSlotId,
+      refreshSlotsFromCloud,
+    ]
+  )
+
+  const handleRequestDeleteSlot = useCallback(
+    (slotId) => {
+      if (isBusy || !isManualSlotId(slotId)) return
+      const existing = slotsState.bySlotId[slotId] || null
+      const incompatible = !existing
+        ? slotsState.incompatibleBySlotId?.[slotId] || null
+        : null
+      if (!existing && !incompatible) return
+
+      setOverwriteTarget(null)
+      setUnsavedConfirmTarget(null)
+      setFeedback(null)
+
+      const slotNumber = slotId.slice('slot_'.length)
+      setDeleteTarget({
+        slotId,
+        slotNumber,
+        existingSave: existing
+          ? existing
+          : {
+              slotId,
+              slotName: incompatible.slotName || getDefaultSlotName(slotId),
+              updatedAt: incompatible.updatedAt,
+              isIncompatible: true,
+              reason: incompatible.reason,
+              metadata: {
+                level: incompatible.level ?? null,
+                playtimeMs: null,
+                score: null,
+              },
+            },
+      })
+    },
+    [isBusy, slotsState.bySlotId, slotsState.incompatibleBySlotId]
   )
 
   const handleUnsavedSaveFirst = useCallback(() => {
@@ -613,10 +797,12 @@ function SaveLoadSessionPanel({
     const isReadableOccupied = Boolean(record)
     const isIncompatibleOccupied = Boolean(incompatibleRecord)
     const isOccupied = isReadableOccupied || isIncompatibleOccupied
+    const canDeleteSlot = !isAutosave && isManualSlotId(slotId) && isOccupied
     const isSelected = selectedSlotId === slotId
     const isLoadEmptyDisabled = !isSaveMode && !isReadableOccupied
     const isSaveBlocked = isSaveMode && (!canSaveCurrentSession || isAutosave)
     const isCardDisabled = isBusy || isLoadEmptyDisabled || isSaveBlocked
+    const isCardVisuallyDisabled = isBusy || (isCardDisabled && !canDeleteSlot)
 
     const displayName =
       record?.slotName ||
@@ -656,7 +842,11 @@ function SaveLoadSessionPanel({
           isOccupied ? 'lv-save-slot--occupied' : 'lv-save-slot--empty',
           isIncompatibleOccupied ? 'lv-save-slot--incompatible' : '',
           isSelected ? 'lv-save-slot--selected' : '',
-          !isCardDisabled ? 'lv-save-slot--selectable' : 'lv-save-slot--disabled',
+          !isCardDisabled
+            ? 'lv-save-slot--selectable'
+            : isCardVisuallyDisabled
+              ? 'lv-save-slot--disabled'
+              : '',
         ]
           .filter(Boolean)
           .join(' ')}
@@ -757,41 +947,59 @@ function SaveLoadSessionPanel({
                 : 'No save recorded'}
           </span>
 
-          {isSaveMode && !isAutosave ? (
-            <Button
-              variant={isOccupied ? 'secondary' : 'primary'}
-              size="sm"
-              disabled={isCardDisabled}
-              onClick={(e) => {
-                e.stopPropagation()
-                handleRequestManualSave(slotId)
-              }}
-              data-testid={`save-slot-action-${slotId}`}
-            >
-              {isIncompatibleOccupied
-                ? 'Replace Slot'
-                : isReadableOccupied
-                  ? 'Overwrite'
-                  : 'Save Here'}
-            </Button>
-          ) : !isSaveMode ? (
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={isCardDisabled}
-              onClick={(e) => {
-                e.stopPropagation()
-                handleRequestLoadSlot(slotId)
-              }}
-              data-testid={`load-slot-action-${slotId}`}
-            >
-              {isIncompatibleOccupied
-                ? 'Incompatible'
-                : isReadableOccupied
-                  ? 'Load Save'
-                  : 'Empty'}
-            </Button>
-          ) : null}
+          <div className="lv-save-slot__actions">
+            {isSaveMode && !isAutosave ? (
+              <Button
+                variant={isOccupied ? 'secondary' : 'primary'}
+                size="sm"
+                disabled={isCardDisabled}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  handleRequestManualSave(slotId)
+                }}
+                data-testid={`save-slot-action-${slotId}`}
+              >
+                {isIncompatibleOccupied
+                  ? 'Replace Slot'
+                  : isReadableOccupied
+                    ? 'Overwrite'
+                    : 'Save Here'}
+              </Button>
+            ) : !isSaveMode ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={isCardDisabled}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  handleRequestLoadSlot(slotId)
+                }}
+                data-testid={`load-slot-action-${slotId}`}
+              >
+                {isIncompatibleOccupied
+                  ? 'Incompatible'
+                  : isReadableOccupied
+                    ? 'Load Save'
+                    : 'Empty'}
+              </Button>
+            ) : null}
+
+            {canDeleteSlot ? (
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={isBusy}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  handleRequestDeleteSlot(slotId)
+                }}
+                aria-label={`Delete ${slotTypeLabel}: ${displayName}`}
+                data-testid={`delete-slot-action-${slotId}`}
+              >
+                Delete
+              </Button>
+            ) : null}
+          </div>
         </div>
       </div>
     )
@@ -838,6 +1046,7 @@ function SaveLoadSessionPanel({
               size="sm"
               disabled={isBusy}
               onClick={() => {
+                setDeleteTarget(null)
                 setFeedback(null)
                 void refreshSlotsFromCloud()
               }}
@@ -896,6 +1105,7 @@ function SaveLoadSessionPanel({
               onClick={() => {
                 setPendingLoadAfterSave(null)
                 setOverwriteTarget(null)
+                setDeleteTarget(null)
                 setSelectedSlotId(null)
                 onModeChange?.('load')
               }}
@@ -1304,6 +1514,116 @@ function SaveLoadSessionPanel({
                   data-testid="unsaved-confirm-cancel-btn"
                 >
                   Cancel
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Inline Confirmation: Permanent Manual Save Slot Deletion */}
+          {deleteTarget ? (
+            <div
+              ref={deleteConfirmRef}
+              className="lv-saveload__confirm lv-saveload__confirm--danger"
+              role="alertdialog"
+              aria-labelledby="delete-confirm-title"
+              data-save-load-overlay="true"
+              data-testid="saveload-delete-confirm"
+            >
+              <div className="lv-saveload__confirm-header">
+                <h2
+                  id="delete-confirm-title"
+                  className="lv-saveload__confirm-title"
+                >
+                  Delete {getDefaultSlotName(deleteTarget.slotId)}?
+                </h2>
+                <p className="lv-saveload__confirm-copy">
+                  {deleteTarget.existingSave.isIncompatible
+                    ? 'This manual slot contains incompatible save data. Deleting it will permanently remove the stored cloud document and free the slot. This action cannot be undone.'
+                    : 'This action is permanent and cannot be undone. Deleting this manual save will permanently remove the cloud save below without affecting your active session or Autosave.'}
+                </p>
+              </div>
+              <div className="lv-saveload__confirm-summary">
+                <div className="lv-saveload__confirm-field">
+                  <span className="lv-saveload__confirm-field-label">Slot</span>
+                  <span className="lv-saveload__confirm-field-value">
+                    Manual Slot {deleteTarget.slotNumber}
+                  </span>
+                </div>
+                <div className="lv-saveload__confirm-field">
+                  <span className="lv-saveload__confirm-field-label">
+                    Save Name
+                  </span>
+                  <span className="lv-saveload__confirm-field-value">
+                    {deleteTarget.existingSave.slotName}
+                  </span>
+                </div>
+                <div className="lv-saveload__confirm-field">
+                  <span className="lv-saveload__confirm-field-label">
+                    Saved Level
+                  </span>
+                  <span className="lv-saveload__confirm-field-value">
+                    {deleteTarget.existingSave.isIncompatible &&
+                    !Number.isInteger(deleteTarget.existingSave.metadata?.level)
+                      ? 'Incompatible'
+                      : `Level ${deleteTarget.existingSave.metadata?.level ?? 1}`}
+                  </span>
+                </div>
+                <div className="lv-saveload__confirm-field">
+                  <span className="lv-saveload__confirm-field-label">
+                    Playtime
+                  </span>
+                  <span className="lv-saveload__confirm-field-value">
+                    {deleteTarget.existingSave.isIncompatible
+                      ? 'Unavailable'
+                      : formatElapsedTime(
+                          deleteTarget.existingSave.metadata?.playtimeMs ?? 0
+                        )}
+                  </span>
+                </div>
+                <div className="lv-saveload__confirm-field">
+                  <span className="lv-saveload__confirm-field-label">Score</span>
+                  <span className="lv-saveload__confirm-field-value">
+                    {deleteTarget.existingSave.isIncompatible
+                      ? 'Unavailable'
+                      : formatScore(deleteTarget.existingSave.metadata?.score ?? 0)}
+                  </span>
+                </div>
+                <div className="lv-saveload__confirm-field">
+                  <span className="lv-saveload__confirm-field-label">
+                    Saved On
+                  </span>
+                  <span className="lv-saveload__confirm-field-value">
+                    {deleteTarget.existingSave.updatedAt
+                      ? formatSavedTimestamp(deleteTarget.existingSave.updatedAt)
+                      : deleteTarget.existingSave.isIncompatible
+                        ? 'Unavailable'
+                        : 'Unknown timestamp'}
+                  </span>
+                </div>
+              </div>
+              <div className="lv-saveload__confirm-actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={isSubmittingSlotAction}
+                  onClick={() => setDeleteTarget(null)}
+                  data-testid="saveload-delete-cancel-btn"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={isSubmittingSlotAction}
+                  onClick={() => {
+                    void executeDeleteManualSave(
+                      deleteTarget.slotId,
+                      deleteTarget.existingSave.slotName
+                    )
+                  }}
+                  data-testid="saveload-delete-confirm-btn"
+                >
+                  {isSubmittingSlotAction ? 'Deleting...' : 'Confirm Delete'}
                 </Button>
               </div>
             </div>
