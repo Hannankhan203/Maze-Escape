@@ -84,30 +84,44 @@ service cloud.firestore {
         && done >= 0 && done <= 1000000;
     }
 
-    function isValidGameplayCounters(gs) {
+    function isValidKeyAndShardCounters(gs) {
       let kc = gs.keysCollected;
       let tk = gs.totalKeys;
       let sc = gs.shardsCollected;
       let ts = gs.totalShards;
+      return (kc + tk + sc + ts) is int
+        && kc >= 0 && tk >= kc && tk <= 512
+        && sc >= 0 && ts >= sc && ts <= 10000;
+    }
+
+    function isValidCollectibleCounters(gs) {
       let ic = gs.itemsCollected;
       let ti = gs.totalItems;
       let nsc = gs.nonShardCollectiblesCollected;
       let tnsc = gs.totalNonShardCollectibles;
+      return (ic + ti + nsc + tnsc) is int
+        && ic >= 0 && ic <= 10000
+        && ti >= 0 && ti <= 10000
+        && nsc >= 0 && nsc <= 10000
+        && tnsc >= 0 && tnsc <= 10000;
+    }
+
+    function isValidCombatAndBonusCounters(gs) {
       let dt = gs.damageTaken;
       let ht = gs.hitsTaken;
       let sb = gs.shardBonus;
       let cb = gs.collectibleBonus;
-      return (kc + tk + sc + ts + ic + ti + nsc + tnsc + dt + ht + sb + cb) is int
-        && kc >= 0 && tk >= kc && tk <= 512
-        && sc >= 0 && ts >= sc && ts <= 10000
-        && ic >= 0 && ic <= 10000
-        && ti >= 0 && ti <= 10000
-        && nsc >= 0 && nsc <= 10000
-        && tnsc >= 0 && tnsc <= 10000
+      return (dt + ht + sb + cb) is int
         && dt >= 0 && dt <= 100000000
         && ht >= 0 && ht <= 10000000
         && sb >= 0 && sb <= 1000000000
         && cb >= 0 && cb <= 1000000000;
+    }
+
+    function isValidGameplayCounters(gs) {
+      return isValidKeyAndShardCounters(gs)
+        && isValidCollectibleCounters(gs)
+        && isValidCombatAndBonusCounters(gs);
     }
 
     function isValidIdList(ids) {
@@ -190,19 +204,36 @@ service cloud.firestore {
         ));
     }
 
-    function isValidInventoryValues(c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10) {
-      return (c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10) is int
+    function isValidSecondaryInventoryValues(inv, full) {
+      let c6 = full ? inv.time_fragment : inv.get('time_fragment', 0);
+      let c7 = full ? inv.watchers_eye : inv.get('watchers_eye', 0);
+      let c8 = full ? inv.echo_pulse : inv.get('echo_pulse', 0);
+      let c9 = full ? inv.spirit_lantern : inv.get('spirit_lantern', 0);
+      let c10 = full ? inv.echo_reveal : inv.get('echo_reveal', 0);
+      return (c6 + c7 + c8 + c9 + c10) is int
+        && c6 >= 0 && c6 <= 9999
+        && c7 >= 0 && c7 <= 9999
+        && c8 >= 0 && c8 <= 9999
+        && c9 >= 0 && c9 <= 9999
+        && c10 >= 0 && c10 <= 9999;
+    }
+
+    function isValidInventoryValues(inv) {
+      let full = inv.size() == 11;
+      let c0 = full ? inv.health_capsule : inv.get('health_capsule', 0);
+      let c1 = full ? inv.soul_shards : inv.get('soul_shards', 0);
+      let c2 = full ? inv.spectral_compass : inv.get('spectral_compass', 0);
+      let c3 = full ? inv.phantom_veil : inv.get('phantom_veil', 0);
+      let c4 = full ? inv.energy_cell : inv.get('energy_cell', 0);
+      let c5 = full ? inv.warding_charm : inv.get('warding_charm', 0);
+      return (c0 + c1 + c2 + c3 + c4 + c5) is int
         && c0 >= 0 && c0 <= 9999
         && c1 >= 0 && c1 <= 9999
         && c2 >= 0 && c2 <= 9999
         && c3 >= 0 && c3 <= 9999
         && c4 >= 0 && c4 <= 9999
         && c5 >= 0 && c5 <= 9999
-        && c6 >= 0 && c6 <= 9999
-        && c7 >= 0 && c7 <= 9999
-        && c8 >= 0 && c8 <= 9999
-        && c9 >= 0 && c9 <= 9999
-        && c10 >= 0 && c10 <= 9999;
+        && isValidSecondaryInventoryValues(inv, full);
     }
 
     function isValidInventory(inv) {
@@ -211,19 +242,7 @@ service cloud.firestore {
       // Legacy partial maps still enforce explicit keys().hasOnly([...]) and per-slot bounds.
       return inv is map
         && (n == 11
-          ? isValidInventoryValues(
-              inv.health_capsule,
-              inv.soul_shards,
-              inv.spectral_compass,
-              inv.phantom_veil,
-              inv.energy_cell,
-              inv.warding_charm,
-              inv.time_fragment,
-              inv.watchers_eye,
-              inv.echo_pulse,
-              inv.spirit_lantern,
-              inv.echo_reveal
-            )
+          ? isValidInventoryValues(inv)
           : (n == 0 || (
             inv.keys().hasOnly([
               'health_capsule',
@@ -238,19 +257,7 @@ service cloud.firestore {
               'spirit_lantern',
               'echo_reveal'
             ])
-            && isValidInventoryValues(
-              inv.get('health_capsule', 0),
-              inv.get('soul_shards', 0),
-              inv.get('spectral_compass', 0),
-              inv.get('phantom_veil', 0),
-              inv.get('energy_cell', 0),
-              inv.get('warding_charm', 0),
-              inv.get('time_fragment', 0),
-              inv.get('watchers_eye', 0),
-              inv.get('echo_pulse', 0),
-              inv.get('spirit_lantern', 0),
-              inv.get('echo_reveal', 0)
-            )
+            && isValidInventoryValues(inv)
           )));
     }
 
@@ -302,7 +309,16 @@ service cloud.firestore {
           )));
     }
 
-    function isValidMetadataValues(sc, hp, bat, kc, tk, shc, tsh, done) {
+    function isValidMetadataValues(meta) {
+      let full = meta.size() == 10;
+      let sc = meta.score;
+      let hp = meta.health;
+      let bat = full ? meta.battery : meta.get('battery', 0);
+      let kc = full ? meta.keysCollected : meta.get('keysCollected', 0);
+      let tk = full ? meta.totalKeys : meta.get('totalKeys', 0);
+      let shc = full ? meta.shardsCollected : meta.get('shardsCollected', 0);
+      let tsh = full ? meta.totalShards : meta.get('totalShards', 0);
+      let done = full ? meta.levelsCompleted : meta.get('levelsCompleted', 0);
       return (sc + hp + bat + kc + tk + shc + tsh + done) is int
         && sc >= 0 && sc <= 1000000000000
         && hp >= 0 && hp <= 100
@@ -320,16 +336,7 @@ service cloud.firestore {
         && meta.level == gs.currentLevel
         && meta.playtimeMs == gs.playtimeMs
         && (n == 10
-          ? isValidMetadataValues(
-              meta.score,
-              meta.health,
-              meta.battery,
-              meta.keysCollected,
-              meta.totalKeys,
-              meta.shardsCollected,
-              meta.totalShards,
-              meta.levelsCompleted
-            )
+          ? isValidMetadataValues(meta)
           : (n >= 4
             && meta.keys().hasOnly([
               'level',
@@ -343,16 +350,7 @@ service cloud.firestore {
               'totalShards',
               'levelsCompleted'
             ])
-            && isValidMetadataValues(
-              meta.score,
-              meta.health,
-              meta.get('battery', 0),
-              meta.get('keysCollected', 0),
-              meta.get('totalKeys', 0),
-              meta.get('shardsCollected', 0),
-              meta.get('totalShards', 0),
-              meta.get('levelsCompleted', 0)
-            )));
+            && isValidMetadataValues(meta)));
     }
 
     function isValidGameState(gs) {
