@@ -391,6 +391,18 @@ function logSafeCloudSaveDiagnostic({
   uidMatchesRequest,
   projectId,
   databaseId,
+  writeMode = null,
+  hasExistingDoc = null,
+  preservedCreatedAt = null,
+  createdAtKind = null,
+  rootKeyCount = null,
+  gameStateKeyCount = null,
+  metadataKeyCount = null,
+  remainingItemIdsCount = null,
+  remainingKeycardIdsCount = null,
+  incapacitatedEnemiesCount = null,
+  sizeBytes = null,
+  clientValidationOk = null,
 }) {
   if (typeof console === 'undefined' || typeof console.warn !== 'function') {
     return
@@ -419,7 +431,7 @@ function logSafeCloudSaveDiagnostic({
     typeof databaseId === 'string' && databaseId ? databaseId : 'unconfigured'
 
   const now = Date.now()
-  const dedupeKey = `${safeOperationStage}|${safeOperationType}|${safeSlotId}|${safeFirestoreCode}|${safeAuthMode}|${String(uidMatchesRequest)}`
+  const dedupeKey = `${safeOperationStage}|${safeOperationType}|${safeSlotId}|${safeFirestoreCode}|${safeAuthMode}|${String(uidMatchesRequest)}|${String(writeMode)}`
   const lastLoggedAt = recentDiagnosticTimestamps.get(dedupeKey)
   if (
     typeof lastLoggedAt === 'number' &&
@@ -445,6 +457,22 @@ function logSafeCloudSaveDiagnostic({
       typeof uidMatchesRequest === 'boolean' ? uidMatchesRequest : null,
     projectId: safeProjectId,
     databaseId: safeDatabaseId,
+    ...(writeMode ? { writeMode } : {}),
+    ...(typeof hasExistingDoc === 'boolean' ? { hasExistingDoc } : {}),
+    ...(typeof preservedCreatedAt === 'boolean' ? { preservedCreatedAt } : {}),
+    ...(createdAtKind ? { createdAtKind } : {}),
+    ...(Number.isInteger(rootKeyCount) ? { rootKeyCount } : {}),
+    ...(Number.isInteger(gameStateKeyCount) ? { gameStateKeyCount } : {}),
+    ...(Number.isInteger(metadataKeyCount) ? { metadataKeyCount } : {}),
+    ...(Number.isInteger(remainingItemIdsCount) ? { remainingItemIdsCount } : {}),
+    ...(Number.isInteger(remainingKeycardIdsCount)
+      ? { remainingKeycardIdsCount }
+      : {}),
+    ...(Number.isInteger(incapacitatedEnemiesCount)
+      ? { incapacitatedEnemiesCount }
+      : {}),
+    ...(Number.isFinite(sizeBytes) ? { sizeBytes } : {}),
+    ...(typeof clientValidationOk === 'boolean' ? { clientValidationOk } : {}),
   })
 }
 
@@ -502,6 +530,43 @@ export function mapFirestoreSaveError(
   )
   const { projectId, databaseId } = resolveRuntimeDatabaseTarget()
 
+  const structuralDiagnostics = {
+    ...(context?.writeMode === 'create' || context?.writeMode === 'update'
+      ? { writeMode: context.writeMode }
+      : {}),
+    ...(typeof context?.hasExistingDoc === 'boolean'
+      ? { hasExistingDoc: context.hasExistingDoc }
+      : {}),
+    ...(typeof context?.preservedCreatedAt === 'boolean'
+      ? { preservedCreatedAt: context.preservedCreatedAt }
+      : {}),
+    ...(typeof context?.createdAtKind === 'string' && context.createdAtKind
+      ? { createdAtKind: context.createdAtKind }
+      : {}),
+    ...(Number.isInteger(context?.rootKeyCount)
+      ? { rootKeyCount: context.rootKeyCount }
+      : {}),
+    ...(Number.isInteger(context?.gameStateKeyCount)
+      ? { gameStateKeyCount: context.gameStateKeyCount }
+      : {}),
+    ...(Number.isInteger(context?.metadataKeyCount)
+      ? { metadataKeyCount: context.metadataKeyCount }
+      : {}),
+    ...(Number.isInteger(context?.remainingItemIdsCount)
+      ? { remainingItemIdsCount: context.remainingItemIdsCount }
+      : {}),
+    ...(Number.isInteger(context?.remainingKeycardIdsCount)
+      ? { remainingKeycardIdsCount: context.remainingKeycardIdsCount }
+      : {}),
+    ...(Number.isInteger(context?.incapacitatedEnemiesCount)
+      ? { incapacitatedEnemiesCount: context.incapacitatedEnemiesCount }
+      : {}),
+    ...(Number.isFinite(context?.sizeBytes) ? { sizeBytes: context.sizeBytes } : {}),
+    ...(typeof context?.clientValidationOk === 'boolean'
+      ? { clientValidationOk: context.clientValidationOk }
+      : {}),
+  }
+
   const diagnosticDetails = {
     operationType,
     operationStage,
@@ -515,6 +580,7 @@ export function mapFirestoreSaveError(
     databaseId,
     firestoreCode: normalizedCode || undefined,
     firestoreMessage,
+    ...structuralDiagnostics,
   }
 
   const recordAndFail = (code, message, retryable) => {
@@ -529,6 +595,7 @@ export function mapFirestoreSaveError(
       uidMatchesRequest,
       projectId,
       databaseId,
+      ...structuralDiagnostics,
     })
     return createFailure(code, message, {
       retryable,
@@ -752,11 +819,17 @@ function isFirestoreTimestampLike(value) {
   )
 }
 
-function isValidStoredFirestoreTimestamp(value, maxMillis = Date.now() + 60000) {
+function isValidStoredFirestoreTimestamp(value, maxMillis = null) {
   if (!isFirestoreTimestampLike(value)) return false
   try {
     const ms = value.toMillis()
-    return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 && ms <= maxMillis
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) {
+      return false
+    }
+    if (typeof maxMillis === 'number' && Number.isFinite(maxMillis)) {
+      return ms <= maxMillis
+    }
+    return true
   } catch {
     return false
   }
@@ -2909,18 +2982,67 @@ async function resolveDocumentForSlotWrite(
     )
   }
 
+  let writeMode = 'create'
+  let hasExistingDoc = false
+  let preservedCreatedAt = false
   let resolvedCreatedAt = serverTimestamp()
+
   if (existingSnap.exists()) {
+    writeMode = 'update'
+    hasExistingDoc = true
     const existingData = existingSnap.data()
     if (isValidStoredFirestoreTimestamp(existingData?.createdAt)) {
       resolvedCreatedAt = existingData.createdAt
+      preservedCreatedAt = true
     }
   }
 
+  const finalDocument = {
+    ...builtDocument,
+    createdAt: resolvedCreatedAt,
+  }
+
+  const finalValidation = validateCloudSaveDocument(
+    finalDocument,
+    slotId,
+    slotCategory
+  )
+  if (!finalValidation.ok) {
+    return finalValidation
+  }
+
   return createSuccess({
-    document: {
-      ...builtDocument,
-      createdAt: resolvedCreatedAt,
+    document: finalDocument,
+    sizeBytes: finalValidation.data.sizeBytes,
+    diagnostics: {
+      writeMode,
+      hasExistingDoc,
+      preservedCreatedAt,
+      createdAtKind: isServerTimestampSentinel(resolvedCreatedAt)
+        ? 'serverTimestamp'
+        : 'preservedTimestamp',
+      rootKeyCount: Object.keys(finalDocument).length,
+      gameStateKeyCount: isPlainObject(finalDocument.gameState)
+        ? Object.keys(finalDocument.gameState).length
+        : 0,
+      metadataKeyCount: isPlainObject(finalDocument.metadata)
+        ? Object.keys(finalDocument.metadata).length
+        : 0,
+      remainingItemIdsCount: Array.isArray(finalDocument.gameState?.remainingItemIds)
+        ? finalDocument.gameState.remainingItemIds.length
+        : 0,
+      remainingKeycardIdsCount: Array.isArray(
+        finalDocument.gameState?.remainingKeycardIds
+      )
+        ? finalDocument.gameState.remainingKeycardIds.length
+        : 0,
+      incapacitatedEnemiesCount: Array.isArray(
+        finalDocument.gameState?.incapacitatedEnemies
+      )
+        ? finalDocument.gameState.incapacitatedEnemies.length
+        : 0,
+      sizeBytes: finalValidation.data.sizeBytes,
+      clientValidationOk: true,
     },
   })
 }
@@ -2999,17 +3121,18 @@ export async function writeManualSave(slotId, gameStateInput, options = {}) {
         slotId,
         slotCategory: SLOT_TYPES.MANUAL,
         requestedUid: uid,
+        ...resolved.data.diagnostics,
       })
     }
 
     return createSuccess({
       slotId,
       slotType: SLOT_TYPES.MANUAL,
-      slotNumber: built.data.document.slotNumber,
-      slotName: built.data.document.slotName,
-      schemaVersion: built.data.document.schemaVersion,
-      sizeBytes: built.data.sizeBytes,
-      metadata: built.data.document.metadata,
+      slotNumber: resolved.data.document.slotNumber,
+      slotName: resolved.data.document.slotName,
+      schemaVersion: resolved.data.document.schemaVersion,
+      sizeBytes: resolved.data.sizeBytes,
+      metadata: resolved.data.document.metadata,
     })
   } finally {
     inFlightSlotOperations.delete(lockKey)
@@ -3100,6 +3223,7 @@ export async function writeAutosave(gameStateInput, options = {}) {
         slotId: AUTOSAVE_SLOT_ID,
         slotCategory: SLOT_TYPES.AUTOSAVE,
         requestedUid: uid,
+        ...resolved.data.diagnostics,
       })
     }
 
@@ -3107,10 +3231,10 @@ export async function writeAutosave(gameStateInput, options = {}) {
       slotId: AUTOSAVE_SLOT_ID,
       slotType: SLOT_TYPES.AUTOSAVE,
       slotNumber: null,
-      slotName: built.data.document.slotName,
-      schemaVersion: built.data.document.schemaVersion,
-      sizeBytes: built.data.sizeBytes,
-      metadata: built.data.document.metadata,
+      slotName: resolved.data.document.slotName,
+      schemaVersion: resolved.data.document.schemaVersion,
+      sizeBytes: resolved.data.sizeBytes,
+      metadata: resolved.data.document.metadata,
     })
   } finally {
     inFlightSlotOperations.delete(lockKey)

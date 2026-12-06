@@ -487,11 +487,17 @@ function isFirestoreTimestampLike(value) {
   )
 }
 
-function isValidPreservedCreatedAt(value, maxMillis = Date.now() + 60000) {
+function isValidPreservedCreatedAt(value, maxMillis = null) {
   if (!isFirestoreTimestampLike(value)) return false
   try {
     const ms = value.toMillis()
-    return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 && ms <= maxMillis
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) {
+      return false
+    }
+    if (typeof maxMillis === 'number' && Number.isFinite(maxMillis)) {
+      return ms <= maxMillis
+    }
+    return true
   } catch {
     return false
   }
