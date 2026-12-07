@@ -93,16 +93,14 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
 
     function isValidSpatialAndLevels(pos, gs) {
-      let r = pos.row;
-      let c = pos.col;
       let lvl = gs.currentLevel;
       let done = gs.levelsCompleted;
       let high = gs.highestLevelReached;
       // pos.size() == 2 with both pos.row and pos.col read enforces exact ['row', 'col'] keys.
       return pos is map
         && pos.size() == 2
-        && (r + c + lvl + done + high) is int
-        && (string(r) + ',' + string(c)).matches('^(0|[1-9][0-9]{0,2}|1000),(0|[1-9][0-9]{0,2}|1000)$')
+        && (lvl + done + high) is int
+        && (string(pos.row + 0) + ',' + string(pos.col + 0)).matches('^(0|[1-9][0-9]{0,2}|1000),(0|[1-9][0-9]{0,2}|1000)$')
         && lvl >= 1 && high >= lvl && high <= 1000000
         && done >= 0 && done <= 1000000;
     }
@@ -112,14 +110,10 @@ service cloud.firestore {
       let tk = gs.totalKeys;
       let sc = gs.shardsCollected;
       let ts = gs.totalShards;
-      let ic = gs.itemsCollected;
-      let ti = gs.totalItems;
-      let nsc = gs.nonShardCollectiblesCollected;
-      let tnsc = gs.totalNonShardCollectibles;
-      return (kc + tk + sc + ts + ic + ti + nsc + tnsc) is int
+      return (kc + tk + sc + ts) is int
         && kc >= 0 && tk >= kc && tk <= 512
         && sc >= 0 && ts >= sc && ts <= 10000
-        && (string(ic) + ',' + string(ti) + ',' + string(nsc) + ',' + string(tnsc))
+        && (string(gs.itemsCollected + 0) + ',' + string(gs.totalItems + 0) + ',' + string(gs.nonShardCollectiblesCollected + 0) + ',' + string(gs.totalNonShardCollectibles + 0))
           .matches('^((0|[1-9][0-9]{0,3}|10000),){3}(0|[1-9][0-9]{0,3}|10000)$');
     }
 
@@ -137,22 +131,25 @@ service cloud.firestore {
           .matches('^(0|[1-9][0-9]{0,7}|100000000),(0|[1-9][0-9]{0,6}|10000000),(0|[1-9][0-9]{0,8}|1000000000),(0|[1-9][0-9]{0,8}|1000000000),(0|[1-9][0-9]{0,11}|1000000000000),(0|[1-9][0-9]{0,11}|1000000000000)$');
     }
 
-    function isValidNonEmptyIdList(ids, n) {
-      let joined = ids.join('\n');
-      // ids.join('\n') requires every element of ids to be a string (fails closed on any non-string).
+    function isValidJoinedIds(joined, n) {
+      // Every element in both lists was joined with '\n', which requires all elements to be strings.
       // joined.split('\n').size() == n guarantees no element contains an embedded '\n', so the n
-      // newline-delimited lines of joined map 1-to-1 to ids[0] .. ids[n - 1].
+      // newline-delimited lines map 1-to-1 to each list element.
       // Uses RE2-safe \x0b instead of \v inside character classes.
       return joined.split('\n').size() == n
         && joined.matches('^([^\\n]{1,128}\\n)*[^\\n]{1,128}$')
         && joined.matches('^([ \\t\\r\\f\\x0b]*[^\\s\\n\\x0b][^\\n]*\\n)*[ \\t\\r\\f\\x0b]*[^\\s\\n\\x0b][^\\n]*$');
     }
 
-    function isValidIdList(ids) {
-      let n = ids.size();
-      return ids is list
-        && n <= 512
-        && (n == 0 || isValidNonEmptyIdList(ids, n));
+    function isValidIdLists(items, keys) {
+      let n1 = items.size();
+      let n2 = keys.size();
+      let total = n1 + n2;
+      return items is list
+        && keys is list
+        && n1 <= 512
+        && n2 <= 512
+        && (total == 0 || isValidJoinedIds(items.concat(keys).join('\n'), total));
     }
 
     function isValidIncapacitatedEnemyEntry(e) {
@@ -165,32 +162,66 @@ service cloud.firestore {
         && e.remainingSec > 0 && e.remainingSec <= d;
     }
 
-    function isValidEnemySlice4(enemies, n, base) {
+    function isValidEnemyAll4(enemies) {
+      return isValidIncapacitatedEnemyEntry(enemies[0])
+        && isValidIncapacitatedEnemyEntry(enemies[1])
+        && isValidIncapacitatedEnemyEntry(enemies[2])
+        && isValidIncapacitatedEnemyEntry(enemies[3]);
+    }
+
+    function isValidEnemyAll8(enemies) {
+      return isValidIncapacitatedEnemyEntry(enemies[0])
+        && isValidIncapacitatedEnemyEntry(enemies[1])
+        && isValidIncapacitatedEnemyEntry(enemies[2])
+        && isValidIncapacitatedEnemyEntry(enemies[3])
+        && isValidIncapacitatedEnemyEntry(enemies[4])
+        && isValidIncapacitatedEnemyEntry(enemies[5])
+        && isValidIncapacitatedEnemyEntry(enemies[6])
+        && isValidIncapacitatedEnemyEntry(enemies[7]);
+    }
+
+    function isValidEnemyPrefix3(enemies, n) {
+      return isValidIncapacitatedEnemyEntry(enemies[0])
+        && (n <= 1 || (
+          isValidIncapacitatedEnemyEntry(enemies[1])
+          && (n <= 2 || isValidIncapacitatedEnemyEntry(enemies[2]))
+        ));
+    }
+
+    function isValidEnemySlice4to7(enemies, n) {
+      return isValidIncapacitatedEnemyEntry(enemies[4])
+        && (n <= 5 || (
+          isValidIncapacitatedEnemyEntry(enemies[5])
+          && (n <= 6 || isValidIncapacitatedEnemyEntry(enemies[6]))
+        ));
+    }
+
+    function isValidEnemyTailSlice(enemies, n, base) {
       return isValidIncapacitatedEnemyEntry(enemies[base])
         && (n <= base + 1 || (
           isValidIncapacitatedEnemyEntry(enemies[base + 1])
           && (n <= base + 2 || (
             isValidIncapacitatedEnemyEntry(enemies[base + 2])
-            && (n <= base + 3 || isValidIncapacitatedEnemyEntry(enemies[base + 3]))
+            && (n <= base + 3 || (
+              isValidIncapacitatedEnemyEntry(enemies[base + 3])
+              && (n <= base + 4 || (
+                isValidIncapacitatedEnemyEntry(enemies[base + 4])
+                && (n <= base + 5 || isValidIncapacitatedEnemyEntry(enemies[base + 5]))
+              ))
+            ))
           ))
         ));
     }
 
     function isValidEnemyTail(enemies, n) {
-      return isValidEnemySlice4(enemies, n, 4)
-        && (n <= 8 || (
-          isValidEnemySlice4(enemies, n, 8)
-          && (n <= 12 || (
-            isValidEnemySlice4(enemies, n, 12)
-            && (n <= 16 || (
-              isValidEnemySlice4(enemies, n, 16)
-              && (n <= 20 || (
-                isValidEnemySlice4(enemies, n, 20)
-                && (n <= 24 || (
-                  isValidEnemySlice4(enemies, n, 24)
-                  && (n <= 28 || isValidEnemySlice4(enemies, n, 28))
-                ))
-              ))
+      return isValidIncapacitatedEnemyEntry(enemies[8])
+        && (n == 9 || (
+          isValidEnemyTailSlice(enemies, n, 9)
+          && (n <= 15 || (
+            isValidEnemyTailSlice(enemies, n, 15)
+            && (n <= 21 || (
+              isValidEnemyTailSlice(enemies, n, 21)
+              && (n <= 27 || isValidEnemyTailSlice(enemies, n, 27))
             ))
           ))
         ));
@@ -200,19 +231,15 @@ service cloud.firestore {
       let n = enemies.size();
       return enemies is list
         && n <= 32
-        && (n == 0 || (
-          isValidIncapacitatedEnemyEntry(enemies[0])
-          && (n == 1 || (
-            isValidIncapacitatedEnemyEntry(enemies[1])
-            && (n == 2 || (
-              isValidIncapacitatedEnemyEntry(enemies[2])
-              && (n == 3 || (
-                isValidIncapacitatedEnemyEntry(enemies[3])
-                && (n == 4 || isValidEnemyTail(enemies, n))
-              ))
-            ))
-          ))
-        ));
+        && (n == 0 || (n < 4
+          ? isValidEnemyPrefix3(enemies, n)
+          : (n == 4
+            ? isValidEnemyAll4(enemies)
+            : (n < 8
+              ? (isValidEnemyAll4(enemies) && isValidEnemySlice4to7(enemies, n))
+              : (n == 8
+                ? isValidEnemyAll8(enemies)
+                : (isValidEnemyAll8(enemies) && isValidEnemyTail(enemies, n)))))));
     }
 
     function isValidCanonicalFlareAndEnemies(gs) {
@@ -238,34 +265,19 @@ service cloud.firestore {
         && isValidEnemyList(gs.get('incapacitatedEnemies', []));
     }
 
-    function isValidInt0to9999Group6(a, b, c, d, e, f) {
-      return (a + b + c + d + e + f) is int
-        && (string(a) + ',' + string(b) + ',' + string(c) + ',' + string(d) + ',' + string(e) + ',' + string(f))
-          .matches('^((0|[1-9][0-9]{0,3}),){5}(0|[1-9][0-9]{0,3})$');
-    }
-
-    function isValidInt0to9999Group5(a, b, c, d, e) {
-      return (a + b + c + d + e) is int
-        && (string(a) + ',' + string(b) + ',' + string(c) + ',' + string(d) + ',' + string(e))
-          .matches('^((0|[1-9][0-9]{0,3}),){4}(0|[1-9][0-9]{0,3})$');
-    }
-
     function isValidCanonicalInventory(inv) {
-      return isValidInt0to9999Group6(
-          inv.health_capsule,
-          inv.soul_shards,
-          inv.spectral_compass,
-          inv.phantom_veil,
-          inv.energy_cell,
-          inv.warding_charm
-        )
-        && isValidInt0to9999Group5(
-          inv.time_fragment,
-          inv.watchers_eye,
-          inv.echo_pulse,
-          inv.spirit_lantern,
-          inv.echo_reveal
-        );
+      return (string(inv.health_capsule + 0)
+          + ',' + string(inv.soul_shards + 0)
+          + ',' + string(inv.spectral_compass + 0)
+          + ',' + string(inv.phantom_veil + 0)
+          + ',' + string(inv.energy_cell + 0)
+          + ',' + string(inv.warding_charm + 0)
+          + ',' + string(inv.time_fragment + 0)
+          + ',' + string(inv.watchers_eye + 0)
+          + ',' + string(inv.echo_pulse + 0)
+          + ',' + string(inv.spirit_lantern + 0)
+          + ',' + string(inv.echo_reveal + 0))
+        .matches('^((0|[1-9][0-9]{0,3}),){10}(0|[1-9][0-9]{0,3})$');
     }
 
     function isValidLegacyInventory(inv) {
@@ -282,21 +294,18 @@ service cloud.firestore {
           'spirit_lantern',
           'echo_reveal'
         ])
-        && isValidInt0to9999Group6(
-          inv.get('health_capsule', 0),
-          inv.get('soul_shards', 0),
-          inv.get('spectral_compass', 0),
-          inv.get('phantom_veil', 0),
-          inv.get('energy_cell', 0),
-          inv.get('warding_charm', 0)
-        )
-        && isValidInt0to9999Group5(
-          inv.get('time_fragment', 0),
-          inv.get('watchers_eye', 0),
-          inv.get('echo_pulse', 0),
-          inv.get('spirit_lantern', 0),
-          inv.get('echo_reveal', 0)
-        );
+        && (string(inv.get('health_capsule', 0) + 0)
+          + ',' + string(inv.get('soul_shards', 0) + 0)
+          + ',' + string(inv.get('spectral_compass', 0) + 0)
+          + ',' + string(inv.get('phantom_veil', 0) + 0)
+          + ',' + string(inv.get('energy_cell', 0) + 0)
+          + ',' + string(inv.get('warding_charm', 0) + 0)
+          + ',' + string(inv.get('time_fragment', 0) + 0)
+          + ',' + string(inv.get('watchers_eye', 0) + 0)
+          + ',' + string(inv.get('echo_pulse', 0) + 0)
+          + ',' + string(inv.get('spirit_lantern', 0) + 0)
+          + ',' + string(inv.get('echo_reveal', 0) + 0))
+          .matches('^((0|[1-9][0-9]{0,3}),){10}(0|[1-9][0-9]{0,3})$');
     }
 
     function isValidInventory(inv) {
@@ -309,8 +318,35 @@ service cloud.firestore {
           : (n == 0 || isValidLegacyInventory(inv)));
     }
 
-    function isValidActiveEffectValues(e0, e1, e2, e3, e4, e5, e6) {
-      return (e0 + e1 + e2 + e3 + e4 + e5 + e6) is int
+    function isValidCanonicalActiveEffects(fx) {
+      return (string(fx.echoRevealRemainingMs + 0)
+          + ',' + string(fx.phantomVeilRemainingMs + 0)
+          + ',' + string(fx.spectralCompassRemainingMs + 0)
+          + ',' + string(fx.wardingCharmsCount + 0)
+          + ',' + string(fx.timeFragmentRemainingMs + 0)
+          + ',' + string(fx.watchersEyeRemainingMs + 0)
+          + ',' + string(fx.spiritLanternRemainingMs + 0))
+        .matches('^((0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000)),){6}(0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000))$');
+    }
+
+    function isValidLegacyActiveEffects(fx) {
+      let e0 = fx.get('echoRevealRemainingMs', 0);
+      let e1 = fx.get('phantomVeilRemainingMs', 0);
+      let e2 = fx.get('spectralCompassRemainingMs', 0);
+      let e3 = fx.get('wardingCharmsCount', 0);
+      let e4 = fx.get('timeFragmentRemainingMs', 0);
+      let e5 = fx.get('watchersEyeRemainingMs', 0);
+      let e6 = fx.get('spiritLanternRemainingMs', 0);
+      return fx.keys().hasOnly([
+          'echoRevealRemainingMs',
+          'phantomVeilRemainingMs',
+          'spectralCompassRemainingMs',
+          'wardingCharmsCount',
+          'timeFragmentRemainingMs',
+          'watchersEyeRemainingMs',
+          'spiritLanternRemainingMs'
+        ])
+        && (e0 + e1 + e2 + e3 + e4 + e5 + e6) is int
         && (string(e0) + ',' + string(e1) + ',' + string(e2) + ',' + string(e3) + ',' + string(e4) + ',' + string(e5) + ',' + string(e6))
           .matches('^((0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000)),){6}(0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000))$');
     }
@@ -321,35 +357,8 @@ service cloud.firestore {
       // Legacy partial maps still enforce explicit keys().hasOnly([...]) and per-effect bounds.
       return fx is map
         && (n == 7
-          ? isValidActiveEffectValues(
-              fx.echoRevealRemainingMs,
-              fx.phantomVeilRemainingMs,
-              fx.spectralCompassRemainingMs,
-              fx.wardingCharmsCount,
-              fx.timeFragmentRemainingMs,
-              fx.watchersEyeRemainingMs,
-              fx.spiritLanternRemainingMs
-            )
-          : (n == 0 || (
-            fx.keys().hasOnly([
-              'echoRevealRemainingMs',
-              'phantomVeilRemainingMs',
-              'spectralCompassRemainingMs',
-              'wardingCharmsCount',
-              'timeFragmentRemainingMs',
-              'watchersEyeRemainingMs',
-              'spiritLanternRemainingMs'
-            ])
-            && isValidActiveEffectValues(
-              fx.get('echoRevealRemainingMs', 0),
-              fx.get('phantomVeilRemainingMs', 0),
-              fx.get('spectralCompassRemainingMs', 0),
-              fx.get('wardingCharmsCount', 0),
-              fx.get('timeFragmentRemainingMs', 0),
-              fx.get('watchersEyeRemainingMs', 0),
-              fx.get('spiritLanternRemainingMs', 0)
-            )
-          )));
+          ? isValidCanonicalActiveEffects(fx)
+          : (n == 0 || isValidLegacyActiveEffects(fx)));
     }
 
     function isValidLegacyMetadataValues(meta) {
@@ -371,13 +380,11 @@ service cloud.firestore {
 
     function isValidCanonicalMetadata(meta, gs) {
       let sc = meta.score;
-      let hp = meta.health;
-      let bat = meta.battery;
-      return (sc + hp + bat) is int
+      return sc is int
         && sc >= 0 && sc <= 1000000000000
-        && (string(hp) + ',' + string(bat)).matches('^(0|[1-9][0-9]?|100),(0|[1-9][0-9]?|100)$')
-        && [meta.keysCollected, meta.totalKeys, meta.shardsCollected, meta.totalShards, meta.levelsCompleted]
-          == [gs.keysCollected, gs.totalKeys, gs.shardsCollected, gs.totalShards, gs.levelsCompleted];
+        && (string(meta.health + 0) + ',' + string(meta.battery + 0)).matches('^(0|[1-9][0-9]?|100),(0|[1-9][0-9]?|100)$')
+        && [meta.level, meta.playtimeMs, meta.keysCollected, meta.totalKeys, meta.shardsCollected, meta.totalShards, meta.levelsCompleted]
+          == [gs.currentLevel, gs.playtimeMs, gs.keysCollected, gs.totalKeys, gs.shardsCollected, gs.totalShards, gs.levelsCompleted];
     }
 
     function isValidMetadata(meta, gs) {
@@ -385,11 +392,11 @@ service cloud.firestore {
       // Canonical size == 10 reads all 10 allowlisted keys directly and verifies metadata counters match gs.
       // Legacy 4..9-key metadata enforces explicit keys().hasOnly([...]) and full counter bounds.
       return meta is map
-        && meta.level == gs.currentLevel
-        && meta.playtimeMs == gs.playtimeMs
         && (n == 10
           ? isValidCanonicalMetadata(meta, gs)
           : (n >= 4
+            && meta.level == gs.currentLevel
+            && meta.playtimeMs == gs.playtimeMs
             && meta.keys().hasOnly([
               'level',
               'playtimeMs',
@@ -477,8 +484,7 @@ service cloud.firestore {
         && gs.isGameOver is bool
         && gs.isExitLocked is bool
         // Bounded collectible/keycard ID lists, counters, scores, playtime, inventory & effects
-        && isValidIdList(gs.remainingItemIds)
-        && isValidIdList(gs.remainingKeycardIds)
+        && isValidIdLists(gs.remainingItemIds, gs.remainingKeycardIds)
         && isValidCountersGroup(gs)
         && isValidScoresCombatAndPlaytime(gs)
         && isValidInventory(gs.inventory)
