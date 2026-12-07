@@ -1,402 +1,361 @@
-rules_version = '2';
 
-// THE ABYSS — Cloud Firestore Security Rules (Production Hardened & Expression-Budget Optimized)
-// Target plan: Firebase Spark free tier (Authentication + Cloud Firestore only).
-// Zero billable get()/exists() rule lookups.
-//
-// Expression-budget discipline:
-//   Cloud Firestore enforces a hard runtime limit of 1,000 evaluated expressions per request
-//   and compile-time limits of <= 10 `let` bindings and <= 7 parameters per function.
-//   The previous Prompt 2 ruleset + compiler-limit split exceeded 1,000 evaluated AST expressions
-//   even on canonical Level 1 writes with 0 incapacitated enemies (~1,004..1,034+ AST expressions),
-//   causing legitimate save creates/updates to fail with `permission-denied` after `getDoc()` succeeded.
-//
-//   Preserved security invariants (zero weakening):
-//   - Authenticated owner-only isolation (`isOwner(uid)`) on all permitted paths.
-//   - Strict slot allowlists (`autosave`, `slot_1`..`slot_5`) with path-to-payload binding
-//     (`slotId`, `slotType`, `slotNumber`) and `delete` restricted strictly to `slot_1`..`slot_5`.
-//   - Standard campaign mode only (`gs.gameMode == 'standard'`); sandbox sessions rejected.
-//   - Exact key allowlisting on root (9 keys), gameState (40 canonical keys / 36..39 legacy with
-//     `hasOnly`), metadata (10 canonical / 4..9 legacy with `hasOnly`), inventory (11 canonical /
-//     legacy `hasOnly`), activeEffects (7 canonical / legacy `hasOnly`), playerPos (2), enemy (4),
-//     and settings maps.
-//   - Integer type + lower/upper bounds + relational checks verified for every numeric field:
-//     canonical integer groups combine `(sum) is int` (rejects floats/strings/bools/nulls) with
-//     canonical integer decimal RE2 regexes, and canonical metadata counters cross-match `gameState`.
-//   - Full element-wise validation on `remainingItemIds` & `remainingKeycardIds` (every element
-//     is a non-whitespace string of length 1..128 without embedded newlines, guarded against empty
-//     lists and non-list inputs before `.join()`, with RE2-safe `\x0b` instead of `\v`).
-//   - Split create vs update timestamp validators so `allow create` never references `resource.data`,
-//     enforcing `updatedAt == request.time`, `createdAt == request.time` on create, and immutable
-//     `createdAt == resource.data.createdAt` on update (healing legacy non-Timestamp docs to `request.time`).
-//
-// Permitted path surface (default deny-all everywhere else):
-//   /players/{uid}/saves/{slotId}
-//     - get:    authenticated owner + valid slotId ('autosave', 'slot_1'..'slot_5')
-//     - list:   authenticated owner (scoped strictly to /players/{request.auth.uid}/saves)
-//     - create: authenticated owner + valid slotId + strict schema + server timestamps
-//     - update: authenticated owner + valid slotId + strict schema + path-bound immutable slot identity + server timestamps
-//     - delete: authenticated owner + manual slotId only ('slot_1'..'slot_5'); autosave deletion denied
-//   /players/{uid}/settings/{docId} (docId == 'preferences')
-//     - get:    authenticated owner + docId == 'preferences'
-//     - list:   denied
-//     - create: authenticated owner + docId == 'preferences' + strict schema v2 + server timestamps
-//     - update: authenticated owner + docId == 'preferences' + strict schema v2 + immutable createdAt + server updatedAt
-//     - delete: denied
+rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Default deny-all for every collection and nested path not explicitly allowed below.
+    // Default deny-all.
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // -------------------------------------------------------------------------
-    // Authentication & Ownership Helpers
-    // -------------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // Authentication and slot identity
+    // -----------------------------------------------------------------------
 
     function isOwner(uid) {
       return request.auth != null && request.auth.uid == uid;
     }
 
-    // -------------------------------------------------------------------------
-    // Slot & Timestamp Helpers
-    // -------------------------------------------------------------------------
-
     function isManualSlotId(slotId) {
-      return slotId in ['slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'];
+      return slotId in [
+        'slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'
+      ];
     }
 
     function isValidSlotId(slotId) {
-      return slotId in ['autosave', 'slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'];
+      return slotId in [
+        'autosave', 'slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'
+      ];
     }
 
-    function isValidCreateTimestamps(data) {
-      return data.updatedAt == request.time && data.createdAt == request.time;
-    }
-
-    function isValidUpdateTimestamps(data) {
-      let prev = resource.data;
-      return data.updatedAt == request.time
-        && (
-          ('createdAt' in prev
-            && prev.createdAt is timestamp
-            && prev.createdAt <= request.time)
-            ? data.createdAt == prev.createdAt
-            : data.createdAt == request.time
-        );
-    }
-
-    // -------------------------------------------------------------------------
-    // Save GameState Sub-Validators
-    // -------------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // Spatial state and progression
+    // -----------------------------------------------------------------------
 
     function isValidSpatialAndLevels(pos, gs) {
+      let r = pos.row;
+      let c = pos.col;
       let lvl = gs.currentLevel;
       let done = gs.levelsCompleted;
       let high = gs.highestLevelReached;
-      // pos.size() == 2 with both pos.row and pos.col read enforces exact ['row', 'col'] keys.
+
       return pos is map
         && pos.size() == 2
-        && (lvl + done + high) is int
-        && (string(pos.row + 0) + ',' + string(pos.col + 0)).matches('^(0|[1-9][0-9]{0,2}|1000),(0|[1-9][0-9]{0,2}|1000)$')
-        && lvl >= 1 && high >= lvl && high <= 1000000
-        && done >= 0 && done <= 1000000;
+        && (r + c + lvl + done + high) is int
+        && r >= 0 && c >= 0 && r + c <= 2000
+        && lvl >= 1
+        && done >= 0
+        && high >= lvl
+        && done + high <= 2000000;
     }
 
-    function isValidCountersGroup(gs) {
+    // -----------------------------------------------------------------------
+    // Gameplay counters
+    // -----------------------------------------------------------------------
+
+    function isValidGameplayCounters(gs) {
       let kc = gs.keysCollected;
       let tk = gs.totalKeys;
       let sc = gs.shardsCollected;
       let ts = gs.totalShards;
-      return (kc + tk + sc + ts) is int
-        && kc >= 0 && tk >= kc && tk <= 512
-        && sc >= 0 && ts >= sc && ts <= 10000
-        && (string(gs.itemsCollected + 0) + ',' + string(gs.totalItems + 0) + ',' + string(gs.nonShardCollectiblesCollected + 0) + ',' + string(gs.totalNonShardCollectibles + 0))
-          .matches('^((0|[1-9][0-9]{0,3}|10000),){3}(0|[1-9][0-9]{0,3}|10000)$');
+
+      let s = tk + kc + gs.totalItems + gs.itemsCollected
+        + sc + ts + gs.nonShardCollectiblesCollected
+        + gs.totalNonShardCollectibles + gs.damageTaken
+        + gs.hitsTaken + gs.shardBonus + gs.collectibleBonus;
+
+      return s is int
+        && s >= 0
+        && s <= 2200041024
+        && kc >= 0
+        && tk >= kc
+        && sc >= 0
+        && ts >= sc;
     }
 
-    function isValidScoresCombatAndPlaytime(gs) {
-      let dt = gs.damageTaken;
-      let ht = gs.hitsTaken;
-      let sb = gs.shardBonus;
-      let cb = gs.collectibleBonus;
-      let bSc = gs.levelBaseCumulativeScore;
-      let cSc = gs.cumulativeScore;
-      let pMs = gs.playtimeMs;
-      return (dt + ht + sb + cb + bSc + cSc + pMs) is int
-        && pMs >= 0 && pMs <= 3153600000000
-        && (string(dt) + ',' + string(ht) + ',' + string(sb) + ',' + string(cb) + ',' + string(bSc) + ',' + string(cSc))
-          .matches('^(0|[1-9][0-9]{0,7}|100000000),(0|[1-9][0-9]{0,6}|10000000),(0|[1-9][0-9]{0,8}|1000000000),(0|[1-9][0-9]{0,8}|1000000000),(0|[1-9][0-9]{0,11}|1000000000000),(0|[1-9][0-9]{0,11}|1000000000000)$');
-    }
+    // -----------------------------------------------------------------------
+    // Remaining collectible and keycard ID validation
+    // -----------------------------------------------------------------------
 
-    function isValidJoinedIds(joined, n) {
-      // Every element in both lists was joined with '\n', which requires all elements to be strings.
-      // joined.split('\n').size() == n guarantees no element contains an embedded '\n', so the n
-      // newline-delimited lines map 1-to-1 to each list element.
-      // Uses RE2-safe \x0b instead of \v inside character classes.
-      return joined.split('\n').size() == n
-        && joined.matches('^([^\\n]{1,128}\\n)*[^\\n]{1,128}$')
-        && joined.matches('^([ \\t\\r\\f\\x0b]*[^\\s\\n\\x0b][^\\n]*\\n)*[ \\t\\r\\f\\x0b]*[^\\s\\n\\x0b][^\\n]*$');
+    function isValidJoinedIds(joined, expectedCount) {
+      return joined.split('\n').size() == expectedCount
+
+        // Every ID must contain 1..128 characters.
+        && joined.matches(
+          '^([^\\n]{1,128}\\n)*[^\\n]{1,128}$'
+        )
+
+        // Every individual ID must contain at least one non-whitespace character.
+        && joined.matches(
+          '^([^\\n]*[^\\s\\n][^\\n]*\\n)*[^\\n]*[^\\s\\n][^\\n]*$'
+        );
     }
 
     function isValidIdLists(items, keys) {
-      let n1 = items.size();
-      let n2 = keys.size();
-      let total = n1 + n2;
       return items is list
         && keys is list
-        && n1 <= 512
-        && n2 <= 512
-        && (total == 0 || isValidJoinedIds(items.concat(keys).join('\n'), total));
+        && items.size() <= 512
+        && keys.size() <= 512
+        && (
+          items.size() + keys.size() == 0
+          || isValidJoinedIds(
+            items.concat(keys).join('\n'),
+            items.size() + keys.size()
+          )
+        );
     }
+
+    // -----------------------------------------------------------------------
+    // Incapacitated enemies
+    // -----------------------------------------------------------------------
 
     function isValidIncapacitatedEnemyEntry(e) {
-      let d = e.durationSec;
-      // e.size() == 4 with all 4 keys read requires exact ['id', 'type', 'remainingSec', 'durationSec'].
-      return e.size() == 4
-        && e.id.matches('\\S([^\\n]{0,62}\\S)?')
-        && e.type.matches('wraith|phantom|revenant')
-        && d >= 1 && d <= 90
-        && e.remainingSec > 0 && e.remainingSec <= d;
+      return e is map
+        && e.size() == 4
+
+        // Exact four-field structure.
+        && e.id is string
+        && e.id.size() >= 1
+        && e.id.size() <= 64
+
+        // Canonical enemy types.
+        && e.type in ['wraith', 'phantom', 'revenant']
+
+        // Duration and remaining-time constraints.
+        && e.durationSec >= 1
+        && e.durationSec <= 90
+        && e.remainingSec > 0
+        && e.remainingSec <= e.durationSec;
     }
 
-    function isValidEnemyAll4(enemies) {
-      return isValidIncapacitatedEnemyEntry(enemies[0])
-        && isValidIncapacitatedEnemyEntry(enemies[1])
-        && isValidIncapacitatedEnemyEntry(enemies[2])
-        && isValidIncapacitatedEnemyEntry(enemies[3]);
-    }
-
-    function isValidEnemyAll8(enemies) {
-      return isValidIncapacitatedEnemyEntry(enemies[0])
-        && isValidIncapacitatedEnemyEntry(enemies[1])
-        && isValidIncapacitatedEnemyEntry(enemies[2])
-        && isValidIncapacitatedEnemyEntry(enemies[3])
-        && isValidIncapacitatedEnemyEntry(enemies[4])
-        && isValidIncapacitatedEnemyEntry(enemies[5])
-        && isValidIncapacitatedEnemyEntry(enemies[6])
-        && isValidIncapacitatedEnemyEntry(enemies[7]);
-    }
-
-    function isValidEnemyPrefix3(enemies, n) {
-      return isValidIncapacitatedEnemyEntry(enemies[0])
-        && (n <= 1 || (
-          isValidIncapacitatedEnemyEntry(enemies[1])
-          && (n <= 2 || isValidIncapacitatedEnemyEntry(enemies[2]))
-        ));
-    }
-
-    function isValidEnemySlice4to7(enemies, n) {
-      return isValidIncapacitatedEnemyEntry(enemies[4])
-        && (n <= 5 || (
-          isValidIncapacitatedEnemyEntry(enemies[5])
-          && (n <= 6 || isValidIncapacitatedEnemyEntry(enemies[6]))
-        ));
-    }
-
-    function isValidEnemyTailSlice(enemies, n, base) {
-      return isValidIncapacitatedEnemyEntry(enemies[base])
-        && (n <= base + 1 || (
-          isValidIncapacitatedEnemyEntry(enemies[base + 1])
-          && (n <= base + 2 || (
-            isValidIncapacitatedEnemyEntry(enemies[base + 2])
-            && (n <= base + 3 || (
-              isValidIncapacitatedEnemyEntry(enemies[base + 3])
-              && (n <= base + 4 || (
-                isValidIncapacitatedEnemyEntry(enemies[base + 4])
-                && (n <= base + 5 || isValidIncapacitatedEnemyEntry(enemies[base + 5]))
-              ))
-            ))
-          ))
-        ));
-    }
-
-    function isValidEnemyTail(enemies, n) {
-      return isValidIncapacitatedEnemyEntry(enemies[8])
-        && (n == 9 || (
-          isValidEnemyTailSlice(enemies, n, 9)
-          && (n <= 15 || (
-            isValidEnemyTailSlice(enemies, n, 15)
-            && (n <= 21 || (
-              isValidEnemyTailSlice(enemies, n, 21)
-              && (n <= 27 || isValidEnemyTailSlice(enemies, n, 27))
-            ))
-          ))
-        ));
-    }
-
+    // Explicitly validate every possible legitimate entry.
+    // The actual gameplay maximum established by the mechanics audit is 9.
     function isValidEnemyList(enemies) {
-      let n = enemies.size();
       return enemies is list
-        && n <= 32
-        && (n == 0 || (n < 4
-          ? isValidEnemyPrefix3(enemies, n)
-          : (n == 4
-            ? isValidEnemyAll4(enemies)
-            : (n < 8
-              ? (isValidEnemyAll4(enemies) && isValidEnemySlice4to7(enemies, n))
-              : (n == 8
-                ? isValidEnemyAll8(enemies)
-                : (isValidEnemyAll8(enemies) && isValidEnemyTail(enemies, n)))))));
+        && enemies.size() <= 9
+
+        && (
+          enemies.size() < 1
+          || isValidIncapacitatedEnemyEntry(enemies[0])
+        )
+
+        && (
+          enemies.size() < 2
+          || isValidIncapacitatedEnemyEntry(enemies[1])
+        )
+
+        && (
+          enemies.size() < 3
+          || isValidIncapacitatedEnemyEntry(enemies[2])
+        )
+
+        && (
+          enemies.size() < 4
+          || isValidIncapacitatedEnemyEntry(enemies[3])
+        )
+
+        && (
+          enemies.size() < 5
+          || isValidIncapacitatedEnemyEntry(enemies[4])
+        )
+
+        && (
+          enemies.size() < 6
+          || isValidIncapacitatedEnemyEntry(enemies[5])
+        )
+
+        && (
+          enemies.size() < 7
+          || isValidIncapacitatedEnemyEntry(enemies[6])
+        )
+
+        && (
+          enemies.size() < 8
+          || isValidIncapacitatedEnemyEntry(enemies[7])
+        )
+
+        && (
+          enemies.size() < 9
+          || isValidIncapacitatedEnemyEntry(enemies[8])
+        );
     }
 
-    function isValidCanonicalFlareAndEnemies(gs) {
-      let maxF = gs.maxFlareAmmo;
-      let ammo = gs.flareAmmo;
-      return (maxF + ammo) is int
-        && maxF >= 1 && maxF <= 3
-        && ammo >= 0 && ammo <= maxF
-        && gs.chamberLoaded is bool
-        && (!gs.chamberLoaded || ammo > 0)
-        && isValidEnemyList(gs.incapacitatedEnemies);
-    }
+    function isValidOptionalFlareAndEnemies(gs, hasAllKeys) {
+      let maxF = hasAllKeys
+        ? gs.maxFlareAmmo
+        : gs.get('maxFlareAmmo', 3);
 
-    function isValidLegacyFlareAndEnemies(gs) {
-      let maxF = gs.get('maxFlareAmmo', 3);
-      let ammo = gs.get('flareAmmo', 0);
-      let loaded = gs.get('chamberLoaded', false);
+      let ammo = hasAllKeys
+        ? gs.flareAmmo
+        : gs.get('flareAmmo', 0);
+
+      let loaded = hasAllKeys
+        ? gs.chamberLoaded
+        : gs.get('chamberLoaded', false);
+
+      let enemies = hasAllKeys
+        ? gs.incapacitatedEnemies
+        : gs.get('incapacitatedEnemies', []);
+
       return (maxF + ammo) is int
-        && maxF >= 1 && maxF <= 3
-        && ammo >= 0 && ammo <= maxF
+        && maxF >= 1
+        && maxF <= 3
+        && ammo >= 0
+        && ammo <= maxF
         && loaded is bool
         && (!loaded || ammo > 0)
-        && isValidEnemyList(gs.get('incapacitatedEnemies', []));
+        && isValidEnemyList(enemies);
     }
 
-    function isValidCanonicalInventory(inv) {
-      return (string(inv.health_capsule + 0)
-          + ',' + string(inv.soul_shards + 0)
-          + ',' + string(inv.spectral_compass + 0)
-          + ',' + string(inv.phantom_veil + 0)
-          + ',' + string(inv.energy_cell + 0)
-          + ',' + string(inv.warding_charm + 0)
-          + ',' + string(inv.time_fragment + 0)
-          + ',' + string(inv.watchers_eye + 0)
-          + ',' + string(inv.echo_pulse + 0)
-          + ',' + string(inv.spirit_lantern + 0)
-          + ',' + string(inv.echo_reveal + 0))
-        .matches('^((0|[1-9][0-9]{0,3}),){10}(0|[1-9][0-9]{0,3})$');
-    }
-
-    function isValidLegacyInventory(inv) {
-      return inv.keys().hasOnly([
-          'health_capsule',
-          'soul_shards',
-          'spectral_compass',
-          'phantom_veil',
-          'energy_cell',
-          'warding_charm',
-          'time_fragment',
-          'watchers_eye',
-          'echo_pulse',
-          'spirit_lantern',
-          'echo_reveal'
-        ])
-        && (string(inv.get('health_capsule', 0) + 0)
-          + ',' + string(inv.get('soul_shards', 0) + 0)
-          + ',' + string(inv.get('spectral_compass', 0) + 0)
-          + ',' + string(inv.get('phantom_veil', 0) + 0)
-          + ',' + string(inv.get('energy_cell', 0) + 0)
-          + ',' + string(inv.get('warding_charm', 0) + 0)
-          + ',' + string(inv.get('time_fragment', 0) + 0)
-          + ',' + string(inv.get('watchers_eye', 0) + 0)
-          + ',' + string(inv.get('echo_pulse', 0) + 0)
-          + ',' + string(inv.get('spirit_lantern', 0) + 0)
-          + ',' + string(inv.get('echo_reveal', 0) + 0))
-          .matches('^((0|[1-9][0-9]{0,3}),){10}(0|[1-9][0-9]{0,3})$');
-    }
+    // -----------------------------------------------------------------------
+    // Inventory
+    // -----------------------------------------------------------------------
 
     function isValidInventory(inv) {
       let n = inv.size();
-      // Canonical size == 11 reads all 11 allowlisted keys directly (exact-key guarantee).
-      // Legacy partial maps still enforce explicit keys().hasOnly([...]) and per-slot bounds.
+
+      let s = n == 11
+        ? (
+          inv.health_capsule
+          + inv.soul_shards
+          + inv.spectral_compass
+          + inv.phantom_veil
+          + inv.energy_cell
+          + inv.warding_charm
+          + inv.time_fragment
+          + inv.watchers_eye
+          + inv.echo_pulse
+          + inv.spirit_lantern
+          + inv.echo_reveal
+        )
+        : (
+          n == 0
+          ? 0
+          : (
+            inv.get('health_capsule', 0)
+            + inv.get('soul_shards', 0)
+            + inv.get('spectral_compass', 0)
+            + inv.get('phantom_veil', 0)
+            + inv.get('energy_cell', 0)
+            + inv.get('warding_charm', 0)
+            + inv.get('time_fragment', 0)
+            + inv.get('watchers_eye', 0)
+            + inv.get('echo_pulse', 0)
+            + inv.get('spirit_lantern', 0)
+            + inv.get('echo_reveal', 0)
+          )
+        );
+
       return inv is map
-        && (n == 11
-          ? isValidCanonicalInventory(inv)
-          : (n == 0 || isValidLegacyInventory(inv)));
+        && (
+          n == 11
+          || n == 0
+          || inv.keys().hasOnly([
+            'health_capsule',
+            'soul_shards',
+            'spectral_compass',
+            'phantom_veil',
+            'energy_cell',
+            'warding_charm',
+            'time_fragment',
+            'watchers_eye',
+            'echo_pulse',
+            'spirit_lantern',
+            'echo_reveal'
+          ])
+        )
+        && s is int
+        && s >= 0
+        && s <= 109989;
     }
 
-    function isValidCanonicalActiveEffects(fx) {
-      return (string(fx.echoRevealRemainingMs + 0)
-          + ',' + string(fx.phantomVeilRemainingMs + 0)
-          + ',' + string(fx.spectralCompassRemainingMs + 0)
-          + ',' + string(fx.wardingCharmsCount + 0)
-          + ',' + string(fx.timeFragmentRemainingMs + 0)
-          + ',' + string(fx.watchersEyeRemainingMs + 0)
-          + ',' + string(fx.spiritLanternRemainingMs + 0))
-        .matches('^((0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000)),){6}(0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000))$');
-    }
-
-    function isValidLegacyActiveEffects(fx) {
-      let e0 = fx.get('echoRevealRemainingMs', 0);
-      let e1 = fx.get('phantomVeilRemainingMs', 0);
-      let e2 = fx.get('spectralCompassRemainingMs', 0);
-      let e3 = fx.get('wardingCharmsCount', 0);
-      let e4 = fx.get('timeFragmentRemainingMs', 0);
-      let e5 = fx.get('watchersEyeRemainingMs', 0);
-      let e6 = fx.get('spiritLanternRemainingMs', 0);
-      return fx.keys().hasOnly([
-          'echoRevealRemainingMs',
-          'phantomVeilRemainingMs',
-          'spectralCompassRemainingMs',
-          'wardingCharmsCount',
-          'timeFragmentRemainingMs',
-          'watchersEyeRemainingMs',
-          'spiritLanternRemainingMs'
-        ])
-        && (e0 + e1 + e2 + e3 + e4 + e5 + e6) is int
-        && (string(e0) + ',' + string(e1) + ',' + string(e2) + ',' + string(e3) + ',' + string(e4) + ',' + string(e5) + ',' + string(e6))
-          .matches('^((0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000)),){6}(0|[1-9][0-9]{0,5}|[12][0-9]{6}|3([0-5][0-9]{5}|600000))$');
-    }
+    // -----------------------------------------------------------------------
+    // Active effects
+    // -----------------------------------------------------------------------
 
     function isValidActiveEffects(fx) {
       let n = fx.size();
-      // Canonical size == 7 reads all 7 allowlisted keys directly (exact-key guarantee).
-      // Legacy partial maps still enforce explicit keys().hasOnly([...]) and per-effect bounds.
+
+      let s = n == 7
+        ? (
+          fx.echoRevealRemainingMs
+          + fx.phantomVeilRemainingMs
+          + fx.spectralCompassRemainingMs
+          + fx.wardingCharmsCount
+          + fx.timeFragmentRemainingMs
+          + fx.watchersEyeRemainingMs
+          + fx.spiritLanternRemainingMs
+        )
+        : (
+          n == 0
+          ? 0
+          : (
+            fx.get('echoRevealRemainingMs', 0)
+            + fx.get('phantomVeilRemainingMs', 0)
+            + fx.get('spectralCompassRemainingMs', 0)
+            + fx.get('wardingCharmsCount', 0)
+            + fx.get('timeFragmentRemainingMs', 0)
+            + fx.get('watchersEyeRemainingMs', 0)
+            + fx.get('spiritLanternRemainingMs', 0)
+          )
+        );
+
       return fx is map
-        && (n == 7
-          ? isValidCanonicalActiveEffects(fx)
-          : (n == 0 || isValidLegacyActiveEffects(fx)));
+        && (
+          n == 7
+          || n == 0
+          || fx.keys().hasOnly([
+            'echoRevealRemainingMs',
+            'phantomVeilRemainingMs',
+            'spectralCompassRemainingMs',
+            'wardingCharmsCount',
+            'timeFragmentRemainingMs',
+            'watchersEyeRemainingMs',
+            'spiritLanternRemainingMs'
+          ])
+        )
+        && s is int
+        && s >= 0
+        && s <= 25200000;
     }
 
-    function isValidLegacyMetadataValues(meta) {
-      let sc = meta.score;
-      let hp = meta.health;
-      let bat = meta.get('battery', 0);
-      let kc = meta.get('keysCollected', 0);
-      let tk = meta.get('totalKeys', 0);
-      let shc = meta.get('shardsCollected', 0);
-      let tsh = meta.get('totalShards', 0);
-      let done = meta.get('levelsCompleted', 0);
-      return (sc + hp + bat + kc + tk + shc + tsh + done) is int
-        && sc >= 0 && sc <= 1000000000000
-        && (string(hp) + ',' + string(bat)).matches('^(0|[1-9][0-9]?|100),(0|[1-9][0-9]?|100)$')
-        && kc >= 0 && tk >= kc && tk <= 512
-        && shc >= 0 && tsh >= shc && tsh <= 10000
-        && done >= 0 && done <= 1000000;
-    }
-
-    function isValidCanonicalMetadata(meta, gs) {
-      let sc = meta.score;
-      return sc is int
-        && sc >= 0 && sc <= 1000000000000
-        && (string(meta.health + 0) + ',' + string(meta.battery + 0)).matches('^(0|[1-9][0-9]?|100),(0|[1-9][0-9]?|100)$')
-        && [meta.level, meta.playtimeMs, meta.keysCollected, meta.totalKeys, meta.shardsCollected, meta.totalShards, meta.levelsCompleted]
-          == [gs.currentLevel, gs.playtimeMs, gs.keysCollected, gs.totalKeys, gs.shardsCollected, gs.totalShards, gs.levelsCompleted];
-    }
+    // -----------------------------------------------------------------------
+    // Metadata
+    // -----------------------------------------------------------------------
 
     function isValidMetadata(meta, gs) {
       let n = meta.size();
-      // Canonical size == 10 reads all 10 allowlisted keys directly and verifies metadata counters match gs.
-      // Legacy 4..9-key metadata enforces explicit keys().hasOnly([...]) and full counter bounds.
+      let sc = meta.score;
+      let hp = meta.health;
+      let bat = n == 10
+        ? meta.battery
+        : meta.get('battery', 0);
+
       return meta is map
-        && (n == 10
-          ? isValidCanonicalMetadata(meta, gs)
-          : (n >= 4
-            && meta.level == gs.currentLevel
-            && meta.playtimeMs == gs.playtimeMs
+        && meta.level == gs.currentLevel
+        && meta.playtimeMs == gs.playtimeMs
+        && sc >= 0
+        && sc <= 1000000000000
+        && hp >= 0
+        && hp <= 100
+        && bat >= 0
+        && bat <= 100
+        && (
+          n == 10
+          ? (
+            (
+              sc + hp + bat
+              + meta.keysCollected
+              + meta.totalKeys
+              + meta.shardsCollected
+              + meta.totalShards
+              + meta.levelsCompleted
+            ) is int
+          )
+          : (
+            n >= 4
+            && (sc + hp + bat) is int
             && meta.keys().hasOnly([
               'level',
               'playtimeMs',
@@ -409,130 +368,195 @@ service cloud.firestore {
               'totalShards',
               'levelsCompleted'
             ])
-            && isValidLegacyMetadataValues(meta)));
+            && (
+              meta.get('keysCollected', 0)
+              + meta.get('totalKeys', 0)
+              + meta.get('shardsCollected', 0)
+              + meta.get('totalShards', 0)
+              + meta.get('levelsCompleted', 0)
+            ) is int
+          )
+        );
     }
+
+    // -----------------------------------------------------------------------
+    // Complete gameState validation
+    // -----------------------------------------------------------------------
 
     function isValidGameState(gs) {
       let bs = gs.baseSeed;
       let sd = gs.seed;
       let maxHp = gs.maxHealth;
       let maxBat = gs.maxBattery;
+      let bSc = gs.levelBaseCumulativeScore;
+      let cSc = gs.cumulativeScore;
+      let pMs = gs.playtimeMs;
       let hasAllKeys = gs.size() == 40;
 
-      // Canonical size == 40 unconditionally reads all 40 allowlisted keys (enforcing exact keys
-      // and excluding maze grids/arbitrary fields without evaluating a 40-element inline list).
-      // Legacy 36..39-key saves (missing optional flare/enemy fields) enforce explicit hasOnly([...]).
       return gs is map
-        && (hasAllKeys
-          || (gs.size() >= 36 && gs.keys().hasOnly([
-            'gameMode',
-            'baseSeed',
-            'seed',
-            'currentLevel',
-            'levelsCompleted',
-            'highestLevelReached',
-            'objectivesEnabled',
-            'playerPos',
-            'lastDirection',
-            'health',
-            'maxHealth',
-            'battery',
-            'maxBattery',
-            'flareAmmo',
-            'maxFlareAmmo',
-            'chamberLoaded',
-            'incapacitatedEnemies',
-            'damageTaken',
-            'hitsTaken',
-            'hasWon',
-            'isGameOver',
-            'remainingItemIds',
-            'totalItems',
-            'itemsCollected',
-            'shardsCollected',
-            'totalShards',
-            'shardBonus',
-            'nonShardCollectiblesCollected',
-            'totalNonShardCollectibles',
-            'collectibleBonus',
-            'remainingKeycardIds',
-            'totalKeys',
-            'keysCollected',
-            'isExitLocked',
-            'inventory',
-            'activeEffects',
-            'levelBaseCumulativeScore',
-            'cumulativeScore',
-            'completedLevelScores',
-            'playtimeMs'
-          ])))
-        // Standard campaign only (sandbox saves explicitly blocked)
+        && (
+          hasAllKeys
+          || (
+            gs.size() >= 36
+            && gs.keys().hasOnly([
+              'gameMode',
+              'baseSeed',
+              'seed',
+              'currentLevel',
+              'levelsCompleted',
+              'highestLevelReached',
+              'objectivesEnabled',
+              'playerPos',
+              'lastDirection',
+              'health',
+              'maxHealth',
+              'battery',
+              'maxBattery',
+              'flareAmmo',
+              'maxFlareAmmo',
+              'chamberLoaded',
+              'incapacitatedEnemies',
+              'damageTaken',
+              'hitsTaken',
+              'hasWon',
+              'isGameOver',
+              'remainingItemIds',
+              'totalItems',
+              'itemsCollected',
+              'shardsCollected',
+              'totalShards',
+              'shardBonus',
+              'nonShardCollectiblesCollected',
+              'totalNonShardCollectibles',
+              'collectibleBonus',
+              'remainingKeycardIds',
+              'totalKeys',
+              'keysCollected',
+              'isExitLocked',
+              'inventory',
+              'activeEffects',
+              'levelBaseCumulativeScore',
+              'cumulativeScore',
+              'completedLevelScores',
+              'playtimeMs'
+            ])
+          )
+        )
+
         && gs.gameMode == 'standard'
-        // Deterministic seed fields
-        && bs is int && bs >= 1 && bs <= 4294967295
-        && ((sd is int && sd >= 0 && sd <= 4294967295) || (sd is string && sd.size() <= 128 && sd.trim() != ''))
-        // Player spatial state and level progression
+
+        && bs is int
+        && bs >= 1
+        && bs <= 4294967295
+
+        && (
+          (sd is int && sd >= 0 && sd <= 4294967295)
+          || (sd is string && sd.size() > 0 && sd.size() <= 128)
+        )
+
         && isValidSpatialAndLevels(gs.playerPos, gs)
+
         && gs.objectivesEnabled is bool
-        && gs.lastDirection.matches('up|down|left|right')
-        // Vitals (numeric bounds also reject non-numbers, NaN, and Infinity)
-        && maxHp >= 1 && maxHp <= 10000 && gs.health >= 0 && gs.health <= maxHp
-        && maxBat >= 1 && maxBat <= 10000 && gs.battery >= 0 && gs.battery <= maxBat
-        && (hasAllKeys ? isValidCanonicalFlareAndEnemies(gs) : isValidLegacyFlareAndEnemies(gs))
-        // Completion & exit flags
+        && gs.lastDirection in ['up', 'down', 'left', 'right']
+
+        && maxHp >= 1
+        && maxHp <= 10000
+        && gs.health >= 0
+        && gs.health <= maxHp
+
+        && maxBat >= 1
+        && maxBat <= 10000
+        && gs.battery >= 0
+        && gs.battery <= maxBat
+
+        && isValidOptionalFlareAndEnemies(gs, hasAllKeys)
+
         && gs.hasWon is bool
         && gs.isGameOver is bool
         && gs.isExitLocked is bool
-        // Bounded collectible/keycard ID lists, counters, scores, playtime, inventory & effects
-        && isValidIdLists(gs.remainingItemIds, gs.remainingKeycardIds)
-        && isValidCountersGroup(gs)
-        && isValidScoresCombatAndPlaytime(gs)
+
+        && isValidIdLists(
+          gs.remainingItemIds,
+          gs.remainingKeycardIds
+        )
+
+        && isValidGameplayCounters(gs)
+
+        && (bSc + cSc + pMs) is int
+        && bSc >= 0
+        && cSc >= 0
+        && pMs >= 0
+        && (bSc + cSc + pMs) <= 5153600000000
+
         && isValidInventory(gs.inventory)
         && isValidActiveEffects(gs.activeEffects)
-        && gs.completedLevelScores is map && gs.completedLevelScores.size() <= 200;
+
+        && gs.completedLevelScores is map
+        && gs.completedLevelScores.size() <= 200;
     }
 
-    // -------------------------------------------------------------------------
-    // Root Save Document Validator
-    // -------------------------------------------------------------------------
-    // data.size() == 9 with all 9 root fields directly read guarantees exact root keys.
+    // -----------------------------------------------------------------------
+    // Save document validation
+    // -----------------------------------------------------------------------
 
-    function isValidSavePayload(data, slotId) {
+    function isValidSaveDoc(slotId, isCreate) {
+      let data = request.resource.data;
       let name = data.slotName;
       let sNum = data.slotNumber;
       let gs = data.gameState;
 
-      return (slotId == 'autosave'
-          ? (data.slotType == 'autosave' && sNum == null)
-          : (data.slotType == 'manual' && sNum is int && sNum >= 1 && sNum <= 5 && slotId == 'slot_' + string(sNum)))
+      return (
+          slotId == 'autosave'
+          ? (
+            data.slotType == 'autosave'
+            && sNum == null
+          )
+          : (
+            data.slotType == 'manual'
+            && sNum is int
+            && sNum >= 1
+            && sNum <= 5
+            && slotId == 'slot_' + string(sNum)
+          )
+        )
+
         && data.size() == 9
-        && data.schemaVersion is int && data.schemaVersion == 1
+        && data.schemaVersion is int
+        && data.schemaVersion == 1
         && data.slotId == slotId
-        && name is string && name.size() <= 64 && name.trim() != ''
+
+        && name is string
+        && name.size() <= 64
+        && name.trim() != ''
+
+        && data.updatedAt == request.time
+
+        && (
+          isCreate
+          ? data.createdAt == request.time
+          : (
+            (
+              'createdAt' in resource.data
+              && resource.data.createdAt is timestamp
+            )
+            ? data.createdAt == resource.data.createdAt
+            : data.createdAt == request.time
+          )
+        )
+
         && isValidGameState(gs)
         && isValidMetadata(data.metadata, gs);
     }
 
-    function isValidSaveCreate(slotId) {
-      let data = request.resource.data;
-      return isValidCreateTimestamps(data) && isValidSavePayload(data, slotId);
-    }
-
-    function isValidSaveUpdate(slotId) {
-      let data = request.resource.data;
-      return isValidUpdateTimestamps(data) && isValidSavePayload(data, slotId);
-    }
-
-    // -------------------------------------------------------------------------
-    // Per-User Settings Document Validators (/players/{uid}/settings/preferences)
-    // -------------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // Settings validation
+    // -----------------------------------------------------------------------
 
     function isNumberInRange(val, minVal, maxVal) {
       return val >= minVal && val <= maxVal;
     }
 
     function isValidAudioSettings(audio) {
-      // size == 8 with all 8 keys read enforces exact audio schema keys.
       return audio is map
         && audio.size() == 8
         && isNumberInRange(audio.master, 0.0, 1.0)
@@ -545,25 +569,27 @@ service cloud.firestore {
         && audio.subtitles is bool;
     }
 
-    // Validates all 14 canonical lowercased keybinding tokens (including reloadFlare;
-    // 1..16 non-whitespace chars, no uppercase) and rejects all 45 browser/system-reserved
-    // fixed keys in two linear-time RE2 regex passes over a newline-delimited concatenation.
-    // kb.size() == 14 with all 14 keys read enforces exact keyBindings keys.
     function isValidKeyBindings(kb) {
-      let joined = kb.moveForward + '\n' + kb.moveBackward + '\n' + kb.moveLeft
-        + '\n' + kb.moveRight + '\n' + kb.sprint + '\n' + kb.flashlight
-        + '\n' + kb.wayfinder + '\n' + kb.reloadFlare + '\n' + kb.phantomVeil
-        + '\n' + kb.timeFragment + '\n' + kb.watchersEye + '\n' + kb.echoPulse
-        + '\n' + kb.cycleCameraDistance + '\n' + kb.pause;
+      let joined = kb.moveForward + '\n' + kb.moveBackward + '\n'
+        + kb.moveLeft + '\n' + kb.moveRight + '\n'
+        + kb.sprint + '\n' + kb.flashlight + '\n'
+        + kb.wayfinder + '\n' + kb.reloadFlare + '\n'
+        + kb.phantomVeil + '\n' + kb.timeFragment + '\n'
+        + kb.watchersEye + '\n' + kb.echoPulse + '\n'
+        + kb.cycleCameraDistance + '\n' + kb.pause;
+
       return kb is map
         && kb.size() == 14
         && joined == joined.lower()
-        && joined.matches('^([^\\sA-Z]{1,16}\\n){13}[^\\sA-Z]{1,16}$')
-        && !('\n' + joined + '\n').matches('([^\\n]*\\n)+(c|escape|esc|control|ctrl|alt|altgraph|meta|os|super|contextmenu|capslock|numlock|scrolllock|fn|fnlock|printscreen|pause|dead|unidentified|process|f1|f3|f5|f6|f7|f11|f12|browserback|browserforward|browserrefresh|browserstop|browsersearch|browserfavorites|browserhome|audiovolumemute|audiovolumedown|audiovolumeup|mediatracknext|mediatrackprevious|mediastop|mediaplaypause|wakeup|sleep|power)\\n([^\\n]*\\n)*');
+        && joined.matches(
+          '^([^\\sA-Z]{1,16}\\n){13}[^\\sA-Z]{1,16}$'
+        )
+        && !('\n' + joined + '\n').matches(
+          '([^\\n]*\\n)+(c|escape|esc|control|ctrl|alt|altgraph|meta|os|super|contextmenu|capslock|numlock|scrolllock|fn|fnlock|printscreen|pause|dead|unidentified|process|f1|f3|f5|f6|f7|f11|f12|browserback|browserforward|browserrefresh|browserstop|browsersearch|browserfavorites|browserhome|audiovolumemute|audiovolumedown|audiovolumeup|mediatracknext|mediatrackprevious|mediastop|mediaplaypause|wakeup|sleep|power)\\n([^\\n]*\\n)*'
+        );
     }
 
     function isValidControlSettings(controls) {
-      // size == 6 with all 6 keys read enforces exact controls schema keys.
       return controls is map
         && controls.size() == 6
         && isNumberInRange(controls.mouseSensitivity, 0.0005, 0.01)
@@ -575,7 +601,6 @@ service cloud.firestore {
     }
 
     function isValidGraphicsSettings(graphics) {
-      // size == 5 with all 5 keys read enforces exact graphics schema keys.
       return graphics is map
         && graphics.size() == 5
         && graphics.qualityPreset in ['performance', 'balanced', 'high']
@@ -587,12 +612,15 @@ service cloud.firestore {
 
     function isValidGameplaySettings(gameplay) {
       let fov = gameplay.fieldOfView;
-      // size == 9 with all 9 keys read enforces exact gameplay schema keys.
+
       return gameplay is map
         && gameplay.size() == 9
         && gameplay.cameraMode in ['first-person', 'third-person']
         && gameplay.thirdPersonCameraMode in ['character-follow', 'free-look']
-        && fov is int && fov >= 55 && fov <= 85 && fov % 5 == 0
+        && fov is int
+        && fov >= 55
+        && fov <= 85
+        && fov % 5 == 0
         && gameplay.cameraShake is bool
         && gameplay.scareIntensity in ['off', 'low', 'medium', 'high']
         && gameplay.visualScaresEnabled is bool
@@ -601,68 +629,70 @@ service cloud.firestore {
         && gameplay.autosaveEnabled is bool;
     }
 
-    function isValidSettingsPayload(data) {
-      // size == 7 with all 7 keys read enforces exact settings root keys.
-      return data is map
-        && data.size() == 7
+    function isValidSettingsDoc(isCreate) {
+      let data = request.resource.data;
+      let cAt = data.createdAt;
+
+      return data.size() == 7
         && data.schemaVersion is int
         && data.schemaVersion == 2
+        && data.updatedAt == request.time
+
+        && (
+          isCreate
+          ? cAt == request.time
+          : (
+            (
+              'createdAt' in resource.data
+              && resource.data.createdAt is timestamp
+            )
+            ? cAt == resource.data.createdAt
+            : cAt == request.time
+          )
+        )
+
         && isValidAudioSettings(data.audio)
         && isValidControlSettings(data.controls)
         && isValidGraphicsSettings(data.graphics)
         && isValidGameplaySettings(data.gameplay);
     }
 
-    function isValidSettingsCreate() {
-      let data = request.resource.data;
-      return isValidCreateTimestamps(data) && isValidSettingsPayload(data);
-    }
-
-    function isValidSettingsUpdate() {
-      let data = request.resource.data;
-      return isValidUpdateTimestamps(data) && isValidSettingsPayload(data);
-    }
-
-    // -------------------------------------------------------------------------
-    // Collection Rules
-    // -------------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // Player document paths
+    // -----------------------------------------------------------------------
 
     match /players/{uid} {
-      // Unused parent player document: explicitly denied.
       allow read, write: if false;
 
-      // Cloud save slots subcollection: /players/{uid}/saves/{slotId}
       match /saves/{slotId} {
-        // Point reads require owner + valid slot ID
         allow get: if isOwner(uid) && isValidSlotId(slotId);
-
-        // Listing saves is strictly scoped to the owner's /players/{uid}/saves subcollection
         allow list: if isOwner(uid);
 
-        // Creating a save requires owner, valid slot ID, strict schema, and server timestamps
-        allow create: if isOwner(uid) && isValidSaveCreate(slotId);
+        allow create: if isOwner(uid)
+          && isValidSlotId(slotId)
+          && isValidSaveDoc(slotId, true);
 
-        // Updating a save requires owner, valid slot ID, strict schema, path-bound immutable
-        // slot identity, server-enforced updatedAt, and preserved/server createdAt
-        allow update: if isOwner(uid) && isValidSaveUpdate(slotId);
+        allow update: if isOwner(uid)
+          && isValidSlotId(slotId)
+          && isValidSaveDoc(slotId, false);
 
-        // Deletion is strictly restricted to the owner's manual save slots ('slot_1'..'slot_5').
-        // Autosave ('autosave') and arbitrary slot IDs cannot be deleted.
-        allow delete: if isOwner(uid) && isManualSlotId(slotId);
+        allow delete: if isOwner(uid)
+          && isManualSlotId(slotId);
       }
 
-      // Per-user cloud settings document: /players/{uid}/settings/preferences
       match /settings/{docId} {
-        allow get: if isOwner(uid) && docId == 'preferences';
+        allow get: if isOwner(uid)
+          && docId == 'preferences';
+
         allow list: if false;
 
         allow create: if isOwner(uid)
           && docId == 'preferences'
-          && isValidSettingsCreate();
+          && isValidSettingsDoc(true);
 
         allow update: if isOwner(uid)
           && docId == 'preferences'
-          && isValidSettingsUpdate();
+          && isValidSettingsDoc(false);
 
         allow delete: if false;
       }
